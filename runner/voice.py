@@ -11,6 +11,7 @@
 import json
 import os
 import queue
+import random
 import re
 import shutil
 import subprocess
@@ -114,7 +115,14 @@ def audio_seconds(path):
 
 LOUDNESS = -16.0  # LUFS: mức YouTube / TikTok chuẩn hoá
 REF_MIN, REF_MAX = 8.0, 12.0  # đoạn giọng mẫu tốt nhất cho F5-TTS
-CLEAN_FILTER = "highpass=f=70,afftdn=nf=-25,lowpass=f=11500"  # bỏ ù tần thấp, lọc ồn nền, bỏ xì tần cao
+# F5-TTS bắt chước cả "màu âm" của giọng mẫu: mẫu bị lọc ồn mạnh / cắt tần cao thì giọng tạo ra bị tối, mất độ sáng (đo trên
+# giọng ElevenLabs: lọc afftdn làm mất 7–12 dB ở 3–11 kHz). Vì vậy mặc định chỉ bỏ ù tần thấp; lọc ồn CHỈ khi mẫu có ồn nền.
+CLEAN_FILTER = "highpass=f=70"
+DENOISE_FILTER = "afftdn=nf=-25"
+NOISE_FLOOR_DB = -50  # mẫu thu sạch có khoảng lặng xuống dưới mức này; ồn nền liên tục thì không bao giờ xuống tới
+# F5-TTS để lại ~0,3–0,4 giây lặng ở đầu mỗi đoạn: cắt lặng đầu / cuối (chừa 0,08 / 0,12 giây) để khoảng nghỉ = đúng "gap" đã chọn
+TRIM_FILTER = (f"silenceremove=start_periods=1:start_duration=0.02:start_threshold=-45dB:start_silence=0.08,areverse,"
+               f"silenceremove=start_periods=1:start_duration=0.02:start_threshold=-45dB:start_silence=0.12,areverse")
 BUILTIN_PRESETS = [
     {"id": "dong-vat", "name": "Kể chuyện động vật", "speed": 0.95, "gap": 0.45, "nfe": 32, "format": "mp3",
      "split": "line", "music_volume": 0.12, "normalize": True},
@@ -142,6 +150,17 @@ def speech_spans(path, noise_db=-35, min_silence=0.35):
     if total - cursor > 0.05:
         spans.append((round(cursor, 2), round(total, 2)))
     return spans, total
+
+
+def has_background_noise(path, floor_db=NOISE_FLOOR_DB):
+    """True nếu mẫu có ồn nền: giọng thu sạch (phòng thu, ElevenLabs…) luôn có chỗ lặng gần như câm (< floor_db);
+    ồn nền liên tục thì không có khoảng lặng nào xuống tới mức đó. Không dò được thì coi là có ồn (giữ cách cũ)."""
+    try:
+        text = video.run([video.ffmpeg(), "-hide_banner", "-t", "600", "-i", str(path), "-af",
+                          f"silencedetect=n={floor_db}dB:d=0.2", "-f", "null", "-"], 300).stderr or ""
+    except Exception:
+        return True
+    return "silence_start" not in text and "silence_end" not in text
 
 
 def pick_reference(spans, total, shortest=REF_MIN, longest=REF_MAX):
@@ -776,9 +795,9 @@ class VoiceStudio:
             (folder / "profile.json").write_text(json.dumps(profile, ensure_ascii=False, indent=1), encoding="utf-8")
         return text
 
-    def synth(self, ref_audio, ref_text, text, out, speed=1.0, timeout=900, nfe=None):
+    def synth(self, ref_audio, ref_text, text, out, speed=1.0, timeout=900, nfe=None, seed=None):
         msg = self.request({"ref_audio": str(ref_audio), "ref_text": ref_text, "text": text, "out": str(out),
-                            "speed": speed, "nfe": int(nfe or self.config()["nfe"])}, timeout)
+                            "speed": speed, "nfe": int(nfe or self.config()["nfe"]), "seed": seed}, timeout)
         if not msg.get("ok") or not Path(out).is_file():
             raise VoiceError(msg.get("error") or "Không tạo được âm thanh cho đoạn này.")
 
@@ -820,7 +839,8 @@ class VoiceStudio:
         ref = folder / "ref.wav"
         full = folder / "full.wav"
         # 1. đưa về 24 kHz mono (tối đa 10 phút), lọc ồn nếu bật
-        chain = [CLEAN_FILTER] if clean else []
+        denoise = bool(clean) and has_background_noise(source)  # mẫu thu sạch thì KHÔNG lọc ồn (giữ độ sáng của giọng)
+        chain = [CLEAN_FILTER, *([DENOISE_FILTER] if denoise else [])] if clean else []
         result = video.run([video.ffmpeg(), "-v", "error", "-y", "-i", str(source), "-t", "600", "-ac", "1", "-ar",
                             str(SAMPLE_RATE), *(["-af", ",".join(chain)] if chain else []), "-c:a", "pcm_s16le", str(full)], 600)
         if result.returncode != 0 or not full.is_file():
@@ -833,11 +853,16 @@ class VoiceStudio:
         cut_inside = clean and (start > 0.5 or end < total - 0.5) and total > REF_MAX
         if cut_inside:
             ref_text = ""  # lời mẫu người dùng gõ là của cả file, không khớp đoạn đã chọn → để tool tự nhận dạng
-        # 3. cắt + chuẩn âm lượng giọng mẫu
+        # 3. cắt + chuẩn âm lượng giọng mẫu. Chuẩn 2 lượt kiểu tuyến tính (chỉ nhân một hệ số): loudnorm 1 lượt mặc định chỉnh
+        # động, làm phẳng nhịp lên xuống của giọng mẫu — mà F5-TTS lại bắt chước đúng nhịp lên xuống đó.
+        cut = folder / "cut.wav"
         result = video.run([video.ffmpeg(), "-v", "error", "-y", "-ss", f"{start:.2f}", "-to", f"{end:.2f}", "-i", str(full),
-                            "-af", "afade=t=in:d=0.03,loudnorm=I=-18:TP=-2", "-ar", str(SAMPLE_RATE), "-ac", "1",
-                            "-c:a", "pcm_s16le", str(ref)], 300)
+                            "-af", "afade=t=in:d=0.03", "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le", str(cut)], 300)
         full.unlink(missing_ok=True)
+        if result.returncode == 0 and cut.is_file():
+            result = video.run([video.ffmpeg(), "-v", "error", "-y", "-i", str(cut), "-af", loudness_filter(cut, -18.0),
+                                "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le", str(ref)], 300)
+        cut.unlink(missing_ok=True)
         if result.returncode != 0 or not ref.is_file():
             shutil.rmtree(folder, ignore_errors=True)
             raise VoiceError("Không cắt được đoạn giọng mẫu. Thử file WAV/MP3 khác.")
@@ -846,7 +871,7 @@ class VoiceStudio:
             shutil.rmtree(folder, ignore_errors=True)
             raise VoiceError("Không tìm thấy đoạn giọng nói đủ rõ (cần ít nhất vài giây có tiếng nói).")
         data = {"id": profile_id, "name": name, "ref_text": ref_text, "seconds": seconds, "consent": True,
-                "created": time.time(), "cleaned": bool(clean), "source_seconds": round(total, 1),
+                "created": time.time(), "cleaned": bool(clean), "denoised": denoise, "source_seconds": round(total, 1),
                 "segment": [round(start, 2), round(end, 2)]}
         (folder / "profile.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         return data
@@ -884,7 +909,7 @@ class VoiceStudio:
         done = sum(1 for c in job["chunks"] if c.get("done"))
         return {k: job.get(k) for k in ("id", "title", "profile", "profile_name", "status", "note", "error", "format", "speed",
                                          "created", "updated", "output", "seconds", "split", "gap", "nfe", "group", "group_title",
-                                         "index")} | {"text": " ".join(c["text"] for c in job["chunks"])[:400]} | {"total": len(job["chunks"]), "done": done,
+                                         "index", "seed")} | {"text": " ".join(c["text"] for c in job["chunks"])[:400]} | {"total": len(job["chunks"]), "done": done,
                                                                                          "chars": sum(len(c["text"]) for c in job["chunks"])}
 
     def jobs(self):
@@ -912,6 +937,8 @@ class VoiceStudio:
                "speed": speed, "split": "line" if split == "line" else "sentence",
                "gap": max(0.0, min(3.0, float(gap if gap is not None else SILENCE))),
                "nfe": max(8, min(64, int(nfe or self.config()["nfe"]))),
+               # seed cố định cả tác vụ: mọi đoạn cùng một "lần gieo" nên giọng nhất quán; "Tạo lại" bản mới thì đổi seed
+               "seed": random.randint(1, 2 ** 31 - 1),
                "status": "waiting", "note": "", "error": "", "output": "", "seconds": 0,
                "created": time.time(), "updated": time.time(), "chunks": chunks, **(extra or {})}
         self.save_job(job)
@@ -1015,11 +1042,18 @@ class VoiceStudio:
                     z.write(file, f"{job.get('index', 0):03d}_{name}{file.suffix}")
         return path
 
-    def retry(self, job_id):
+    def retry(self, job_id, again=False):
+        """again=False: chạy tiếp từ đoạn chưa xong. again=True: tạo BẢN MỚI (seed khác, đọc lại mọi đoạn) để chọn bản giống nhất."""
         job = self.load_job(job_id)
         if job["status"] == "running":
             raise VoiceError("Tác vụ đang chạy.")
-        job = self.update_job(job_id, status="waiting", error="", note="Chạy tiếp từ đoạn chưa xong")
+        if again:
+            for chunk in job["chunks"]:
+                chunk["done"] = False
+            self.save_job(dict(job, chunks=job["chunks"], seed=random.randint(1, 2 ** 31 - 1)))
+            job = self.update_job(job_id, status="waiting", error="", note="Tạo bản mới (giọng khác một chút)")
+        else:
+            job = self.update_job(job_id, status="waiting", error="", note="Chạy tiếp từ đoạn chưa xong")
         self.wake.set()
         return self.public(job)
 
@@ -1128,7 +1162,7 @@ class VoiceStudio:
                 out = folder / f"chunk_{index:04d}.wav"
                 try:
                     self.synth(ref, profile.get("ref_text", ""), job["chunks"][index]["text"], out, job["speed"],
-                               nfe=job.get("nfe"))
+                               nfe=job.get("nfe"), seed=job.get("seed"))
                 except VoiceError as error:
                     failed.append((index, error))
                     return
@@ -1196,6 +1230,12 @@ class VoiceStudio:
                 raise VoiceError(f"Đoạn {index + 1}: file âm thanh hỏng ({(result.stderr or '').strip()[-200:]}).")
             if peak_db(norm) < -45:
                 quiet.append(index + 1)
+            else:  # cắt lặng đầu / cuối đoạn; hỏng hoặc cắt hết thì giữ nguyên đoạn gốc
+                trimmed = folder / f"trim_{index:04d}.wav"
+                cut = video.run([video.ffmpeg(), "-v", "error", "-y", "-i", str(norm), "-af", TRIM_FILTER, "-ar", str(SAMPLE_RATE),
+                                 "-ac", "1", "-c:a", "pcm_s16le", str(trimmed)], 300)
+                if cut.returncode == 0 and trimmed.is_file() and audio_seconds(trimmed) >= 0.2:
+                    norm = trimmed
             lines.append(f"file '{norm.as_posix()}'")
             pause = chunk.get("pause")
             seconds = pause if pause is not None else (gap if index < len(job["chunks"]) - 1 else 0)
@@ -1231,7 +1271,7 @@ class VoiceStudio:
             temp.unlink(missing_ok=True)
         if result.returncode != 0 or not (folder / name).is_file():
             raise VoiceError("Chuẩn hoá âm lượng lỗi: " + (result.stderr or "")[-300:])
-        for file in folder.glob("norm_*.wav"):
+        for file in (*folder.glob("norm_*.wav"), *folder.glob("trim_*.wav")):
             file.unlink(missing_ok=True)
         self.last_quiet = quiet
         return name, audio_seconds(folder / name)

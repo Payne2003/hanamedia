@@ -1203,7 +1203,7 @@ class Handler(BaseHTTPRequestHandler):
                 from runner.voice import normalize_vi
                 return self.reply({"text": normalize_vi(str(body.get("text") or "")[:200_000])})
             if path == "/api/voice/retry":
-                return self.reply({"job": voice.retry(str(body.get("id")))})
+                return self.reply({"job": voice.retry(str(body.get("id")), bool(body.get("again")))})
             if path == "/api/voice/cancel":
                 return self.reply({"job": voice.cancel(str(body.get("id")))})
             if path == "/api/voice/delete":
