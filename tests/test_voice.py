@@ -29,7 +29,7 @@ class FakeStudio(VoiceStudio):
         FakeStudio.prepared += 1
         return "lời mẫu"
 
-    def synth(self, ref_audio, ref_text, text, out, speed=1.0, timeout=900, nfe=None):
+    def synth(self, ref_audio, ref_text, text, out, speed=1.0, timeout=900, nfe=None, seed=None):
         assert Path(ref_audio).is_file()
         if "LỖI" in text and not FakeStudio.failed_once:
             FakeStudio.failed_once = True
@@ -299,6 +299,92 @@ class AudioPolishTests(unittest.TestCase):
         self.assertFalse(raw["cleaned"])
         self.assertLessEqual(raw["seconds"], 12.5)
 
+    def _studio_sample(self, noisy):
+        """Mẫu 12 giây: giọng giả (300 Hz + 6 kHz) có 2 chỗ lặng; noisy=True thì phủ ồn nền liên tục (không còn chỗ nào lặng thật)."""
+        parts = []
+        for i in range(3):
+            seg = self.data / f"q{i}.wav"
+            video.run([video.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=300:duration=3.5",
+                       "-f", "lavfi", "-i", "sine=frequency=6000:duration=3.5",
+                       "-filter_complex", "[0:a][1:a]amix=inputs=2:normalize=0,apad=pad_dur=0.8[a]", "-map", "[a]",
+                       "-ar", "24000", "-ac", "1", str(seg)], 60)
+            parts.append(seg)
+        listing = self.data / "q.txt"
+        listing.write_text("".join(f"file '{x.as_posix()}'\n" for x in parts), encoding="utf-8")
+        clean = self.data / "q_clean.wav"
+        video.run([video.ffmpeg(), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), str(clean)], 60)
+        if not noisy:
+            return clean
+        noisy_file = self.data / "q_noisy.wav"
+        video.run([video.ffmpeg(), "-v", "error", "-y", "-i", str(clean), "-f", "lavfi", "-i", "anoisesrc=a=0.01:c=white:r=24000",
+                   "-filter_complex", "amix=inputs=2:duration=first:normalize=0", str(noisy_file)], 60)
+        return noisy_file
+
+    def test_clean_sample_keeps_its_brightness_and_noisy_sample_is_denoised(self):
+        from runner.voice import has_background_noise
+        studio = FakeStudio(self.data)
+        clean, noisy = self._studio_sample(False), self._studio_sample(True)
+        self.assertFalse(has_background_noise(clean))
+        self.assertTrue(has_background_noise(noisy))
+
+        def high_band_db(path):  # mức tiếng quanh 6 kHz (dải mà bộ lọc ồn cũ làm mất)
+            band = self.data / "band.wav"
+            video.run([video.ffmpeg(), "-v", "error", "-y", "-i", str(path), "-af", "bandpass=f=6000:width_type=h:w=800",
+                       str(band)], 60)
+            from runner.voice import peak_db
+            return peak_db(band)
+        kept = studio.add_profile(clean.read_bytes(), "sach.wav", "Sạch", "lời", consent=True)
+        self.assertTrue(kept["cleaned"])
+        self.assertFalse(kept["denoised"])
+        source_db = high_band_db(clean)
+        ref_db = high_band_db(studio.profiles_dir / kept["id"] / "ref.wav")
+        self.assertLess(abs(ref_db - source_db), 6, (source_db, ref_db))  # chỉ chuẩn âm lượng, không mất dải sáng
+        dirty = studio.add_profile(noisy.read_bytes(), "on.wav", "Ồn", "lời", consent=True)
+        self.assertTrue(dirty["denoised"])
+        off = studio.add_profile(noisy.read_bytes(), "on.wav", "Thô", "lời", consent=True, clean=False)
+        self.assertFalse(off["denoised"])
+
+    def test_seed_is_shared_by_chunks_and_again_makes_a_new_version(self):
+        calls = []
+
+        class Recording(FakeStudio):
+            def synth(self, ref_audio, ref_text, text, out, speed=1.0, timeout=900, nfe=None, seed=None):
+                calls.append(seed)
+                tone(out, .4)
+        studio = Recording(self.data)
+        sample = self.data / "m.wav"
+        tone(sample, 5)
+        profile = studio.add_profile(sample.read_bytes(), "m.wav", "M", "lời", consent=True)
+        job = studio.create_job(profile["id"], "Một. Hai. Ba.", "", "wav", 1.0, "line", 0.2, extra={"normalize": False})
+        self.assertIsInstance(job["seed"], int)
+        studio.process(job["id"])
+        self.assertEqual(set(calls), {job["seed"]})  # mọi đoạn cùng một seed
+        first = len(calls)
+        studio.retry(job["id"])  # chạy tiếp: không đọc lại đoạn đã xong
+        studio.process(job["id"])
+        self.assertEqual(len(calls), first)
+        again = studio.retry(job["id"], again=True)  # bản mới: seed khác, đọc lại từ đầu
+        self.assertNotEqual(again["seed"], job["seed"])
+        studio.process(job["id"])
+        self.assertEqual(len(calls), first * 2)
+        self.assertEqual(set(calls[first:]), {again["seed"]})
+        self.assertEqual(studio.load_job(job["id"])["status"], "done")
+
+    def test_silence_at_chunk_edges_is_trimmed_so_the_gap_is_what_you_chose(self):
+        class Padded(FakeStudio):
+            def synth(self, ref_audio, ref_text, text, out, speed=1.0, timeout=900, nfe=None, seed=None):
+                video.run([video.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.4",
+                           "-af", "adelay=500,apad=pad_dur=0.5", "-ar", "24000", "-ac", "1", str(out)], 60)
+        studio = Padded(self.data)
+        sample = self.data / "m.wav"
+        tone(sample, 5)
+        profile = studio.add_profile(sample.read_bytes(), "m.wav", "M", "lời", consent=True)
+        job = studio.create_job(profile["id"], "Một.\nHai.", "", "wav", 1.0, "line", 0.3, extra={"normalize": False})
+        studio.process(job["id"])
+        seconds = studio.load_job(job["id"])["seconds"]
+        # mỗi đoạn: 0,4 tiếng + chừa ~0,2 giây ở hai đầu (chưa cắt thì 1,4) + 0,3 khoảng nghỉ → ~1,5 giây, không phải ~3,1
+        self.assertTrue(1.1 <= seconds <= 2.2, seconds)
+
     def test_output_is_normalised_to_minus_16_lufs_with_music(self):
         from runner.voice import measured_lufs
         studio = FakeStudio(self.data)
@@ -354,7 +440,7 @@ class ParallelTests(unittest.TestCase):
             running = peak = 0
             guard = threading.Lock()
 
-            def synth(self, ref_audio, ref_text, text, out, speed=1.0, timeout=900, nfe=None):
+            def synth(self, ref_audio, ref_text, text, out, speed=1.0, timeout=900, nfe=None, seed=None):
                 cls = type(self)
                 with cls.guard:
                     cls.running += 1
