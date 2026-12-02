@@ -153,7 +153,7 @@ async function addJobs(run){
     const prompts=splitPrompts();
     if(!prompts.length||prompts.length>200)return toast('Nhập từ 1 đến 200 prompt.',true);
     busy=true;$('create').disabled=$('add').disabled=true;
-    try{await api('/api/veo/enqueue',{text:prompts.join('\n'),model:$('studioVeoModel').value,aspect:$('studioVeoAspect').value,provider:veoMethod});$('prompts').value='';countPrompts();await loadVeo();if(run)await api('/api/veo/start',{flow_url:$('settingsVeoUrl').value.trim(),provider:veoMethod});await loadVeo();}catch(e){toast(e.message,true);}finally{busy=false;$('create').disabled=$('add').disabled=false;}
+    try{await api('/api/veo/enqueue',{text:prompts.join('\n'),model:$('studioVeoModel').value,aspect:$('studioVeoAspect').value,provider:veoMethod});$('prompts').value='';countPrompts();await loadVeo();if(run)await api('/api/veo/start',{provider:veoMethod});await loadVeo();}catch(e){toast(e.message,true);}finally{busy=false;$('create').disabled=$('add').disabled=false;}
     return;
   }
   const prompts=splitPrompts(),cost=Number($('cost').value),generationMode=mode==='image_video'?'image':'text';
@@ -187,7 +187,7 @@ async function addJobs(run){
   finally{busy=false;$('create').disabled=$('add').disabled=false;await refresh();}
 }
 $('create').onclick=()=>addJobs(true);$('add').onclick=()=>addJobs(false);
-$('run').onclick=()=>action(async()=>{if(studioProvider==='veo'){await api('/api/veo/start',{flow_url:$('settingsVeoUrl').value.trim(),provider:veoMethod});await loadVeo();return;}await api('/api/start',{parallel:Number($('parallel').value),headless:$('headless').checked,automatic:$('operation').value==='auto'});toast('Đã bật bộ chạy.');});
+$('run').onclick=()=>action(async()=>{if(studioProvider==='veo'){await api('/api/veo/start',{provider:veoMethod});await loadVeo();return;}await api('/api/start',{parallel:Number($('parallel').value),headless:$('headless').checked,automatic:$('operation').value==='auto'});toast('Đã bật bộ chạy.');});
 $('pause').onclick=()=>action(async()=>{if(studioProvider==='veo'){await api('/api/veo/pause',{});await loadVeo();return;}await api('/api/pause',{});toast('Đã dừng nhận thêm. Tác vụ đang chạy vẫn tiếp tục tải video.');});
 $('pickFolder').onclick=()=>action(async()=>{$('pickFolder').disabled=true;toast('Chọn thư mục trong cửa sổ Windows vừa mở.');try{await api('/api/folder',{});}finally{$('pickFolder').disabled=false;}});
 $('openFolder').onclick=()=>action(()=>api('/api/open-folder',{}));
@@ -386,18 +386,13 @@ $('veoForm').onsubmit=async event=>{
     if(result&&$('veoPrompts').value===text)$('veoPrompts').value='';
   }finally{$('veoEnqueue').disabled=false;}
 };
-const veoFlowUrl=$('veoFlowUrl');
-try{veoFlowUrl.value=localStorage.getItem('hana-veo-flow-url')||'';}catch{}
-$('settingsVeoUrl').value=veoFlowUrl.value;
-$('settingsVeoUrl').onchange=()=>{veoFlowUrl.value=$('settingsVeoUrl').value.trim();veoFlowUrl.onchange();};
 function toggleVeoSettings(){const apiMode=$('settingsVeoMethod').value==='api';$('veoChromeSettings').hidden=apiMode;$('veoApiSettings').hidden=!apiMode;}
 $('settingsVeoMethod').onchange=()=>{veoSettingsDirty=true;toggleVeoSettings();};
 $('settingsVeoSave').onclick=async()=>{try{await api('/api/veo/settings',{method:$('settingsVeoMethod').value,key:$('settingsVeoKey').value.trim()});$('settingsVeoKey').value='';veoSettingsDirty=false;await loadVeo();toggleVeoSettings();toast('Đã lưu cài đặt Veo.');}catch(e){toast(e.message,true);}};
 $('settingsVeoRemove').onclick=async()=>{try{await api('/api/veo/settings',{method:$('settingsVeoMethod').value,remove:true});$('settingsVeoKey').value='';veoSettingsDirty=false;await loadVeo();toggleVeoSettings();toast('Đã xóa khóa Google đã lưu.');}catch(e){toast(e.message,true);}};
-$('settingsVeoLogin').onclick=()=>veoAction('/api/veo/login',{flow_url:$('settingsVeoUrl').value.trim()});
-veoFlowUrl.onchange=()=>{try{localStorage.setItem('hana-veo-flow-url',veoFlowUrl.value.trim());}catch{}};
-$('veoLogin').onclick=()=>veoAction('/api/veo/login',{flow_url:veoFlowUrl.value.trim()});
-$('veoStart').onclick=()=>veoAction('/api/veo/start',{flow_url:veoFlowUrl.value.trim()});
+$('settingsVeoLogin').onclick=()=>veoAction('/api/veo/login');
+$('veoLogin').onclick=()=>veoAction('/api/veo/login');
+$('veoStart').onclick=()=>veoAction('/api/veo/start');
 $('veoPause').onclick=()=>veoAction('/api/veo/pause');
 $('veoJobs').onclick=event=>{
   const retry=event.target.closest('[data-veo-retry]');
