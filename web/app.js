@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const apiModels={},apiChoice={};  // Cài đặt → API key (Gemini, ChatGPT)
 const API_CARDS={gemini:{p:'geminiApi',state:'api',badge:'geminiBadge',label:'Gemini API',web:'Gemini trên Chrome',use:'Phân tích video'}};
+let studioProvider='muse',veoState={jobs:[],running:false},veoSelected=new Set();
 let state=null,key='',filter='all',busy=false,pendingBatch=null,toastTimer,visibleJobs=[],mode='text',libraryImages=[];
 const selectedJobs=new Set(),promptImages=new Map();
 let licenseData=null,licenseEditing=null,licensePlan='1y';
@@ -54,6 +55,7 @@ function jobProgress(job,now=Date.now()){
 }
 function renderJobs(){
   if(!state)return;
+  if(studioProvider==='veo'){renderVeoStudio();return;}
   const totals=state.totals,all=Object.values(totals).reduce((a,b)=>a+b,0);
   $('total').textContent=all;$('n-all').textContent=all;
   $('topTotal').textContent=all;$('topFiles').textContent=totals.done;$('topRunning').textContent=state.accounts.reduce((n,account)=>n+Number(account.jobs_running||(account.state==='busy'?1:0)),0);$('headerRuns').textContent=$('topRunning').textContent;
@@ -143,10 +145,17 @@ async function refreshLibrary(){const response=await fetch('/api/library');if(!r
 function renderLibrary(){renderLibraryIfOpen();}
 function safeMuse(url){try{const u=new URL(url);return u.protocol==='https:'&&u.hostname==='muse.ai';}catch{return false;}}
 function renderAccounts(){if(!state)return;renderNickOptions();renderStitchPanel();renderAccountStats();const active=document.activeElement;if(active&&$('accountList').contains(active))return;$('accountList').innerHTML=state.accounts.length?state.accounts.map(a=>`<div class="account-row" data-account="${a.id}"><div class="account-top"><strong>${esc(a.email)}</strong><span class="badge ${a.state==='busy'?'running':a.state==='ready'?'done':a.state==='attention'||a.state==='limited'?'error':''}">${esc(accountNames[a.state]||a.state)}${a.state==='limited'&&a.limited_until?` · đặt lại ${esc(new Date(a.limited_until*1000).toLocaleDateString('vi-VN',{day:'2-digit',month:'2-digit'}))}`:''}</span></div>${a.video_blocked?`<div class="video-blocked">⛔ Bị Muse chặn tạo video ở khu vực của tài khoản — tool không giao prompt cho tài khoản này. <button type="button" data-unblock="${a.id}">Bỏ chặn</button></div>`:''}<div class="detail">${esc(a.detail||'Phiên Chrome riêng cho tài khoản này')}</div><div class="account-health"><span class="badge ${healthClass(accountHealth(a))}">${esc(healthNames[accountHealth(a)]||accountHealth(a))}</span><span>Kiểm tra: ${esc(ago(a.last_checked))}</span><span>Chờ ${Number(a.jobs_assigned||0)} · Xong ${Number(a.jobs_completed||0)} · Lỗi ${Number(a.jobs_failed||0)}</span>${a.last_error&&a.last_error!==a.detail?`<span class="detail error">${esc(a.last_error)}</span>`:''}</div><div class="account-controls"><label><input data-enabled type="checkbox" ${a.enabled?'checked':''} ${['busy','authenticating','reviewing'].includes(a.state)?'disabled':''}> Sử dụng</label><label title="Muse có Đoạn chat chính và các Đoạn chat phụ. Tự động: tab 1 ở chính, tab 2 trở đi mỗi prompt một Đoạn chat phụ mới. Phụ: mọi prompt chạy ở Đoạn chat phụ mới, Đoạn chat chính để bạn trò chuyện. Chính: luôn ở Đoạn chat chính (các tab phải đợi nhau)."> Chạy ở <select data-chatmode ${['busy','authenticating','reviewing','checking'].includes(a.state)?'disabled':''}>${[['auto','Tự động'],['main','Đoạn chat chính'],['side','Đoạn chat phụ']].map(([v,t])=>`<option value="${v}" ${(a.chat_mode||'auto')===v?'selected':''}>${t}</option>`).join('')}</select></label><label>Credit dự kiến <input data-budget type="number" min="0" step="0.01" value="${Number(a.budget).toFixed(2)}" ${['busy','authenticating','reviewing'].includes(a.state)?'disabled':''}></label><button data-save="${a.id}" ${['busy','authenticating','reviewing','checking'].includes(a.state)?'disabled':''}>Lưu</button><button data-login="${a.id}" ${['busy','authenticating','reviewing','checking'].includes(a.state)?'disabled':''}>Đăng nhập</button>${a.state==='reviewing'?`<button data-close-review="${a.id}">Đóng phiên</button>`:`<button data-review="${a.id}" ${['busy','authenticating','checking'].includes(a.state)?'disabled':''}>Mở phiên Muse</button>`}<button class="danger-outline" data-delete-account="${a.id}" data-email="${esc(a.email)}" ${['busy','authenticating','reviewing','checking'].includes(a.state)?'disabled':''} title="Xóa tài khoản khỏi tool">✕ Xóa</button></div></div>`).join(''):'<div class="notice">Thêm email đầu tiên để tạo phiên Chrome riêng.</div>';}
-async function refresh(){try{const response=await fetch('/api/state');if(!response.ok)throw Error();state=await response.json();key=state.key;$('connection').textContent='● Bộ chạy đã kết nối';syncSettings();renderJobs();renderAccounts();renderCharacterNeeds();renderProjectQueue();}catch{$('connection').textContent='● Mất kết nối bộ chạy';}}
+async function refresh(){try{const response=await fetch('/api/state');if(!response.ok)throw Error();state=await response.json();key=state.key;$('connection').textContent='● Bộ chạy đã kết nối';syncSettings();renderJobs();renderAccounts();if(studioProvider==='muse'){renderCharacterNeeds();renderProjectQueue();}else renderVeoStudio();}catch{$('connection').textContent='● Mất kết nối bộ chạy';}}
 async function action(fn){try{await fn();await refresh();}catch(e){toast(e.message,true);}}
 async function addJobs(run){
   if(busy)return;
+  if(studioProvider==='veo'){
+    const prompts=splitPrompts();
+    if(!prompts.length||prompts.length>200)return toast('Nhập từ 1 đến 200 prompt.',true);
+    busy=true;$('create').disabled=$('add').disabled=true;
+    try{await api('/api/veo/enqueue',{text:prompts.join('\n'),model:$('studioVeoModel').value,aspect:$('studioVeoAspect').value});$('prompts').value='';countPrompts();await loadVeo();if(run)await api('/api/veo/start',{flow_url:$('settingsVeoUrl').value.trim()});await loadVeo();}catch(e){toast(e.message,true);}finally{busy=false;$('create').disabled=$('add').disabled=false;}
+    return;
+  }
   const prompts=splitPrompts(),cost=Number($('cost').value),generationMode=mode==='image_video'?'image':'text';
   if(mode==='image_generate')return toast('Chuyển sang Prompt → video hoặc Ảnh → video để tạo video.',true);
   if(!prompts.length)return toast('Hãy nhập ít nhất một prompt.',true);
@@ -178,8 +187,8 @@ async function addJobs(run){
   finally{busy=false;$('create').disabled=$('add').disabled=false;await refresh();}
 }
 $('create').onclick=()=>addJobs(true);$('add').onclick=()=>addJobs(false);
-$('run').onclick=()=>action(async()=>{await api('/api/start',{parallel:Number($('parallel').value),headless:$('headless').checked,automatic:$('operation').value==='auto'});toast('Đã bật bộ chạy.');});
-$('pause').onclick=()=>action(async()=>{await api('/api/pause',{});toast('Đã dừng nhận thêm. Tác vụ đang chạy vẫn tiếp tục tải video.');});
+$('run').onclick=()=>action(async()=>{if(studioProvider==='veo'){await api('/api/veo/start',{flow_url:$('settingsVeoUrl').value.trim()});await loadVeo();return;}await api('/api/start',{parallel:Number($('parallel').value),headless:$('headless').checked,automatic:$('operation').value==='auto'});toast('Đã bật bộ chạy.');});
+$('pause').onclick=()=>action(async()=>{if(studioProvider==='veo'){await api('/api/veo/pause',{});await loadVeo();return;}await api('/api/pause',{});toast('Đã dừng nhận thêm. Tác vụ đang chạy vẫn tiếp tục tải video.');});
 $('pickFolder').onclick=()=>action(async()=>{$('pickFolder').disabled=true;toast('Chọn thư mục trong cửa sổ Windows vừa mở.');try{await api('/api/folder',{});}finally{$('pickFolder').disabled=false;}});
 $('openFolder').onclick=()=>action(()=>api('/api/open-folder',{}));
 $('openFolderSecondary').onclick=()=>$('openFolder').click();
@@ -194,7 +203,7 @@ $('accountList').addEventListener('click',e=>{const b=e.target.closest('[data-un
 $('accountList').addEventListener('change',e=>{const sel=e.target.closest('[data-chatmode]');if(!sel)return;const row=sel.closest('[data-account]'),chat=sel.value;
   action(async()=>{await api('/api/accounts/update',{id:row.dataset.account,enabled:row.querySelector('[data-enabled]').checked,budget:Number(row.querySelector('[data-budget]').value),chat_mode:chat});sel.blur();toast(`Nick này ${chat==='side'?'mọi prompt ở Đoạn chat phụ mới':chat==='main'?'luôn ở Đoạn chat chính':'tab 1 ở Đoạn chat chính, tab 2 trở đi ở Đoạn chat phụ'}.`);});});
 $('accountList').onclick=e=>{const save=e.target.closest('[data-save]'),login=e.target.closest('[data-login]'),check=e.target.closest('[data-check]');if(check)action(async()=>{const r=await api('/api/accounts/check',{id:check.dataset.check});check.blur();toast(r.queued?'Đang kiểm tra phiên Muse của tài khoản này.':r.busy.length?'Tài khoản đang chạy: không kiểm tra để khỏi chen vào tác vụ.':'Tài khoản đã có trong hàng kiểm tra.');});if(save){const row=save.closest('[data-account]');action(async()=>{await api('/api/accounts/update',{id:save.dataset.save,enabled:row.querySelector('[data-enabled]').checked,budget:Number(row.querySelector('[data-budget]').value),chat_mode:row.querySelector('[data-chatmode]').value});save.blur();toast('Đã lưu credit dự kiến và số tab.');});}if(login)action(async()=>{await api('/api/login',{id:login.dataset.login});login.blur();toast('Đang mở phiên Chrome. Nếu hộp thư lỗi, nhập OTP trực tiếp trên Muse.');});const remove=e.target.closest('[data-delete-account]');if(remove){if(!confirm(`Xóa tài khoản ${remove.dataset.email}?\n\nTool đóng phiên Chrome và xóa phiên đăng nhập của tài khoản này trên máy. Prompt đang chờ sẽ được chia cho tài khoản khác. Video đã tải vẫn giữ nguyên.`))return;remove.blur();action(async()=>{const {email}=await api('/api/accounts/delete',{id:remove.dataset.deleteAccount});toast(`Đã xóa tài khoản ${email}.`);});}};
-$('rows').onclick=e=>{const button=e.target.closest('[data-retry]');if(button)action(()=>api('/api/retry',{id:button.dataset.retry}));
+$('rows').onclick=e=>{if(studioProvider==='veo'){const retry=e.target.closest('[data-veo-retry]');if(retry)veoAction('/api/veo/retry',{id:retry.dataset.veoRetry});return;}const button=e.target.closest('[data-retry]');if(button)action(()=>api('/api/retry',{id:button.dataset.retry}));
   const rerun=e.target.closest('[data-rerun]');if(rerun){const sent=rerun.dataset.rerunState==='error';
     if(!confirm(sent?'Prompt này có thể đã được gửi lên Muse (có thể đã tốn credit). Kiểm tra Muse trước. Vẫn chạy lại?':'Chạy lại prompt này để tạo video mới? Tốn thêm credit Muse; video cũ vẫn giữ trong thư mục lưu.'))return;
     action(async()=>{await api('/api/jobs/rerun',{id:rerun.dataset.rerun,confirmed:sent});toast('Đã đưa prompt về hàng Chờ để tạo lại video. Bấm Chạy nếu bộ chạy đang tắt.');});return;}
@@ -235,10 +244,12 @@ $('assignedImages').onclick=e=>{
 $('rows').addEventListener('change',e=>{
   const checkbox=e.target.closest('[data-select-job]');
   if(!checkbox)return;
+  if(studioProvider==='veo'){if(checkbox.checked)veoSelected.add(checkbox.dataset.selectJob);else veoSelected.delete(checkbox.dataset.selectJob);renderVeoStudio();return;}
   if(checkbox.checked)selectedJobs.add(checkbox.dataset.selectJob);else selectedJobs.delete(checkbox.dataset.selectJob);
   updateSelectionControls();
 });
 $('selectVisible').onchange=()=>{
+  if(studioProvider==='veo'){for(const job of visibleJobs){if(['waiting','error','uncertain'].includes(job.status)){if($('selectVisible').checked)veoSelected.add(job.id);else veoSelected.delete(job.id);}}renderVeoStudio();return;}
   for(const job of visibleJobs){
     if(job.status==='running')continue;
     if($('selectVisible').checked)selectedJobs.add(job.id);else selectedJobs.delete(job.id);
@@ -246,6 +257,7 @@ $('selectVisible').onchange=()=>{
   renderJobs();
 };
 $('deleteSelected').onclick=async()=>{
+  if(studioProvider==='veo'){try{for(const id of veoSelected)await api('/api/veo/delete',{id});veoSelected.clear();await loadVeo();}catch(e){toast(e.message,true);await loadVeo();}return;}
   const ids=[...selectedJobs].filter(id=>state.jobs.some(job=>job.id===id&&job.status!=='running'));
   if(!ids.length)return toast('Chọn ít nhất một prompt không chạy để xóa.',true);
   if(!confirm(`Xóa ${ids.length} prompt đã chọn khỏi hàng đợi? File video đã tải sẽ được giữ nguyên trong thư mục lưu.`))return;
@@ -287,6 +299,42 @@ function saveBlob(blob,name){const link=document.createElement('a');link.href=UR
 $('downloadContentJson').onclick=()=>saveBlob(new Blob([JSON.stringify({original_script:content.script,scenes:content.scenes.map((s,i)=>({scene:i+1,start:content.windows?.[i]?.start??null,end:content.windows?.[i]?.end??null,measured_angles:content.windows?.[i]?.angles??[],...s})),issues:content.issues},null,2)],{type:'application/json'}),'kich-ban.json');
 $('downloadContentXlsx').onclick=async()=>{try{const r=await fetch('/api/content/export-xlsx',{method:'POST',headers:{'Content-Type':'application/json','X-Runner-Key':key},body:JSON.stringify({scenes:content.scenes,windows:content.windows,script:content.script,subjects:content.scenes.map(s=>s.subjects||'')})});if(!r.ok)throw Error((await r.json()).error||'Không xuất được Excel.');saveBlob(await r.blob(),'kich-ban.xlsx');}catch(error){toast(error.message,true);}};
 function renderRunnerVersion(){if(state)$('runnerOutdated').hidden=state.content?.version===CONTENT_VERSION;}
+function renderVeoStudio(){
+  const jobs=veoState.jobs||[],group=j=>['preparing','submitted'].includes(j.status)?'running':j.status==='uncertain'?'error':j.status;
+  const counts={waiting:0,running:0,done:0,error:0};for(const j of jobs)counts[group(j)]++;
+  $('total').textContent=$('n-all').textContent=$('topTotal').textContent=jobs.length;
+  $('topFiles').textContent=counts.done;$('topRunning').textContent=$('headerRuns').textContent=counts.running;
+  for(const k of Object.keys(counts))$('n-'+k).textContent=counts[k];
+  const query=$('search').value.toLowerCase();
+  visibleJobs=jobs.filter(j=>(filter==='all'||group(j)===filter)&&j.prompt.toLowerCase().includes(query));
+  for(const id of veoSelected)if(!jobs.some(j=>j.id===id&&['waiting','error','uncertain'].includes(j.status)))veoSelected.delete(id);
+  $('empty').hidden=visibleJobs.length>0;
+  $('rows').innerHTML=visibleJobs.map(j=>{
+    const index=jobs.length-jobs.indexOf(j),status=group(j),file='/api/veo/file/'+encodeURIComponent(j.id),label=veoStages[j.status]||j.status;
+    const media=j.status==='done'?`<video controls playsinline preload="metadata" src="${file}"></video>`:`<div class="jc-pending ${status}"><div class="jc-progress"><div class="job-progress ${status}"><span></span></div><div class="progress-caption"><span>${esc(label)}</span></div></div></div>`;
+    return `<article class="job-card ${status}"><div class="jc-media">${media}<label class="jc-select"><input type="checkbox" data-select-job="${esc(j.id)}" ${veoSelected.has(j.id)?'checked':''} ${['preparing','submitted','done'].includes(j.status)?'disabled':''}><span>#${index}</span></label><span class="jc-status badge ${status}">${esc(label)}</span><span class="jc-spec">${esc(j.aspect)} · 8s</span></div><div class="jc-body"><div class="jc-title"><b>Prompt ${index}</b></div><div class="jc-meta"><span class="account-chip">Google Flow · ${esc(j.model)}</span></div><p class="jc-prompt" title="${esc(j.prompt)}">${esc(j.prompt)}</p>${j.detail?`<p class="detail">${esc(j.detail)}</p>`:''}<div class="jc-foot"><div class="jc-actions row-actions">${j.status==='error'?`<button data-veo-retry="${esc(j.id)}">↻ Chạy lại</button>`:''}${j.status==='done'?`<a href="${file}?download=1">⇩ Tải video</a>`:''}</div></div></div></article>`;
+  }).join('');
+  $('shown').textContent=`Hiển thị ${visibleJobs.length}/${jobs.length} tác vụ`;
+  $('queueHint').textContent=veoState.flow_status||'Hàng đợi Google Flow';
+  $('assignHint').hidden=true;$('characterNeeds').hidden=true;$('projectQueue').hidden=true;$('stitchPanel').hidden=true;
+  $('selectedCount').textContent=veoSelected.size;$('deleteSelected').disabled=!veoSelected.size;
+  const selectable=visibleJobs.filter(j=>['waiting','error','uncertain'].includes(j.status));
+  $('selectVisible').checked=selectable.length>0&&selectable.every(j=>veoSelected.has(j.id));
+}
+function setStudioProvider(provider){
+  studioProvider=provider;filter='all';selectedJobs.clear();veoSelected.clear();
+  document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('active',b.dataset.filter==='all'));
+  $('studioMuse').classList.toggle('active',provider==='muse');$('studioVeo').classList.toggle('active',provider==='veo');
+  $('veoStudioSettings').hidden=provider!=='veo';
+  document.querySelector('.video-submodes').hidden=provider==='veo';
+  document.querySelector('.video-settings').hidden=provider==='veo';
+  $('parallel').closest('.field').hidden=provider==='veo';
+  document.querySelector('.advanced-settings').hidden=provider==='veo';
+  if(provider==='veo'){mode='text';countPrompts();loadVeo();}else{renderMode();renderJobs();}
+}
+$('studioMuse').onclick=()=>setStudioProvider('muse');
+$('studioVeo').onclick=()=>setStudioProvider('veo');
+
 let veoTimer, veoLoading = false;
 const veoStages = {waiting:'Đang chờ', preparing:'Đang chuẩn bị', submitted:'Đang tạo',
   done:'Đã tải', error:'Lỗi', uncertain:'Chưa rõ kết quả'};
@@ -297,7 +345,8 @@ async function loadVeo(){
   try{
     const response=await fetch('/api/veo');
     if(!response.ok)throw Error('Không tải được hàng đợi Veo.');
-    const {jobs,running,pausing,flow_status}=await response.json();
+    const data=await response.json();veoState=data;const {jobs,running,pausing,flow_status}=data;
+    $('settingsVeoStatus').textContent=flow_status||'';if(studioProvider==='veo')renderVeoStudio();
     $('veoStart').disabled=running||!jobs.some(job=>job.status==='waiting');
     $('veoPause').disabled=!running||pausing;
     $('veoStatus').textContent=pausing?'Sẽ dừng sau video hiện tại.':flow_status;
@@ -333,6 +382,9 @@ $('veoForm').onsubmit=async event=>{
 };
 const veoFlowUrl=$('veoFlowUrl');
 try{veoFlowUrl.value=localStorage.getItem('hana-veo-flow-url')||'';}catch{}
+$('settingsVeoUrl').value=veoFlowUrl.value;
+$('settingsVeoUrl').onchange=()=>{veoFlowUrl.value=$('settingsVeoUrl').value.trim();veoFlowUrl.onchange();};
+$('settingsVeoLogin').onclick=()=>veoAction('/api/veo/login',{flow_url:$('settingsVeoUrl').value.trim()});
 veoFlowUrl.onchange=()=>{try{localStorage.setItem('hana-veo-flow-url',veoFlowUrl.value.trim());}catch{}};
 $('veoLogin').onclick=()=>veoAction('/api/veo/login',{flow_url:veoFlowUrl.value.trim()});
 $('veoStart').onclick=()=>veoAction('/api/veo/start',{flow_url:veoFlowUrl.value.trim()});
@@ -1218,7 +1270,7 @@ function orderedPrompts(list){
   const first={};for(const j of list){const t=Number(j.created)||0;if(!(j.batch in first)||t<first[j.batch])first[j.batch]=t;}
   return [...list].sort((a,b)=>(first[a.batch]-first[b.batch])||String(a.batch).localeCompare(String(b.batch))||(Number(a.ordinal)||0)-(Number(b.ordinal)||0)||(Number(a.created)||0)-(Number(b.created)||0)).map(j=>String(j.prompt||'').trim()).filter(Boolean);
 }
-$('copyAllPrompts').onclick=()=>{const prompts=orderedPrompts(visibleJobs||[]);if(!prompts.length){toast('Hàng đợi chưa có prompt để chép.',true);return;}
+$('copyAllPrompts').onclick=()=>{const prompts=studioProvider==='veo'?[...visibleJobs].reverse().map(j=>j.prompt):orderedPrompts(visibleJobs||[]);if(!prompts.length){toast('Hàng đợi chưa có prompt để chép.',true);return;}
   const text=prompts.join(prompts.some(p=>p.includes('\n'))?'\n\n':'\n');
   navigator.clipboard.writeText(text).then(()=>toast(`Đã chép ${prompts.length} prompt theo thứ tự.`)).catch(()=>toast('Không chép được prompt.',true));};
 $('copyEnglish').onclick=()=>navigator.clipboard.writeText($('englishOutput').value).then(()=>toast('Đã chép prompt tiếng Anh.')).catch(()=>toast('Không chép được. Chọn và sao chép trong ô kết quả.',true));
@@ -1533,7 +1585,7 @@ $('sharedAccount').onchange=()=>{const enabled=$('sharedAccount').checked;
   action(async()=>{try{await api('/api/settings/shared-account',{enabled});toast(enabled?'Đã bật tài khoản chung. Bấm “Đăng nhập tài khoản chung”.':'Đã tắt tài khoản chung: mỗi phần dùng lại hồ sơ riêng.');}catch(error){$('sharedAccount').checked=!enabled;throw error;}renderSettings(true);});};
 $('sharedLogin').onclick=()=>action(async()=>{await api('/api/shared-login',{});$('sharedLogin').blur();toast('Đã mở Chrome thường với 3 tab: Google, ChatGPT, Flow. Đăng nhập xong thì đóng hẳn cửa sổ đó.');});
 initProduction({api,toast,showView,openJob,key:()=>key});
-renderMode();await refresh();if(state?.content?.web?.busy&&state.content.web.kind!=='production')autoJob={id:state.content.web.id,kind:state.content.web.kind||'generate'};if(state?.content?.chatgpt?.busy&&state.content.chatgpt.kind!=='production')chatJob={id:state.content.chatgpt.id,kind:state.content.chatgpt.kind};for(const [engine,web] of [['gemini',state?.content?.web],['chatgpt',state?.content?.chatgpt]])if(web?.busy&&web.kind==='characters')charJob={id:web.id,engine};if((location.hash==='#production'||location.hash==='#agents'))showView('agents');if(location.hash==='#veo')showView('veo');else if(location.hash==='#short')showView('short');else if(location.hash==='#voice')showView('voice');else if(location.hash==='#content')showView('content');else if(location.hash==='#media')showView('media');else if(location.hash==='#community')showView('community');else if(location.hash==='#license')showView('license');else if(location.hash==='#settings')showView('settings');{const m=location.hash.match(/^#job=([a-f0-9]{32})$/);if(m)openJob(m[1]);}setInterval(refresh,2000);
+renderMode();await refresh();if(state?.content?.web?.busy&&state.content.web.kind!=='production')autoJob={id:state.content.web.id,kind:state.content.web.kind||'generate'};if(state?.content?.chatgpt?.busy&&state.content.chatgpt.kind!=='production')chatJob={id:state.content.chatgpt.id,kind:state.content.chatgpt.kind};for(const [engine,web] of [['gemini',state?.content?.web],['chatgpt',state?.content?.chatgpt]])if(web?.busy&&web.kind==='characters')charJob={id:web.id,engine};if((location.hash==='#production'||location.hash==='#agents'))showView('agents');if(location.hash==='#veo')showView('veo');else if(location.hash==='#short')showView('short');else if(location.hash==='#voice')showView('voice');else if(location.hash==='#content')showView('content');else if(location.hash==='#media')showView('media');else if(location.hash==='#community')showView('community');else if(location.hash==='#license')showView('license');else if(location.hash==='#settings')showView('settings');{const m=location.hash.match(/^#job=([a-f0-9]{32})$/);if(m)openJob(m[1]);}setInterval(refresh,2000);setInterval(()=>{if(studioProvider==='veo'&&!$('studioView').hidden)loadVeo();},2500);
 
 document.addEventListener('click',e=>{const b=e.target.closest('[data-review],[data-close-review]');if(!b)return;action(async()=>{await api(b.dataset.review?'/api/review':'/api/review-close',{id:b.dataset.review||b.dataset.closeReview});b.blur();toast(b.dataset.review?'Đang mở đúng phiên tài khoản. Đóng phiên trong mục Tài khoản khi kiểm tra xong.':'Đang đóng phiên kiểm tra.');});});
 

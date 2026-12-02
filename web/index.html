@@ -17,7 +17,7 @@
       <button type="button" data-nav="agents" id="navAgents"><i><svg class="ic" aria-hidden="true"><use href="#i-sparkles"/></svg></i>Không gian Agent 3D</button>
       <button type="button" data-nav="production" id="navProduction" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-film"/></svg></i>Wildlife · Sản xuất phim</button>
       <button type="button" data-nav="short" id="navShort" hidden data-removed="1"><i><svg class="ic" aria-hidden="true"><use href="#i-video"/></svg></i>Short Veo hàng loạt</button>
-      <button type="button" data-nav="veo" id="navVeo"><i><svg class="ic" aria-hidden="true"><use href="#i-video"/></svg></i>Veo 3 · Tạo hàng loạt</button>
+      <button type="button" data-nav="veo" id="navVeo" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-video"/></svg></i>Veo 3 · Tạo hàng loạt</button>
       <button type="button" id="navNarration" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-film"/></svg></i>Thoại phim</button>
       <button type="button" data-nav="voice" id="navVoice" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-message"/></svg></i>AI Voice</button>
       <button type="button" data-nav="content" id="openContent" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-pen"/></svg></i>Content Studio</button>
@@ -46,7 +46,7 @@
     </section>
     <div class="workspace">
       <section class="queue card" aria-label="Hàng đợi">
-        <div class="queue-heading"><div><h1>Hàng đợi <span id="total" class="count">0</span></h1><p id="queueHint">Sẵn sàng nhận ý tưởng mới</p></div><div class="queue-heading-actions"><button id="copyAllPrompts" type="button" title="Chép tất cả prompt đang hiển thị, theo đúng thứ tự cảnh">⧉ Copy tất cả prompt</button><button id="run" class="primary"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> Chạy</button><button id="pause">■ Dừng</button></div></div>
+        <div class="queue-heading"><div><div class="tabs" role="group" aria-label="Công cụ tạo video"><button type="button" id="studioMuse" class="active">Muse</button><button type="button" id="studioVeo">Veo 3</button></div><h1>Hàng đợi <span id="total" class="count">0</span></h1><p id="queueHint">Sẵn sàng nhận ý tưởng mới</p></div><div class="queue-heading-actions"><button id="copyAllPrompts" type="button" title="Chép tất cả prompt đang hiển thị, theo đúng thứ tự cảnh">⧉ Copy tất cả prompt</button><button id="run" class="primary"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> Chạy</button><button id="pause">■ Dừng</button></div></div>
         <div class="toolbar"><div class="tabs" role="group" aria-label="Lọc trạng thái"><button data-filter="all" class="active">Tất cả <b id="n-all">0</b></button><button data-filter="waiting">Chờ <b id="n-waiting">0</b></button><button data-filter="running">Đang chạy <b id="n-running">0</b></button><button data-filter="done">Xong <b id="n-done">0</b></button><button data-filter="error">Lỗi <b id="n-error">0</b></button></div><label class="queue-search"><span>⌕</span><input id="search" type="search" placeholder="Tìm tên, prompt…" aria-label="Tìm prompt"></label></div>
         <div class="bulk-toolbar"><label class="select-all"><input id="selectVisible" type="checkbox"> Chọn tất cả</label><button type="button" class="quick-menu" data-coming>Chọn nhanh…</button><button id="deleteSelected" class="danger-outline" disabled>▤ Xóa <span id="selectedCount">0</span></button><span class="bulk-spacer"></span><button type="button" class="quick-menu" data-coming>↕ Đánh lại STT</button></div>
         <div id="stitchPanel" class="stitch-panel" hidden></div>
@@ -58,6 +58,7 @@
       </section>
       <aside class="composer card">
         <div class="composer-heading"><h2 id="composerTitle">Tạo video</h2><button id="importButton" class="text-button">↑ .txt</button><input id="importFile" type="file" accept=".txt,.json" hidden></div>
+        <div id="veoStudioSettings" class="field" hidden><label>Mô hình Veo<select id="studioVeoModel"><option>Veo 3.1 - Fast</option><option>Veo 3.1 - Quality</option><option>Veo 3.1 - Lite</option></select></label><label>Tỉ lệ<select id="studioVeoAspect"><option>16:9</option><option>9:16</option></select></label><p class="detail">Mỗi video dài 8 giây.</p></div>
         <div class="video-submodes video-only"><button type="button" class="active" data-mode="text">Prompt → video</button><button type="button" data-mode="image_video">Ảnh → video</button></div>
         <div class="prompt-label"><label for="prompts">Prompt</label><span id="promptCount">0 tác vụ</span></div>
         <textarea id="prompts" rows="7" maxlength="1000000" placeholder="Mỗi dòng là một prompt. Viết mô tả video bạn muốn tạo…"></textarea>
@@ -464,6 +465,7 @@
     <section id="settingsView" class="settings-page" hidden>
       <div class="settings-hero"><div><span class="eyebrow">HANA MEDIA</span><h1>Cài đặt</h1><p>Kết nối AI, tài khoản Muse và thư mục lưu video. Tool không đọc hay lưu mật khẩu.</p></div><span class="settings-hero-art" aria-hidden="true"><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg></span></div>
       <div class="settings-grid-v2">
+        <div class="card settings-card"><div class="settings-head"><div><h3>Veo 3 · Google Flow</h3><small>Đăng nhập Google trong Chrome để tạo video.</small></div></div><label>Liên kết trang Google Flow<input id="settingsVeoUrl" type="url" placeholder="https://flow.google.com/u/2/?pli=1"></label><button type="button" id="settingsVeoLogin">Đăng nhập Google Flow</button><p id="settingsVeoStatus" class="detail"></p></div>
         <div class="card settings-card shared-card" hidden><div class="settings-head"><span class="settings-icon">★</span><div><h3>Tài khoản chung</h3><small>Một tài khoản Google có đủ Gemini và ChatGPT (đăng nhập bằng Google)</small></div><span id="sharedBadge" class="status-chip">Đang tắt</span></div>
           <label class="check shared-toggle"><input id="sharedAccount" type="checkbox"><span>Dùng một tài khoản cho Gemini và ChatGPT<small>Hai phần dùng chung một hồ sơ Chrome của tool, nên chỉ đăng nhập một lần. Mỗi lúc chỉ một phần mở Chrome: phần đang rảnh sẽ được đóng để phần khác dùng. Muse vẫn đăng nhập riêng bằng email + OTP.</small></span></label>
           <button id="sharedLogin" type="button" class="full primary" hidden>Đăng nhập tài khoản chung (mở Chrome thường)</button>
