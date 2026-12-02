@@ -309,6 +309,8 @@ function renderVeoStudio(){
   visibleJobs=jobs.filter(j=>(filter==='all'||group(j)===filter)&&j.prompt.toLowerCase().includes(query));
   for(const id of veoSelected)if(!jobs.some(j=>j.id===id&&['waiting','error','uncertain'].includes(j.status)))veoSelected.delete(id);
   $('empty').hidden=visibleJobs.length>0;
+  $('empty').querySelector('h3').textContent=jobs.length?'Chưa có tác vụ phù hợp':'Một ý tưởng, một video';
+  $('empty').querySelector('p').textContent=jobs.length?'Chọn Tất cả hoặc thay đổi từ khóa tìm kiếm.':'Nhập prompt ở khung bên phải để bắt đầu.';
   $('rows').innerHTML=visibleJobs.map(j=>{
     const index=jobs.length-jobs.indexOf(j),status=group(j),file='/api/veo/file/'+encodeURIComponent(j.id),label=veoStages[j.status]||j.status;
     const media=j.status==='done'?`<video controls playsinline preload="metadata" src="${file}"></video>`:`<div class="jc-pending ${status}"><div class="jc-progress"><div class="job-progress ${status}"><span></span></div><div class="progress-caption"><span>${esc(label)}</span></div></div></div>`;
@@ -325,6 +327,8 @@ function setStudioProvider(provider){
   studioProvider=provider;filter='all';selectedJobs.clear();veoSelected.clear();
   document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('active',b.dataset.filter==='all'));
   $('studioMuse').classList.toggle('active',provider==='muse');$('studioVeo').classList.toggle('active',provider==='veo');
+  $('studioMuse').setAttribute('aria-pressed',String(provider==='muse'));$('studioVeo').setAttribute('aria-pressed',String(provider==='veo'));
+  renderAssignHint();
   $('veoStudioSettings').hidden=provider!=='veo';
   document.querySelector('.video-submodes').hidden=provider==='veo';
   document.querySelector('.video-settings').hidden=provider==='veo';
@@ -2091,7 +2095,7 @@ function promptUpdate(){const u=state?.update;if(!u||!u.supported||!u.available|
 setInterval(promptUpdate,2000);
 $('updateDialogLater').onclick=()=>$('updateDialog').close();
 $('updateDialogNow').onclick=()=>{$('updateDialog').close();action(async()=>{await api('/api/update/install',{});toast('Đang tải bản cập nhật…');});};
-function renderAssignHint(){if(!state)return;$('assignHint').hidden=!state.assign_hint;$('assignHintText').textContent=state.assign_hint?`⚠ Prompt đang chờ chưa được chia tài khoản: ${state.assign_hint}`:'';}
+function renderAssignHint(){if(!state)return;$('assignHint').hidden=studioProvider!=='muse'||!state.assign_hint;$('assignHintText').textContent=state.assign_hint?`⚠ Prompt đang chờ chưa được chia tài khoản: ${state.assign_hint}`:'';}
 setInterval(renderAssignHint,1500);
 async function installUpdate(){if(state.update.manual){action(async()=>{await api('/api/update/install',{});toast(`Đã mở trang tải bản ${state.update.latest}. Tải file HanaMedia-…-mac.dmg, mở ra và kéo HANA MEDIA vào Applications (thay bản cũ). Dữ liệu giữ nguyên.`);});return;}
   if(!confirm(`Cập nhật lên bản ${state.update.latest}?\n\nApp sẽ tải bộ cài, tự tắt, cài đè rồi tự mở lại (khoảng 1–2 phút). Tài khoản, hàng đợi, video và bản quyền giữ nguyên.`))return;

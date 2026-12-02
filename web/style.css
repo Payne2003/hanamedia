@@ -1414,3 +1414,6 @@ details.claude-flow{display:block}details.claude-flow:not([open]){padding:12px 1
 
 .more-row td{text-align:center;padding:10px 0;border-top:1px dashed var(--border)}
 .more-row button{margin:0 4px;padding:4px 14px;border-radius:999px;font-size:var(--fs-sm);cursor:pointer}
+
+.studio-provider{display:flex;gap:6px;margin:0 4px 12px}
+.studio-provider button{min-width:76px}
