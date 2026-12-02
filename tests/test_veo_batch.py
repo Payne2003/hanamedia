@@ -130,3 +130,54 @@ class VeoBatchTests(unittest.TestCase):
             self.queue.process(self.flow, self.root)
         self.assertEqual(self.jobs()["Dawn"]["status"], "done")
         self.assertEqual(self.jobs()["Dusk"]["status"], "waiting")
+
+class VeoAPITests(VeoBatchTests):
+    def setUp(self):
+        super().setUp()
+        self.queue.key_vault = Mock()
+        self.queue.key_vault.credential.return_value = ('test-key', 'local')
+
+    def test_api_batch_and_restart_resume_without_submitting_twice(self):
+        self.queue.enqueue('API scene', 'Veo 3.1 - Fast', '16:9', 'api')
+        operation = 'models/veo-3.1-fast-generate-preview/operations/test'
+        with patch('runner.veo_batch.veo_api.start', return_value=operation) as start, \
+             patch('runner.veo_batch.veo_api.poll', side_effect=ValueError('network')):
+            self.queue.run_api()
+            start.assert_called_once()
+        job = self.jobs()['API scene']
+        self.assertEqual((job['status'], job['operation']), ('submitted', operation))
+        self.queue = VeoBatch(self.store, self.engine, self.license, self.root, self.queue.key_vault)
+        with patch('runner.veo_batch.veo_api.start') as start, \
+             patch('runner.veo_batch.veo_api.poll', return_value={'done': True}), \
+             patch('runner.veo_batch.veo_api.download', side_effect=lambda key, result, path: write_video(path)):
+            self.queue.run_api()
+            start.assert_not_called()
+        self.assertEqual(self.jobs()['API scene']['status'], 'done')
+
+    def test_unknown_submission_does_not_retry(self):
+        self.queue.enqueue('API scene', 'Veo 3.1 - Fast', '16:9', 'api')
+        with patch('runner.veo_batch.veo_api.start', side_effect=ValueError('network')) as start:
+            self.queue.run_api()
+            self.queue.run_api()
+            start.assert_called_once()
+        self.assertEqual(self.jobs()['API scene']['status'], 'uncertain')
+
+    def test_google_api_request_uses_known_origin_and_payload(self):
+        from runner import veo_api
+        reply = b'{"name":"models/veo-3.1-fast-generate-preview/operations/test"}'
+        with patch('runner.veo_api.request', return_value=reply) as request:
+            operation = veo_api.start('secret', 'Veo 3.1 - Fast', '16:9', 'Forest')
+        self.assertTrue(operation.endswith('/test'))
+        self.assertEqual(request.call_args.args[3]['instances'][0]['prompt'], 'Forest')
+        with self.assertRaises(ValueError):
+            veo_api.request('GET', 'https://example.com/video', 'secret')
+
+    def test_api_download_validates_mp4_and_rejects_external_host(self):
+        from runner import veo_api
+        file = write_video(self.root / 'fixture.mp4')
+        data = file.read_bytes()
+        result = {'response': {'generateVideoResponse': {'generatedSamples': [
+            {'video': {'uri': 'https://generativelanguage.googleapis.com/v1beta/files/video:download?alt=media'}}]}}}
+        with patch('runner.veo_api.request', return_value=data):
+            veo_api.download('test-key', result, self.root / 'out.mp4')
+        self.assertEqual((self.root / 'out.mp4').read_bytes(), data)

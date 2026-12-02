@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from .flow import FLOW_URL, FlowImageSession
 from .hana_short.veo import FlowVeo, wait_download
 from .muse import valid_mp4
+from . import veo_api
 
 
 def flow_home_url(value):
@@ -24,10 +25,11 @@ def flow_home_url(value):
 
 
 class VeoBatch:
-    def __init__(self, store, engine, license_manager, data):
+    def __init__(self, store, engine, license_manager, data, key_vault=None):
         self.store = store
         self.engine = engine
         self.license = license_manager
+        self.key_vault = key_vault
         self.output = Path(data) / "veo"
         self.lock = threading.Lock()
         self.running = False
@@ -36,19 +38,29 @@ class VeoBatch:
             db.execute("""CREATE TABLE IF NOT EXISTS veo_jobs (
                 id TEXT PRIMARY KEY, prompt TEXT NOT NULL, model TEXT NOT NULL, aspect TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'waiting', detail TEXT NOT NULL DEFAULT '')""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(veo_jobs)")}
+            if "provider" not in columns:
+                db.execute("ALTER TABLE veo_jobs ADD COLUMN provider TEXT NOT NULL DEFAULT 'chrome'")
+            if "operation" not in columns:
+                db.execute("ALTER TABLE veo_jobs ADD COLUMN operation TEXT NOT NULL DEFAULT ''")
             db.execute("UPDATE veo_jobs SET status='waiting', detail='' WHERE status='preparing'")
             db.execute("""UPDATE veo_jobs SET status='uncertain', detail='Kiểm tra dự án Flow: ' || detail
-                          WHERE status='submitted'""")
+                          WHERE status='submitted' AND (provider='chrome' OR operation='')""")
+            db.execute("UPDATE veo_jobs SET detail='Đã lưu mã tác vụ API. Bấm Chạy để tiếp tục.' WHERE status='submitted' AND provider='api' AND operation<>''")
 
-    def enqueue(self, text, model, aspect):
+    def enqueue(self, text, model, aspect, provider="chrome"):
         prompts = [line.strip() for line in text.splitlines() if line.strip()] if isinstance(text, str) else []
         if not 1 <= len(prompts) <= 200 or any(len(prompt) > 20000 for prompt in prompts):
             raise ValueError("Nhập 1–200 prompt, mỗi dòng tối đa 20.000 ký tự.")
         if model not in ("Veo 3.1 - Fast", "Veo 3.1 - Quality", "Veo 3.1 - Lite") or aspect not in ("16:9", "9:16"):
             raise ValueError("Mô hình hoặc tỉ lệ khung hình không hợp lệ.")
+        if provider not in ("chrome", "api"):
+            raise ValueError("Phương thức Veo không hợp lệ.")
+        if provider == "api" and model not in veo_api.MODELS:
+            raise ValueError("API hỗ trợ Veo 3.1 Fast và Quality.")
         with self.store.connect() as db:
-            db.executemany("INSERT INTO veo_jobs (id,prompt,model,aspect) VALUES (?,?,?,?)",
-                           [(uuid.uuid4().hex, prompt, model, aspect) for prompt in prompts])
+            db.executemany("INSERT INTO veo_jobs (id,prompt,model,aspect,provider) VALUES (?,?,?,?,?)",
+                           [(uuid.uuid4().hex, prompt, model, aspect, provider) for prompt in prompts])
         return {"added": len(prompts)}
 
     def status(self):
@@ -57,17 +69,24 @@ class VeoBatch:
         return {"jobs": jobs, "running": self.running, "pausing": self.running and self.paused.is_set(),
                 "flow_status": self.engine.flow_status}
 
-    def start(self, flow_url=FLOW_URL):
+    def start(self, flow_url=FLOW_URL, provider="chrome"):
         with self.lock:
             if self.running:
                 return
+            if provider not in ("chrome", "api"):
+                raise ValueError("Phương thức Veo không hợp lệ.")
+            if provider == "api" and (not self.key_vault or not self.key_vault.credential("gemini")[0]):
+                raise ValueError("Hãy lưu Google API key trong Cài đặt Veo 3.")
             with self.store.connect() as db:
-                if not db.execute("SELECT 1 FROM veo_jobs WHERE status='waiting' LIMIT 1").fetchone():
+                if not db.execute("SELECT 1 FROM veo_jobs WHERE provider=? AND (status='waiting' OR (status='submitted' AND operation<>'')) LIMIT 1", (provider,)).fetchone():
                     raise ValueError("Hàng đợi Veo chưa có prompt chờ.")
             self.paused.clear()
             self.running = True
             try:
-                self.engine.queue_flow(partial(self.run, flow_url))
+                if provider == "api":
+                    threading.Thread(target=self.run_api, daemon=True).start()
+                else:
+                    self.engine.queue_flow(partial(self.run, flow_url))
             except Exception:
                 self.running = False
                 raise
@@ -87,14 +106,14 @@ class VeoBatch:
 
     def retry(self, job):
         with self.store.connect() as db:
-            if not db.execute("UPDATE veo_jobs SET status='waiting', detail='' WHERE id=? AND status='error'",
+            if not db.execute("UPDATE veo_jobs SET status='waiting', detail='', operation='' WHERE id=? AND status='error'",
                               (job,)).rowcount:
                 raise ValueError("Chỉ có thể thử lại tác vụ đã báo lỗi.")
 
     def claim(self):
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            job = db.execute("SELECT * FROM veo_jobs WHERE status='waiting' ORDER BY rowid LIMIT 1").fetchone()
+            job = db.execute("SELECT * FROM veo_jobs WHERE status='waiting' AND provider='chrome' ORDER BY rowid LIMIT 1").fetchone()
             if job:
                 db.execute("UPDATE veo_jobs SET status='preparing', detail='' WHERE id=?", (job["id"],))
         return job
@@ -207,6 +226,65 @@ class VeoBatch:
                 self.update(job_id, "uncertain" if submitted else "error", detail)
                 self.engine.flow_status = detail
                 return
+
+    def run_api(self):
+        try:
+            self.output.mkdir(parents=True, exist_ok=True)
+            while not self.paused.is_set() and not self.engine.closing:
+                with self.store.connect() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    job = db.execute("SELECT * FROM veo_jobs WHERE provider='api' AND (status='waiting' OR (status='submitted' AND operation<>'')) ORDER BY rowid LIMIT 1").fetchone()
+                    if job and job["status"] == "waiting":
+                        db.execute("UPDATE veo_jobs SET status='preparing', detail='' WHERE id=?", (job['id'],))
+                if not job:
+                    return
+                job_id, operation = job['id'], job['operation']
+                self.engine.flow_status = 'Đang xử lý video bằng Google API'
+                submitted = bool(operation)
+                try:
+                    self.license.check('create_jobs')
+                    key = self.key_vault.credential('gemini')[0]
+                    if not key:
+                        raise ValueError('Hãy lưu Google API key trong Cài đặt Veo 3.')
+                    if not operation:
+                        if job['model'] not in veo_api.MODELS:
+                            raise ValueError('API hỗ trợ Veo 3.1 Fast và Quality.')
+                        if self.paused.is_set() or self.engine.closing:
+                            self.update(job_id, 'waiting')
+                            return
+                        reserved = self.license.reserve_jobs(1)
+                        try:
+                            self.update(job_id, 'submitted', 'Đang gửi đến Google API')
+                        except Exception:
+                            self.license.refund_jobs(reserved, 1)
+                            raise
+                        submitted = True
+                        operation = veo_api.start(key, job['model'], job['aspect'], job['prompt'])
+                        with self.store.connect() as db:
+                            db.execute("UPDATE veo_jobs SET operation=?, detail=? WHERE id=?", (operation, 'Google API đang tạo video', job_id))
+                    deadline = time.monotonic() + 1800
+                    while not self.engine.closing and time.monotonic() < deadline:
+                        result = veo_api.poll(key, operation)
+                        if result.get('done'):
+                            break
+                        time.sleep(10)
+                    else:
+                        raise ValueError('Video đang xử lý. Bấm Chạy để tiếp tục theo dõi.')
+                    if result.get('error'):
+                        self.update(job_id, 'error', 'Google API báo tạo video thất bại.')
+                        continue
+                    veo_api.download(key, result, self.output / (job_id + '.mp4'))
+                    self.update(job_id, 'done')
+                    self.engine.flow_status = 'Đã tải video Veo từ Google API'
+                except Exception as error:
+                    detail = str(error)[:450]
+                    # A known operation is safe to poll again, but an unknown submission must never be resent automatically.
+                    self.update(job_id, 'submitted' if operation else ('uncertain' if submitted else 'error'), detail)
+                    self.engine.flow_status = detail
+                    return
+        finally:
+            with self.lock:
+                self.running = False
 
     @staticmethod
     def check_page(state):

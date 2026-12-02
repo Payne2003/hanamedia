@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const apiModels={},apiChoice={};  // Cài đặt → API key (Gemini, ChatGPT)
 const API_CARDS={gemini:{p:'geminiApi',state:'api',badge:'geminiBadge',label:'Gemini API',web:'Gemini trên Chrome',use:'Phân tích video'}};
-let studioProvider='muse',veoState={jobs:[],running:false},veoSelected=new Set();
+let studioProvider='muse',veoState={jobs:[],running:false},veoSelected=new Set(),veoMethod='chrome',veoSettingsDirty=false;
 let state=null,key='',filter='all',busy=false,pendingBatch=null,toastTimer,visibleJobs=[],mode='text',libraryImages=[];
 const selectedJobs=new Set(),promptImages=new Map();
 let licenseData=null,licenseEditing=null,licensePlan='1y';
@@ -42,7 +42,7 @@ async function api(path,body,retry=true){const response=await fetch(path,{method
 function splitPrompts(){const value=$('prompts').value;const mode=$('separator').value;return value.split(mode==='blank'?/\r?\n\s*\r?\n/:mode==='custom'?/^\s*---\s*$/m:/\r?\n/).map(x=>x.trim()).filter(Boolean);}
 function countPrompts(){const count=mode==='image_generate'?Number(Boolean($('prompts').value.trim())):splitPrompts().length;$('promptCount').textContent=`${count} ${mode==='image_generate'?'ảnh':'tác vụ'}`;try{localStorage.setItem('huy-runner-draft',$('prompts').value);}catch{}renderImageAssignments();}
 function renderMode(){const imageVideo=mode==='image_video',imageGenerate=mode==='image_generate';document.querySelectorAll('.creation-tabs [data-mode]').forEach(button=>button.classList.toggle('active',imageGenerate?button.dataset.mode==='image_generate':button.dataset.mode!=='image_generate'));document.querySelectorAll('.video-submodes [data-mode]').forEach(button=>button.classList.toggle('active',button.dataset.mode===mode));$('composerTitle').textContent=imageGenerate?'Tạo ảnh':imageVideo?'Ảnh → video':'Tạo video';$('importButton').hidden=imageGenerate;document.querySelectorAll('.video-only').forEach(element=>element.hidden=imageGenerate);document.querySelector('.image-assignment').hidden=!imageVideo;$('prompts').placeholder=imageGenerate?'Mô tả ảnh bạn muốn tạo trong Google Flow…':'Mỗi dòng là một prompt. Viết mô tả video bạn muốn tạo…';countPrompts();}
-function syncSettings(){if(!state)return;$('folderPath').textContent=state.engine.output_folder||'Chưa chọn thư mục lưu';$('accountCount').textContent=String(state.accounts.length);$('loginAllStatus').textContent=state.engine.login_all||'';$('loginAll').disabled=Boolean(state.engine.login_all_running);$('pause').disabled=!state.engine.enabled;$('run').disabled=state.engine.enabled;}
+function syncSettings(){if(!state)return;$('folderPath').textContent=state.engine.output_folder||'Chưa chọn thư mục lưu';$('accountCount').textContent=String(state.accounts.length);$('loginAllStatus').textContent=state.engine.login_all||'';$('loginAll').disabled=Boolean(state.engine.login_all_running);$('pause').disabled=studioProvider==='veo'?(!veoState.running||veoState.pausing):!state.engine.enabled;$('run').disabled=studioProvider==='veo'?veoState.running:state.engine.enabled;}
 function jobProgress(job,now=Date.now()){
   if(job.status==='done')return 100;
   if(job.status!=='running')return Number(job.progress)||0;
@@ -153,7 +153,7 @@ async function addJobs(run){
     const prompts=splitPrompts();
     if(!prompts.length||prompts.length>200)return toast('Nhập từ 1 đến 200 prompt.',true);
     busy=true;$('create').disabled=$('add').disabled=true;
-    try{await api('/api/veo/enqueue',{text:prompts.join('\n'),model:$('studioVeoModel').value,aspect:$('studioVeoAspect').value});$('prompts').value='';countPrompts();await loadVeo();if(run)await api('/api/veo/start',{flow_url:$('settingsVeoUrl').value.trim()});await loadVeo();}catch(e){toast(e.message,true);}finally{busy=false;$('create').disabled=$('add').disabled=false;}
+    try{await api('/api/veo/enqueue',{text:prompts.join('\n'),model:$('studioVeoModel').value,aspect:$('studioVeoAspect').value,provider:veoMethod});$('prompts').value='';countPrompts();await loadVeo();if(run)await api('/api/veo/start',{flow_url:$('settingsVeoUrl').value.trim(),provider:veoMethod});await loadVeo();}catch(e){toast(e.message,true);}finally{busy=false;$('create').disabled=$('add').disabled=false;}
     return;
   }
   const prompts=splitPrompts(),cost=Number($('cost').value),generationMode=mode==='image_video'?'image':'text';
@@ -187,7 +187,7 @@ async function addJobs(run){
   finally{busy=false;$('create').disabled=$('add').disabled=false;await refresh();}
 }
 $('create').onclick=()=>addJobs(true);$('add').onclick=()=>addJobs(false);
-$('run').onclick=()=>action(async()=>{if(studioProvider==='veo'){await api('/api/veo/start',{flow_url:$('settingsVeoUrl').value.trim()});await loadVeo();return;}await api('/api/start',{parallel:Number($('parallel').value),headless:$('headless').checked,automatic:$('operation').value==='auto'});toast('Đã bật bộ chạy.');});
+$('run').onclick=()=>action(async()=>{if(studioProvider==='veo'){await api('/api/veo/start',{flow_url:$('settingsVeoUrl').value.trim(),provider:veoMethod});await loadVeo();return;}await api('/api/start',{parallel:Number($('parallel').value),headless:$('headless').checked,automatic:$('operation').value==='auto'});toast('Đã bật bộ chạy.');});
 $('pause').onclick=()=>action(async()=>{if(studioProvider==='veo'){await api('/api/veo/pause',{});await loadVeo();return;}await api('/api/pause',{});toast('Đã dừng nhận thêm. Tác vụ đang chạy vẫn tiếp tục tải video.');});
 $('pickFolder').onclick=()=>action(async()=>{$('pickFolder').disabled=true;toast('Chọn thư mục trong cửa sổ Windows vừa mở.');try{await api('/api/folder',{});}finally{$('pickFolder').disabled=false;}});
 $('openFolder').onclick=()=>action(()=>api('/api/open-folder',{}));
@@ -300,7 +300,8 @@ $('downloadContentJson').onclick=()=>saveBlob(new Blob([JSON.stringify({original
 $('downloadContentXlsx').onclick=async()=>{try{const r=await fetch('/api/content/export-xlsx',{method:'POST',headers:{'Content-Type':'application/json','X-Runner-Key':key},body:JSON.stringify({scenes:content.scenes,windows:content.windows,script:content.script,subjects:content.scenes.map(s=>s.subjects||'')})});if(!r.ok)throw Error((await r.json()).error||'Không xuất được Excel.');saveBlob(await r.blob(),'kich-ban.xlsx');}catch(error){toast(error.message,true);}};
 function renderRunnerVersion(){if(state)$('runnerOutdated').hidden=state.content?.version===CONTENT_VERSION;}
 function renderVeoStudio(){
-  const jobs=veoState.jobs||[],group=j=>['preparing','submitted'].includes(j.status)?'running':j.status==='uncertain'?'error':j.status;
+  $('run').disabled=veoState.running;$('pause').disabled=!veoState.running||veoState.pausing;
+  const jobs=(veoState.jobs||[]).filter(j=>(j.provider||'chrome')===veoMethod),group=j=>['preparing','submitted'].includes(j.status)?'running':j.status==='uncertain'?'error':j.status;
   const counts={waiting:0,running:0,done:0,error:0};for(const j of jobs)counts[group(j)]++;
   $('total').textContent=$('n-all').textContent=$('topTotal').textContent=jobs.length;
   $('topFiles').textContent=counts.done;$('topRunning').textContent=$('headerRuns').textContent=counts.running;
@@ -314,7 +315,7 @@ function renderVeoStudio(){
   $('rows').innerHTML=visibleJobs.map(j=>{
     const index=jobs.length-jobs.indexOf(j),status=group(j),file='/api/veo/file/'+encodeURIComponent(j.id),label=veoStages[j.status]||j.status;
     const media=j.status==='done'?`<video controls playsinline preload="metadata" src="${file}"></video>`:`<div class="jc-pending ${status}"><div class="jc-progress"><div class="job-progress ${status}"><span></span></div><div class="progress-caption"><span>${esc(label)}</span></div></div></div>`;
-    return `<article class="job-card ${status}"><div class="jc-media">${media}<label class="jc-select"><input type="checkbox" data-select-job="${esc(j.id)}" ${veoSelected.has(j.id)?'checked':''} ${['preparing','submitted','done'].includes(j.status)?'disabled':''}><span>#${index}</span></label><span class="jc-status badge ${status}">${esc(label)}</span><span class="jc-spec">${esc(j.aspect)} · 8s</span></div><div class="jc-body"><div class="jc-title"><b>Prompt ${index}</b></div><div class="jc-meta"><span class="account-chip">Google Flow · ${esc(j.model)}</span></div><p class="jc-prompt" title="${esc(j.prompt)}">${esc(j.prompt)}</p>${j.detail?`<p class="detail">${esc(j.detail)}</p>`:''}<div class="jc-foot"><div class="jc-actions row-actions">${j.status==='error'?`<button data-veo-retry="${esc(j.id)}">↻ Chạy lại</button>`:''}${j.status==='done'?`<a href="${file}?download=1">⇩ Tải video</a>`:''}</div></div></div></article>`;
+    return `<article class="job-card ${status}"><div class="jc-media">${media}<label class="jc-select"><input type="checkbox" data-select-job="${esc(j.id)}" ${veoSelected.has(j.id)?'checked':''} ${['preparing','submitted','done'].includes(j.status)?'disabled':''}><span>#${index}</span></label><span class="jc-status badge ${status}">${esc(label)}</span><span class="jc-spec">${esc(j.aspect)} · 8s</span></div><div class="jc-body"><div class="jc-title"><b>Prompt ${index}</b></div><div class="jc-meta"><span class="account-chip">${j.provider==='api'?'Google API':'Google Flow'} · ${esc(j.model)}</span></div><p class="jc-prompt" title="${esc(j.prompt)}">${esc(j.prompt)}</p>${j.detail?`<p class="detail">${esc(j.detail)}</p>`:''}<div class="jc-foot"><div class="jc-actions row-actions">${j.status==='error'?`<button data-veo-retry="${esc(j.id)}">↻ Chạy lại</button>`:''}${j.status==='done'?`<a href="${file}?download=1">⇩ Tải video</a>`:''}</div></div></div></article>`;
   }).join('');
   $('shown').textContent=`Hiển thị ${visibleJobs.length}/${jobs.length} tác vụ`;
   $('queueHint').textContent=veoState.flow_status||'Hàng đợi Google Flow';
@@ -350,7 +351,8 @@ async function loadVeo(){
     const response=await fetch('/api/veo');
     if(!response.ok)throw Error('Không tải được hàng đợi Veo.');
     const data=await response.json();veoState=data;const {jobs,running,pausing,flow_status}=data;
-    $('settingsVeoStatus').textContent=flow_status||'';if(studioProvider==='veo')renderVeoStudio();
+    veoMethod=data.method||'chrome';if(!veoSettingsDirty)$('settingsVeoMethod').value=veoMethod;
+    $('settingsVeoStatus').textContent=veoMethod==='api'?(data.api_configured?'Đã có API key Google':'Chưa có API key Google'):(flow_status||'');if(studioProvider==='veo')renderVeoStudio();
     $('veoStart').disabled=running||!jobs.some(job=>job.status==='waiting');
     $('veoPause').disabled=!running||pausing;
     $('veoStatus').textContent=pausing?'Sẽ dừng sau video hiện tại.':flow_status;
@@ -388,6 +390,10 @@ const veoFlowUrl=$('veoFlowUrl');
 try{veoFlowUrl.value=localStorage.getItem('hana-veo-flow-url')||'';}catch{}
 $('settingsVeoUrl').value=veoFlowUrl.value;
 $('settingsVeoUrl').onchange=()=>{veoFlowUrl.value=$('settingsVeoUrl').value.trim();veoFlowUrl.onchange();};
+function toggleVeoSettings(){const apiMode=$('settingsVeoMethod').value==='api';$('veoChromeSettings').hidden=apiMode;$('veoApiSettings').hidden=!apiMode;}
+$('settingsVeoMethod').onchange=()=>{veoSettingsDirty=true;toggleVeoSettings();};
+$('settingsVeoSave').onclick=async()=>{try{await api('/api/veo/settings',{method:$('settingsVeoMethod').value,key:$('settingsVeoKey').value.trim()});$('settingsVeoKey').value='';veoSettingsDirty=false;await loadVeo();toggleVeoSettings();toast('Đã lưu cài đặt Veo.');}catch(e){toast(e.message,true);}};
+$('settingsVeoRemove').onclick=async()=>{try{await api('/api/veo/settings',{method:$('settingsVeoMethod').value,remove:true});$('settingsVeoKey').value='';veoSettingsDirty=false;await loadVeo();toggleVeoSettings();toast('Đã xóa khóa Google đã lưu.');}catch(e){toast(e.message,true);}};
 $('settingsVeoLogin').onclick=()=>veoAction('/api/veo/login',{flow_url:$('settingsVeoUrl').value.trim()});
 veoFlowUrl.onchange=()=>{try{localStorage.setItem('hana-veo-flow-url',veoFlowUrl.value.trim());}catch{}};
 $('veoLogin').onclick=()=>veoAction('/api/veo/login',{flow_url:veoFlowUrl.value.trim()});
@@ -416,7 +422,7 @@ function showView(view){
   if(isMedia)loadMedia();
   if(isCommunity)renderCommunity();
   if(isLicense)loadLicense();
-  if(isSettings){applyAutoSettings(true);renderSettings(true);}
+  if(isSettings){applyAutoSettings(true);renderSettings(true);loadVeo().then(toggleVeoSettings);}
   document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===view));
   try{markNarrationNav();}catch{}
   if(isContent){$('contentBrief').value=content.brief;$('contentVideo').value=content.video;renderVideoFile();$('contentLanguage').value=content.language;renderRunnerVersion();applyAutoSettings(true);renderAuto();renderScenes();$('englishInput').value=content.englishInput;$('englishStyle').value=content.englishStyle;$('englishAspect').value=content.englishAspect;$('englishStructured').checked=content.englishStructured;$('englishSeconds').value=String(content.englishSeconds);$('englishAngles').value=String(content.englishAngles??'3');renderEnglishEngine();openCharacters();}

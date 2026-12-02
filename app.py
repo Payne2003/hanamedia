@@ -322,7 +322,7 @@ class AppServer(ThreadingHTTPServer):
         self.agents = ProductionAgents(self)
         self.downloader = VideoDownloader(self.data_dir / "production" / "sources")
         from runner.veo_batch import VeoBatch
-        self.veo = VeoBatch(store, engine, self.license, self.data_dir)
+        self.veo = VeoBatch(store, engine, self.license, self.data_dir, self.key_vault)
 
     def server_close(self):
         if hasattr(self, "agents"):
@@ -692,7 +692,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": "Yêu cầu phải đến từ giao diện cục bộ."}, 403)
         path = urlsplit(self.path).path
         if path == "/api/veo":
-            return self.reply(self.server.veo.status())
+            status = self.server.veo.status()
+            key, source = self.server.key_vault.credential("gemini")
+            status["api_configured"] = bool(key)
+            status["api_source"] = source if key else "missing"
+            status["method"] = self.server.store.setting("veo_method", "chrome")
+            return self.reply(status)
         veo_file = re.fullmatch(r"/api/veo/file/([a-f0-9]{32})", path)
         if veo_file:
             file = self.server.veo.output / (veo_file[1] + ".mp4")
@@ -1911,10 +1916,25 @@ class Handler(BaseHTTPRequestHandler):
                 content.set_plugin(plugin)
                 return self.reply({"ok": True, "plugin": self.server.plugin_public()})
             elif path == "/api/veo/enqueue":
-                return self.reply(self.server.veo.enqueue(body.get("text"), body.get("model"), body.get("aspect")))
+                return self.reply(self.server.veo.enqueue(body.get("text"), body.get("model"), body.get("aspect"), body.get("provider", "chrome")))
             elif path == "/api/veo/start":
                 from runner.veo_batch import flow_home_url
-                self.server.veo.start(flow_home_url(body.get("flow_url")))
+                provider = body.get("provider", "chrome")
+                flow_url = flow_home_url(body.get("flow_url")) if provider == "chrome" else FLOW_URL
+                self.server.veo.start(flow_url, provider)
+            elif path == "/api/veo/settings":
+                method = body.get("method")
+                if method not in ("chrome", "api"):
+                    raise ValueError("Chọn Chrome hoặc API key.")
+                key = body.get("key", "")
+                if not isinstance(key, str) or (key and not re.fullmatch(r"[A-Za-z0-9._-]{20,300}", key)):
+                    raise ValueError("API key không hợp lệ.")
+                if key:
+                    self.server.key_vault.save("gemini", key=key)
+                if body.get("remove") is True:
+                    self.server.key_vault.save("gemini", remove=True)
+                store.save_setting("veo_method", method)
+                return self.reply({"ok": True})
             elif path == "/api/veo/login":
                 from runner.veo_batch import flow_home_url
                 flow_url = flow_home_url(body.get("flow_url"))
