@@ -211,17 +211,25 @@ class Engine:
             self.flow_status = "Đang mở Flow và điền prompt ảnh"
             self.flow_requests.put(prompt.strip())
 
+    def queue_flow(self, work):
+        with self.lock:
+            if self.closing or self.flow_busy:
+                raise ValueError("Flow đang bận hoặc bộ chạy đang tắt.")
+            self.flow_busy = True
+            self.flow_status = "Đang chuẩn bị Chrome cho Veo"
+            self.flow_requests.put(work)
+
     def release_flow(self):
         """Đóng Chrome Flow nếu đang rảnh (gọi từ hồ sơ Google chung)."""
         with self.lock:
             if self.flow_busy:
                 return False
-        self.flow_closed.clear()
-        self.flow_requests.put(FLOW_CLOSE)
+            self.flow_closed.clear()
+            self.flow_requests.put(FLOW_CLOSE)
         self.flow_closed.wait(15)
         return True
 
-    def open_flow_login(self):
+    def open_flow_login(self, flow_url=FLOW_URL):
         with self.lock:
             if self.closing:
                 raise ValueError("Bộ chạy đang tắt.")
@@ -229,7 +237,7 @@ class Engine:
                 raise ValueError("Flow đang bận. Đợi một chút rồi thử lại.")
             self.flow_busy = True
             self.flow_status = "Đang mở Chrome thường để đăng nhập Google Flow"
-            self.flow_requests.put(FLOW_LOGIN)
+            self.flow_requests.put((FLOW_LOGIN, flow_url))
 
     def flow_worker(self):
         browser = None
@@ -246,14 +254,14 @@ class Engine:
                     browser = None
                 self.flow_closed.set()
                 continue
-            if prompt == FLOW_LOGIN:
+            if isinstance(prompt, tuple) and prompt[0] is FLOW_LOGIN:
                 # Đăng nhập: đóng Chrome do tool điều khiển (cùng hồ sơ) rồi mở Chrome thường để Google cho đăng nhập.
                 if browser:
                     browser.close()
                     browser = None
                 try:
                     self.flow_launcher([chrome_executable(), *chrome_profile_arguments(self.flow_profile),
-                                        "--no-first-run", FLOW_URL])
+                                        "--no-first-run", prompt[1]])
                     self.flow_status = (f"Đã mở Chrome thường với hồ sơ {self.flow_profile.name}. Đăng nhập Google, thấy trang Flow "
                                         "thì đóng hẳn cửa sổ đó.")
                 except Exception as error:
@@ -263,6 +271,19 @@ class Engine:
                         self.flow_busy = False
                 continue
             try:
+                if callable(prompt):
+                    if browser:
+                        browser.close()
+                        browser = None
+                    try:
+                        if self.gate:
+                            self.gate.take("Flow")
+                    except Exception as error:
+                        self.flow_status = str(error)
+                        prompt(cancel=True)
+                    else:
+                        prompt()
+                    continue
                 if browser is not None and self.gate and self.gate.enabled and self.gate.holder != "Flow":
                     browser.close()  # phần khác đã dùng hồ sơ chung: Chrome Flow cũ đã bị đóng
                     browser = None

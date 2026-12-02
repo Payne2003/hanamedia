@@ -54,7 +54,7 @@ def chrome_profile_arguments(profile):
 
 
 class FlowImageSession:
-    def __init__(self, profile, downloads):
+    def __init__(self, profile, downloads, flow_url=FLOW_URL):
         from selenium import webdriver
         from selenium.webdriver.chrome.service import Service
 
@@ -79,7 +79,7 @@ class FlowImageSession:
             driver = webdriver.Chrome(options=options, service=Service(log_output=os.devnull))
             self.driver = driver
             self.driver.set_page_load_timeout(60)
-            self.driver.get(FLOW_URL)
+            self.driver.get(flow_url)
             self.driver.execute_cdp_cmd("Page.setDownloadBehavior", {
                 "behavior": "allow",
                 "downloadPath": str(downloads),

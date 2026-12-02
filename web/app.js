@@ -287,16 +287,76 @@ function saveBlob(blob,name){const link=document.createElement('a');link.href=UR
 $('downloadContentJson').onclick=()=>saveBlob(new Blob([JSON.stringify({original_script:content.script,scenes:content.scenes.map((s,i)=>({scene:i+1,start:content.windows?.[i]?.start??null,end:content.windows?.[i]?.end??null,measured_angles:content.windows?.[i]?.angles??[],...s})),issues:content.issues},null,2)],{type:'application/json'}),'kich-ban.json');
 $('downloadContentXlsx').onclick=async()=>{try{const r=await fetch('/api/content/export-xlsx',{method:'POST',headers:{'Content-Type':'application/json','X-Runner-Key':key},body:JSON.stringify({scenes:content.scenes,windows:content.windows,script:content.script,subjects:content.scenes.map(s=>s.subjects||'')})});if(!r.ok)throw Error((await r.json()).error||'Không xuất được Excel.');saveBlob(await r.blob(),'kich-ban.xlsx');}catch(error){toast(error.message,true);}};
 function renderRunnerVersion(){if(state)$('runnerOutdated').hidden=state.content?.version===CONTENT_VERSION;}
+let veoTimer, veoLoading = false;
+const veoStages = {waiting:'Đang chờ', preparing:'Đang chuẩn bị', submitted:'Đang tạo',
+  done:'Đã tải', error:'Lỗi', uncertain:'Chưa rõ kết quả'};
+
+async function loadVeo(){
+  if(veoLoading)return;
+  veoLoading=true;
+  try{
+    const response=await fetch('/api/veo');
+    if(!response.ok)throw Error('Không tải được hàng đợi Veo.');
+    const {jobs,running,pausing,flow_status}=await response.json();
+    $('veoStart').disabled=running||!jobs.some(job=>job.status==='waiting');
+    $('veoPause').disabled=!running||pausing;
+    $('veoStatus').textContent=pausing?'Sẽ dừng sau video hiện tại.':flow_status;
+    const markup=jobs.map(job=>{
+      const file='/api/veo/file/'+encodeURIComponent(job.id);
+      const controls=job.status==='done'?`<a href="${file}" target="_blank" rel="noopener">Xem MP4</a> · <a href="${file}?download=1">Tải MP4</a>`:
+        (job.status==='error'?`<button type="button" data-veo-retry="${esc(job.id)}">Thử lại</button>`:'')+
+        (['waiting','error','uncertain'].includes(job.status)?`<button type="button" data-veo-delete="${esc(job.id)}">Xóa</button>`:'');
+      return `<article class="short-job"><strong>${esc(job.prompt)}</strong>
+        <p class="detail">${esc(job.model)} · ${esc(job.aspect)} · ${esc(veoStages[job.status]||job.status)}</p>
+        ${job.detail?`<p class="detail">${esc(job.detail)}</p>`:''}
+        <div class="wf-row">${controls}</div></article>`;
+    }).join('')||'<p class="detail">Chưa có prompt trong hàng đợi.</p>';
+    if($('veoJobs').dataset.markup!==markup){
+      $('veoJobs').innerHTML=markup;
+      $('veoJobs').dataset.markup=markup;
+    }
+  }catch(error){$('veoStatus').textContent=error.message;}
+  finally{veoLoading=false;}
+}
+async function veoAction(path,body={}){
+  try{const result=await api(path,body);await loadVeo();return result;}
+  catch(error){toast(error.message,true);}
+}
+$('veoForm').onsubmit=async event=>{
+  event.preventDefault();
+  const text=$('veoPrompts').value;
+  $('veoEnqueue').disabled=true;
+  try{
+    const result=await veoAction('/api/veo/enqueue',{text,model:$('veoModel').value,aspect:$('veoAspect').value});
+    if(result&&$('veoPrompts').value===text)$('veoPrompts').value='';
+  }finally{$('veoEnqueue').disabled=false;}
+};
+const veoFlowUrl=$('veoFlowUrl');
+try{veoFlowUrl.value=localStorage.getItem('hana-veo-flow-url')||'';}catch{}
+veoFlowUrl.onchange=()=>{try{localStorage.setItem('hana-veo-flow-url',veoFlowUrl.value.trim());}catch{}};
+$('veoLogin').onclick=()=>veoAction('/api/veo/login',{flow_url:veoFlowUrl.value.trim()});
+$('veoStart').onclick=()=>veoAction('/api/veo/start',{flow_url:veoFlowUrl.value.trim()});
+$('veoPause').onclick=()=>veoAction('/api/veo/pause');
+$('veoJobs').onclick=event=>{
+  const retry=event.target.closest('[data-veo-retry]');
+  const remove=event.target.closest('[data-veo-delete]');
+  if(retry)veoAction('/api/veo/retry',{id:retry.dataset.veoRetry});
+  if(remove)veoAction('/api/veo/delete',{id:remove.dataset.veoDelete});
+};
+
 function showView(view){
   if(view==='community')view='studio';  // mục Cộng đồng đã bỏ
   if(view==='content'||view==='short')view='studio';  // mục Content Studio, Short Veo hàng loạt đã bỏ
   if(view==='production')view='agents';  // mục Wildlife · Sản xuất phim đã bỏ: thay bằng Không gian Agent 3D
   const isAgents=view==='agents';$('agentsView').hidden=!isAgents;if(isAgents)openAgents();else closeAgents();
   const isVoice=view==='voice';$('voiceView').hidden=!isVoice;if(isVoice)openVoice();else closeVoice();
+  const isVeo=view==='veo';$('veoView').hidden=!isVeo;
+  clearInterval(veoTimer);
+  if(isVeo){loadVeo();veoTimer=setInterval(loadVeo,2500);}
   const isShort=view==='short';$('shortView').hidden=!isShort;if(isShort)openShort();else closeShort();
   const isProduction=view==='production',isContent=view==='content',isSettings=view==='settings',isMedia=view==='media',isCommunity=view==='community',isLicense=view==='license';
   $('productionView').hidden=!isProduction;if(isProduction)loadProduction();
-  $('jobView').hidden=true;$('studioView').hidden=isShort||isVoice||isAgents||isProduction||isContent||isSettings||isMedia||isCommunity||isLicense;$('communityView').hidden=!isCommunity;$('licenseView').hidden=!isLicense;$('contentView').hidden=!isContent;$('settingsView').hidden=!isSettings;$('mediaView').hidden=!isMedia;
+  $('jobView').hidden=true;$('studioView').hidden=isVeo||isShort||isVoice||isAgents||isProduction||isContent||isSettings||isMedia||isCommunity||isLicense;$('communityView').hidden=!isCommunity;$('licenseView').hidden=!isLicense;$('contentView').hidden=!isContent;$('settingsView').hidden=!isSettings;$('mediaView').hidden=!isMedia;
   if(isMedia)loadMedia();
   if(isCommunity)renderCommunity();
   if(isLicense)loadLicense();
@@ -304,12 +364,12 @@ function showView(view){
   document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===view));
   try{markNarrationNav();}catch{}
   if(isContent){$('contentBrief').value=content.brief;$('contentVideo').value=content.video;renderVideoFile();$('contentLanguage').value=content.language;renderRunnerVersion();applyAutoSettings(true);renderAuto();renderScenes();$('englishInput').value=content.englishInput;$('englishStyle').value=content.englishStyle;$('englishAspect').value=content.englishAspect;$('englishStructured').checked=content.englishStructured;$('englishSeconds').value=String(content.englishSeconds);$('englishAngles').value=String(content.englishAngles??'3');renderEnglishEngine();openCharacters();}
-  const hash=isShort?'#short':isVoice?'#voice':isAgents?'#agents':isProduction?'#production':isContent?'#content':isSettings?'#settings':isMedia?'#media':isCommunity?'#community':isLicense?'#license':'';if(location.hash!==hash)history.replaceState(null,'',location.pathname+hash);
+  const hash=isVeo?'#veo':isShort?'#short':isVoice?'#voice':isAgents?'#agents':isProduction?'#production':isContent?'#content':isSettings?'#settings':isMedia?'#media':isCommunity?'#community':isLicense?'#license':'';if(location.hash!==hash)history.replaceState(null,'',location.pathname+hash);
   window.scrollTo(0,0);markSidebar();
 }
 document.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>showView(b.dataset.nav));
 $('closeContent').onclick=()=>showView('studio');
-window.addEventListener('hashchange',()=>{if(/^#job=/.test(location.hash))return;showView(location.hash==='#short'?'short':location.hash==='#voice'?'voice':location.hash==='#agents'||location.hash==='#production'?'agents':location.hash==='#content'?'content':location.hash==='#settings'?'settings':location.hash==='#media'?'media':location.hash==='#community'?'community':location.hash==='#license'?'license':'studio');});
+window.addEventListener('hashchange',()=>{if(/^#job=/.test(location.hash))return;showView(location.hash==='#veo'?'veo':location.hash==='#short'?'short':location.hash==='#voice'?'voice':location.hash==='#agents'||location.hash==='#production'?'agents':location.hash==='#content'?'content':location.hash==='#settings'?'settings':location.hash==='#media'?'media':location.hash==='#community'?'community':location.hash==='#license'?'license':'studio');});
 $('contentBrief').oninput=()=>{content.brief=$('contentBrief').value;saveContent();};
 $('contentVideo').oninput=()=>{content.video=$('contentVideo').value.trim();
   // File tải từ link cũ: đổi link thì bỏ file để không gửi nhầm video của lần trước cho Gemini.
@@ -1422,8 +1482,9 @@ function renderOverview(){
 }
 function markSidebar(){
   const production=!$('productionView').hidden,content=!$('contentView').hidden,settings=!$('settingsView').hidden,media=!$('mediaView').hidden,community=!$('communityView').hidden,licensePage=!$('licenseView').hidden;
+  const veoOn=!$('veoView').hidden;$('navVeo').classList.toggle('active',veoOn);
   const agents=!$('agentsView').hidden,voiceOn=!$('voiceView').hidden,shortOn=!$('shortView').hidden;$('navShort').classList.toggle('active',shortOn);$('navAgents').classList.toggle('active',agents);$('navVoice').classList.toggle('active',voiceOn);
-  $('navProduction').classList.toggle('active',production);$('navStudio').classList.toggle('active',!shortOn&&!voiceOn&&!agents&&!production&&!content&&!settings&&!media&&!community&&!licensePage);$('navCommunity').classList.toggle('active',community);$('navLicense').classList.toggle('active',licensePage);$('openLibrary').classList.toggle('active',media);$('navSettings').classList.toggle('active',settings);$('openContent').classList.toggle('active',content);
+  $('navProduction').classList.toggle('active',production);$('navStudio').classList.toggle('active',!veoOn&&!shortOn&&!voiceOn&&!agents&&!production&&!content&&!settings&&!media&&!community&&!licensePage);$('navCommunity').classList.toggle('active',community);$('navLicense').classList.toggle('active',licensePage);$('openLibrary').classList.toggle('active',media);$('navSettings').classList.toggle('active',settings);$('openContent').classList.toggle('active',content);
 }
 document.querySelectorAll('.stepper [data-step]').forEach(b=>b.onclick=()=>setStep(Number(b.dataset.step)));
 document.addEventListener('click',e=>{const go=e.target.closest('[data-goto-step]');if(go)setStep(Number(go.dataset.gotoStep));});
@@ -1472,7 +1533,7 @@ $('sharedAccount').onchange=()=>{const enabled=$('sharedAccount').checked;
   action(async()=>{try{await api('/api/settings/shared-account',{enabled});toast(enabled?'Đã bật tài khoản chung. Bấm “Đăng nhập tài khoản chung”.':'Đã tắt tài khoản chung: mỗi phần dùng lại hồ sơ riêng.');}catch(error){$('sharedAccount').checked=!enabled;throw error;}renderSettings(true);});};
 $('sharedLogin').onclick=()=>action(async()=>{await api('/api/shared-login',{});$('sharedLogin').blur();toast('Đã mở Chrome thường với 3 tab: Google, ChatGPT, Flow. Đăng nhập xong thì đóng hẳn cửa sổ đó.');});
 initProduction({api,toast,showView,openJob,key:()=>key});
-renderMode();await refresh();if(state?.content?.web?.busy&&state.content.web.kind!=='production')autoJob={id:state.content.web.id,kind:state.content.web.kind||'generate'};if(state?.content?.chatgpt?.busy&&state.content.chatgpt.kind!=='production')chatJob={id:state.content.chatgpt.id,kind:state.content.chatgpt.kind};for(const [engine,web] of [['gemini',state?.content?.web],['chatgpt',state?.content?.chatgpt]])if(web?.busy&&web.kind==='characters')charJob={id:web.id,engine};if((location.hash==='#production'||location.hash==='#agents'))showView('agents');if(location.hash==='#short')showView('short');else if(location.hash==='#voice')showView('voice');else if(location.hash==='#content')showView('content');else if(location.hash==='#media')showView('media');else if(location.hash==='#community')showView('community');else if(location.hash==='#license')showView('license');else if(location.hash==='#settings')showView('settings');{const m=location.hash.match(/^#job=([a-f0-9]{32})$/);if(m)openJob(m[1]);}setInterval(refresh,2000);
+renderMode();await refresh();if(state?.content?.web?.busy&&state.content.web.kind!=='production')autoJob={id:state.content.web.id,kind:state.content.web.kind||'generate'};if(state?.content?.chatgpt?.busy&&state.content.chatgpt.kind!=='production')chatJob={id:state.content.chatgpt.id,kind:state.content.chatgpt.kind};for(const [engine,web] of [['gemini',state?.content?.web],['chatgpt',state?.content?.chatgpt]])if(web?.busy&&web.kind==='characters')charJob={id:web.id,engine};if((location.hash==='#production'||location.hash==='#agents'))showView('agents');if(location.hash==='#veo')showView('veo');else if(location.hash==='#short')showView('short');else if(location.hash==='#voice')showView('voice');else if(location.hash==='#content')showView('content');else if(location.hash==='#media')showView('media');else if(location.hash==='#community')showView('community');else if(location.hash==='#license')showView('license');else if(location.hash==='#settings')showView('settings');{const m=location.hash.match(/^#job=([a-f0-9]{32})$/);if(m)openJob(m[1]);}setInterval(refresh,2000);
 
 document.addEventListener('click',e=>{const b=e.target.closest('[data-review],[data-close-review]');if(!b)return;action(async()=>{await api(b.dataset.review?'/api/review':'/api/review-close',{id:b.dataset.review||b.dataset.closeReview});b.blur();toast(b.dataset.review?'Đang mở đúng phiên tài khoản. Đóng phiên trong mục Tài khoản khi kiểm tra xong.':'Đang đóng phiên kiểm tra.');});});
 

@@ -17,6 +17,7 @@
       <button type="button" data-nav="agents" id="navAgents"><i><svg class="ic" aria-hidden="true"><use href="#i-sparkles"/></svg></i>Không gian Agent 3D</button>
       <button type="button" data-nav="production" id="navProduction" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-film"/></svg></i>Wildlife · Sản xuất phim</button>
       <button type="button" data-nav="short" id="navShort" hidden data-removed="1"><i><svg class="ic" aria-hidden="true"><use href="#i-video"/></svg></i>Short Veo hàng loạt</button>
+      <button type="button" data-nav="veo" id="navVeo"><i><svg class="ic" aria-hidden="true"><use href="#i-video"/></svg></i>Veo 3 · Tạo hàng loạt</button>
       <button type="button" id="navNarration" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-film"/></svg></i>Thoại phim</button>
       <button type="button" data-nav="voice" id="navVoice" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-message"/></svg></i>AI Voice</button>
       <button type="button" data-nav="content" id="openContent" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-pen"/></svg></i>Content Studio</button>
@@ -88,6 +89,35 @@
       </aside>
     </div>
     </div>
+    <section id="veoView" class="short-page" hidden aria-labelledby="veoTitle">
+      <div class="card short-head">
+        <h1 id="veoTitle">Veo 3 · Tạo hàng loạt</h1>
+        <button type="button" id="veoLogin">Đăng nhập Google Flow</button>
+      </div>
+      <div class="short-grid">
+        <form class="card short-box" id="veoForm">
+          <label for="veoPrompts">Prompt video · mỗi dòng một prompt</label>
+          <textarea id="veoPrompts" rows="9" required placeholder="Dán tối đa 200 prompt"></textarea>
+          <div class="wf-row">
+            <label>Mô hình<select id="veoModel">
+              <option>Veo 3.1 - Fast</option><option>Veo 3.1 - Quality</option><option>Veo 3.1 - Lite</option>
+            </select></label>
+            <label>Tỉ lệ<select id="veoAspect"><option>16:9</option><option>9:16</option></select></label>
+          </div>
+          <p class="detail">Flow tạo một video 8 giây cho mỗi prompt.</p>
+          <button class="primary" id="veoEnqueue">Thêm vào hàng đợi</button>
+        </form>
+        <section class="card short-box">
+          <h2>Hàng đợi Veo</h2>
+          <label for="veoFlowUrl">Liên kết trang dự án Google Flow</label>
+          <input id="veoFlowUrl" type="url" placeholder="https://flow.google.com/u/2/?pli=1">
+          <p class="detail">Đăng nhập Google Flow trong cửa sổ Chrome của ứng dụng, rồi đóng cửa sổ đó trước khi chạy.</p>
+          <div class="wf-row"><button type="button" id="veoStart" class="primary" disabled>Chạy hàng đợi</button><button type="button" id="veoPause" disabled>Dừng sau video hiện tại</button></div>
+          <p id="veoStatus" class="detail" role="status"></p>
+        </section>
+      </div>
+      <section class="card short-jobs" aria-label="Kết quả Veo"><div id="veoJobs"></div></section>
+    </section>
     <section id="shortView" class="short-page" hidden aria-labelledby="shortTitle">
       <div class="card short-head"><div><h1 id="shortTitle">Short Veo hàng loạt</h1><p class="detail">Ảnh <b>Nhân vật</b> × <b>Sản phẩm</b> trong Thư viện → Claude / Codex viết kịch bản 3 cảnh × 8 giây (Hook → Demo → CTA) → Veo trên Google Flow tạo từng cảnh → duyệt bằng storyboard (chỉ tạo lại cảnh lỗi) → dựng MP4 1080×1920 + draft CapCut.</p></div>
         <div class="short-run"><span id="shortState" class="detail"></span><button type="button" id="shortStart" class="primary">▶ Chạy</button><button type="button" id="shortStop" class="danger-outline" hidden>■ Dừng</button></div></div>

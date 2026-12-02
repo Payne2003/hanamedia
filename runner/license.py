@@ -358,6 +358,7 @@ class LicenseManager:
         """trusted: khóa công khai gốc được tin cậy. Mặc định: danh sách gắn cứng, chỉ áp dụng cho bản app đã đóng gói
         (.exe phát cho khách); chạy từ mã nguồn thì chưa khóa (ai có mã nguồn cũng sửa được phần kiểm tra)."""
         self.store = store
+        self.usage_lock = threading.Lock()
         self.dir = Path(data) / "license"
         self.today = today or date.today
         self.clock = clock
@@ -714,20 +715,22 @@ class LicenseManager:
         status = self.status()
         if status["state"] in ("not_enforced", "owner") or not status.get("quota"):
             return None
-        used = self.used(status["id"])
-        if used + count > status["quota"]:
-            raise PermissionError(f"Hết quota video: đã dùng {used}/{status['quota']}. Liên hệ để nâng quota.")
-        usage = self.store.setting("license_usage", {}) or {}
-        usage[status["id"]] = used + count
-        self.store.save_setting("license_usage", usage)
+        with self.usage_lock:
+            usage = self.store.setting("license_usage", {}) or {}
+            used = int(usage.get(status["id"], 0))
+            if used + count > status["quota"]:
+                raise PermissionError(f"Hết quota video: đã dùng {used}/{status['quota']}. Liên hệ để nâng quota.")
+            usage[status["id"]] = used + count
+            self.store.save_setting("license_usage", usage)
         return status["id"]
 
     def refund_jobs(self, license_id, count):
         if not license_id:
             return
-        usage = self.store.setting("license_usage", {}) or {}
-        usage[license_id] = max(0, int(usage.get(license_id, 0)) - count)
-        self.store.save_setting("license_usage", usage)
+        with self.usage_lock:
+            usage = self.store.setting("license_usage", {}) or {}
+            usage[license_id] = max(0, int(usage.get(license_id, 0)) - count)
+            self.store.save_setting("license_usage", usage)
 
     # ---- sổ bản quyền (máy cấp key) ------------------------------------------------------------------------------
     def require_issuer(self):

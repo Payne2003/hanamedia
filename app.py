@@ -321,6 +321,8 @@ class AppServer(ThreadingHTTPServer):
         from runner.video_download import VideoDownloader
         self.agents = ProductionAgents(self)
         self.downloader = VideoDownloader(self.data_dir / "production" / "sources")
+        from runner.veo_batch import VeoBatch
+        self.veo = VeoBatch(store, engine, self.license, self.data_dir)
 
     def server_close(self):
         if hasattr(self, "agents"):
@@ -380,6 +382,8 @@ class AppServer(ThreadingHTTPServer):
         return {"text": text, "folder": str(folder)}
 
     def jobs_running(self):
+        if hasattr(self, "veo") and self.veo.running:
+            return True
         with self.store.connect() as db:
             return (db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0] > 0 or
                     hasattr(self, "agents") and db.execute("SELECT COUNT(*) FROM production_runs WHERE status='running'").fetchone()[0] > 0)
@@ -410,7 +414,7 @@ class AppServer(ThreadingHTTPServer):
             self.engine.flow_profile = self.shared.dir / "Default" if enabled else default_chrome_profile(self.data_dir)
         self.store.save_setting("shared_google_profile", bool(enabled))
 
-    def open_shared_login(self, email="", launcher=subprocess.Popen):
+    def open_shared_login(self, email="", launcher=subprocess.Popen, flow_url=FLOW_URL):
         """Một cửa sổ Chrome THƯỜNG với hồ sơ chung: đăng nhập Google, rồi các tab Gemini, ChatGPT, Flow."""
         if not self.shared.enabled:
             raise ValueError("Bật “Dùng một tài khoản cho tất cả” trước.")
@@ -422,7 +426,7 @@ class AppServer(ThreadingHTTPServer):
         self.shared.dir.mkdir(parents=True, exist_ok=True)
         self.shared.login_process = launcher([chrome_executable(), f"--user-data-dir={self.shared.dir}",
                                               "--profile-directory=Default", "--no-first-run", "--new-window",
-                                              login_url(email), chatgpt_login_url(), FLOW_URL])
+                                              login_url(email), chatgpt_login_url(), flow_url])
 
     def handle_error(self, request, client_address):
         error = sys.exc_info()[1]
@@ -578,7 +582,8 @@ class Handler(BaseHTTPRequestHandler):
                  "/api/jobs/characters", "/api/jobs/attach-characters", "/api/login", "/api/accounts/login-all",
                  "/api/review", "/api/accounts/check", "/api/accounts/check-all",
                  "/api/production/agent/run", "/api/production/agent/approve", "/api/production/agent/api-test",
-                 "/api/production/agent/auto", "/api/production/agent/approve-batch", "/api/production/queue-muse"}
+                 "/api/production/agent/auto", "/api/production/agent/approve-batch", "/api/production/queue-muse",
+                 "/api/veo/enqueue", "/api/veo/start", "/api/veo/retry"}
     MEDIA_PATHS = {"/api/production/sounds/upload", "/api/media/upload", "/api/media/delete-batch", "/api/library/image-upload", "/api/image-upload",
                    "/api/library/delete", "/api/library/import-flow"}
 
@@ -686,6 +691,15 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return self.reply({"error": "Yêu cầu phải đến từ giao diện cục bộ."}, 403)
         path = urlsplit(self.path).path
+        if path == "/api/veo":
+            return self.reply(self.server.veo.status())
+        veo_file = re.fullmatch(r"/api/veo/file/([a-f0-9]{32})", path)
+        if veo_file:
+            file = self.server.veo.output / (veo_file[1] + ".mp4")
+            if not file.is_file():
+                return self.reply({"error": "Chưa có video."}, 404)
+            download = parse_qs(urlsplit(self.path).query).get("download") == ["1"]
+            return self.send_file(file, "video/mp4", "attachment" if download else "inline", file.name)
         voice_file = re.fullmatch(r"/api/voice/(file|ref|export)/([a-f0-9]{12})", path)
         if voice_file:
             if not self.can("ai_voice"):
@@ -1896,6 +1910,24 @@ class Handler(BaseHTTPRequestHandler):
                 saved.write_text(json.dumps(plugin, ensure_ascii=False), encoding="utf-8")
                 content.set_plugin(plugin)
                 return self.reply({"ok": True, "plugin": self.server.plugin_public()})
+            elif path == "/api/veo/enqueue":
+                return self.reply(self.server.veo.enqueue(body.get("text"), body.get("model"), body.get("aspect")))
+            elif path == "/api/veo/start":
+                from runner.veo_batch import flow_home_url
+                self.server.veo.start(flow_home_url(body.get("flow_url")))
+            elif path == "/api/veo/login":
+                from runner.veo_batch import flow_home_url
+                flow_url = flow_home_url(body.get("flow_url"))
+                if self.server.shared.enabled:
+                    self.server.open_shared_login(store.setting("gemini_web_email") or "", flow_url=flow_url)
+                else:
+                    engine.open_flow_login(flow_url)
+            elif path == "/api/veo/pause":
+                self.server.veo.pause()
+            elif path == "/api/veo/retry":
+                self.server.veo.retry(body.get("id"))
+            elif path == "/api/veo/delete":
+                self.server.veo.delete(body.get("id"))
             elif path.startswith("/api/short/"):
                 return self.short_action(path, body)
             elif path == "/api/features":
