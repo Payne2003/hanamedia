@@ -14,6 +14,26 @@ from urllib.parse import urlparse
 MOD_KEY = "\ue03d" if sys.platform == "darwin" else "\ue009"
 
 
+def validate_proxy(value):
+    """Accept a Chrome proxy endpoint without embedding credentials in browser arguments."""
+    if not isinstance(value, str):
+        raise ValueError("Địa chỉ proxy không hợp lệ.")
+    value = value.strip()
+    if not value:
+        return ""
+    try:
+        parsed = urlparse(value)
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Địa chỉ hoặc cổng proxy không hợp lệ.") from None
+    if (parsed.scheme not in ("http", "https", "socks5") or not parsed.hostname or not port
+            or parsed.username is not None or parsed.password is not None or parsed.path
+            or parsed.params or parsed.query or parsed.fragment
+            or any(char.isspace() or ord(char) < 32 for char in value)):
+        raise ValueError("Dùng proxy không có mật khẩu dạng http://host:port, https://host:port hoặc socks5://host:port.")
+    return value
+
+
 class MuseFailure(Exception):
     def __init__(self, message, state="ready", pending=False, region=False, unsent=False, kind="", until=0.0):
         super().__init__(message)
@@ -291,7 +311,7 @@ class MuseBrowser:
         import contextlib
         return self.router.lock if self.router else contextlib.nullcontext()
 
-    def __init__(self, profile, downloads, headless, phase=lambda value: None):
+    def __init__(self, profile, downloads, headless, phase=lambda value: None, proxy=""):
         # Import lazily: the queue and HTTP server can be tested without a browser.
         from selenium import webdriver
         from selenium.webdriver.chrome.service import Service
@@ -304,6 +324,8 @@ class MuseBrowser:
         self.profile = profile
         options = webdriver.ChromeOptions()
         options.add_argument(f"--user-data-dir={profile}")
+        if proxy:
+            options.add_argument(f"--proxy-server={proxy}")
         options.add_argument("--lang=vi-VN")
         options.add_argument("--window-size=1280,900")
         # Tab hộp thư nằm phía sau vẫn phải tự làm mới để thấy thư OTP mới.

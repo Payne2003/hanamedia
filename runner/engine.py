@@ -39,6 +39,7 @@ class Engine:
 
     def __init__(self, store, data):
         self.store, self.data = store, Path(data)
+        self.muse_proxy = store.setting("muse_proxy", "")
         self.flow_profile = default_chrome_profile(self.data)
         self.lock = threading.RLock()
         self.server_streak = {}  # tài khoản → số lần Muse lỗi máy chủ liền nhau
@@ -461,7 +462,8 @@ class Engine:
         if browser is not None and getattr(browser, "router", None) is None:
             self.attach_router(browser)  # Chrome mở từ nút Đăng nhập / Kiểm tra: gắn bộ chia tab trước khi chạy
         if browser is None:
-            browser = MuseBrowser(self.data / "profiles" / account["id"], target, headless, phase)
+            proxy = {"proxy": self.muse_proxy} if self.muse_proxy else {}
+            browser = MuseBrowser(self.data / "profiles" / account["id"], target, headless, phase, **proxy)
             if self.attach_router(browser):
                 browser.router.acquire()  # tab đầu tiên: đăng nhập trên tab này
             with self.lock:
@@ -868,8 +870,9 @@ class Engine:
         keep = False
         state, detail = "attention", "Không khởi động được phiên Chrome."
         try:
+            proxy = {"proxy": self.muse_proxy} if self.muse_proxy else {}
             browser = MuseBrowser(self.data / "profiles" / account["id"], self.data / "login-downloads" / account["id"], False,
-                                  lambda p: self.store.set_account(account["id"], "authenticating", p))
+                                  lambda p: self.store.set_account(account["id"], "authenticating", p), **proxy)
             browser.login(account)
             state, detail = "ready", "Đã xác minh phiên đăng nhập; giữ Chrome mở cho tác vụ tiếp theo"
             if stop:

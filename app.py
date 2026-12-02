@@ -727,6 +727,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             data = self.server.store.snapshot()
             data["engine"] = self.server.engine.snapshot()
+            data["muse_proxy"] = self.server.store.setting("muse_proxy", "")
+            data["muse_proxy_active"] = getattr(self.server.engine, "muse_proxy", "")
             data["key"] = self.server.secret
             data["app_version"] = APP_VERSION
             status = self.server.license.status()
@@ -1779,6 +1781,10 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("theme") not in ("dark", "light", "system"):
                     raise ValueError("Giao diện không hợp lệ.")
                 store.save_setting("theme", body["theme"])
+            elif path == "/api/settings/muse-proxy":
+                from runner.muse import validate_proxy
+                proxy = validate_proxy(body.get("proxy", ""))
+                store.save_setting("muse_proxy", proxy)
             elif path == "/api/settings/gpu":
                 store.save_setting("gpu_encode", body.get("enabled") is True)
             elif path == "/api/settings/shared-account":
