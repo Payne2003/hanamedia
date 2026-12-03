@@ -87,6 +87,19 @@ class KeyVault:
             result[provider]=dict(name=spec['name'],configured=bool(key),source=source if key else 'missing',**self.options(provider))
         return result
 
+    def muse_proxy(self):
+        with self.lock:
+            return self.read().get('_muse_proxy', {})
+
+    def save_muse_proxy(self, record):
+        with self.lock:
+            records = self.read()
+            if record:
+                records['_muse_proxy'] = record
+            else:
+                records.pop('_muse_proxy', None)
+            private_write(self.path, self.crypt(json.dumps(records).encode()))
+
     def gateway(self, public=False):
         with self.lock:record=self.read().get('_gateway',{})
         if public:return dict(url=record.get('url',''),configured=bool(record.get('url') and record.get('token')))

@@ -728,7 +728,9 @@ class Handler(BaseHTTPRequestHandler):
             data = self.server.store.snapshot()
             data["engine"] = self.server.engine.snapshot()
             data["muse_proxy"] = self.server.store.setting("muse_proxy", "")
-            data["muse_proxy_active"] = getattr(self.server.engine, "muse_proxy", "")
+            data["muse_proxy_active"] = getattr(self.server.engine, "muse_proxy_endpoint", "")
+            data["muse_proxy_auth"] = bool(self.server.key_vault.muse_proxy())
+            data["muse_proxy_pending"] = (self.server.store.setting("muse_proxy_revision", "") != getattr(self.server.engine, "muse_proxy_revision", "") or data["muse_proxy"] != data["muse_proxy_active"])
             data["key"] = self.server.secret
             data["app_version"] = APP_VERSION
             status = self.server.license.status()
@@ -1783,8 +1785,30 @@ class Handler(BaseHTTPRequestHandler):
                 store.save_setting("theme", body["theme"])
             elif path == "/api/settings/muse-proxy":
                 from runner.muse import validate_proxy
-                proxy = validate_proxy(body.get("proxy", ""))
+                import uuid
+                from urllib.parse import urlparse
+                raw = body.get("proxy", "")
+                if not isinstance(raw, str):
+                    raise ValueError("Địa chỉ proxy không hợp lệ.")
+                raw = raw.strip()
+                record = None
+                parts = raw.split(":")
+                if len(parts) == 4 and "://" not in raw:
+                    host, port, username, password = parts
+                    proxy = validate_proxy("http://" + host + ":" + port)
+                    if not username or not password or any(ord(c) < 33 or ord(c) > 126 for c in username + password):
+                        raise ValueError("Tên đăng nhập hoặc mật khẩu proxy không hợp lệ.")
+                    record = {"endpoint": proxy, "username": username, "password": password}
+                else:
+                    proxy = validate_proxy(raw)
+                    old_record = self.server.key_vault.muse_proxy()
+                    if old_record.get("endpoint") == proxy:
+                        record = old_record
+                if record and urlparse(proxy).scheme != "http":
+                    raise ValueError("Proxy có tên đăng nhập cần dùng HTTP.")
+                self.server.key_vault.save_muse_proxy(record)
                 store.save_setting("muse_proxy", proxy)
+                store.save_setting("muse_proxy_revision", uuid.uuid4().hex)
             elif path == "/api/settings/gpu":
                 store.save_setting("gpu_encode", body.get("enabled") is True)
             elif path == "/api/settings/shared-account":

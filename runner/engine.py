@@ -40,6 +40,15 @@ class Engine:
     def __init__(self, store, data):
         self.store, self.data = store, Path(data)
         self.muse_proxy = store.setting("muse_proxy", "")
+        self.muse_proxy_endpoint = self.muse_proxy
+        self.muse_proxy_bridge = None
+        self.muse_proxy_revision = store.setting("muse_proxy_revision", "")
+        from .ai_api import KeyVault
+        credentials = KeyVault(self.data).muse_proxy()
+        if credentials and credentials.get("endpoint") == self.muse_proxy:
+            from .proxy_bridge import ProxyBridge
+            self.muse_proxy_bridge = ProxyBridge(self.muse_proxy, credentials["username"], credentials["password"])
+            self.muse_proxy = self.muse_proxy_bridge.chrome_url
         self.flow_profile = default_chrome_profile(self.data)
         self.lock = threading.RLock()
         self.server_streak = {}  # tài khoản → số lần Muse lỗi máy chủ liền nhau
@@ -936,3 +945,6 @@ class Engine:
             self.browsers.clear()
         for browser in browsers:
             browser.close()
+        if self.muse_proxy_bridge:
+            self.muse_proxy_bridge.close()
+            self.muse_proxy_bridge = None
