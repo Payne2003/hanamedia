@@ -2117,7 +2117,7 @@ function renderLicense(){
   $('licenseStats').innerHTML=[['👥','Tổng tài khoản',s.total,''],['👑','Tài khoản Admin',s.admins,''],['⚠','Sắp hết hạn (≤ 7 ngày)',s.expiring,'warn'],['▶','Đang hoạt động',s.active,'ok'],['💰','Doanh thu',vnd(s.revenue),'']].map(([i,l,v,c])=>`<div class="license-stat ${c}"><span>${i}</span><div><small>${esc(l)}</small><b>${esc(String(v))}</b></div></div>`).join('');
   renderLicenseRows();
   $('licenseRenewals').innerHTML=db.events.filter(e=>e.action==='create'||e.action==='renew').map(e=>`<tr><td>${new Date(e.at*1000).toLocaleString('vi-VN',{dateStyle:'short',timeStyle:'short'})}</td><td>${esc(e.name||'—')}</td><td>${esc(d.plans[e.plan]||e.plan)} · ${e.action==='create'?'Tạo mới':'Gia hạn'}</td><td>${dmy(e.expires)}</td><td>${vnd(e.amount)}</td></tr>`).join('')||'<tr><td colspan="5" class="detail">Chưa có giao dịch.</td></tr>';
-  const perms=Object.keys(d.permissions);
+  const perms=Object.keys(d.permissions).filter(p=>!(d.skill_roles||[]).includes(p));
   $('matrixHead').innerHTML=`<tr><th>ROLE</th>${perms.map(p=>`<th>${esc(d.permissions[p])}</th>`).join('')}</tr>`;
   $('matrixRows').innerHTML=Object.keys(d.roles).map(r=>`<tr><td>${esc(d.roles[r])}</td>${perms.map(p=>`<td class="${d.defaults[r].includes(p)?'yes':'no'}">${d.defaults[r].includes(p)?'✓':'—'}</td>`).join('')}</tr>`).join('');
   $('licenseRevenue').innerHTML=db.revenue.length?db.revenue.map(r=>`<div class="rev-row"><span>${esc(r.month)}</span><b>${vnd(r.total)}</b><small>${r.count} giao dịch</small></div>`).join(''):'<p class="detail">Chưa có doanh thu. Nhập số tiền khi tạo hoặc gia hạn tài khoản.</p>';
@@ -2197,19 +2197,27 @@ function fillLicenseForm(account){
   $('ldStart').value=account?.start||new Date().toISOString().slice(0,10);$('ldStart').disabled=false;$('ldExpires').disabled=false;
   $('ldDevices').value=(account?.device_codes||account?.devices||[]).join('\n');$('ldQuota').value=account?.quota||0;$('ldAmount').value=account?0:(d.prices?.[licensePlan]??0);$('ldAmountWrap').hidden=Boolean(account);
   renderPerms(account?.permissions||d.defaults[$('ldRole').value].filter(p=>scope.permissions.includes(p)));
+  renderSkillRole(account?.permissions||[]);
   updateExpiryPreview(account);
   $('ldRenew').disabled=!account||!scope.can_renew;$('ldLock').disabled=!account;$('ldDelete').disabled=!account;$('ldLock').textContent=account?.state==='locked'?'🔓 Mở khóa':'🔒 Khóa';
   $('ldSave').textContent=account?'💾 Lưu thay đổi & tạo key mới':'💾 Lưu & tạo key';
   $('ldKeyBox').hidden=true;
 }
-function renderPerms(selected){const allowed=licenseData.dashboard?.scope?.permissions||Object.keys(licenseData.permissions);$('ldPerms').innerHTML=Object.entries(licenseData.permissions).map(([k,v])=>`<label class="check${allowed.includes(k)?'':' disabled'}"><input type="checkbox" value="${k}" ${selected.includes(k)&&allowed.includes(k)?'checked':''} ${allowed.includes(k)?'':'disabled'}><span>${esc(v)}</span></label>`).join('');}
+// Vai trò AI Skill Center của tài khoản: một quyền skill_* trong key (không chọn = suy từ role bản quyền)
+const SKILL_ROLE_DEFAULT={super_admin:'Super Admin',admin:'Dev',manager:'Edit',user:'Content',viewer:'Chỉ xem'};
+function isSkillRole(p){return (licenseData?.skill_roles||[]).includes(p);}
+function renderSkillRole(selected){const d=licenseData,allowed=d.dashboard?.scope?.permissions||Object.keys(d.permissions),role=$('ldRole').value;
+  const sel=$('ldSkillRole');sel.innerHTML=`<option value="">Theo role bản quyền (hiện là: ${esc(SKILL_ROLE_DEFAULT[role]||'Chỉ xem')})</option>`+
+    (d.skill_roles||[]).map(p=>`<option value="${p}" ${allowed.includes(p)?'':'disabled'}>${esc(d.permissions[p])}${allowed.includes(p)?'':' (bạn không có quyền cấp)'}</option>`).join('');
+  sel.value=(d.skill_roles||[]).find(p=>(selected||[]).includes(p)&&allowed.includes(p))||'';}
+function renderPerms(selected){const allowed=licenseData.dashboard?.scope?.permissions||Object.keys(licenseData.permissions);$('ldPerms').innerHTML=Object.entries(licenseData.permissions).filter(([k])=>!isSkillRole(k)).map(([k,v])=>`<label class="check${allowed.includes(k)?'':' disabled'}"><input type="checkbox" value="${k}" ${selected.includes(k)&&allowed.includes(k)?'checked':''} ${allowed.includes(k)?'':'disabled'}><span>${esc(v)}</span></label>`).join('');}
 function updateExpiryPreview(account){if(account){$('ldExpires').value=account.expires;return;}const start=$('ldStart').value||new Date().toISOString().slice(0,10);
   if(licensePlan==='trial'){const [y,m,d]=start.split('-').map(Number);const e=new Date(y,m-1,d+1);$('ldExpires').value=`${e.getFullYear()}-${String(e.getMonth()+1).padStart(2,'0')}-${String(e.getDate()).padStart(2,'0')}`;return;}
   $('ldExpires').value=addMonthsJs(start,{'1m':1,'1y':12,'3y':36}[licensePlan]);}
 function showKey(key,name,short){$('ldKey').value=key;$('ldKeyName').textContent=name?`Key gửi khách: ${name}`:'Key gửi khách';$('ldKeyBox').hidden=false;
   const code=short?.code||'';$('ldShort').textContent=code;$('ldShortBox').hidden=!code;$('ldLongKey').open=!code;
   $('ldShortNote').textContent=code?'Khách mở HANA MEDIA → Bản quyền → nhập mã này → Kích hoạt (máy cần có mạng). Mã giữ nguyên khi gia hạn.':(short?.error||'');}
-$('ldRole').onchange=()=>renderPerms(licenseData.defaults[$('ldRole').value]);
+$('ldRole').onchange=()=>{const keep=$('ldSkillRole').value;renderPerms(licenseData.defaults[$('ldRole').value]);renderSkillRole(keep?[keep]:[]);};
 $('ldPlans').onchange=e=>{licensePlan=e.target.value;updateExpiryPreview(null);if(!$('ldAmountWrap').hidden)$('ldAmount').value=licenseData?.prices?.[licensePlan]??0;};
 $('ldStart').onchange=()=>updateExpiryPreview(null);
 $('licenseAdd').onclick=()=>{fillLicenseForm(null);$('ldName').focus();};
@@ -2217,7 +2225,7 @@ $('licenseSearch').oninput=renderLicenseRows;
 $('ldSave').onclick=async()=>{
   const body={id:licenseEditing,name:$('ldName').value,email:$('ldEmail').value,role:$('ldRole').value,plan:licensePlan,start:$('ldStart').value,expires:$('ldExpires').value,
     devices:$('ldDevices').value,quota:Number($('ldQuota').value)||0,amount:Number($('ldAmount').value)||0,
-    permissions:[...$('ldPerms').querySelectorAll('input:checked')].map(x=>x.value)};
+    permissions:[...$('ldPerms').querySelectorAll('input:checked')].map(x=>x.value).concat($('ldSkillRole').value?[$('ldSkillRole').value]:[])};
   const old=licenseEditing&&licenseData.dashboard.accounts.find(a=>a.id===licenseEditing);
   if(old&&old.name.trim()!==body.name.trim()&&!confirm(`Bạn đang SỬA tài khoản “${old.name}” thành “${body.name.trim()}”, KHÔNG tạo tài khoản mới.\n\nMuốn thêm khách mới: bấm Hủy rồi bấm “+ Thêm tài khoản”.\n\nVẫn đổi tên tài khoản này?`))return;
   try{const r=await api('/api/license/accounts',body);await loadLicense();

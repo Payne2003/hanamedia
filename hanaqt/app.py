@@ -1,0 +1,414 @@
+"""Cửa sổ chính Qt: menu trái, các trang, banner bản quyền/cập nhật, toast, theme."""
+import sys
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+                               QMainWindow, QMessageBox, QPushButton, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
+
+from . import icons, theme
+from .api import ApiClient, run_async
+from .widgets import Pill, Toast, button, set_icon, set_theme, themed
+
+NAV = [("SẢN XUẤT", ["studio", "agents", "narration", "voice"]),
+       ("TÀI NGUYÊN", ["media", "accounts", "skills"]),
+       ("QUẢN TRỊ", ["license", "settings"])]
+NAV_TITLES = {"studio": "Studio Video Queue", "agents": "Không gian Agent", "narration": "Thoại phim", "voice": "AI Voice",
+              "media": "Thư viện Video & Ảnh", "accounts": "Tài khoản Muse", "skills": "AI Skill Center",
+              "license": "Bản quyền", "settings": "Cài đặt"}
+NAV_ICONS = {"studio": "grid", "agents": "sparkles", "narration": "film", "voice": "mic", "media": "image",
+             "accounts": "users", "skills": "layers", "license": "key", "settings": "settings"}
+
+ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin", "manager": "Manager", "user": "User", "viewer": "Viewer"}
+
+
+def page_classes():
+    from .pages.studio import StudioPage
+    from .pages.agents import AgentsPage
+    from .pages.media import MediaPage
+    from .pages.accounts import AccountsPage
+    from .pages.skills import SkillsPage
+    from .pages.license import LicensePage
+    from .pages.settings import SettingsPage
+    from .pages.voice import VoicePage
+    from .pages.narration import NarrationPage
+    return [StudioPage, AgentsPage, NarrationPage, VoicePage, MediaPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, api, title="HANA MEDIA", icon=None):
+        super().__init__()
+        self.api = api
+        self.state = None
+        self.features = {}
+        self.theme_name = None
+        self._refreshing = False
+        self._gate_shown = False
+        self._last_note = None
+        self.setWindowTitle(title)
+        if icon:
+            self.setWindowIcon(QIcon(icon))
+        self.resize(1600, 1000)
+        self.setMinimumSize(1100, 700)
+
+        root = QWidget()
+        lay = QHBoxLayout(root)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.setCentralWidget(root)
+
+        side = QFrame()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(236)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(16, 20, 16, 14)
+        sl.setSpacing(6)
+        sl.addWidget(self._brand(icon))
+        self.nav = QButtonGroup(self)
+        self.nav.setExclusive(True)
+        self.nav_buttons = {}
+
+        body = QWidget()
+        body.setObjectName("body")
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(0)
+        bl.addWidget(self._topbar())
+        self.update_banner = self._banner(bl, "⟳ Cập nhật ngay", self.install_update)
+        self.license_banner = self._banner(bl, "Mở trang Bản quyền", lambda: self.show_page("license"))
+        self.stack = QStackedWidget()
+        bl.addWidget(self.stack, 1)
+
+        self.pages = {}
+        for cls in page_classes():
+            page = cls(self)
+            self.pages[page.key] = page
+            self.stack.addWidget(page)
+        self.section_labels = []
+        for section, keys in NAV:
+            keys = [k for k in keys if k in self.pages]
+            if not keys:
+                continue
+            head = QLabel(section)
+            head.setObjectName("navSection")
+            sl.addWidget(head)
+            self.section_labels.append(head)
+            for key in keys:
+                sl.addWidget(self._nav_button(key))
+        sl.addStretch(1)
+        sl.addWidget(self._side_footer())
+        lay.addWidget(side)
+        lay.addWidget(body, 1)
+
+        self._toast = Toast(root)
+        self.current = None
+        self.apply_theme("dark")
+        self.show_page("studio")
+
+        self.timer = QTimer(self, interval=2000, timeout=self.refresh)  # như setInterval(refresh,2000)
+        self.timer.start()
+        self.feature_timer = QTimer(self, interval=30000, timeout=self.load_features)
+        self.feature_timer.start()
+        self.refresh()
+        self.load_features()
+
+    # ---- khung: logo, menu, thanh trên, chân menu ----
+    def _brand(self, icon):
+        w = QWidget()
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(6, 0, 0, 8)
+        lay.setSpacing(10)
+        logo = QLabel()
+        logo.setFixedSize(42, 42)
+        if icon:
+            logo.setPixmap(QPixmap(icon).scaled(42, 42, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        lay.addWidget(logo)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        name = QLabel("HANA MEDIA")
+        name.setObjectName("brand")
+        sub = QLabel("AI VIDEO STUDIO")
+        sub.setObjectName("brandSub")
+        col.addWidget(name)
+        col.addWidget(sub)
+        lay.addLayout(col, 1)
+        return w
+
+    def _nav_button(self, key):
+        page = self.pages[key]
+        b = QPushButton(NAV_TITLES.get(key, page.title).replace("&", "&&"))
+        b.setObjectName("nav")
+        b.setCheckable(True)
+        b.setCursor(Qt.PointingHandCursor)
+        set_icon(b, NAV_ICONS.get(key, "box"), "muted", "accent_fg", 18)
+        b.clicked.connect(lambda _=False, k=key: self.show_page(k))
+        inner = QHBoxLayout(b)
+        inner.setContentsMargins(0, 0, 10, 0)
+        inner.addStretch(1)
+        b.badge = QLabel()
+        b.badge.setObjectName("navBadge")
+        b.badge.hide()
+        inner.addWidget(b.badge)
+        self.nav.addButton(b)
+        self.nav_buttons[key] = b
+        return b
+
+    def _side_footer(self):
+        foot = QFrame()
+        foot.setObjectName("sideFoot")
+        fl = QVBoxLayout(foot)
+        fl.setContentsMargins(4, 14, 4, 0)
+        fl.setSpacing(4)
+        self.connection = QLabel("● Đang kết nối bộ chạy…")
+        self.connection.setObjectName("statusDot")
+        self.threads_label = QLabel()
+        self.threads_label.setObjectName("small")
+        fl.addWidget(self.connection)
+        fl.addWidget(self.threads_label)
+        user = QHBoxLayout()
+        user.setContentsMargins(0, 10, 0, 0)
+        user.setSpacing(10)
+        self.avatar = QLabel("HM")
+        self.avatar.setObjectName("avatar")
+        self.avatar.setFixedSize(36, 36)
+        self.avatar.setAlignment(Qt.AlignCenter)
+        user.addWidget(self.avatar)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        self.user_name = QLabel("HANA MEDIA")
+        self.user_name.setObjectName("userName")
+        self.role_label = QLabel()
+        self.role_label.setObjectName("small")
+        self.version = QLabel()
+        self.version.setObjectName("small")
+        col.addWidget(self.user_name)
+        col.addWidget(self.role_label)
+        col.addWidget(self.version)
+        user.addLayout(col, 1)
+        fl.addLayout(user)
+        return foot
+
+    def _topbar(self):
+        bar = QFrame()
+        bar.setObjectName("topbar")
+        bar.setFixedHeight(56)
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(28, 0, 20, 0)
+        lay.setSpacing(10)
+        crumb = QLabel("HanaMedia")
+        crumb.setObjectName("crumb")
+        arrow = QLabel()
+        themed(arrow, lambda c: arrow.setPixmap(icons.pixmap("chevron-right", c["muted"], 14)))
+        self.crumb_now = QLabel()
+        self.crumb_now.setObjectName("crumbNow")
+        for w in (crumb, arrow, self.crumb_now):
+            lay.addWidget(w)
+        lay.addStretch(1)
+        self.system_pill = Pill("● Đang kết nối…", "muted")
+        lay.addWidget(self.system_pill)
+        self.theme_button = QToolButton()
+        self.theme_button.setObjectName("topIcon")
+        self.theme_button.setToolTip("Đổi giao diện sáng / tối")
+        self.theme_button.setCursor(Qt.PointingHandCursor)
+        self.theme_button.clicked.connect(self.toggle_theme)
+        lay.addWidget(self.theme_button)
+        self.help_button = QToolButton()
+        self.help_button.setObjectName("topIcon")
+        self.help_button.setToolTip("Hỗ trợ")
+        self.help_button.setCursor(Qt.PointingHandCursor)
+        themed(self.help_button, lambda c: self.help_button.setIcon(icons.icon("help", c["muted"])))
+        self.help_button.clicked.connect(self.open_support)
+        lay.addWidget(self.help_button)
+        return bar
+
+    def open_support(self):
+        from .support import SupportDialog
+        SupportDialog(self).exec()
+
+    def toggle_theme(self):
+        target = "dark" if self.theme_name == "light" else "light"
+        self.apply_theme(target)  # đổi ngay, rồi lưu như nút trong Cài đặt
+        run_async(lambda: self.api.post("/api/settings/theme", {"theme": target}), lambda _r: self.refresh(),
+                  lambda e: self.toast(e, True))
+
+    def _banner(self, layout, text, slot):
+        frame = QFrame()
+        frame.setObjectName("banner")
+        fl = QHBoxLayout(frame)
+        fl.setContentsMargins(12, 6, 12, 6)
+        frame.label = QLabel()
+        frame.label.setWordWrap(True)
+        frame.button = button(text, primary=True, slot=slot)
+        fl.addWidget(frame.label, 1)
+        fl.addWidget(frame.button)
+        frame.hide()
+        wrap = QWidget()
+        wl = QVBoxLayout(wrap)
+        wl.setContentsMargins(28, 10, 28, 0)
+        wl.addWidget(frame)
+        layout.addWidget(wrap)
+        frame.wrap = wrap
+        wrap.hide()
+        return frame
+
+    @staticmethod
+    def _set_banner(frame, visible, text=""):
+        frame.label.setText(text)
+        frame.setVisible(visible)
+        frame.wrap.setVisible(visible)
+
+    def toast(self, message, error=False):
+        self._toast.show_message(message, error)
+
+    def apply_theme(self, name):
+        if name == "system":
+            hints = QApplication.styleHints()
+            scheme = hints.colorScheme() if hasattr(hints, "colorScheme") else None
+            name = "light" if scheme == Qt.ColorScheme.Light else "dark"
+        name = "light" if name == "light" else "dark"
+        if name != self.theme_name:
+            self.theme_name = name
+            QApplication.instance().setStyleSheet(theme.stylesheet(name))
+            set_theme(name)
+            if hasattr(self, "theme_button"):
+                self.theme_button.setIcon(icons.icon("moon" if name == "light" else "sun", theme.palette(name)["muted"], size=18))
+
+    def show_page(self, key):
+        if key not in self.pages:
+            return
+        if self.current and self.current is not self.pages[key]:
+            self.current.on_hide()
+        self.current = self.pages[key]
+        self.stack.setCurrentWidget(self.current)
+        if key in self.nav_buttons:
+            self.nav_buttons[key].setChecked(True)
+        self.crumb_now.setText(NAV_TITLES.get(key, self.current.title))
+        self.current.on_show()
+
+    # ---- trạng thái chung ----
+    def refresh(self):
+        if self._refreshing:
+            return
+        self._refreshing = True
+        run_async(self.api.state, self._got_state, self._lost)
+
+    def _lost(self, _error):
+        self._refreshing = False
+        self.connection.setText("● Mất kết nối bộ chạy")
+        self._set_off(True)
+        self.system_pill.set("● Mất kết nối", "danger")
+
+    def _set_off(self, off):
+        if bool(self.connection.property("off")) != off:
+            self.connection.setProperty("off", off)
+            self.connection.style().unpolish(self.connection)
+            self.connection.style().polish(self.connection)
+
+    def _got_state(self, state):
+        self._refreshing = False
+        self.state = state
+        self.connection.setText("● Bộ chạy đã kết nối")
+        self._set_off(False)
+        self.system_pill.set("● Hệ thống sẵn sàng", "ok")
+        self.version.setText("v" + str(state.get("app_version", "")))
+        running = sum(int(a.get("jobs_running") or (1 if a.get("state") == "busy" else 0)) for a in state.get("accounts") or [])
+        self.threads_label.setText(f"{running} luồng đang hoạt động")
+        badge = self.nav_buttons.get("studio") and self.nav_buttons["studio"].badge
+        if badge:
+            badge.setText(str(running))
+            badge.setVisible(running > 0)
+        self.apply_theme(state.get("theme") or "dark")
+        self._render_license(state.get("license") or {})
+        self._render_update(state)
+        for page in self.pages.values():
+            try:
+                page.on_state(state)
+            except Exception as error:  # một trang lỗi không được làm hỏng cả cửa sổ
+                print("render", page.key, error, file=sys.stderr)
+
+    def load_features(self):
+        run_async(lambda: self.api.post("/api/features", {}), self._got_features, lambda _e: None)
+
+    def _got_features(self, features):
+        self.features = features or {}
+        self.nav_buttons["voice"].setVisible(bool(self.features.get("ai_voice")))
+        for page in self.pages.values():
+            if hasattr(page, "on_features"):
+                page.on_features(self.features)
+
+    def _render_license(self, l):
+        show_role = l.get("enforced") and (l.get("state") == "owner" or l.get("state") in ("active", "expiring"))
+        expires = l.get("expires")
+        self.role_label.setText(f"{ROLE_NAMES.get(l.get('role'), l.get('role') or '')}"
+                                f"{' · đến ' + '/'.join(reversed(expires.split('-'))) if expires else ''}" if show_role else "")
+        self.role_label.setVisible(bool(show_role))
+        name = (l.get("name") or "").strip() or "HANA MEDIA"
+        self.user_name.setText(name)
+        self.avatar.setText("".join(p[0] for p in name.split()[:2]).upper() or "HM")
+        ok = l.get("state") in ("not_enforced", "owner", "active")
+        self._set_banner(self.license_banner, (not ok) or l.get("state") == "expiring", f"🔑 {l.get('message') or ''}")
+        if not l.get("enforced"):
+            return
+        note = l.get("update_note") or ""
+        if self._last_note is None:
+            self._last_note = note
+        elif note and note != self._last_note:
+            self._last_note = note
+            self.toast("🔑 " + note)
+        if l.get("state") in ("missing", "invalid", "wrong_device") and not self._gate_shown:
+            self._gate_shown = True
+            QTimer.singleShot(0, lambda: self._license_gate(l))
+
+    def _license_gate(self, l):
+        """Máy chưa kích hoạt / key sai: hiện mã máy và ô nhập mã kích hoạt (như #licenseGate)."""
+        machine = l.get("request_code") or l.get("machine") or "…"
+        phone = (self.state or {}).get("support", {}).get("phone")
+        head = "Chào mừng đến HANA MEDIA" if l.get("state") == "missing" else "Cần kích hoạt lại"
+        reason = ("Máy này chưa được kích hoạt." if l.get("state") == "missing" else (l.get("message") or ""))
+        QApplication.clipboard().setText(machine)
+        key, ok = QInputDialog.getText(
+            self, head, f"{reason}\nGửi mã máy (đã sao chép vào clipboard) cho người bán "
+            f"{'qua Zalo / SĐT ' + phone if phone else 'qua Zalo / Messenger'}:\n\n{machine}\n\nDán mã kích hoạt:",
+            QLineEdit.Normal)
+        if ok and key.strip():
+            self.pages["license"].activate(key.strip())
+
+    def _render_update(self, state):
+        u = state.get("update") or {}
+        busy = u.get("phase") in ("downloading", "installing")
+        phase = u.get("phase")
+        if phase == "downloading":
+            text = f"⟳ Đang tải bản {u.get('latest')}… {u.get('progress') or 0}%"
+        elif phase == "installing":
+            text = f"⟳ Đang cài bản {u.get('latest')}. App sẽ tự tắt rồi mở lại sau khoảng 1 phút."
+        elif phase == "error":
+            text = f"⚠ Cập nhật lỗi: {u.get('error')}"
+        else:
+            text = (f"✨ Có bản mới {u.get('latest')} (đang dùng {state.get('app_version')}). "
+                    "Cập nhật ngay trên app, dữ liệu và bản quyền giữ nguyên.")
+        self._set_banner(self.update_banner, bool(u.get("supported") and (u.get("available") or busy or phase == "error")), text)
+        self.update_banner.button.setEnabled(not busy)
+
+    def install_update(self):
+        if QMessageBox.question(self, "Cập nhật", "Tải và cài bản mới? App sẽ tự tắt rồi mở lại.") != QMessageBox.Yes:
+            return
+        run_async(lambda: self.api.post("/api/update/install", {}), lambda _r: self.refresh(), lambda e: self.toast(e, True))
+
+    def closeEvent(self, event):
+        running = sum((self.state or {}).get("totals", {}).get(k, 0) for k in ("running",))
+        text = "Tắt HANA MEDIA?" + (" Tác vụ đang chạy sẽ dừng; tác vụ đã gửi cần kiểm tra lại trên Muse." if running else "")
+        if QMessageBox.question(self, "Tắt", text) != QMessageBox.Yes:
+            event.ignore()
+            return
+        self.timer.stop()
+        event.accept()
+
+
+def run(origin, title="HANA MEDIA", icon=None, argv=None):
+    """Mở cửa sổ Qt nối vào backend đang chạy tại origin. Trả mã thoát khi đóng cửa sổ."""
+    app = QApplication.instance() or QApplication(argv or sys.argv)
+    app.setApplicationName("HANA MEDIA")
+    app.setOrganizationName("HANA MEDIA")
+    window = MainWindow(ApiClient(origin), title, icon)
+    window.show()
+    return app.exec()

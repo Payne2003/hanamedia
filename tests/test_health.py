@@ -28,6 +28,10 @@ class FakeBrowser:
         with FakeBrowser.lock:
             self.world["open"] += 1
             self.world["peak"] = max(self.world["peak"], self.world["open"])
+        # Máy CI chậm (Windows) có thể chưa kịp chạy luồng thứ hai trong 50 ms: chờ tối đa 2 s để luồng khác cùng mở.
+        deadline = time.monotonic() + (2 if self.world.get("wait_peer") else 0)
+        while self.world["peak"] < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
         time.sleep(0.05)
         with FakeBrowser.lock:
             self.world["open"] -= 1
@@ -176,7 +180,7 @@ class HealthMonitorTests(unittest.TestCase):
     def test_ten_accounts_respect_parallel_limit(self):
         for parallel in (2, 3, 4):
             with self.subTest(parallel=parallel):
-                self.world.update(open=0, peak=0, checked=[], closed=[])
+                self.world.update(open=0, peak=0, checked=[], closed=[], wait_peer=True)
                 self.store = Store(self.root / f"p{parallel}.db")
                 self.engine.store = self.store
                 ids = self.accounts(10)
