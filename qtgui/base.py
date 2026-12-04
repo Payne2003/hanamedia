@@ -1,0 +1,63 @@
+"""Lớp nền cho một trang (tương ứng một view của bản web)."""
+from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
+
+from .api import run_async
+
+
+class Page(QWidget):
+    key = ""      # tên view (studio, agents, …)
+    title = ""    # chữ trên menu trái
+
+    def __init__(self, window):
+        super().__init__()
+        self.window = window
+        self.api = window.api
+        self.state = None
+        self.visible_now = False
+
+    # gọi bởi MainWindow
+    def on_state(self, state):
+        self.state = state
+
+    def on_show(self):
+        self.visible_now = True
+
+    def on_hide(self):
+        self.visible_now = False
+
+    # tiện ích
+    def toast(self, message, error=False):
+        self.window.toast(message, error)
+
+    def call(self, fn, done=None, ok_message=None, refresh=True):
+        """Chạy fn() ở nền; lỗi hiện toast. refresh=True thì tải lại /api/state sau khi xong."""
+        def finished(result):
+            if ok_message:
+                self.toast(ok_message(result) if callable(ok_message) else ok_message)
+            if done:
+                done(result)
+            if refresh:
+                self.window.refresh()
+        return run_async(fn, finished, lambda e: self.toast(e, True))
+
+    def post(self, path, body=None, done=None, ok_message=None, refresh=True):
+        return self.call(lambda: self.api.post(path, body or {}), done, ok_message, refresh)
+
+
+def scroll(inner):
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setWidget(inner)
+    return area
+
+
+def scroll_page(page):
+    """Bọc nội dung trang trong vùng cuộn; trả về layout để thêm widget."""
+    inner = QWidget()
+    lay = QVBoxLayout(inner)
+    lay.setContentsMargins(16, 14, 16, 14)
+    lay.setSpacing(12)
+    outer = QVBoxLayout(page)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.addWidget(scroll(inner))
+    return lay

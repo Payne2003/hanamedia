@@ -97,7 +97,7 @@ Tất cả nằm trong `web/app.js`. Qt sẽ thay bằng `QTimer`, và chỉ ch�
 
 ## 5. Phát hiện cần người dùng quyết định (không tự sửa)
 
-1. **`/api/chatgpt-api/settings` không có ở backend.** UI gọi ở `web/app.js:2271` (radio chọn OpenAI/Gemini để viết prompt). `do_POST` không có nhánh nào cho route này, nên sẽ rơi vào `404 "Không tìm thấy thao tác."` (`app.py:2169`). Qt **sẽ không** sao chép lời gọi này. Cần quyết định: bỏ radio này, hoặc thêm route backend ở một PR riêng.
+1. ~~`/api/chatgpt-api/settings` không có ở backend~~: **đính chính** — route có tồn tại, khớp bằng regex `/api/(gemini|chatgpt)-api/(settings|key-page|models|test)` ở `app.py:2120`. Bảng sinh tự động ban đầu bỏ sót vì regex bắt đầu bằng nhóm `(...)`. Không có việc gì cần quyết định.
 2. **`web/hq3d.js` + `three.module.min.js` + `web/addons/` là code chết** sau PR #171. Chưa xóa (quy tắc: không xóa `web/` khi chưa được duyệt).
 3. **26 route backend không có literal tương ứng trong `web/`** (xem cột "—" ở `GUI_API_CONTRACTS.md`). Phần lớn là prefix động (`/api/skills/`, `/api/workflows/`…) hoặc thuộc phần production/short đã bỏ. Qt chỉ port những route mà màn hình P0/P1 thật sự gọi.
 

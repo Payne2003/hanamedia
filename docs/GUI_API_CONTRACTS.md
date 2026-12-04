@@ -43,7 +43,7 @@ Bản web poll route này mỗi 2 giây (`web/app.js:1582`). Qt dùng view-model
 
 Cột "Xử lý ở backend" cho biết dòng và hàm chứa trong `app.py`. Hàm `do_GET` / `media_get` tương ứng với GET. Hàm `do_POST` và các hàm `*_action` tương ứng với POST. Dòng nằm trong `JOB_PATHS`/`MEDIA_PATHS` là nơi khai báo cổng quyền. "—" nghĩa là không thấy literal trong `web/*.js`: route có thể được gọi qua prefix động, hoặc thuộc tính năng đã bỏ.
 
-Ghi chú: `/api/chatgpt-api/settings` được gọi từ `web/app.js:2271` nhưng **không có ở backend**, nên trả 404 (`app.py:2169`). Xem mục Phát hiện trong `GUI_MIGRATION_INVENTORY.md`.
+Ghi chú: `/api/gemini-api/*` và `/api/chatgpt-api/*` (settings, key-page, models, test) khớp bằng regex ở `app.py:2120`, gọi từ `web/app.js:2271,2293,2297`.
 
 | Route | Kiểu | Xử lý ở backend (file:dòng · hàm) | Gọi từ web/ (file:dòng) |
 |---|---|---|---|

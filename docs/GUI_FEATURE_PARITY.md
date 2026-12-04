@@ -31,7 +31,7 @@ Trạng thái: `Chưa port` → `Đang làm` → `Đạt (giả lập)` → `Đ�
 | 16 | Cập nhật app | `updateBanner` | `/api/update*` | P1 | M4 | Kiểm tra, cài đặt, hiện tiến độ. | Chưa port |
 | 17 | Đóng gói Windows/macOS, cờ `--web` để quay lại bản cũ | `desktop.py`, `.github/workflows/windows-app.yml` | — | P0 | M5 | Bản build chạy được trên cả hai OS. `--web` mở lại pywebview. Dữ liệu cũ đọc được. | Chưa port |
 
-**Không port** (đã bỏ hoặc là code chết): Content Studio, Short Veo hàng loạt, Wildlife · Sản xuất phim (view riêng), Cộng đồng, mô phỏng 3D (`hq3d.js`), placeholder `data-coming` "Chọn nhanh…", và lời gọi `/api/chatgpt-api/settings` (backend không có route này).
+**Không port** (đã bỏ hoặc là code chết): Content Studio, Short Veo hàng loạt, Wildlife · Sản xuất phim (view riêng), Cộng đồng, mô phỏng 3D (`hq3d.js`), placeholder `data-coming` "Chọn nhanh…".
 
 ## Baseline kiểm thử (M0)
 
