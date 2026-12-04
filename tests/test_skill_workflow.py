@@ -1,6 +1,7 @@
 """Workflow Builder (máy trạng thái + quy tắc thử lại), phân công agent, phân quyền, học từ lỗi.
 Engine dùng trong test là tests/fake_skill_engine.py (GIẢ LẬP, không phải Claude Code / Codex thật)."""
 import json
+import os
 import stat
 import sys
 import tempfile
@@ -21,6 +22,10 @@ FAKE = Path(__file__).with_name("fake_skill_engine.py")
 
 
 def fake_bin(base):
+    if os.name == "nt":  # Windows không chạy được script #!/bin/sh; .cmd giống shim npm của codex.cmd / claude.cmd thật
+        path = base / "fake-engine.cmd"
+        path.write_text(f'@echo off\r\n"{sys.executable}" "{FAKE}"\r\n', encoding="utf-8")
+        return str(path)
     path = base / "fake-engine"
     path.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{FAKE}'\n", encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
@@ -157,6 +162,21 @@ class SecurityTests(unittest.TestCase):
         for secret in ("abcdefghijklmnopqrstuvwx", "AIzaSy", "hunter22", "abcdefghijklmnopqrstuvwxyz0123", "123456"):
             self.assertNotIn(secret, out)
         self.assertIn("password=***", out)
+
+
+class EngineStartFailureTests(Base):
+    def test_unrunnable_engine_marks_task_failed_and_releases_log(self):
+        bad = self.base / "khong-chay-duoc.txt"   # không có quyền chạy (Linux) / không phải chương trình (Windows)
+        bad.write_text("không phải chương trình", encoding="utf-8")
+        runner = EngineRunner(lambda: self.home, finder=lambda engine: str(bad))
+        with self.assertRaises(ValueError):
+            runner.start("review-revise", "codex", "lệnh", "thử")
+        (task,) = list((self.home / "skillcenter" / "tasks").iterdir())
+        info = runner.get(task.name)
+        self.assertEqual(info["state"], "Failed")
+        self.assertTrue(info["finished"])
+        self.assertIn("codex", info["error"])
+        (task / "run.log").unlink()   # file log đã đóng: Windows cho xóa (trước đây bị khóa → dọn thư mục tạm lỗi)
 
 
 class LearningTests(Base):
