@@ -8,24 +8,58 @@ import json
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout,
-                               QHBoxLayout, QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
-                               QScrollArea, QSpinBox, QTabBar, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
+                               QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
+from .. import icons
 from ..api import run_async
 from ..base import Page
-from ..widgets import button, card, confirm, fill, label, row, table
+from ..widgets import (Pill, StatCard, button, card, colors, confirm, fill, label, note, page_header, row, section, stat_row,
+                       table)
 
 TABS = [("overview", "Tổng quan Engine"), ("library", "Thư viện Skill"), ("installer", "Cài đặt & Đồng bộ"),
         ("agents", "Phân công Agent"), ("board", "Workflow Builder"), ("outlines", "Sườn kịch bản"), ("reviews", "Duyệt kịch bản"),
         ("logs", "Nhật ký chạy"), ("versions", "Lịch sử phiên bản"), ("testing", "Kiểm thử"), ("errors", "Trung tâm lỗi"),
         ("permissions", "Phân quyền")]
+TAB_ICONS = {"overview": "chart", "library": "box", "installer": "download", "agents": "users", "board": "layers",
+             "outlines": "file", "reviews": "check", "logs": "terminal", "versions": "clock", "testing": "shield",
+             "errors": "alert", "permissions": "key"}
+TAB_SUB = {"overview": "Tình trạng môi trường, kỹ năng và công việc đang chạy.",
+           "library": "Kỹ năng theo workflow, phiên bản và bản chờ kiểm thử / duyệt.",
+           "installer": "Kiểm tra engine, nhập gói kỹ năng an toàn và đồng bộ sang Claude Code / Codex.",
+           "agents": "Gán engine và kỹ năng cho từng vai trò agent.",
+           "board": "Trạng thái từng dự án đi qua các bước của workflow.",
+           "outlines": "Thư viện sườn kịch bản dùng lại cho nhiều dự án.",
+           "reviews": "Duyệt, sửa và khóa kịch bản trước khi vào Studio.",
+           "logs": "Tác vụ engine, log lần chạy và sổ thao tác.",
+           "versions": "Các phiên bản đã chụp của từng kỹ năng và khôi phục.",
+           "testing": "Kiểm tra tĩnh / giả lập trước khi phát hành.",
+           "errors": "Lỗi đã phân loại theo nguyên nhân và cách xử lý.",
+           "permissions": "Quyền của từng vai trò trong Skill Center."}
+AUDIT_LABEL = {"install": ("Mở trình cài engine", "info"), "sync": ("Đồng bộ", "ok"), "resolve": ("Xử lý xung đột", "warn"),
+               "publish": ("Đã phát hành", "ok"), "published": ("Đã phát hành", "ok"), "rollback": ("Khôi phục phiên bản", "warn"),
+               "test": ("Đã kiểm thử", "info"), "testing": ("Đưa vào kiểm thử", "info"), "candidate": ("Tạo bản nháp", "accent"),
+               "draft": ("Tạo bản nháp", "accent"), "approved": ("Đã duyệt", "ok"), "rejected": ("Bị loại", "danger"),
+               "disabled": ("Đã tắt", "muted"), "permissions": ("Đổi phân quyền", "warn"), "learning-ai": ("Học từ AI", "accent")}
 STATE_LABEL = {"Draft": "Nháp", "Testing": "Đang kiểm thử", "Approved": "Đã duyệt", "Published": "Đang dùng", "Disabled": "Tắt",
                "Rejected": "Bị loại", "Pending": "Chờ", "Ready": "Sẵn sàng", "Running": "Đang chạy", "Reviewing": "Chờ duyệt",
                "Completed": "Hoàn thành", "Failed": "Lỗi", "Blocked": "Bị chặn", "Cancelled": "Đã hủy"}
 SIM_NOTE = ("Kiểm thử ở đây là kiểm tra tĩnh / giả lập (cấu trúc, luật, hồi quy chữ). Không phải kết quả chạy thật của "
             "Claude Code / Codex hay nền tảng tạo video.")
 NO_PERM = "Vai trò của bạn không có quyền này"
+
+
+CAUSE_LABEL = {"analysis": "Phân tích video nguồn", "script": "Kịch bản", "character": "Nhân vật", "prompt": "Prompt",
+               "camera": "Góc máy", "motion": "Chuyển động", "duration": "Thời lượng", "continuity": "Liền mạch",
+               "audio": "Âm thanh", "edit": "Dựng / cắt", "other": "Khác"}
+
+
+def cause_items(causes):
+    """Backend trả CAUSES dạng danh sách mã (cũ có thể là dict mã → tên): luôn trả [(mã, nhãn)]."""
+    if isinstance(causes, dict):
+        return list(causes.items())
+    return [(k, CAUSE_LABEL.get(k, k)) for k in causes or []]
 
 
 def esc(v):
@@ -102,27 +136,57 @@ class SkillsPage(Page):
         self._loading = False
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 14, 16, 8)
-        head = QHBoxLayout()
-        title = QVBoxLayout()
-        title.addWidget(label("AI AGENT · SKILL REGISTRY", "muted"))
-        title.addWidget(label("AI Skill Center", "h1"))
-        title.addWidget(label("Quản lý kỹ năng cho Claude Code & Codex: kiểm thử → duyệt → phát hành → đồng bộ, phân công agent, "
-                              "sườn và duyệt kịch bản.", "muted"))
-        head.addLayout(title, 1)
-        self.role = label("", "muted", wrap=False)
-        head.addWidget(self.role, 0, Qt.AlignTop)
-        outer.addLayout(head)
-        self.tabs = QTabBar()
-        self.tabs.setExpanding(False)
-        self.tabs.setUsesScrollButtons(True)
-        for _key, name in TABS:
-            self.tabs.addTab(name)
-        self.tabs.currentChanged.connect(self._tab_clicked)
-        outer.addWidget(self.tabs)
+        outer.setContentsMargins(28, 24, 28, 14)
+        outer.setSpacing(12)
+        self.role = Pill("", "accent")
+        self.role.hide()
+        self.head = page_header("Agent intelligence / Control center", "AI Skill Center",
+                                "Quản trị kỹ năng, workflow và chất lượng đầu ra của Claude Code / Codex.",
+                                [self.role, button("Làm mới", icon="refresh", slot=self.load)])
+        self.head.actions.setAlignment(self.role, Qt.AlignVCenter)
+        outer.addWidget(self.head)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        nav = QFrame()
+        nav.setObjectName("subnav")
+        nav.setFixedWidth(190)
+        nl = QVBoxLayout(nav)
+        nl.setContentsMargins(10, 16, 10, 12)
+        nl.setSpacing(4)
+        cap = label("QUẢN LÝ KỸ NĂNG", "navCaption", wrap=False)
+        cap.setContentsMargins(10, 0, 0, 8)
+        nl.addWidget(cap)
+        self.nav = {}
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        for key, name in TABS:
+            b = QPushButton("  " + name)
+            b.setObjectName("subnavItem")
+            b.setCheckable(True)
+            b.setIcon(icons.icon(TAB_ICONS.get(key, "dot"), colors()["muted"]))
+            b.setIconSize(icons.qsize(15))
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self._tab_clicked(k))
+            group.addButton(b)
+            nl.addWidget(b)
+            self.nav[key] = b
+        nl.addStretch(1)
+        body.addWidget(nav)
+        col = QVBoxLayout()
+        col.setSpacing(4)
+        self.tab_title = label("", "h1", wrap=False)
+        self.tab_sub = label("", "muted")
+        col.addWidget(self.tab_title)
+        col.addWidget(self.tab_sub)
         self.area = QScrollArea()
+        self.area.setObjectName("plainScroll")
+        self.area.setFrameShape(QFrame.NoFrame)
         self.area.setWidgetResizable(True)
-        outer.addWidget(self.area, 1)
+        col.addWidget(self.area, 1)
+        body.addLayout(col, 1)
+        outer.addLayout(body, 1)
+        foot = label("Kỹ năng và quyền luôn được xác minh phía backend.", "small", wrap=False)
+        outer.addWidget(foot)
         self._set_body(label("Đang tải…", "muted"))
         self.timer = QTimer(self, interval=5000, timeout=self._auto)
 
@@ -213,13 +277,15 @@ class SkillsPage(Page):
 
     def _go(self, tab):
         self.tab = tab
-        keys = [k for k, _ in TABS]
-        self.tabs.blockSignals(True)
-        self.tabs.setCurrentIndex(keys.index(tab))
-        self.tabs.blockSignals(False)
+        c = colors()
+        for key, b in self.nav.items():
+            b.setChecked(key == tab)
+            b.setIcon(icons.icon(TAB_ICONS.get(key, "dot"), c["accent_fg"] if key == tab else c["muted"]))
+        self.tab_title.setText(dict(TABS)[tab])
+        self.tab_sub.setText(TAB_SUB.get(tab, ""))
 
-    def _tab_clicked(self, index):
-        self.tab = TABS[index][0]
+    def _tab_clicked(self, key):
+        self.tab = key
         if self.tab != "library":
             self.ui["candidate"] = ""
         self.render()
@@ -231,12 +297,13 @@ class SkillsPage(Page):
             if not (fw and self.area.isAncestorOf(fw) and isinstance(fw, (QLineEdit, QPlainTextEdit))):
                 self.render(quiet=True)
 
-    def load(self):
+    def load(self, *_):
         def ok(info):
             self.info = info
             if not self.ui["workflow"]:
                 self.ui["workflow"] = ((info.get("workflows") or [{}])[0]).get("slug") or ""
-            self.role.setText("Vai trò: " + str(info.get("role_name") or ""))
+            self.role.set(str(info.get("role_name") or ""), "accent")
+            self.role.show()
             self.render()
 
         def fail(e):
@@ -280,7 +347,13 @@ class SkillsPage(Page):
     # ------------------------------------------------------------------ 1. Tổng quan
     def load_overview(self):
         self.info = self.c("overview")
-        return self.info
+        audit = []
+        if self.can("view_logs"):
+            try:
+                audit = (self.c("logs").get("audit") or [])[:6]
+            except Exception:  # noqa: BLE001 — nhật ký là phần phụ, lỗi thì bỏ qua
+                audit = []
+        return {**self.info, "_audit": audit}
 
     def env_table(self, env, actions):
         box, lay = card()
@@ -302,22 +375,103 @@ class SkillsPage(Page):
     def build_overview(self, info):
         w, lay = self.page()
         c, env = info.get("counts") or {}, info.get("environment") or {}
-        tiles = QGridLayout()
-        for i, (k, text) in enumerate((("skills", "kỹ năng"), ("published", "đang dùng"), ("disabled", "đã tắt"),
-                                       ("candidates", "bản chờ kiểm thử / duyệt"), ("conflicts", "xung đột đồng bộ"),
-                                       ("with_errors", "kỹ năng lỗi manifest"), ("projects", "dự án Workflow"), ("outlines", "sườn kịch bản"))):
-            t, tl = card()
-            tl.addWidget(label(str(c.get(k, 0)), "h1"))
-            tl.addWidget(label(text, "muted"))
-            tiles.addWidget(t, i // 4, i % 4)
-        lay.addLayout(tiles)
-        box, bl = card()
-        bl.addWidget(label("Engine trên máy này", "h2"))
-        bl.addWidget(self.env_table(env, False))
+        lay.addWidget(stat_row(StatCard("box", "Skill đang dùng", str(c.get("published", 0))),
+                               StatCard("pen", "Bản nháp", str(c.get("candidates", 0))),
+                               StatCard("layers", "Dự án", str(c.get("projects", 0))),
+                               StatCard("shield", "Xung đột", str(c.get("conflicts", 0)))))
+        mid = QHBoxLayout()
+        mid.setSpacing(14)
+        box, bl = section("Môi trường Engine")
+        for chk in env.get("checks") or []:
+            tile = QFrame()
+            tile.setObjectName("sceneRow")
+            tl = QHBoxLayout(tile)
+            tl.setContentsMargins(12, 9, 12, 9)
+            tl.setSpacing(12)
+            ic = QLabel()
+            ic.setObjectName("statIcon")
+            ic.setFixedSize(30, 30)
+            ic.setAlignment(Qt.AlignCenter)
+            ic.setPixmap(icons.pixmap("monitor" if chk.get("key") in ("python", "node", "git", "ffmpeg") else "terminal",
+                                      colors()["muted"], 15))
+            tl.addWidget(ic)
+            tc = QVBoxLayout()
+            tc.setSpacing(1)
+            tc.addWidget(label(str(chk.get("name") or "") + ("  · bắt buộc" if chk.get("required") else ""), "strong", wrap=False))
+            sub = str(chk.get("version") or chk.get("note") or "").splitlines()[0][:70] if (chk.get("version") or chk.get("note")) else ""
+            if chk.get("login") is True:
+                sub = (sub + " · đã đăng nhập").strip(" ·")
+            elif chk.get("login") is False:
+                sub = (sub + " · chưa đăng nhập").strip(" ·")
+            sl = label(sub, "small", wrap=False)
+            sl.setToolTip(str(chk.get("note") or ""))
+            tc.addWidget(sl)
+            tl.addLayout(tc, 1)
+            if chk.get("ok"):
+                tl.addWidget(Pill("LIVE" if chk.get("key") in ("claude", "codex") else "OK", "ok"))
+            else:
+                tl.addWidget(Pill("Chưa có", "danger" if chk.get("required") else "muted"))
+            bl.addWidget(tile)
+        bl.addWidget(button("Kiểm tra môi trường", icon="refresh", slot=lambda: self.run(
+            lambda: self.c("env", {"refresh": True}), "Đã kiểm tra lại môi trường.", lambda _r: self.load())))
         bl.addWidget(label(("Máy đủ điều kiện chạy Agent." if env.get("ready") else
-                            "Chưa đủ: cần Python, FFmpeg và ít nhất Claude Code hoặc Codex. Vào tab «Cài đặt & Đồng bộ».")
-                           + " HanaMedia dùng phiên đăng nhập của chính Claude Code / Codex, không lưu API key.", "muted"))
+                            "Chưa đủ: cần Python, FFmpeg và ít nhất Claude Code hoặc Codex. Vào mục «Cài đặt & đồng bộ».")
+                           + " HanaMedia dùng phiên đăng nhập của chính Claude Code / Codex, không lưu API key.", "small"))
+        bl.addStretch(1)
+        mid.addWidget(box, 1)
+        box, bl = section("Trạng thái kỹ năng")
+        bars = (("Đang dùng", c.get("published", 0), "ok"), ("Chờ kiểm thử / duyệt", c.get("candidates", 0), "accent"),
+                ("Đã tắt", c.get("disabled", 0), "warn"), ("Lỗi manifest", c.get("with_errors", 0), "danger"))
+        top = max([1] + [int(v or 0) for _t, v, _k in bars])
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(12)
+        for i, (text, value, tone) in enumerate(bars):
+            grid.addWidget(label(text, "muted", wrap=False), i, 0)
+            bar = QProgressBar()
+            bar.setProperty("kind", tone)
+            bar.setTextVisible(False)
+            bar.setFixedHeight(6)
+            bar.setRange(0, top)
+            bar.setValue(int(value or 0))
+            grid.addWidget(bar, i, 1)
+            grid.addWidget(label(str(value or 0), "strong", wrap=False), i, 2)
+        grid.setColumnStretch(1, 1)
+        bl.addLayout(grid)
+        bl.addWidget(label(f"Tổng {c.get('skills', 0)} kỹ năng · {c.get('outlines', 0)} sườn kịch bản.", "small"))
+        bl.addWidget(note(SIM_NOTE, "accent", "help"))
+        bl.addStretch(1)
+        mid.addWidget(box, 1)
+        lay.addLayout(mid)
+        box, bl = section("Hoạt động gần đây")
+        audit = info.get("_audit") or []
+        if audit:
+            t = table(["THỜI GIAN", "SỰ KIỆN", "ĐỐI TƯỢNG", "TRẠNG THÁI"], stretch_col=2)
+            t.setShowGrid(False)
+            t.setAlternatingRowColors(False)
+            t.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            rows = []
+            for a in audit:
+                text, kind = AUDIT_LABEL.get(str(a.get("action")), (str(a.get("action")), "muted"))
+                holder = QWidget()
+                hl = QHBoxLayout(holder)
+                hl.setContentsMargins(8, 0, 8, 0)
+                hl.addWidget(Pill(str(a.get("actor") or ""), kind))
+                hl.addStretch(1)
+                rows.append([time.strftime("%H:%M · %d/%m", time.localtime(float(a.get("at") or 0))), text,
+                             str(a.get("target") or ""), holder])
+            fill(t, rows)
+            for i in range(len(rows)):
+                t.setRowHeight(i, 44)
+            t.setColumnWidth(0, 150)
+            t.setColumnWidth(1, 200)
+            t.setFixedHeight(t.horizontalHeader().height() + 6 + 44 * len(rows))
+            bl.addWidget(t)
+        else:
+            bl.addWidget(label("Chưa có thao tác nào được ghi." if self.can("view_logs") else "Vai trò của bạn không xem được nhật ký.", "muted"))
         lay.addWidget(box)
+        if c.get("candidates"):
+            lay.addWidget(note(f"Có {c['candidates']} bản nháp đang chờ kiểm thử / duyệt. Mở Thư viện Skill để quản lý.", "accent", "box"))
         box, bl = card()
         bl.addWidget(label("Duyệt kịch bản trước khi vào Studio", "h2"))
         chk = QCheckBox("Bắt buộc duyệt MỌI kịch bản")
@@ -1301,7 +1455,7 @@ class SkillsPage(Page):
         skill, cause = QComboBox(), QComboBox()
         for s in d["lib"].get("skills") or []:
             skill.addItem(s.get("id"), s.get("id"))
-        for k, v in causes.items():
+        for k, v in cause_items(causes):
             cause.addItem(v, k)
         scene, video, rule, text = line(), line(), line(placeholder="Để trống nếu muốn nhờ AI viết"), textedit(height=70)
         form = QFormLayout()
@@ -1318,7 +1472,7 @@ class SkillsPage(Page):
         box, bl = card()
         bl.addWidget(label(f"Báo cáo lỗi ({len(reports)})", "h2"))
         for r in reports:
-            bl.addWidget(label(f"{r.get('skill_id')} · {causes.get(r.get('cause'), r.get('cause'))}  {when(r.get('at'))} {r.get('scene_id') or ''}\n"
+            bl.addWidget(label(f"{r.get('skill_id')} · {dict(cause_items(causes)).get(r.get('cause'), r.get('cause'))}  {when(r.get('at'))} {r.get('scene_id') or ''}\n"
                                f"{r.get('description') or ''}"))
             if r.get("candidate"):
                 eng = engine_combo()

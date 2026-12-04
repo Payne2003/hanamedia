@@ -93,6 +93,13 @@ QPushButton#chip {{ background: {c['panel']}; color: {c['muted']}; border: 1px s
 QPushButton#chip:hover {{ color: {c['text']}; }}
 QPushButton#chip:checked {{ background: {c['accent_soft']}; color: {c['accent_fg']}; border-color: {c['accent_line']}; }}
 QFrame#sceneRow {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 10px; }}
+QFrame#subnav {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}
+QLabel#navCaption {{ color: {c['muted']}; font-size: 10px; font-weight: 800; letter-spacing: 2px; }}
+QPushButton#subnavItem {{ text-align: left; padding: 9px 10px; border: 1px solid transparent; border-radius: 8px;
+    background: transparent; color: {c['text']}; font-size: 12px; font-weight: 600; }}
+QPushButton#subnavItem:hover:!checked {{ background: {c['panel2']}; }}
+QPushButton#subnavItem:checked {{ background: {c['accent_soft']}; border-color: {c['accent_line']}; border-left: 3px solid {c['accent']}; }}
+QLabel#strong {{ font-weight: 700; }}
 QLabel#sceneNo {{ color: {c['accent_fg']}; font-size: 15px; font-weight: 800; }}
 QLabel#bigPct {{ color: {c['accent_fg']}; font-size: 30px; font-weight: 800; }}
 QFrame#refTile {{ background: transparent; border: 1px solid {c['border']}; border-radius: 10px; }}
@@ -177,6 +184,8 @@ QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::su
 QProgressBar {{ background: {c['panel2']}; border: 0; border-radius: 3px; text-align: center; max-height: 6px; min-height: 6px; color: transparent; }}
 QProgressBar::chunk {{ background: {c['accent']}; border-radius: 3px; }}
 QProgressBar[kind="ok"]::chunk {{ background: {c['success']}; }}
+QProgressBar[kind="warn"]::chunk {{ background: {c['warn']}; }}
+QProgressBar[kind="danger"]::chunk {{ background: {c['danger']}; }}
 QGroupBox {{ border: 1px solid {c['border']}; border-radius: 10px; margin-top: 14px; padding: 10px; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; color: {c['muted']}; }}
 QScrollArea {{ border: 0; background: transparent; }}
