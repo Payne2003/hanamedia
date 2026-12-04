@@ -4,6 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>HANA MEDIA · AI Studio</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/skill-center.css">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/logo.png">
 </head>
@@ -23,6 +24,7 @@
       <button type="button" data-nav="content" id="openContent" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-pen"/></svg></i>Content Studio</button>
       <button type="button" data-nav="media" id="openLibrary"><i><svg class="ic" aria-hidden="true"><use href="#i-images"/></svg></i>Thư viện Video &amp; Ảnh</button>
       <button type="button" id="accountsButton"><i><svg class="ic" aria-hidden="true"><use href="#i-user"/></svg></i>Tài khoản Muse <b id="accountCount" class="nav-badge">0</b></button>
+      <button type="button" data-nav="skills" id="navSkills"><i><svg class="ic" aria-hidden="true"><use href="#i-zap"/></svg></i>AI Skill Center</button>
       <button type="button" data-nav="license" id="navLicense"><i><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg></i>Bản quyền</button>
       <button type="button" data-nav="community" id="navCommunity" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-users"/></svg></i>Cộng đồng</button>
       <button type="button" data-nav="settings" id="navSettings"><i><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg></i>Cài đặt</button>
@@ -375,6 +377,7 @@
       <div id="mediaSelection" class="media-selection" hidden><span><b id="mediaSelectedCount">0</b> đã chọn</span><button id="mediaSelectAll" type="button">Chọn tất cả đang hiện</button><button id="mediaClearSelection" type="button">Bỏ chọn</button><button id="mediaDeleteSelected" type="button" class="danger-outline">✕ Xóa đã chọn</button></div>
       <div id="mediaGrid" class="media-grid" aria-live="polite"></div>
     </section>
+    <section id="skillsView" class="skills-page" hidden aria-label="AI Skill Center"></section>
     <section id="licenseView" class="license-page" hidden aria-labelledby="licenseTitle">
       <div class="content-topbar"><h1 id="licenseTitle">Bản quyền &amp; phân quyền</h1><span class="crumb">/</span><span class="detail">Key ký số · gói 1 tháng / 1 năm / 3 năm · không cần máy chủ</span></div>
       <section class="card license-me">

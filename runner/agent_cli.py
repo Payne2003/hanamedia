@@ -109,6 +109,11 @@ INSTALL = {
     "codex": {"nt": "npm install -g @openai/codex", "posix": "npm install -g @openai/codex"},
     "python": {"nt": "winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements",
                "posix": "echo Cai Python 3 tu python.org"},
+    # Node.js (để cài Codex bằng npm) và Git: gói chính thức qua winget trên Windows; Mac / Linux tự cài theo trang chủ
+    "node": {"nt": "winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements",
+             "posix": "echo Cai Node.js LTS tu https://nodejs.org"},
+    "git": {"nt": "winget install -e --id Git.Git --accept-source-agreements --accept-package-agreements",
+            "posix": "echo Cai Git tu https://git-scm.com"},
 }
 
 

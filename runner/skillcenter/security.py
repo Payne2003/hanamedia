@@ -1,0 +1,137 @@
+"""Phân quyền Skill Center (thực thi phía backend) + che thông tin xác thực trước khi ghi log / nhật ký.
+
+Vai trò Skill Center suy ra từ bản quyền sẵn có của app:
+  super_admin  máy Super Admin (giữ khóa ký gốc, Handler.is_owner()) — mọi quyền, kể cả duyệt / phát hành / rollback
+  dev          role "admin" trong bản quyền — nhập, sửa bản nháp, kiểm thử, đồng bộ (không duyệt / phát hành)
+  editor       role "manager" — như content + chạy workflow
+  content      role "user" — xem, chạy workflow được phép, sửa kịch bản / sườn, báo lỗi video
+  viewer       role "viewer" / chưa kích hoạt — chỉ xem
+Super Admin chỉnh được ma trận (tab Phân quyền), nhưng các quyền "approve", "publish", "rollback", "manage_permissions",
+"install_engine" luôn chỉ dành cho super_admin (không mở rộng được).
+"""
+import json
+import re
+from pathlib import Path
+
+ROLES = ("super_admin", "dev", "editor", "content", "viewer")
+ROLE_NAMES = {"super_admin": "Super Admin", "dev": "Dev", "editor": "Edit", "content": "Content", "viewer": "Chỉ xem"}
+ACTIONS = {
+    "view": "Xem Skill Center",
+    "view_logs": "Xem nhật ký chạy",
+    "run_workflow": "Chạy workflow / viết kịch bản bằng AI",
+    "edit_script": "Sửa và duyệt kịch bản",
+    "edit_outline": "Tạo / sửa sườn kịch bản",
+    "report_error": "Báo lỗi video, gửi đề xuất sửa kỹ năng",
+    "import_skill": "Nhập kỹ năng (thư mục / zip)",
+    "edit_draft": "Sửa bản nháp kỹ năng",
+    "test_skill": "Chạy kiểm thử kỹ năng",
+    "sync": "Đồng bộ kỹ năng sang Claude Code / Codex",
+    "assign_agents": "Phân công agent ↔ kỹ năng",
+    "manage_workflow": "Tạo / sửa / hủy công việc trong Workflow Builder",
+    "approve": "Duyệt kỹ năng",
+    "publish": "Phát hành kỹ năng",
+    "rollback": "Quay lại phiên bản cũ",
+    "resolve_conflict": "Giải quyết xung đột đồng bộ (ghi đè bản người dùng sửa)",
+    "install_engine": "Cài / đăng nhập Claude Code, Codex",
+    "manage_permissions": "Sửa phân quyền",
+}
+OWNER_ONLY = ("approve", "publish", "rollback", "resolve_conflict", "manage_permissions", "install_engine")
+DEFAULTS = {
+    "super_admin": list(ACTIONS),
+    "dev": ["view", "view_logs", "run_workflow", "edit_script", "edit_outline", "report_error", "import_skill",
+            "edit_draft", "test_skill", "sync", "assign_agents", "manage_workflow"],
+    "editor": ["view", "view_logs", "run_workflow", "edit_script", "edit_outline", "report_error", "manage_workflow"],
+    "content": ["view", "view_logs", "run_workflow", "edit_script", "edit_outline", "report_error"],
+    "viewer": ["view"],
+}
+LICENSE_ROLE = {"super_admin": "super_admin", "admin": "dev", "manager": "editor", "user": "content", "viewer": "viewer"}
+
+# Mẫu thông tin xác thực: che trước khi ghi log / nhật ký / audit và dùng để chặn khi nhập kỹ năng.
+SECRET_PATTERNS = [
+    re.compile(r"sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{16,}"),             # Anthropic / OpenAI
+    re.compile(r"AIza[0-9A-Za-z_\-]{30,}"),                            # Google API key
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}"),                          # GitHub token
+    re.compile(r"xox[abpr]-[A-Za-z0-9\-]{10,}"),                        # Slack
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._\-]{20,}"),
+    re.compile(r"(?i)\b(api[_-]?key|secret|password|passwd|token|otp|access[_-]?key)\b(\s*[:=]\s*)(\"[^\"]{4,}\"|'[^']{4,}'|[^\s,;]{4,})"),
+]
+
+
+def redact(text):
+    """Che khóa / mật khẩu / token trong văn bản (giữ nhãn, thay giá trị bằng ***)."""
+    text = str(text or "")
+    for pattern in SECRET_PATTERNS:
+        if pattern.groups >= 3:
+            text = pattern.sub(lambda m: f"{m.group(1)}{m.group(2)}***", text)
+        elif pattern.groups == 1:
+            text = pattern.sub(lambda m: f"{m.group(1)} ***", text)
+        else:
+            text = pattern.sub("***", text)
+    return text
+
+
+def find_secrets(text):
+    """Các đoạn trông như thông tin xác thực (đã cắt ngắn, để báo lỗi khi nhập kỹ năng — không in giá trị đầy đủ)."""
+    found = []
+    for pattern in SECRET_PATTERNS:
+        for match in pattern.finditer(str(text or "")):
+            value = match.group(0)
+            found.append(value[:6] + "…")
+    return found[:10]
+
+
+class Permissions:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def matrix(self):
+        data = {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        out = {}
+        for role in ROLES:
+            wanted = data.get(role) if isinstance(data.get(role), list) else DEFAULTS[role]
+            allowed = [a for a in wanted if a in ACTIONS]
+            if role != "super_admin":
+                allowed = [a for a in allowed if a not in OWNER_ONLY]
+            else:
+                allowed = list(ACTIONS)
+            out[role] = allowed
+        return out
+
+    def save(self, matrix):
+        if not isinstance(matrix, dict):
+            raise PermissionError("Ma trận quyền không hợp lệ.")
+        clean = {}
+        for role in ROLES:
+            if role == "super_admin":
+                continue
+            items = matrix.get(role) if isinstance(matrix.get(role), list) else DEFAULTS[role]
+            clean[role] = [a for a in dict.fromkeys(items) if a in ACTIONS and a not in OWNER_ONLY]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(clean, ensure_ascii=False, indent=1), encoding="utf-8")
+        return self.matrix()
+
+    def allows(self, role, action):
+        if action not in ACTIONS:
+            return False
+        return action in self.matrix().get(role if role in ROLES else "viewer", [])
+
+    def require(self, role, action):
+        if not self.allows(role, action):
+            raise PermissionError(f"Vai trò «{ROLE_NAMES.get(role, role)}» không có quyền: {ACTIONS.get(action, action)}.")
+
+
+def role_for(is_owner, license_status):
+    """Vai trò Skill Center từ trạng thái bản quyền (dict của LicenseManager.status())."""
+    if is_owner:
+        return "super_admin"
+    status = license_status or {}
+    if status.get("state") not in ("active", "expiring", "owner", "not_enforced"):
+        return "viewer"
+    if status.get("state") == "not_enforced":
+        return "content"
+    return LICENSE_ROLE.get(str(status.get("role") or ""), "viewer")
