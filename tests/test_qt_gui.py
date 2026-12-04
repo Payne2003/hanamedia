@@ -49,6 +49,7 @@ SMOKE = textwrap.dedent(r'''
     QTimer.singleShot(2000, step)
     QTimer.singleShot(60000, lambda: (print("TIMEOUT"), qapp.exit(1)))
     qapp.exec()
+    server.shutdown()  # dừng serve_forever trước khi đóng socket (Windows: luồng phục vụ báo lỗi nếu socket đóng trước)
     backend.stop_runner(server, engine, instance, wait=2)
     for e in errors:
         print("UNCAUGHT", e)
