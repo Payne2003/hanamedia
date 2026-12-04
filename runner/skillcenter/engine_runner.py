@@ -80,10 +80,18 @@ class EngineRunner:
         stream = engine == "claude"
         if stream:
             args += ["--output-format", "stream-json", "--verbose"]
-        process = subprocess.Popen(args, cwd=str(self.home), stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE if stream else log, stderr=subprocess.STDOUT,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), text=True,
-                                   encoding="utf-8", errors="replace", env=run_env())
+        try:
+            process = subprocess.Popen(args, cwd=str(self.home), stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE if stream else log, stderr=subprocess.STDOUT,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), text=True,
+                                       encoding="utf-8", errors="replace", env=run_env())
+        except OSError as error:  # không chạy được CLI: đóng log (Windows khóa file đang mở) và ghi việc là lỗi
+            message = redact(f"Không chạy được {engine}: {error}")[:600]
+            log.write(message + "\n")
+            log.close()
+            info.update(finished=time.time(), state="Failed", error=message)
+            self._write(folder, info)
+            raise EngineError(message) from None
         try:
             process.stdin.write(stdin_prompt)
             process.stdin.close()
