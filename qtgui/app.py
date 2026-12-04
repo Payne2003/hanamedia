@@ -212,7 +212,18 @@ class MainWindow(QMainWindow):
         self.theme_button.setCursor(Qt.PointingHandCursor)
         self.theme_button.clicked.connect(self.toggle_theme)
         lay.addWidget(self.theme_button)
+        self.help_button = QToolButton()
+        self.help_button.setObjectName("topIcon")
+        self.help_button.setToolTip("Hỗ trợ")
+        self.help_button.setCursor(Qt.PointingHandCursor)
+        themed(self.help_button, lambda c: self.help_button.setIcon(icons.icon("help", c["muted"])))
+        self.help_button.clicked.connect(self.open_support)
+        lay.addWidget(self.help_button)
         return bar
+
+    def open_support(self):
+        from .support import SupportDialog
+        SupportDialog(self).exec()
 
     def toggle_theme(self):
         target = "dark" if self.theme_name == "light" else "light"

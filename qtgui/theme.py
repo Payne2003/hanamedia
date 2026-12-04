@@ -100,6 +100,11 @@ QPushButton#subnavItem {{ text-align: left; padding: 9px 10px; border: 1px solid
 QPushButton#subnavItem:hover:!checked {{ background: {c['panel2']}; }}
 QPushButton#subnavItem:checked {{ background: {c['accent_soft']}; border-color: {c['accent_line']}; border-left: 3px solid {c['accent']}; }}
 QLabel#strong {{ font-weight: 700; }}
+QDialog#supportDialog {{ background: {c['panel']}; }}
+QFrame#bubbleBot {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 10px; }}
+QFrame#bubbleUser {{ background: {c['accent_soft']}; border: 1px solid {c['accent_line']}; border-radius: 10px; }}
+QFrame#themeCard {{ border: 1px solid {c['border2']}; border-radius: 10px; }}
+QFrame#themeCard[current="true"] {{ border: 2px solid {c['accent']}; }}
 QLabel#sceneNo {{ color: {c['accent_fg']}; font-size: 15px; font-weight: 800; }}
 QLabel#bigPct {{ color: {c['accent_fg']}; font-size: 30px; font-weight: 800; }}
 QFrame#refTile {{ background: transparent; border: 1px solid {c['border']}; border-radius: 10px; }}
