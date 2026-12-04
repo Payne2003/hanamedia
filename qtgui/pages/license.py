@@ -2,13 +2,17 @@
 import datetime as dt
 import time
 
-from PySide6.QtCore import QDate, QTimer
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFormLayout, QGridLayout,
-                               QGroupBox, QInputDialog, QLineEdit, QPlainTextEdit, QRadioButton, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtCore import QDate, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFormLayout, QFrame, QGridLayout,
+                               QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPlainTextEdit, QRadioButton, QSpinBox,
+                               QVBoxLayout, QWidget)
 
+from .. import icons
 from ..api import run_async
 from ..base import Page, scroll_page
-from ..widgets import button, card, confirm, fill, label, row, table
+from ..widgets import (Pill, StatCard, button, card, colors, confirm, fill, kv_row, label, note, page_header, row, section, stat_row,
+                       table)
 
 STATES = {"not_enforced": "Chưa bật khóa bản quyền", "owner": "Super Admin", "active": "Đang hoạt động",
           "expiring": "Sắp hết hạn", "expired": "Hết hạn", "missing": "Chưa kích hoạt", "invalid": "Key không hợp lệ",
@@ -17,6 +21,73 @@ STATES = {"not_enforced": "Chưa bật khóa bản quyền", "owner": "Super Adm
 ACCOUNT_STATES = {"active": "Đang hoạt động", "expiring": "Sắp hết hạn", "expired": "Hết hạn", "locked": "Đã khóa"}
 CLIENT_STATES = {"active": "Đang dùng", "expiring": "Sắp hết hạn", "expired": "Hết hạn", "revoked": "Đã thu hồi",
                  "offline": "Mất kiểm tra", "wrong_device": "Sai máy", "clock": "Sai đồng hồ", "not_started": "Chưa bắt đầu"}
+
+
+STATE_KIND = {"not_enforced": "accent", "owner": "ok", "active": "ok", "expiring": "warn", "expired": "danger", "missing": "warn",
+              "invalid": "danger", "wrong_device": "danger", "clock": "danger", "not_started": "warn", "revoked": "danger",
+              "offline": "warn"}
+STATE_SHORT = {"not_enforced": "Chưa bật khóa", "owner": "Hoạt động", "active": "Hoạt động", "missing": "Chưa kích hoạt",
+               "invalid": "Key lỗi", "not_started": "Chưa bắt đầu", "offline": "Mất kiểm tra"}
+ACCOUNT_KIND = {"active": "ok", "expiring": "warn", "expired": "danger", "locked": "muted"}
+
+
+def style_table(t):
+    t.setShowGrid(False)
+    t.setAlternatingRowColors(False)
+    t.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    t.verticalHeader().setDefaultSectionSize(44)
+
+
+def cell(widget):
+    holder = QWidget()
+    h = QHBoxLayout(holder)
+    h.setContentsMargins(8, 0, 8, 0)
+    h.addWidget(widget)
+    h.addStretch(1)
+    return holder
+
+
+class BarChart(QWidget):
+    """Biểu đồ cột doanh thu theo tháng (dữ liệu thật từ /api/license)."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(120)
+        self.data = []
+
+    def set_data(self, data):
+        self.data = data
+        self.setToolTip("\n".join(f"{m}: {vnd(v)}" for m, v in data))
+        self.update()
+
+    def paintEvent(self, _e):
+        if not self.data:
+            return
+        c = colors()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height() - 18
+        top = max(v for _m, v in self.data) or 1
+        n = len(self.data)
+        gap = 8
+        bw = (w - gap * (n - 1)) / n
+        for i, (_m, v) in enumerate(self.data):
+            bh = max(4, h * v / top)
+            r = QRectF(i * (bw + gap), h - bh, bw, bh)
+            g = QLinearGradient(0, r.top(), 0, r.bottom())
+            g.setColorAt(0, QColor(c["accent"]))
+            g.setColorAt(1, QColor(c["accent_soft"]))
+            p.setPen(Qt.NoPen)
+            p.setBrush(g)
+            p.drawRoundedRect(r, 3, 3)
+        f = QFont(self.font())
+        f.setPointSizeF(max(7.0, f.pointSizeF() * 0.8))
+        p.setFont(f)
+        p.setPen(QColor(c["muted"]))
+        p.drawText(QRectF(0, h + 3, w / 2, 14), Qt.AlignLeft, self.data[0][0])
+        if n > 1:
+            p.drawText(QRectF(w / 2, h + 3, w / 2, 14), Qt.AlignRight, self.data[-1][0])
+        p.end()
 
 
 def dmy(d):
@@ -50,44 +121,88 @@ class LicensePage(Page):
         self.editing = None
         self.plan = "1y"
         lay = scroll_page(self)
-        lay.addWidget(label("Bản quyền & phân quyền", "h1"))
+        self.history_btn = button("Lịch sử", icon="clock", slot=self._to_history)
+        self.head_add = button("Thêm tài khoản", primary=True, icon="plus", slot=lambda: self._new_account())
+        self.history_btn.hide()
+        self.head_add.hide()
+        lay.addWidget(page_header("Administration", "Bản quyền & phân quyền",
+                                  "Quản lý kích hoạt, gói bản quyền, tài khoản và quyền truy cập.", [self.history_btn, self.head_add]))
+        self.st_state = StatCard("shield", "Bản quyền máy này", "—")
+        self.st_active = StatCard("users", "Khách đang hoạt động", "—")
+        self.st_expiring = StatCard("clock", "Sắp hết hạn", "—")
+        self.st_online = StatCard("monitor", "Máy đang online", "—")
+        lay.addWidget(stat_row(self.st_state, self.st_active, self.st_expiring, self.st_online))
+        self.banner = note("", "ok", "shield")
+        lay.addWidget(self.banner)
+        cols = QHBoxLayout()
+        cols.setSpacing(14)
+        self.left = QVBoxLayout()
+        self.left.setSpacing(14)
+        right = QVBoxLayout()
+        right.setSpacing(14)
+        cols.addLayout(self.left, 3)
+        cols.addLayout(right, 2)
+        self.cols = cols
+        lay.addLayout(cols)
 
-        # ---- máy này ----
-        box, bl = card()
-        self.chip = label("", "h2", wrap=False)
-        bl.addWidget(row(label("Bản quyền của máy này", "h2", wrap=False), None, self.chip, stretch_end=False))
-        self.message = label("", "muted")
-        self.info = label("")
-        self.machine = label("", wrap=True)
+        # ---- máy này: Chi tiết bản quyền ----
+        box, bl = section("Chi tiết bản quyền")
+        self.chip = Pill("", "muted")
+        self.kv = {}
+        for key in ("Tên", "Vai trò", "Trạng thái", "Gói", "Hết hạn", "Quota video", "Mã máy"):
+            w = kv_row(key, self.chip if key == "Trạng thái" else None)
+            self.kv[key] = w
+            bl.addWidget(w)
+        self.machine = label("", wrap=False)  # mã đầy đủ để sao chép
+        self.message = label("", "small")
         bl.addWidget(self.message)
-        bl.addWidget(self.info)
-        bl.addWidget(row(label("Mã máy:", wrap=False), self.machine, button("📋 Sao chép", slot=lambda: self._copy(
-            self.machine.text(), "Đã sao chép mã máy.")), stretch_end=False))
+        self.copy_btn = button("Sao chép mã máy", icon="copy", slot=lambda: self._copy(self.machine.text(), "Đã sao chép mã máy."))
+        bl.addWidget(self.copy_btn)
         self.key_input = QLineEdit()
         self.key_input.setPlaceholderText("Dán mã kích hoạt hoặc key người bán gửi")
-        self.activate_row = row(self.key_input, button("Kích hoạt", primary=True, slot=lambda: self.activate(self.key_input.text().strip())),
-                                stretch_end=False)
+        self.activate_row = row(self.key_input, button("Kích hoạt", primary=True, icon="key",
+                                                      slot=lambda: self.activate(self.key_input.text().strip())), stretch_end=False)
         bl.addWidget(self.activate_row)
+        self.new_key_btn = button("Kích hoạt key mới", icon="key", slot=self._show_activate)
+        bl.addWidget(self.new_key_btn)
         self.remove_btn = button("Gỡ key khỏi máy này", danger=True, slot=self.deactivate)
-        self.online_text = label("", "muted")
-        self.check_btn = button("Kiểm tra thu hồi ngay", slot=self.check)
+        self.online_text = label("", "small")
+        self.check_btn = button("Kiểm tra thu hồi ngay", icon="refresh", slot=self.check)
         bl.addWidget(row(self.remove_btn, self.check_btn))
         bl.addWidget(self.online_text)
         self.issuer_init = button("Dành cho Super Admin: khởi tạo khóa ký trên máy này", slot=self.init_signing)
-        bl.addWidget(row(self.issuer_init))
-        lay.addWidget(box)
+        bl.addWidget(self.issuer_init)
+        right.addWidget(box)
+        self.chart_box, cl = section("Doanh thu theo tháng")
+        self.chart = BarChart()
+        cl.addWidget(self.chart)
+        self.revenue = label("", "small")
+        cl.addWidget(self.revenue)
+        right.addWidget(self.chart_box)
+        self.hist_box, self.hist_lay = section("Lịch sử & nhật ký")
+        right.addWidget(self.hist_box)
+        right.addStretch(1)
+        self.chart_box.hide()
+        self.hist_box.hide()
 
         # ---- khu Super Admin ----
         self.issuer = QWidget()
         il = QVBoxLayout(self.issuer)
         il.setContentsMargins(0, 0, 0, 0)
         il.setSpacing(12)
-        self.trust = label("", "error")
+        self.trust = QWidget()
+        tl_ = QVBoxLayout(self.trust)
+        tl_.setContentsMargins(0, 0, 0, 0)
+        tl_.addWidget(note("Khóa công khai của bạn chưa được gắn cứng vào app. Gửi chuỗi dưới đây cho người đóng gói app.", "warn", "alert"))
+        self.public_key = QLineEdit()
+        self.public_key.setReadOnly(True)
+        tl_.addWidget(row(self.public_key, button("Sao chép", icon="copy", slot=lambda: self._copy(
+            self.public_key.text(), "Đã sao chép khóa công khai.")), stretch_end=False))
         self.scope = label("", "muted")
         self.stats = label("", "h2")
         il.addWidget(self.trust)
         il.addWidget(self.scope)
-        il.addWidget(self.stats)
+        self.stats.hide()
 
         # thu hồi online
         self.revoke_box, rl = card()
@@ -101,7 +216,6 @@ class LicensePage(Page):
         self.token.setPlaceholderText("Token GitHub (chỉ quyền ghi kho phát hành thu hồi)")
         self.token_remove = button("Xóa token", danger=True, slot=self.remove_token)
         rl.addWidget(row(self.revoke_publish, self.token, button("Lưu token", slot=self.save_token), self.token_remove, stretch_end=False))
-        il.addWidget(self.revoke_box)
 
         # máy khách online
         self.clients_box, cl = card()
@@ -116,20 +230,30 @@ class LicensePage(Page):
         self.clients_table = table(["", "Tài khoản", "Mã máy", "Phiên bản", "HĐH", "Bản quyền", "Video", "Lần cuối"], stretch_col=1)
         self.clients_table.setMinimumHeight(200)
         cl.addWidget(self.clients_table)
-        il.addWidget(self.clients_box)
         self.clients_timer = QTimer(self, interval=60000, timeout=self.load_clients)
 
         # danh sách tài khoản
-        box, al = card()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Tìm tên, email…")
+        self.search.setPlaceholderText("Tìm tài khoản…")
+        self.search.setFixedWidth(200)
+        self.search.addAction(icons.icon("search", colors()["muted"]), QLineEdit.LeadingPosition)
         self.search.textChanged.connect(self.render_rows)
-        self.add_btn = button("+ Thêm tài khoản", primary=True, slot=lambda: self.fill_form(None))
-        al.addWidget(row(label("Danh sách tài khoản", "h2", wrap=False), None, self.search, self.add_btn, stretch_end=False))
-        self.rows = table(["#", "Tên / email", "Role", "Gói", "Hết hạn", "Quota", "Thiết bị", "Trạng thái", "Thao tác"], stretch_col=1)
-        self.rows.setMinimumHeight(280)
+        self.add_btn = button("Thêm", icon="plus", slot=lambda: self._new_account())
+        box, al = section("Danh sách tài khoản", self.search, self.add_btn)
+        self.rows = table(["TÀI KHOẢN", "VAI TRÒ", "TRẠNG THÁI", "HẾT HẠN", "GÓI", "QUOTA", "THIẾT BỊ", "THAO TÁC"], stretch_col=0)
+        style_table(self.rows)
         al.addWidget(self.rows)
+        self.rows_empty = label("Chưa có tài khoản nào. Bấm «Thêm tài khoản» để tạo key cho khách.", "muted")
+        self.rows_empty.hide()
+        al.addWidget(self.rows_empty)
         il.addWidget(box)
+        box, ml = section("Ma trận phân quyền")
+        self.matrix = table(["QUYỀN"], stretch_col=0)
+        style_table(self.matrix)
+        ml.addWidget(self.matrix)
+        il.addWidget(box)
+        il.addWidget(self.revoke_box)
+        il.addWidget(self.clients_box)
 
         # form chi tiết
         box, fl = card()
@@ -201,25 +325,70 @@ class LicensePage(Page):
         fl.addWidget(self.key_box)
         il.addWidget(box)
 
-        box, ml = card()
-        ml.addWidget(label("Lịch sử gia hạn", "h2"))
-        self.renewals = table(["Lúc", "Tài khoản", "Gói", "Hết hạn", "Số tiền"], stretch_col=1)
+        self.renew_box, ml = section("Lịch sử gia hạn")
+        self.renewals = table(["LÚC", "TÀI KHOẢN", "GÓI", "HẾT HẠN", "SỐ TIỀN"], stretch_col=1)
+        style_table(self.renewals)
         self.renewals.setMinimumHeight(160)
         ml.addWidget(self.renewals)
-        ml.addWidget(label("Ma trận phân quyền theo role", "h2"))
-        self.matrix = table(["ROLE"])
-        self.matrix.setMinimumHeight(180)
-        ml.addWidget(self.matrix)
-        ml.addWidget(label("Doanh thu theo tháng", "h2"))
-        self.revenue = label("", "muted")
-        ml.addWidget(self.revenue)
         ml.addWidget(label("Audit logs", "h2"))
-        self.audit = label("", "muted")
+        self.audit = label("", "small")
+        self.audit.setTextInteractionFlags(Qt.TextSelectableByMouse)
         ml.addWidget(self.audit)
-        il.addWidget(box)
-        lay.addWidget(self.issuer)
+        il.addWidget(self.renew_box)
+        self.left.addWidget(self.issuer)
+        self.left.addStretch(1)
         lay.addStretch(1)
         self.issuer.hide()
+
+    # ---- phụ trợ giao diện ----
+    def _to_history(self):
+        bar = self.renew_box
+        while bar is not None and not hasattr(bar, "ensureWidgetVisible"):
+            bar = bar.parentWidget()
+        if bar is not None:
+            bar.ensureWidgetVisible(self.renew_box, 0, 40)
+
+    def _new_account(self):
+        if self.data and (self.data.get("status") or {}).get("issuer"):
+            self.fill_form(None)
+            self.ld_name.setFocus()
+
+    def _show_activate(self):
+        self.activate_row.show()
+        self.new_key_btn.hide()
+        self.key_input.setFocus()
+
+    def _history(self, events):
+        while self.hist_lay.count() > 1:
+            item = self.hist_lay.takeAt(1)
+            if item.widget():
+                item.widget().deleteLater()
+        if not events:
+            self.hist_lay.addWidget(label("Chưa có nhật ký.", "muted"))
+            return
+        plans = (self.data or {}).get("plans") or {}
+        for e in events[:4]:
+            tile = QFrame()
+            tile.setObjectName("sceneRow")
+            tl = QHBoxLayout(tile)
+            tl.setContentsMargins(12, 9, 12, 9)
+            tl.setSpacing(12)
+            ic = QLabel()
+            ic.setObjectName("statIcon")
+            ic.setFixedSize(30, 30)
+            ic.setAlignment(Qt.AlignCenter)
+            name = {"create": "check", "renew": "refresh"}.get(e.get("action"), "shield")
+            ic.setPixmap(icons.pixmap(name, colors()["accent_fg"], 15))
+            tl.addWidget(ic)
+            col = QVBoxLayout()
+            col.setSpacing(1)
+            title = {"create": "Tạo tài khoản", "renew": "Gia hạn thành công"}.get(e.get("action")) or str(e.get("detail") or e.get("action") or "")
+            col.addWidget(label(title[:80], "strong", wrap=False))
+            sub = " · ".join(x for x in (e.get("name") and f"Tài khoản: {e['name']}", plans.get(e.get("plan"), e.get("plan") or ""),
+                                         when(e.get("at"))) if x)
+            col.addWidget(label(sub, "small", wrap=False))
+            tl.addLayout(col, 1)
+            self.hist_lay.addWidget(tile)
 
     # ---- tải ----
     def on_show(self):
@@ -240,15 +409,31 @@ class LicensePage(Page):
     def _got(self, data):
         self.data = data
         st = data.get("status") or {}
-        self.chip.setText(STATES.get(st.get("state"), st.get("state") or ""))
-        self.machine.setText(st.get("request_code") or st.get("machine") or "")
-        rows = [("Tài khoản", st.get("name")), ("Role", (data.get("roles") or {}).get(st.get("role"), st.get("role"))),
-                ("Gói", (data.get("plans") or {}).get(st.get("plan"), st.get("plan"))), ("Bắt đầu", dmy(st.get("start"))),
-                ("Hết hạn", dmy(st.get("expires"))),
-                ("Quota video", f"{st.get('used')}/{st.get('quota')}" if st.get("quota") else "Không giới hạn")] if st.get("id") else []
-        self.info.setText("\n".join(f"{k}: {v}" for k, v in rows))
-        self.info.setVisible(bool(rows))
-        self.activate_row.setVisible(bool(st.get("enforced")) and st.get("state") != "owner")
+        state_text = STATES.get(st.get("state"), st.get("state") or "")
+        kind = STATE_KIND.get(st.get("state"), "muted")
+        self.chip.set(state_text, kind)
+        code = st.get("request_code") or st.get("machine") or ""
+        self.machine.setText(code)
+        role_name = (data.get("roles") or {}).get(st.get("role"), st.get("role")) or ("Super Admin" if st.get("issuer") else "—")
+        values = {"Tên": st.get("name") or "Máy này", "Vai trò": role_name,
+                  "Gói": (data.get("plans") or {}).get(st.get("plan"), st.get("plan")) or "—",
+                  "Hết hạn": dmy(st.get("expires")) if st.get("expires") else ("Không hạn" if st.get("id") or st.get("issuer") else "—"),
+                  "Quota video": f"{st.get('used')}/{st.get('quota')}" if st.get("quota") else "Không giới hạn",
+                  "Mã máy": (code[:18] + "…") if len(code) > 19 else code or "—"}
+        for k, v in values.items():
+            self.kv[k].value.setText(str(v))
+        self.kv["Mã máy"].value.setToolTip(code)
+        for k in ("Gói", "Quota video"):
+            self.kv[k].setVisible(bool(st.get("id")))
+        self.st_state.set(STATE_SHORT.get(st.get("state"), state_text), role_name if role_name != "—" else "")
+        self.banner.text.setText((st.get("message") or state_text) + " Mã máy và khóa được kiểm tra bởi backend, "
+                                 "không lưu khóa trong giao diện.")
+        self.banner.setProperty("kind", "ok" if kind == "ok" else "warn" if kind in ("warn", "danger") else "accent")
+        self.banner.style().unpolish(self.banner)
+        self.banner.style().polish(self.banner)
+        can_activate = bool(st.get("enforced")) and st.get("state") != "owner"
+        self.activate_row.setVisible(can_activate and not st.get("id"))
+        self.new_key_btn.setVisible(can_activate and bool(st.get("id")))
         self.remove_btn.setVisible(bool(st.get("id")))
         online = bool(st.get("online_check")) and bool(st.get("id"))
         self.check_btn.setVisible(online)
@@ -261,11 +446,15 @@ class LicensePage(Page):
                                  if st.get("checked_at") else "Chưa kiểm tra được thu hồi online" + (f": {err}" if err else "") + ".")
         self.issuer_init.setVisible(not st.get("enforced") and not st.get("issuer"))
         self.issuer.setVisible(bool(st.get("issuer")))
+        for w in (self.history_btn, self.head_add, self.chart_box, self.hist_box):
+            w.setVisible(bool(st.get("issuer")))
+        self.cols.setStretch(0, 3 if st.get("issuer") else 0)
         if not st.get("issuer"):
+            for card_ in (self.st_active, self.st_expiring, self.st_online):
+                card_.set("—", "Chỉ máy Super Admin")
             return
         self.trust.setVisible(not (st.get("issuer_trusted") or st.get("issuer_mode") != "root" or st.get("enforced")))
-        self.trust.setText("Khóa công khai của bạn chưa được gắn cứng vào app. Gửi chuỗi này cho người đóng gói app:\n"
-                           + (st.get("public_key") or ""))
+        self.public_key.setText(st.get("public_key") or "")
         db = data.get("dashboard") or {}
         s, scope = db.get("stats") or {}, db.get("scope") or {}
         roles = data.get("roles") or {}
@@ -278,6 +467,9 @@ class LicensePage(Page):
                                + ("" if scope.get("can_create") else " Tài khoản của bạn không được tạo tài khoản mới.")
                                + ("" if scope.get("can_renew") else " Tài khoản của bạn không được gia hạn."))
         self.add_btn.setEnabled(bool(scope.get("can_create")))
+        self.head_add.setEnabled(bool(scope.get("can_create")))
+        self.st_active.set(str(s.get("active", 0)), f"Tổng {s.get('total', 0)} tài khoản · {s.get('admins', 0)} Admin")
+        self.st_expiring.set(str(s.get("expiring", 0)), "Trong thời hạn cảnh báo")
         self.stats.setText(f"👥 {s.get('total', 0)} tài khoản · 👑 {s.get('admins', 0)} Admin · ⚠ {s.get('expiring', 0)} sắp hết hạn · "
                            f"▶ {s.get('active', 0)} đang hoạt động · 💰 {vnd(s.get('revenue'))}")
         self.render_rows()
@@ -287,12 +479,28 @@ class LicensePage(Page):
                               dmy(e.get("expires")), vnd(e.get("amount"))]
                              for e in events if e.get("action") in ("create", "renew")])
         perms = [p for p in (data.get("permissions") or {}) if not p.startswith("skill_")]
-        self.matrix.setColumnCount(1 + len(perms))
-        self.matrix.setHorizontalHeaderLabels(["ROLE"] + [data["permissions"][p] for p in perms])
-        fill(self.matrix, [[roles[r]] + ["✓" if p in (data.get("defaults") or {}).get(r, []) else "—" for p in perms] for r in roles])
+        self.matrix.setColumnCount(1 + len(roles))
+        self.matrix.setHorizontalHeaderLabels(["QUYỀN"] + [str(v).split(" / ")[0].upper() for v in roles.values()])
+        fill(self.matrix, [[data["permissions"][p]] + ["✓" if p in (data.get("defaults") or {}).get(r, []) else "—" for r in roles]
+                           for p in perms])
+        mh = self.matrix.horizontalHeader()
+        mh.setSectionResizeMode(0, mh.ResizeMode.Stretch)
+        for j in range(1, self.matrix.columnCount()):
+            mh.setSectionResizeMode(j, mh.ResizeMode.Fixed)
+            self.matrix.setColumnWidth(j, 96)
+        for i in range(self.matrix.rowCount()):
+            self.matrix.setRowHeight(i, 34)
+            for j in range(1, self.matrix.columnCount()):
+                it = self.matrix.item(i, j)
+                it.setTextAlignment(Qt.AlignCenter)
+                it.setForeground(QColor(colors()["success"] if it.text() == "✓" else colors()["muted"]))
+        self.matrix.setFixedHeight(self.matrix.horizontalHeader().height() + 6 + 34 * self.matrix.rowCount())
         rev = db.get("revenue") or []
-        self.revenue.setText("\n".join(f"{r.get('month')}: {vnd(r.get('total'))} · {r.get('count')} giao dịch" for r in rev)
-                             or "Chưa có doanh thu. Nhập số tiền khi tạo hoặc gia hạn tài khoản.")
+        self.chart.set_data([(str(r.get("month") or ""), float(r.get("total") or 0)) for r in rev][-8:])
+        self.chart.setVisible(bool(rev))
+        self.revenue.setText(f"Tổng {vnd(s.get('revenue'))} · {sum(int(r.get('count') or 0) for r in rev)} giao dịch" if rev else
+                             "Chưa có doanh thu. Nhập số tiền khi tạo hoặc gia hạn tài khoản.")
+        self._history(events)
         self.audit.setText("\n".join(f"{when(e.get('at'))}  {e.get('detail') or e.get('action')}" for e in events[:60]) or "Chưa có nhật ký.")
         self._revocation(db.get("revocation") or {}, scope)
         self._clients(db.get("beacon"))
@@ -344,6 +552,7 @@ class LicensePage(Page):
             rows = r.get("clients") or []
             online = sum(1 for c in rows if c.get("online"))
             self.clients_chip.setText(f"{online} online / {len(rows)} máy")
+            self.st_online.set(str(online), f"{len(rows)} máy báo trong 12 giờ")
             self.clients_text.setText(f"Chưa tải được: {r['error']}" if r.get("error") else
                                       "Online = có nhịp tim trong 20 phút gần nhất. Danh sách giữ các máy đã báo trong 12 giờ qua; tự làm mới mỗi phút."
                                       if rows else "Chưa có máy khách nào báo về.")
@@ -371,11 +580,17 @@ class LicensePage(Page):
                                                                           f"Đã sao chép {'mã kích hoạt ngắn' if a.get('short_code') else 'key'} của {a.get('name')}."), tip="Sao chép key"),
                           button("✕", danger=True, slot=lambda _=False, a=a: self.delete(a["id"]), tip="Xóa"))
             devices = str(len(a.get("devices") or [])) if a.get("devices") else "Mọi máy"
-            rows.append([i + 1, f"{a.get('name')}\n{a.get('email')}", self.data["roles"].get(a.get("role"), a.get("role")),
-                         self.data["plans"].get(a.get("plan"), a.get("plan")), dmy(a.get("expires")),
+            rows.append([f"{a.get('name')}\n{a.get('email')}", self.data["roles"].get(a.get("role"), a.get("role")),
+                         cell(Pill(ACCOUNT_STATES.get(a.get("state"), a.get("state") or ""), ACCOUNT_KIND.get(a.get("state"), "muted"))),
+                         dmy(a.get("expires")), self.data["plans"].get(a.get("plan"), a.get("plan")),
                          f"{a['quota']:,}".replace(",", ".") if a.get("quota") else "∞",
-                         devices + (" · quản lý" if a.get("can_issue") else ""), ACCOUNT_STATES.get(a.get("state"), a.get("state")), actions])
+                         devices + (" · quản lý" if a.get("can_issue") else ""), actions])
         fill(self.rows, rows)
+        for i in range(len(rows)):
+            self.rows.setRowHeight(i, 50)
+        self.rows.setMinimumHeight(0)
+        self.rows.setFixedHeight(min(520, self.rows.horizontalHeader().height() + 6 + 50 * max(1, len(rows))))
+        self.rows_empty.setVisible(not rows)
 
     # ---- form ----
     def _skill_roles(self):
@@ -458,7 +673,7 @@ class LicensePage(Page):
             b = QCheckBox(v)
             b.setChecked(k in selected and k in allowed)
             b.setEnabled(k in allowed)
-            self.perms_lay.addWidget(b, i // 3, i % 3)
+            self.perms_lay.addWidget(b, i // 2, i % 2)
             self.perm_boxes[k] = b
 
     def _plan(self, plan):
