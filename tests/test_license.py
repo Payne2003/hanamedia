@@ -150,6 +150,26 @@ class LicenseTests(unittest.TestCase):
         with self.assertRaises(LicenseError):
             clean_record({"name": "x", "role": "user", "permissions": ["bay-bong"]})
 
+    def test_skill_center_role_is_assigned_per_account_in_the_key(self):
+        from runner.license import LicenseError, ROLE_DEFAULTS, SKILL_ROLE_PERMISSIONS, clean_record
+        from runner.skillcenter.security import role_for
+        # không gán: suy từ role bản quyền như trước (User → Content)
+        _, token = self.create(name="Mặc định")
+        self.client.activate(token)
+        self.assertEqual(role_for(False, self.client.status()), "content")
+        # Super Admin gán vai trò Dev cho một User; hạ một Admin xuống Chỉ xem
+        _, token = self.create(name="Dev", permissions=["create_jobs", "upload_media", "skill_dev"])
+        self.client.activate(token)
+        self.assertEqual(role_for(False, self.client.status()), "dev")
+        _, token = self.create(name="Đại lý", role="admin", permissions=["create_jobs", "skill_viewer"])
+        self.client.activate(token)
+        self.assertEqual(role_for(False, self.client.status()), "viewer")
+        # mỗi tài khoản một vai trò; không có quyền nào cấp vai trò Super Admin
+        with self.assertRaisesRegex(LicenseError, "một vai trò"):
+            clean_record({"name": "x", "role": "user", "permissions": ["skill_dev", "skill_content"]})
+        self.assertFalse(set(SKILL_ROLE_PERMISSIONS) & set(ROLE_DEFAULTS["super_admin"]))
+        self.assertEqual(role_for(False, {"state": "expired", "role": "user", "allowed": ["skill_dev"]}), "viewer")
+
     def test_wrong_device_forged_and_foreign_keys_are_rejected(self):
         _, token = self.create(devices=["AAAA-BBBB-CCCC-DDDD"])
         with self.assertRaisesRegex(LicenseError, "không cấp cho máy này"):
