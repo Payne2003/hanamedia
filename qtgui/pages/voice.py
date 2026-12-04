@@ -9,14 +9,15 @@ from urllib.parse import quote
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QInputDialog, QLineEdit,
-                               QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSplitter, QStackedWidget, QTabWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
+                               QLineEdit, QPlainTextEdit, QProgressBar, QSlider, QStackedWidget, QVBoxLayout, QWidget)
 
 from ..api import run_async
-from ..base import Page
+from .. import icons
+from ..base import Page, scroll_page
 from ..settings_store import prefs
-from ..widgets import button, card, confirm, label, row
+from ..widgets import (Pill, Segmented, StatCard, Switch, button, confirm, field, hline, label, note, page_header, row,
+                       section, stat_row, themed)
 
 try:  # phát âm thanh ngay trong app; máy thiếu QtMultimedia thì mở bằng trình duyệt
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -26,6 +27,7 @@ except Exception:  # noqa: BLE001
 VA_DEFAULT = {"speed": 1, "nfe": 32, "gap": .28, "format": "mp3", "split": "sentence", "voice": "", "music_id": "",
               "music_volume": .12, "normalize": True}
 VA_STATUS = {"draft": "Sẵn sàng", "waiting": "Chờ", "running": "Đang tạo", "done": "Xong", "error": "Lỗi"}
+VA_KIND = {"draft": "muted", "waiting": "warn", "running": "accent", "done": "ok", "error": "danger"}
 AUDIO_EXT = (".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".webm")
 
 
@@ -79,186 +81,234 @@ class VoicePage(Page):
         self._player = None
         self.voice_file = ""
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Horizontal)
-        outer.addWidget(split)
+        lay = scroll_page(self)
+        self.engine_toggle = button("Cài Engine", icon="settings", slot=self.toggle_engine)
+        lay.addWidget(page_header("Audio workspace", "HanaMedia AI Voice",
+                                  "Tạo giọng nói tự nhiên và quản lý dự án lời dẫn ngay trên máy.",
+                                  [button("Quản lý giọng", icon="users", slot=lambda: self.show_pane("clone")), self.engine_toggle]))
+        self.st_engine = StatCard("zap", "Engine", "—", "F5-TTS · Local")
+        self.st_voices = StatCard("mic", "Giọng đã lưu", "0", "Profile cục bộ")
+        self.st_files = StatCard("volume", "Tệp âm thanh", "0", "Lịch sử tạo")
+        lay.addWidget(stat_row(self.st_engine, self.st_voices, self.st_files))
 
-        # ---- cột trái ----
-        nav = QFrame()
-        nav.setObjectName("sidebar")
-        nl = QVBoxLayout(nav)
-        nl.addWidget(label("HanaMedia AI Voice", "h2"))
-        nl.addWidget(label("F5-TTS chạy trên máy · tài khoản được cấp quyền", "muted"))
-        nl.addWidget(label("CÔNG CỤ GIỌNG NÓI", "muted"))
-        self.nav_group = QButtonGroup(self)
-        self.nav_tts = QPushButton("Chuyển văn bản thành giọng nói")
-        self.nav_clone = QPushButton("Nhân bản giọng nói")
-        for b, pane in ((self.nav_tts, "tts"), (self.nav_clone, "clone")):
-            b.setCheckable(True)
-            b.setProperty("tab", True)
-            b.clicked.connect(lambda _=False, p=pane: self.show_pane(p))
-            self.nav_group.addButton(b)
-            nl.addWidget(b)
-        self.voice_count = label("Giọng nói: 0", "muted")
-        nl.addWidget(self.voice_count)
-        nl.addStretch(1)
-        self.engine_text = label("AI Engine…", "muted")
-        nl.addWidget(self.engine_text)
-        split.addWidget(nav)
+        body = QHBoxLayout()
+        body.setSpacing(14)
+        lay.addLayout(body)
+        left = QVBoxLayout()
+        left.setSpacing(14)
+        body.addLayout(left, 1)
 
-        # ---- giữa ----
+        # ---- văn bản đọc ----
+        main, ml = section("Văn bản đọc")
+        self.tabs = Segmented([("tts", "Tạo giọng nói"), ("project", "Dự án"), ("clone", "Nhân bản giọng")], "tts")
+        self.tabs.changed.connect(self._tab)
+        ml.addWidget(row(self.tabs))
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_editor())
         self.stack.addWidget(self._build_project())
         self.stack.addWidget(self._build_clone())
-        split.addWidget(self.stack)
+        ml.addWidget(self.stack)
+        self.main_section = main
+        left.addWidget(main)
 
-        # ---- cột phải ----
-        self.side = QTabWidget()
-        self.side.addTab(self._scroll(self._build_settings()), "⚙ Cài đặt")
-        self.side.addTab(self._build_history(), "🕘 Lịch sử")
-        split.addWidget(self.side)
-        split.setSizes([220, 640, 360])
+        # ---- lịch sử ----
+        hist, hl = section("Lịch sử tạo", button("Dọn dự án cũ (> 7 ngày)", icon="trash", slot=self.clean_old,
+                                                  tip="Xóa các dự án đã làm xong từ hơn 7 ngày trước"))
+        self.history_box = QVBoxLayout()
+        self.history_box.setSpacing(8)
+        hl.addLayout(self.history_box)
+        left.addWidget(hist)
+
+        # ---- AI Engine (ẩn, mở bằng nút Cài Engine) ----
+        self.engine_box = self._build_engine()
+        self.engine_box.hide()
+        left.addWidget(self.engine_box)
+        left.addStretch(1)
+
+        # ---- thiết lập giọng ----
+        side = self._build_settings()
+        side.setFixedWidth(330)
+        body.addWidget(side, 0, Qt.AlignTop)
+        lay.addStretch(1)
 
         self.timer = QTimer(self, interval=2500, timeout=self.load)
         self.render_controls()
         self.show_pane("tts")
 
     # ------------------------------------------------------------------ dựng giao diện
-    @staticmethod
-    def _scroll(widget):
-        area = QScrollArea()
-        area.setWidgetResizable(True)
-        area.setWidget(widget)
-        return area
-
     def _build_editor(self):
         w = QWidget()
         lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 4, 0, 0)
+        lay.setSpacing(10)
         self.title_edit = QLineEdit()
         self.title_edit.setMaxLength(80)
-        self.title_edit.setPlaceholderText("🏷 Tên tác vụ (tên tập tin tải xuống)")
-        self.split_line = button("Tách bằng dấu xuống dòng", slot=lambda: self.set_va(split="line"))
-        self.split_sentence = button("✂ Chia theo câu", slot=lambda: self.set_va(split="sentence"))
-        for b in (self.split_line, self.split_sentence):
-            b.setCheckable(True)
-        lay.addWidget(row(self.title_edit, self.split_line, self.split_sentence, stretch_end=False))
+        self.title_edit.setPlaceholderText("Tên tác vụ (tên tập tin tải xuống)")
+        self.split_seg = Segmented([("sentence", "Chia theo câu"), ("line", "Mỗi dòng 1 file")], self.va["split"])
+        self.split_seg.changed.connect(lambda k: self.set_va(split=k))
+        lay.addWidget(row(self.title_edit, self.split_seg, stretch_end=False))
+        self.text_caption = label("Nội dung", "fieldLabel", wrap=False)
+        lay.addWidget(self.text_caption)
         self.text = QPlainTextEdit()
-        self.text.setPlaceholderText("Nhập văn bản của bạn vào đây. Chèn [ngắt 1s] để tạm dừng. Bấm 📂 để mở tệp .txt hoặc .srt.")
+        self.text.setPlaceholderText("Nhập văn bản của bạn vào đây. Chèn [ngắt 1s] để tạm dừng. Bấm Nhập TXT / SRT để mở tệp.")
+        self.text.setMinimumHeight(170)
         self.text.textChanged.connect(self.count)
-        lay.addWidget(self.text, 1)
-        self.count_label = label("0 ký tự", "muted", wrap=False)
-        self.generate_btn = button("✦ Tạo giọng nói", primary=True, slot=self.generate)
-        lay.addWidget(row(button("📂", slot=self.upload_text, tip="Tải tệp .txt / .srt"),
-                          button("✎ Chuẩn hóa tiếng Việt", slot=self.normalize_text), button("⏱ Thêm tạm dừng", slot=self.add_pause),
-                          None, self.count_label, self.generate_btn, stretch_end=False))
+        lay.addWidget(self.text)
+        self.lang_pill = Pill("Tiếng Việt", "accent")
+        self.count_label = label("0 ký tự", "small", wrap=False)
+        lay.addWidget(row(self.lang_pill, self.count_label, None, button("Chuẩn hóa tiếng Việt", icon="pen", slot=self.normalize_text),
+                          button("Thêm tạm dừng", icon="clock", slot=self.add_pause),
+                          button("Nhập TXT / SRT", icon="upload", slot=self.upload_text), stretch_end=False))
+        lay.addWidget(note("Mỗi đoạn văn có thể được tạo âm thanh riêng, dễ chỉnh sửa và ghép vào video "
+                           "(chọn “Mỗi dòng 1 file”).", "accent", "mic"))
+        self.generate_btn = button("Tạo giọng nói", primary=True, icon="zap", slot=self.generate)
+        self.generate_btn.setMinimumHeight(38)
+        lay.addWidget(self.generate_btn)
         return w
 
     def _build_project(self):
         w = QWidget()
         lay = QVBoxLayout(w)
-        self.project_title = label("Dự án mới", "h2", wrap=False)
-        self.export_btn = button("⇩ Xuất", primary=True, slot=lambda: self.download({"group": self.group}))
-        lay.addWidget(row(button("←", slot=self.back), self.project_title, None, button("⇪ Tải lên", slot=self.project_upload),
-                          button("🗑 Xóa dự án", danger=True, slot=lambda: self.group and self.delete_group(self.group)), self.export_btn,
-                          stretch_end=False))
-        self.progress = label("Hoàn thành: 0 / 0", "muted")
+        lay.setContentsMargins(0, 4, 0, 0)
+        lay.setSpacing(10)
+        self.project_title = label("Dự án mới", "h3", wrap=False)
+        self.export_btn = button("Xuất", primary=True, icon="download", slot=lambda: self.download({"group": self.group}))
+        back = button("", icon="chevron-left", slot=self.back, tip="Về Tạo giọng nói")
+        back.setObjectName("topIcon")
+        lay.addWidget(row(back, self.project_title, None, button("Tải lên", icon="upload", slot=self.project_upload),
+                          button("Xóa dự án", danger=True, icon="trash", slot=lambda: self.group and self.delete_group(self.group)),
+                          self.export_btn, stretch_end=False))
+        self.progress = label("Hoàn thành: 0 / 0", "small")
+        self.project_bar = QProgressBar()
+        self.project_bar.setTextVisible(False)
         lay.addWidget(self.progress)
+        lay.addWidget(self.project_bar)
+        self.project_empty = label("Chưa mở dự án nào. Chọn “Mỗi dòng 1 file” rồi bấm Tạo, hoặc mở một dự án trong Lịch sử tạo.", "muted")
+        lay.addWidget(self.project_empty)
         self.rows_box = QVBoxLayout()
-        holder = QWidget()
-        holder.setLayout(self.rows_box)
-        lay.addWidget(self._scroll(holder), 1)
-        self.project_count = label("", "muted", wrap=False)
-        lay.addWidget(row(None, self.project_count, button("✦ Tạo giọng nói", primary=True, slot=self.project_generate), stretch_end=False))
+        self.rows_box.setSpacing(8)
+        lay.addLayout(self.rows_box)
+        self.project_count = label("", "small", wrap=False)
+        self.project_go = button("Tạo giọng nói", primary=True, icon="zap", slot=self.project_generate)
+        lay.addWidget(row(None, self.project_count, self.project_go, stretch_end=False))
         return w
 
     def _build_clone(self):
-        inner = QWidget()
-        lay = QVBoxLayout(inner)
-        lay.addWidget(label("🎙 Nhân bản giọng nói", "h1"))
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 4, 0, 0)
+        lay.setSpacing(10)
         lay.addWidget(label("Tải một đoạn giọng mẫu ngắn — F5-TTS học giọng ngay trên máy, không cần huấn luyện.", "muted"))
-        box, bl = card()
-        form = QFormLayout()
         self.voice_name = QLineEdit()
         self.voice_name.setMaxLength(60)
         self.voice_name.setPlaceholderText("Ví dụ: Giọng nam trầm kể chuyện")
-        self.voice_file_label = label("WAV, MP3, M4A, FLAC · 5–12 giây", "muted")
+        self.voice_file_label = label("WAV, MP3, M4A, FLAC · 5–12 giây", "small")
         self.voice_text = QPlainTextEdit()
-        self.voice_text.setMaximumHeight(80)
+        self.voice_text.setFixedHeight(70)
         self.voice_text.setPlaceholderText("Xin chào, hôm nay chúng ta cùng khám phá…")
-        form.addRow("1. Tên giọng", self.voice_name)
-        form.addRow("2. Giọng mẫu", row(button("Chọn file…", slot=self.pick_voice_file), self.voice_file_label, stretch_end=False))
-        form.addRow("3. Lời mẫu (khuyên dùng)", self.voice_text)
-        bl.addLayout(form)
-        bl.addWidget(label("Gõ đúng từng chữ trong đoạn mẫu — tạo nhanh và giống giọng hơn. Để trống thì engine tự nhận dạng (một lần).", "muted"))
+        lay.addWidget(field("1. Tên giọng", self.voice_name))
+        lay.addWidget(field("2. Giọng mẫu", row(button("Chọn file…", icon="upload", slot=self.pick_voice_file), self.voice_file_label)))
+        lay.addWidget(field("3. Lời mẫu (khuyên dùng)", self.voice_text))
+        lay.addWidget(label("Gõ đúng từng chữ trong đoạn mẫu — tạo nhanh và giống giọng hơn. Để trống thì engine tự nhận dạng (một lần).", "small"))
         self.voice_clean = QCheckBox("Tự chọn đoạn 8–12 giây rõ nhất & lọc ồn khi cần")
         self.voice_clean.setChecked(True)
         self.voice_consent = QCheckBox("Tôi xác nhận đây là giọng của tôi hoặc đã được chủ giọng đồng ý cho nhân bản.")
-        bl.addWidget(self.voice_clean)
-        bl.addWidget(self.voice_consent)
-        self.voice_save_btn = button("✦ Lưu hồ sơ giọng", primary=True, slot=self.save_voice)
-        bl.addWidget(row(self.voice_save_btn))
-        bl.addWidget(label("Mẹo: một người nói, không nhạc nền, không tiếng vọng · 5–12 giây · có lời mẫu chính xác · giọng mẫu đều, rõ.", "muted"))
-        lay.addWidget(box)
-        self.voices_title = label("Thư viện giọng", "h2")
+        lay.addWidget(self.voice_clean)
+        lay.addWidget(self.voice_consent)
+        self.voice_save_btn = button("Lưu hồ sơ giọng", primary=True, icon="sparkles", slot=self.save_voice)
+        lay.addWidget(row(self.voice_save_btn))
+        lay.addWidget(note("Mẹo: một người nói, không nhạc nền, không tiếng vọng · 5–12 giây · có lời mẫu chính xác · giọng mẫu đều, rõ.",
+                           "accent", "help"))
+        self.voices_title = label("Thư viện giọng", "h3")
         lay.addWidget(self.voices_title)
         self.voices_box = QVBoxLayout()
+        self.voices_box.setSpacing(8)
         lay.addLayout(self.voices_box)
-        lay.addStretch(1)
-        return self._scroll(inner)
+        return w
 
     def _build_settings(self):
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        self.preset = QComboBox()
-        self.preset.activated.connect(self.apply_preset)
-        lay.addWidget(label("Mẫu cài đặt", "muted"))
-        lay.addWidget(row(self.preset, button("💾", slot=self.save_preset, tip="Lưu cài đặt hiện tại thành mẫu"),
-                          button("🗑", slot=self.delete_preset, tip="Xóa mẫu đang chọn"), stretch_end=False))
-        self.model_name = label("⚡ F5-TTS · trên máy", "muted")
-        lay.addWidget(self.model_name)
+        frame, lay = section("Thiết lập giọng")
+        lay.setSpacing(8)
+        # giọng đang chọn
+        tile = QFrame()
+        tile.setObjectName("refTile")
+        tl = QHBoxLayout(tile)
+        tl.setContentsMargins(12, 9, 12, 9)
+        ic = QLabel()
+        ic.setFixedSize(30, 30)
+        ic.setObjectName("statIcon")
+        ic.setAlignment(Qt.AlignCenter)
+        themed(ic, lambda c: ic.setPixmap(icons.pixmap("user", c["accent_fg"], 16)))
+        tl.addWidget(ic)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        self.voice_now = label("Chưa có giọng", "h3", wrap=False)
+        self.voice_now_sub = label("Vào Nhân bản giọng để thêm", "small", wrap=False)
+        col.addWidget(self.voice_now)
+        col.addWidget(self.voice_now_sub)
+        tl.addLayout(col, 1)
+        self.voice_now_pill = Pill("", "accent")
+        tl.addWidget(self.voice_now_pill)
+        lay.addWidget(tile)
         self.voice_pick = QComboBox()
         self.voice_pick.activated.connect(lambda _i: self.set_va(voice=self.voice_pick.currentData() or ""))
-        lay.addWidget(label("Chọn giọng nói", "muted"))
-        lay.addWidget(row(self.voice_pick, button("▶", slot=lambda: self.va["voice"] and self.play(f"/api/voice/ref/{self.va['voice']}"),
-                                                  tip="Nghe giọng mẫu"), stretch_end=False))
+        listen = button("", icon="play", slot=lambda: self.va["voice"] and self.play(f"/api/voice/ref/{self.va['voice']}"), tip="Nghe giọng mẫu")
+        listen.setFixedWidth(40)
+        lay.addWidget(field("Giọng đọc", row(self.voice_pick, listen, stretch_end=False)))
+        self.preset = QComboBox()
+        self.preset.activated.connect(self.apply_preset)
+        delete = button("", icon="trash", slot=self.delete_preset, tip="Xóa mẫu đang chọn")
+        delete.setFixedWidth(40)
+        lay.addWidget(field("Mẫu cài đặt", row(self.preset, delete, stretch_end=False)))
+        self.model_name = label("F5-TTS · trên máy", "small")
+        lay.addWidget(label("THAM SỐ ĐỌC", "groupLabel", wrap=False))
         self.sliders = {}
-        for key_, text, lo, hi, step in (("speed", "Tốc độ", 0.7, 1.3, 0.05), ("nfe", "Chất lượng (bước suy luận)", 16, 64, 8),
+        for key_, text, lo, hi, step in (("speed", "Tốc độ", 0.7, 1.3, 0.05), ("nfe", "Độ chi tiết (NFE)", 16, 64, 8),
                                          ("gap", "Khoảng nghỉ giữa câu", 0, 1.5, 0.02), ("music_volume", "Âm lượng nhạc nền", 0, 0.5, 0.01)):
             s = slider(lo, hi, step, float(self.va[key_]))
-            lab = label(text, "muted")
+            name = label(text, "fieldLabel", wrap=False)
+            val = label("", "small", wrap=False)
             s.valueChanged.connect(lambda _v, k=key_, s=s: self.set_va(**{k: int(s.real()) if k == "nfe" else s.real()}))
-            self.sliders[key_] = (s, lab, text)
-            lay.addWidget(lab)
+            self.sliders[key_] = (s, val, text, name)
+            lay.addWidget(row(name, None, val, stretch_end=False))
             lay.addWidget(s)
-        self.fmt_mp3 = button("MP3", slot=lambda: self.set_va(format="mp3"))
-        self.fmt_wav = button("WAV", slot=lambda: self.set_va(format="wav"))
-        for b in (self.fmt_mp3, self.fmt_wav):
-            b.setCheckable(True)
-        lay.addWidget(row(label("Định dạng", wrap=False), self.fmt_mp3, self.fmt_wav))
+        self.fmt = Segmented([("mp3", "MP3"), ("wav", "WAV")], self.va["format"])
+        self.fmt.changed.connect(lambda k: self.set_va(format=k))
+        lay.addWidget(field("Định dạng xuất", self.fmt))
         self.music = QComboBox()
         self.music.activated.connect(lambda _i: self.set_va(music_id=self.music.currentData() or ""))
-        lay.addWidget(label("Nhạc nền", "muted"))
-        lay.addWidget(self.music)
-        self.norm = QCheckBox("Chuẩn hoá âm lượng −16 LUFS (mức YouTube / TikTok)")
+        lay.addWidget(field("Nhạc nền", self.music))
+        self.norm = Switch()
         self.norm.clicked.connect(lambda on: self.set_va(normalize=bool(on)))
-        lay.addWidget(self.norm)
-        lay.addWidget(row(button("↺ Đặt lại giá trị", slot=self.reset)))
+        self.norm.setToolTip("Chuẩn hoá âm lượng −16 LUFS (mức YouTube / TikTok)")
+        lay.addWidget(row(label("Chuẩn hóa âm lượng", wrap=False), None, self.norm, stretch_end=False))
+        lay.addWidget(hline())
+        lay.addWidget(button("Lưu mẫu cài đặt", icon="check", slot=self.save_preset))
+        lay.addWidget(button("Đặt lại giá trị", icon="refresh", slot=self.reset))
+        self.engine_note = note("AI Engine…", "muted", "check")
+        self.engine_text = self.engine_note.text
+        lay.addWidget(self.engine_note)
+        lay.addWidget(self.model_name)
+        for w in (self.voice_pick, self.preset, self.music):
+            w.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            w.setMinimumContentsLength(8)
+        return frame
 
-        box, bl = card()
-        self.engine_chip = label("AI Engine & checkpoint · —", "h2")
-        bl.addWidget(self.engine_chip)
+    def _build_engine(self):
+        box, bl = section("AI Engine & checkpoint")
+        self.engine_chip = box.title
         self.facts = label("", "muted")
         bl.addWidget(self.facts)
         self.install_btn = button("Cài AI Engine", primary=True, slot=self.install)
-        bl.addWidget(row(self.install_btn, button("Nạp lại mô hình", slot=self.restart),
-                         button("Mở thư mục", slot=lambda: self._post("/api/voice/open", {}))))
-        self.install_info = label("", "muted")
+        bl.addWidget(row(self.install_btn, button("Nạp lại mô hình", icon="refresh", slot=self.restart),
+                         button("Mở thư mục", icon="folder", slot=lambda: self._post("/api/voice/open", {}))))
+        self.install_info = label("", "small")
         bl.addWidget(self.install_info)
-        bl.addWidget(label("Checkpoint chính thức F5TTS_v1_Base là CC BY-NC 4.0 (thử nghiệm, không thương mại) và đọc tiếng Việt chưa tốt. "
-                           "Đọc tiếng Việt tốt cần checkpoint tiếng Việt — kiểm tra giấy phép của nó.", "muted"))
-        form = QFormLayout()
+        bl.addWidget(note("Checkpoint chính thức F5TTS_v1_Base là CC BY-NC 4.0 (thử nghiệm, không thương mại) và đọc tiếng Việt chưa tốt. "
+                          "Đọc tiếng Việt tốt cần checkpoint tiếng Việt — kiểm tra giấy phép của nó.", "warn", "alert"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(8)
         self.cfg_model, self.cfg_ckpt, self.cfg_vocab = QLineEdit(), QLineEdit(), QLineEdit()
         self.cfg_model.setPlaceholderText("F5TTS_v1_Base")
         self.cfg_ckpt.setPlaceholderText("để trống = checkpoint chính thức")
@@ -267,32 +317,29 @@ class VoicePage(Page):
             self.cfg_parallel.addItem(t, v)
         self.cfg_mode.addItem("Development (thử nghiệm)", "development")
         self.cfg_mode.addItem("Commercial (checkpoint đã có quyền thương mại)", "commercial")
-        form.addRow("Model", self.cfg_model)
-        form.addRow("Checkpoint riêng", self.cfg_ckpt)
-        form.addRow("File vocab", self.cfg_vocab)
-        form.addRow("Số luồng đọc (GPU)", self.cfg_parallel)
-        form.addRow("Chế độ", self.cfg_mode)
-        bl.addLayout(form)
-        bl.addWidget(row(button("Lưu cấu hình", slot=self.save_config)))
-        bl.addWidget(label("Nhật ký cài đặt / engine", "muted"))
+        for i, (cap, wdg) in enumerate((("Model", self.cfg_model), ("Checkpoint riêng", self.cfg_ckpt), ("File vocab", self.cfg_vocab),
+                                        ("Số luồng đọc (GPU)", self.cfg_parallel), ("Chế độ", self.cfg_mode))):
+            grid.addWidget(field(cap, wdg), i // 2, i % 2)
+        bl.addLayout(grid)
+        bl.addWidget(row(button("Lưu cấu hình", icon="check", slot=self.save_config)))
+        bl.addWidget(label("Nhật ký cài đặt / engine", "fieldLabel"))
         self.log = QPlainTextEdit()
+        self.log.setObjectName("log")
         self.log.setReadOnly(True)
-        self.log.setMinimumHeight(160)
+        self.log.setFixedHeight(170)
         bl.addWidget(self.log)
-        self.engine_box = box
-        lay.addWidget(box)
-        lay.addStretch(1)
-        return w
+        return box
 
-    def _build_history(self):
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        self.history_box = QVBoxLayout()
-        holder = QWidget()
-        holder.setLayout(self.history_box)
-        lay.addWidget(self._scroll(holder), 1)
-        lay.addWidget(row(button("🧹 Dọn dự án cũ (> 7 ngày)", slot=self.clean_old, tip="Xóa các dự án đã làm xong từ hơn 7 ngày trước")))
-        return w
+    def toggle_engine(self):
+        self.engine_box.setVisible(not self.engine_box.isVisible())
+
+    def _tab(self, key):
+        if key == "project" and not self.group:
+            groups = sorted({j.get("group"): float(j.get("created") or 0) for j in (self.data or {}).get("jobs") or [] if j.get("group")}.items(),
+                            key=lambda kv: -kv[1])
+            if groups:
+                self.group = groups[0][0]
+        self.show_pane(key)
 
     # ------------------------------------------------------------------ vòng đời
     def on_show(self):
@@ -344,30 +391,28 @@ class VoicePage(Page):
 
     def render_controls(self):
         v = self.va
-        for k, (s, lab, text) in self.sliders.items():
+        for k, (s, lab, _text, _name) in self.sliders.items():
             s.blockSignals(True)
             s.set_real(v[k])
             s.blockSignals(False)
-            val = {"speed": f"{float(v['speed']):.2f}", "nfe": str(int(v["nfe"])), "gap": f"{float(v['gap']):.2f}s",
-                   "music_volume": f"{round(float(v['music_volume']) * 100)}%"}[k]
-            lab.setText(f"{text}: {val}")
-        vol = self.sliders["music_volume"]
-        vol[0].setVisible(bool(v["music_id"]))
-        vol[1].setVisible(bool(v["music_id"]))
+            lab.setText({"speed": f"{float(v['speed']):.2f}×", "nfe": str(int(v["nfe"])), "gap": f"{float(v['gap']):.2f} giây",
+                         "music_volume": f"{round(float(v['music_volume']) * 100)}%"}[k])
+        for w in self.sliders["music_volume"][::3] + self.sliders["music_volume"][1:2]:
+            w.setVisible(bool(v["music_id"]))
         i = self.music.findData(v["music_id"])
         if i >= 0:
             self.music.setCurrentIndex(i)
         self.norm.setChecked(v["normalize"] is not False)
-        self.fmt_mp3.setChecked(v["format"] == "mp3")
-        self.fmt_wav.setChecked(v["format"] == "wav")
-        self.split_line.setChecked(v["split"] == "line")
-        self.split_sentence.setChecked(v["split"] == "sentence")
-        self.generate_btn.setText("☰ Tạo dự án (mỗi dòng 1 file)" if v["split"] == "line" else "✦ Tạo giọng nói")
+        self.fmt.set_current(v["format"])
+        self.split_seg.set_current(v["split"])
+        self.generate_btn.setText("  Tạo dự án (mỗi dòng 1 file)" if v["split"] == "line" else "  Tạo giọng nói")
         self.count()
 
     def count(self):
         t = self.text.toPlainText()
         lines = len([x for x in t.split("\n") if x.strip()])
+        paras = len([x for x in re.split(r"\n\s*\n|\n", t) if x.strip()])
+        self.text_caption.setText(f"Nội dung · {paras} đoạn" if paras else "Nội dung")
         self.count_label.setText(f"{len(t):,} ký tự".replace(",", ".")
                                  + (f" · {lines} dòng" if self.va["split"] == "line" else f" · ~{max(1, round(len(t) / 900))} phút đọc"))
 
@@ -437,7 +482,8 @@ class VoicePage(Page):
     def show_pane(self, pane):
         self.pane = pane
         self.stack.setCurrentIndex({"tts": 0, "project": 1, "clone": 2}[pane])
-        (self.nav_clone if pane == "clone" else self.nav_tts).setChecked(True)
+        self.tabs.set_current(pane)
+        self.main_section.title.setText({"tts": "Văn bản đọc", "project": "Dự án giọng", "clone": "Nhân bản giọng nói"}[pane])
         self.render()
 
     def render(self):
@@ -450,8 +496,16 @@ class VoicePage(Page):
         self.engine_text.setText(f"Đang cài AI Engine: {ins.get('phase')}" if ins.get("running") else "AI Engine chưa cài" if not stt.get("installed")
                                  else f"AI Engine sẵn sàng · {worker.get('device') or ''}" + (f" · {stt['parallel']} luồng" if (stt.get("parallel") or 1) > 1 else "")
                                  if ready else "Đang nạp mô hình…" if worker.get("loading") else "AI Engine đã cài")
+        self.st_engine.set("Đang cài" if ins.get("running") else "Chưa cài" if not stt.get("installed") else "Sẵn sàng" if ready
+                           else "Đang nạp" if worker.get("loading") else "Đã cài", f"F5-TTS · {worker.get('device') or 'Local'}")
+        self.engine_note.setProperty("kind", "ok" if ready else "warn" if not stt.get("installed") else "muted")
+        self.engine_note.style().unpolish(self.engine_note)
+        self.engine_note.style().polish(self.engine_note)
+        if not stt.get("installed") and not getattr(self, "_engine_opened", False):
+            self._engine_opened = True
+            self.engine_box.show()
         ckpt = str(cfg.get("ckpt") or "")
-        self.model_name.setText("⚡ F5-TTS · " + (re.split(r"[\\/]", ckpt)[-1] if ckpt else f"{cfg.get('model')} · trên máy"))
+        self.model_name.setText("F5-TTS · " + (re.split(r"[\\/]", ckpt)[-1] if ckpt else f"{cfg.get('model')} · trên máy"))
         self.engine_chip.setText("AI Engine & checkpoint · " + ("Đang cài…" if ins.get("running") else "Đã cài" if stt.get("installed") else "Chưa cài"))
         facts = [("Python", stt.get("python") or "chưa có 3.10–3.12"), ("Card đồ hoạ", stt.get("gpu") or "không thấy NVIDIA (chạy CPU — chậm)"),
                  ("Checkpoint", re.split(r"[\\/]", ckpt)[-1] if ckpt else f"{cfg.get('model')} (chính thức · CC BY-NC)"),
@@ -480,9 +534,14 @@ class VoicePage(Page):
                 bar.setValue(bar.maximum())
         # giọng
         profiles = d.get("profiles") or []
-        self.voice_count.setText(f"Giọng nói: {len(profiles)}")
+        self.st_voices.set(str(len(profiles)), "Profile cục bộ")
         if not any(p.get("id") == self.va["voice"] for p in profiles):
             self.va["voice"] = profiles[0].get("id") if profiles else ""
+        cur = next((p for p in profiles if p.get("id") == self.va["voice"]), None)
+        self.voice_now.setText(cur.get("name") if cur else "Chưa có giọng")
+        self.voice_now_sub.setText(f"{cur.get('seconds')}s giọng mẫu" + (" · có lời mẫu" if cur.get("ref_text") else "") if cur
+                                   else "Vào Nhân bản giọng để thêm")
+        self.voice_now_pill.set("Đã chọn" if cur else "")
         if fw is not self.voice_pick:
             self.voice_pick.clear()
             for p in profiles:
@@ -494,14 +553,19 @@ class VoicePage(Page):
         self._paint("voices", self.voices_box, (profiles, self.va["voice"]), lambda: self._voice_items(profiles))
         # dự án
         jobs = d.get("jobs") or []
+        self.st_files.set(str(sum(1 for j in jobs if j.get("status") == "done")), "Lịch sử tạo")
+        self.project_empty.setVisible(not self.group)
+        for w in (self.progress, self.project_bar, self.project_count, self.project_go, self.export_btn):
+            w.setVisible(bool(self.group))
         if self.pane == "project" and self.group:
             rows = sorted([j for j in jobs if j.get("group") == self.group], key=lambda j: j.get("index") or 0)
             done = sum(1 for j in rows if j.get("status") == "done")
             self.project_title.setText((rows[0].get("group_title") if rows else None) or "Dự án")
             self.progress.setText(f"Hoàn thành: {done} / {len(rows)}")
+            self.project_bar.setValue(round(100 * done / len(rows)) if rows else 0)
             self.export_btn.setEnabled(bool(done))
             self.project_count.setText(f"{sum(int(j.get('chars') or 0) for j in rows):,} ký tự · {len(rows)}/500 voice".replace(",", "."))
-            if not (fw and isinstance(fw, (QLineEdit, QPlainTextEdit)) and self.stack.widget(1).isAncestorOf(fw)):
+            if not (fw and isinstance(fw, (QLineEdit, QPlainTextEdit)) and fw.hasFocus() and self.stack.widget(1).isAncestorOf(fw)):
                 self._paint("rows", self.rows_box, (rows, self.editing), lambda: [self._job_row(j) for j in rows])
         # lịch sử
         groups, singles = {}, []
@@ -532,93 +596,122 @@ class VoicePage(Page):
             box.addWidget(w)
         box.addStretch(1)
 
+    @staticmethod
+    def _tile():
+        box = QFrame()
+        box.setObjectName("sceneRow")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(6)
+        return box, lay
+
+    @staticmethod
+    def _small(text, slot, icon=None, danger=False, tip=None):
+        b = button(text, slot=slot, icon=icon, danger=danger, tip=tip)
+        b.setObjectName("small")
+        return b
+
     def _voice_items(self, profiles):
         if not profiles:
-            return [label("🎙 Chưa có giọng nào. Tải giọng mẫu ở trên để bắt đầu.", "muted")]
+            return [label("Chưa có giọng nào. Tải giọng mẫu ở trên để bắt đầu.", "muted")]
         out = []
         for p in profiles:
-            box, bl = card()
+            box, bl = self._tile()
             using = p.get("id") == self.va["voice"]
             ref = p.get("ref_text") or ""
             tag = ("Lời mẫu tự nhận dạng" if p.get("ref_text_auto") else "Có lời mẫu") if ref else "Chưa có lời mẫu"
-            bl.addWidget(label(f"{p.get('name')} · {p.get('seconds')}s · {tag}" + (" · Đang dùng" if using else ""), "h2"))
+            bl.addWidget(row(label(str(p.get("name")), "h3", wrap=False), label(f"{p.get('seconds')}s · {tag}", "small", wrap=False), None,
+                             Pill("Đang dùng" if using else "", "accent"), stretch_end=False))
             if ref:
-                bl.addWidget(label(f"“{ref[:110]}{'…' if len(ref) > 110 else ''}”", "muted"))
-            btns = [button("▶ Nghe", slot=lambda _=False, i=p.get("id"): self.play(f"/api/voice/ref/{i}"))]
+                bl.addWidget(label(f"“{ref[:110]}{'…' if len(ref) > 110 else ''}”", "small"))
+            btns = [self._small("Nghe", lambda _=False, i=p.get("id"): self.play(f"/api/voice/ref/{i}"), "play")]
             if not using:
-                btns.append(button("Dùng giọng này", slot=lambda _=False, i=p.get("id"): (self.set_va(voice=i), self.toast("Đã chọn giọng đọc."))))
-            btns.append(button("Xóa", danger=True, slot=lambda _=False, i=p.get("id"): self.delete_profile(i)))
+                btns.append(self._small("Dùng giọng này", lambda _=False, i=p.get("id"): (self.set_va(voice=i), self.toast("Đã chọn giọng đọc.")), "check"))
+            btns.append(self._small("Xóa", lambda _=False, i=p.get("id"): self.delete_profile(i), "trash", danger=True))
             bl.addWidget(row(*btns))
             out.append(box)
         return out
 
     def _job_row(self, j):
-        box, bl = card()
+        box, bl = self._tile()
         jid = j.get("id")
         if self.editing == jid:
             name, text = QLineEdit(j.get("title") or ""), QPlainTextEdit(j.get("text") or "")
-            text.setMaximumHeight(80)
-            bl.addWidget(row(label(f"#{j.get('index')}", wrap=False), name, stretch_end=False))
+            text.setFixedHeight(80)
+            bl.addWidget(row(label(f"#{j.get('index')}", "sceneNo", wrap=False), name, stretch_end=False))
             bl.addWidget(text)
             bl.addWidget(row(button("Lưu", primary=True, slot=lambda: self.save_edit(jid, name.text(), text.toPlainText())),
                              button("Hủy", slot=lambda: self.set_editing(None))))
             return box
-        status = VA_STATUS.get(j.get("status"), j.get("status")) + (f" {j.get('done')}/{j.get('total')}" if j.get("status") == "running" else "")
-        bl.addWidget(label(f"#{j.get('index')} · {j.get('title')} · {status}", "h2" if j.get("status") != "error" else "error"))
-        bl.addWidget(label(str(j.get("text") or "")))
+        st = j.get("status")
+        status = VA_STATUS.get(st, st) + (f" {j.get('done')}/{j.get('total')}" if st == "running" else "")
+        bl.addWidget(row(label(f"{int(j.get('index') or 0):02d}", "sceneNo", wrap=False), label(str(j.get("title") or ""), "h3", wrap=False), None,
+                         Pill(status, VA_KIND.get(st, "muted")), stretch_end=False))
+        bl.addWidget(label(str(j.get("text") or ""), "small"))
         if j.get("error"):
             bl.addWidget(label(str(j["error"]), "error"))
         btns = []
-        if j.get("status") == "done":
-            btns.append(button("▶ Nghe", slot=lambda: self.play(f"/api/voice/file/{jid}")))
-            btns.append(button("⇩", slot=lambda: self.download({"id": jid}), tip="Tải về (lưu vào Downloads/HanaMedia Voice)"))
-        if j.get("status") != "running":
-            btns.append(button("✎", slot=lambda: self.set_editing(jid), tip="Sửa"))
-        if j.get("status") == "error":
-            btns.append(button("↻", slot=lambda: self._post("/api/voice/retry", {"id": jid, "again": False}, lambda _r: self.load()), tip="Thử lại"))
+        if st == "done":
+            btns.append(self._small("Phát", lambda: self.play(f"/api/voice/file/{jid}"), "play"))
+            btns.append(self._small("Lưu tệp", lambda: self.download({"id": jid}), "download", tip="Tải về (lưu vào Downloads/HanaMedia Voice)"))
+        if st != "running":
+            btns.append(self._small("Sửa", lambda: self.set_editing(jid), "pen"))
+        if st == "error":
+            btns.append(self._small("Thử lại", lambda: self._post("/api/voice/retry", {"id": jid, "again": False}, lambda _r: self.load()), "refresh"))
         if btns:
             bl.addWidget(row(*btns))
         return box
 
     def _hist_item(self, it):
-        box, bl = card()
+        box, bl = self._tile()
         if it.get("g"):
             lst, g = it["list"], it["g"]
             done = sum(1 for x in lst if x.get("status") == "done")
             running = any(x.get("status") in ("waiting", "running") for x in lst)
-            bl.addWidget(label(f"☰ {lst[0].get('group_title') or 'Dự án'}", "h2"))
-            bl.addWidget(label(f"{len(lst)}/500 voice · xong {done}/{len(lst)}" + (" · đang tạo…" if running else ""), "muted"))
-            delete = button("🗑 Xóa", danger=True, slot=lambda: self.delete_group(g), tip="Xóa dự án này")
+            kind = ("Đang tạo", "accent") if running else ("Xong", "ok") if done == len(lst) else (f"{done}/{len(lst)}", "muted")
+            bl.addWidget(row(label(str(lst[0].get("group_title") or "Dự án"), "h3", wrap=False), None, Pill(*kind), stretch_end=False))
+            bl.addWidget(label(f"Dự án · {len(lst)}/500 voice · xong {done}/{len(lst)}", "small"))
+            if running and lst:
+                bar = QProgressBar()
+                bar.setTextVisible(False)
+                bar.setValue(round(100 * done / len(lst)))
+                bl.addWidget(bar)
+            delete = self._small("Xóa", lambda: self.delete_group(g), "trash", danger=True, tip="Xóa dự án này")
             delete.setEnabled(not running)
-            bl.addWidget(row(button("Mở dự án", slot=lambda: self.open_group(g)), delete))
+            bl.addWidget(row(self._small("Mở dự án", lambda: self.open_group(g), "chevron-right"), delete))
             return box
         j = it["j"]
         jid, status = j.get("id"), j.get("status")
-        bl.addWidget(label(str(j.get("title")), "h2"))
-        bl.addWidget(label(f"{j.get('profile_name') or ''} · {int(j.get('chars') or 0):,} ký tự".replace(",", ".")
-                           + (f" · {fmt_sec(j['seconds'])}" if j.get("seconds") else ""), "muted"))
         pct = round(100 * (j.get("done") or 0) / j["total"]) if j.get("total") else 0
-        bl.addWidget(label(VA_STATUS.get(status, status) + (f" {j.get('done')}/{j.get('total')} ({pct}%)" if status in ("running", "waiting") else ""),
-                           "ok" if status == "done" else "error" if status == "error" else None))
+        text = VA_STATUS.get(status, status) + (f" {pct}%" if status in ("running", "waiting") and j.get("total") else "")
+        bl.addWidget(row(label(str(j.get("title")), "h3", wrap=False), None, Pill(text, VA_KIND.get(status, "muted")), stretch_end=False))
+        bl.addWidget(label(f"{j.get('profile_name') or ''} · {int(j.get('chars') or 0):,} ký tự".replace(",", ".")
+                           + (f" · {fmt_sec(j['seconds'])}" if j.get("seconds") else ""), "small"))
+        if status in ("running", "waiting"):
+            bar = QProgressBar()
+            bar.setTextVisible(False)
+            bar.setValue(pct)
+            bl.addWidget(bar)
         if j.get("error"):
             bl.addWidget(label(str(j["error"]), "error"))
         elif j.get("note"):
-            bl.addWidget(label(str(j["note"]), "muted"))
+            bl.addWidget(label(str(j["note"]), "small"))
         btns = []
         if status == "done":
-            btns.append(button("▶ Nghe", slot=lambda: self.play(f"/api/voice/file/{jid}")))
-            btns.append(button("⇩ Tải về", slot=lambda: self.download({"id": jid})))
+            btns.append(self._small("Phát", lambda: self.play(f"/api/voice/file/{jid}"), "play"))
+            btns.append(self._small("Lưu tệp", lambda: self.download({"id": jid}), "download"))
         if status in ("error", "done"):
             again = status == "done"
-            btns.append(button("Tạo bản mới" if again else "Thử lại", slot=lambda: self._post("/api/voice/retry", {"id": jid, "again": again}, lambda _r: self.load()),
-                               tip="Tạo bản mới (seed khác, đọc lại từ đầu) — bấm vài lần rồi chọn bản giống nhất" if again else None))
+            btns.append(self._small("Tạo bản mới" if again else "Thử lại",
+                                    lambda: self._post("/api/voice/retry", {"id": jid, "again": again}, lambda _r: self.load()), "refresh",
+                                    tip="Tạo bản mới (seed khác, đọc lại từ đầu) — bấm vài lần rồi chọn bản giống nhất" if again else None))
         if status in ("waiting", "running"):
-            btns.append(button("Dừng", slot=lambda: self._post("/api/voice/cancel", {"id": jid, "again": False}, lambda _r: self.load())))
-        btns.append(button("Thư mục", slot=lambda: self._post("/api/voice/open", {"id": jid, "again": False}),
-                           tip="Mở thư mục: nghe từng đoạn chunk_0000.wav…"))
+            btns.append(self._small("Dừng", lambda: self._post("/api/voice/cancel", {"id": jid, "again": False}, lambda _r: self.load()), "pause"))
+        btns.append(self._small("Thư mục", lambda: self._post("/api/voice/open", {"id": jid, "again": False}), "folder",
+                                tip="Mở thư mục: nghe từng đoạn chunk_0000.wav…"))
         if status != "running":
-            btns.append(button("Xóa", danger=True, slot=lambda: confirm(self, "Xóa tác vụ và file âm thanh?") and self._post(
-                "/api/voice/delete", {"id": jid, "again": False}, lambda _r: self.load())))
+            btns.append(self._small("Xóa", lambda: confirm(self, "Xóa tác vụ và file âm thanh?") and self._post(
+                "/api/voice/delete", {"id": jid, "again": False}, lambda _r: self.load()), "trash", danger=True))
         bl.addWidget(row(*btns))
         return box
 
@@ -685,7 +778,6 @@ class VoicePage(Page):
             def done(r):
                 job = r.get("job") or {}
                 self.toast(f"Đã thêm “{job.get('title')}” ({job.get('total')} đoạn) vào hàng đợi. Xem tab Lịch sử.")
-                self.side.setCurrentIndex(1)
                 self.load()
             self._post("/api/voice/create", dict(self.settings(), text=text, title=self.title_edit.text(), split="sentence"), done)
 

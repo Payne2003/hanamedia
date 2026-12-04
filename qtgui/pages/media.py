@@ -3,14 +3,16 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout)
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+                               QGridLayout, QHBoxLayout, QLineEdit, QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
 from ..api import ApiError, run_async
-from ..base import Page
-from ..widgets import button, confirm, label, row
+from .. import icons
+from ..base import Page, scroll_page
+from ..visuals import SceneArt
+from ..widgets import Segmented, StatCard, button, colors, confirm, label, note, page_header, row, stat_row
 
 CATEGORIES = {"character": "Nhân vật", "product": "Sản phẩm", "reference": "Tham chiếu", "other": "Khác"}
 SOURCES = {"uploaded": "Tải lên", "generated": "Do tool tạo", "imported": "Nhập từ thư mục"}
@@ -22,9 +24,114 @@ def size_text(n):
     return f"{n / 1048576:.1f} MB" if n >= 1048576 else f"{max(1, round(n / 1024))} KB"
 
 
+def aspect_text(w, h):
+    try:
+        r = float(w) / float(h)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return ""
+    for text, val in (("16:9", 16 / 9), ("9:16", 9 / 16), ("1:1", 1), ("4:3", 4 / 3), ("3:4", 3 / 4)):
+        if abs(r - val) < .04:
+            return text
+    return ""
+
+
+class MediaCard(QFrame):
+    """Thẻ media: ảnh thu nhỏ (hoặc khung video), tên, nhóm · nguồn, nút ⋯; ô chọn hiện khi rê chuột / đang chọn."""
+    H = 166
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.item = None
+        self.setObjectName("jobCard")
+        self.setFixedHeight(self.H)
+        self.setCursor(Qt.PointingHandCursor)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.art = SceneArt(height=112)
+        lay.addWidget(self.art)
+        self.check = QCheckBox(self.art)
+        self.check.move(10, 9)
+        self.check.toggled.connect(lambda on: self.item and self.page.select(self.item["id"], on))
+        body = QHBoxLayout()
+        body.setContentsMargins(11, 7, 6, 8)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        self.name = label("", "h3", wrap=False)
+        self.sub = label("", "small", wrap=False)
+        col.addWidget(self.name)
+        col.addWidget(self.sub)
+        body.addLayout(col, 1)
+        self.more = QToolButton()
+        self.more.setText("⋯")
+        self.more.setObjectName("topIcon")
+        self.more.setPopupMode(QToolButton.InstantPopup)
+        self.menu = QMenu(self.more)
+        self.menu.aboutToShow.connect(lambda: self.page.fill_menu(self.menu, self.item))
+        self.more.setMenu(self.menu)
+        body.addWidget(self.more, 0, Qt.AlignVCenter)
+        lay.addLayout(body)
+        self._hover = False
+
+    def show_item(self, item, selected):
+        self.item = item
+        image = item.get("media_type") == "image"
+        ext = Path(str(item.get("display_name") or "")).suffix.upper().lstrip(".") or ("JPG" if image else "MP4")
+        dims = f"{item['width']}×{item['height']}" if item.get("width") else ""
+        caption = " · ".join(x for x in ((ext if image else "MP4"), dims) if x)
+        badge = aspect_text(item.get("width"), item.get("height"))
+        if not item.get("available"):
+            self.art.set("status", status_icon="alert", status_text="File không còn trên máy", caption=caption)
+        elif image:
+            px = self.page.thumbs.get(item["id"])
+            self.art.set("image" if px else "status", status_icon="image", status_text="Đang tải ảnh…", caption=caption, badge=badge, pixmap=px)
+            if not px:
+                self.page.thumb(item["id"])
+        else:
+            self.art.set("status", status_icon="film", status_text="", caption=caption, badge=badge, play=True)
+        self.name.setText(str(item.get("display_name") or ""))
+        used = int(item.get("used_by_jobs") or 0) + int(item.get("used_by_characters") or 0)
+        tags = [CATEGORIES.get(item.get("category"), "") if image else "Video", SOURCES.get(item.get("source_type"), "")]
+        if item.get("running"):
+            tags.append("Đang chạy")
+        elif used:
+            tags.append(f"Đang dùng · {used}")
+        tags.append(size_text(item.get("file_size")))
+        self.sub.setText(" · ".join(t for t in tags if t))
+        self.setToolTip(f"{item.get('display_name')}\n" + time.strftime("%d/%m/%Y %H:%M", time.localtime(float(item.get("created_at") or 0))))
+        self.check.blockSignals(True)
+        self.check.setChecked(selected)
+        self.check.blockSignals(False)
+        self._sync()
+
+    def _sync(self):
+        self.check.setVisible(self._hover or self.check.isChecked() or bool(self.page.selected))
+
+    def enterEvent(self, e):
+        self._hover = True
+        self._sync()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self._sync()
+        super().leaveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.item:
+            if self.page.selected:
+                self.check.toggle()
+            else:
+                self.page.preview(self.item)
+        super().mouseReleaseEvent(e)
+
+
 class MediaPage(Page):
     key = "media"
     title = "Thư viện Video & Ảnh"
+    PAGE = 12
+    COLS = 4
 
     def __init__(self, window):
         super().__init__(window)
@@ -33,59 +140,93 @@ class MediaPage(Page):
         self.type = ""
         self.category = ""
         self.thumbs = {}
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.addWidget(label("Thư viện Video & Ảnh", "h1"))
-        lay.addWidget(label("Ảnh bạn tải lên, ảnh nhân vật và video Muse do tool tạo. Lưu trên máy.", "muted"))
-        lay.addWidget(row(button("📁 Mở thư mục", slot=self.open_folder), button("⟳ Làm mới", slot=self.load),
-                          button("+ Tải ảnh lên", primary=True, slot=self.upload)))
-        self.total = label("", "muted", wrap=False)
-        tbuttons, cbuttons = [], []
-        self.type_group, self.cat_group = QButtonGroup(self), QButtonGroup(self)
-        for value, text in (("", "Tất cả"), ("image", "Ảnh"), ("video", "Video")):
-            b = self._tab(text, self.type_group, lambda v=value: self._set("type", v))
-            b.setChecked(value == "")
-            tbuttons.append(b)
-        for value, text in (("", "Mọi nhóm"), ("character", "Nhân vật"), ("product", "Sản phẩm"), ("reference", "Tham chiếu")):
-            b = self._tab(text, self.cat_group, lambda v=value: self._set("category", v))
-            b.setChecked(value == "")
-            cbuttons.append(b)
+        self._loading_thumbs = set()
+        self.selected = set()
+        self.page_no = 0
+        self.characters = None
+        self.setAcceptDrops(True)
+
+        lay = scroll_page(self)
+        lay.addWidget(page_header("Asset management", "Thư viện Video & Ảnh",
+                                  "Tổ chức video, ảnh nhân vật, sản phẩm và tài sản tham chiếu của mọi dự án.",
+                                  [button("Mở thư mục", icon="folder", slot=self.open_folder),
+                                   button("Tải lên", primary=True, icon="upload", slot=self.upload)]))
+        self.st_all = StatCard("layers", "Tổng tài sản", "0")
+        self.st_img = StatCard("image", "Ảnh", "0")
+        self.st_vid = StatCard("film", "Video", "0")
+        self.st_chr = StatCard("user", "Nhân vật", "—")
+        lay.addWidget(stat_row(self.st_all, self.st_img, self.st_vid, self.st_chr))
+
+        self.type_seg = Segmented([("", "Tất cả"), ("image", "Ảnh"), ("video", "Video")], "")
+        self.type_seg.changed.connect(lambda v: self._set("type", v))
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Tìm theo tên…")
+        self.search.setPlaceholderText("Tìm tên hoặc thẻ…")
         self.search.setMaxLength(100)
+        self.search.setFixedWidth(220)
+        self.search.addAction(icons.icon("search", colors()["muted"]), QLineEdit.LeadingPosition)
         self._search_timer = QTimer(self, singleShot=True, interval=300, timeout=self.load)
         self.search.textChanged.connect(lambda _t: self._search_timer.start())
-        lay.addWidget(row(self.total, *tbuttons, *cbuttons, None, self.search, stretch_end=False))
-        self.limits_label = label("", "muted")
-        lay.addWidget(self.limits_label)
-        self.list = QListWidget()
-        self.list.setViewMode(QListWidget.IconMode)
-        self.list.setIconSize(QSize(160, 120))
-        self.list.setGridSize(QSize(190, 190))
-        self.list.setResizeMode(QListWidget.Adjust)
-        self.list.setSelectionMode(QListWidget.ExtendedSelection)
-        self.list.setWordWrap(True)
-        self.list.itemDoubleClicked.connect(lambda it: self.preview(it.data(Qt.UserRole)))
-        self.list.itemSelectionChanged.connect(self._selection)
-        lay.addWidget(self.list, 1)
-        self.sel_label = label("", "muted", wrap=False)
-        self.btn_view = button("Xem", slot=lambda: self._one(self.preview))
-        self.btn_rename = button("Đổi tên / nhóm", slot=lambda: self._one(self.edit))
-        self.btn_download = button("Tải", slot=lambda: self._one(self.download))
-        self.btn_delete = button("✕ Xóa đã chọn", danger=True, slot=self.delete_selected)
-        lay.addWidget(row(self.sel_label, self.btn_view, self.btn_rename, self.btn_download, self.btn_delete))
-        self._selection()
+        self.sort = QComboBox()
+        for k, t in (("new", "Mới nhất"), ("old", "Cũ nhất"), ("name", "Theo tên"), ("size", "Dung lượng")):
+            self.sort.addItem(t, k)
+        self.sort.activated.connect(lambda _i: self.render())
+        lay.addWidget(row(self.type_seg, None, self.search, self.sort, button("", icon="refresh", slot=self.load, tip="Làm mới"),
+                          stretch_end=False))
 
-    def _tab(self, text, group, slot):
-        b = QPushButton(text)
-        b.setCheckable(True)
-        b.setProperty("tab", True)
-        b.clicked.connect(slot)
-        group.addButton(b)
-        return b
+        self.cat_group = QButtonGroup(self)
+        chips = []
+        for value, text in (("", "Tất cả"), ("character", "Nhân vật"), ("product", "Sản phẩm"), ("reference", "Tham chiếu"),
+                            ("other", "Khác")):
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.setObjectName("chip")
+            b.setChecked(value == "")
+            b.clicked.connect(lambda _=False, v=value: self._set("category", v))
+            self.cat_group.addButton(b)
+            chips.append(b)
+        self.all_box = QCheckBox("Chọn tất cả")
+        self.all_box.clicked.connect(self.select_all)
+        self.btn_delete = button("Xóa (0)", icon="trash", slot=self.delete_selected)
+        lay.addWidget(row(*chips, None, self.all_box, self.btn_delete, stretch_end=False))
+
+        self.grid_box = QWidget()
+        self.grid = QGridLayout(self.grid_box)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(14)
+        self.cards = []
+        for i in range(self.PAGE):
+            c = MediaCard(self)
+            c.hide()
+            self.cards.append(c)
+            self.grid.addWidget(c, i // self.COLS, i % self.COLS)
+        for col in range(self.COLS):
+            self.grid.setColumnStretch(col, 1)
+        lay.addWidget(self.grid_box)
+        self.empty = note("Thư viện trống. Bấm Tải lên hoặc kéo thả ảnh vào đây.", "accent", "image")
+        lay.addWidget(self.empty)
+        self.limits_label = label("", "small")
+        self.foot = label("", "small", wrap=False)
+        self.pager = label("", "small", wrap=False)
+        self.prev_btn = button("", icon="chevron-left", slot=lambda: self.goto(self.page_no - 1))
+        self.next_btn = button("", icon="chevron-right", slot=lambda: self.goto(self.page_no + 1))
+        for b in (self.prev_btn, self.next_btn):
+            b.setObjectName("topIcon")
+        lay.addWidget(row(self.foot, None, self.pager, self.prev_btn, self.next_btn, stretch_end=False))
+        lay.addWidget(self.limits_label)
+        lay.addStretch(1)
+
+    # ---- kéo thả ảnh để tải lên ----
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        files = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        self.upload_files([f for f in files if f.lower().endswith(EXTS)])
 
     def _set(self, attr, value):
         setattr(self, attr, value)
+        self.page_no = 0
         self.load()
 
     def on_show(self):
@@ -99,57 +240,97 @@ class MediaPage(Page):
     def _got(self, data):
         self.items = data.get("items") or []
         self.limits = data.get("limits") or self.limits
-        self.total.setText(f"{(data.get('totals') or {}).get('all', len(self.items))} media")
+        totals = data.get("totals") or {}
+        self.st_all.set(str(totals.get("all", len(self.items))))
+        self.st_img.set(str(totals.get("image", 0)))
+        self.st_vid.set(str(totals.get("video", 0)))
+        if not (self.type or self.category or self.search.text().strip()):
+            self.characters = sum(1 for i in self.items if i.get("category") == "character")
+        self.st_chr.set("—" if self.characters is None else str(self.characters))
         self.limits_label.setText(f"JPG, JPEG, PNG, WEBP · tối đa {self.limits['max_file_mb']} MB mỗi ảnh · "
                                   f"{self.limits['max_batch']} ảnh mỗi lần")
-        self.list.clear()
-        for item in self.items:
-            image = item.get("media_type") == "image"
-            used = int(item.get("used_by_jobs") or 0) + int(item.get("used_by_characters") or 0)
-            tags = [("Ảnh" if image else "Video"), CATEGORIES.get(item.get("category"), item.get("category") or ""),
-                    SOURCES.get(item.get("source_type"), "")]
-            if item.get("running"):
-                tags.append("Đang chạy")
-            elif used:
-                tags.append(f"Đang dùng · {used}")
-            dims = "Video MP4" if not image else (f"{item['width']}×{item['height']} px" if item.get("width") else "Ảnh")
-            text = f"{item.get('display_name')}\n{dims} · {size_text(item.get('file_size'))}\n{' · '.join(t for t in tags if t)}"
-            it = QListWidgetItem(text if item.get("available") else text + "\n(File không còn trên máy)")
-            it.setData(Qt.UserRole, item)
-            it.setToolTip(text + "\n" + time.strftime("%d/%m/%Y %H:%M", time.localtime(float(item.get("created_at") or 0))))
-            if item["id"] in self.thumbs:
-                it.setIcon(self.thumbs[item["id"]])
-            elif image and item.get("available"):
-                self._thumb(item["id"], it)
-            self.list.addItem(it)
+        ids = {i["id"] for i in self.items}
+        self.selected &= ids
+        self.render()
+
+    def sorted_items(self):
+        key = self.sort.currentData()
+        items = list(self.items)
+        if key == "old":
+            items.sort(key=lambda i: float(i.get("created_at") or 0))
+        elif key == "name":
+            items.sort(key=lambda i: str(i.get("display_name") or "").lower())
+        elif key == "size":
+            items.sort(key=lambda i: -int(i.get("file_size") or 0))
+        return items
+
+    def render(self):
+        items = self.sorted_items()
+        pages = max(1, (len(items) + self.PAGE - 1) // self.PAGE)
+        self.page_no = max(0, min(self.page_no, pages - 1))
+        chunk = items[self.page_no * self.PAGE:(self.page_no + 1) * self.PAGE]
+        for i, card in enumerate(self.cards):
+            if i < len(chunk):
+                card.show_item(chunk[i], chunk[i]["id"] in self.selected)
+                card.show()
+            else:
+                card.hide()
+        self.empty.setVisible(not items)
+        self.grid_box.setVisible(bool(items))
+        self.foot.setText(f"{len(chunk)} / {len(items)} tài sản" + (" · kéo thả file để thêm nhanh" if items else ""))
+        self.pager.setText(f"Trang {self.page_no + 1} / {pages}")
+        self.prev_btn.setEnabled(self.page_no > 0)
+        self.next_btn.setEnabled(self.page_no < pages - 1)
         self._selection()
 
-    def _thumb(self, media_id, it):
+    def goto(self, n):
+        self.page_no = n
+        self.render()
+
+    def thumb(self, media_id):
+        if media_id in self._loading_thumbs:
+            return
+        self._loading_thumbs.add(media_id)
+
         def done(data):
             pix = QPixmap()
             if pix.loadFromData(data):
-                icon = QIcon(pix)
-                self.thumbs[media_id] = icon
-                try:
-                    it.setIcon(icon)
-                except RuntimeError:
-                    pass
+                self.thumbs[media_id] = pix
+                for c in self.cards:
+                    if c.item and c.item.get("id") == media_id and c.isVisible():
+                        c.art.set_pixmap(pix)
         run_async(lambda: self.api.get_bytes(f"/api/media/item/{media_id}/thumbnail"), done, lambda _e: None)
 
+    def select(self, media_id, on):
+        (self.selected.add if on else self.selected.discard)(media_id)
+        self._selection()
+
+    def select_all(self, on):
+        self.selected = {i["id"] for i in self.items} if on else set()
+        self.render()
+
     def _selected(self):
-        return [it.data(Qt.UserRole) for it in self.list.selectedItems()]
+        return [i for i in self.items if i["id"] in self.selected]
 
     def _selection(self):
-        n = len(self.list.selectedItems())
-        self.sel_label.setText(f"{n} đã chọn")
-        for b in (self.btn_view, self.btn_rename, self.btn_download):
-            b.setEnabled(n == 1)
+        n = len(self.selected)
+        self.btn_delete.setText(f"  Xóa ({n})")
         self.btn_delete.setEnabled(n > 0)
+        self.all_box.blockSignals(True)
+        self.all_box.setChecked(bool(self.items) and n == len(self.items))
+        self.all_box.blockSignals(False)
+        for c in self.cards:
+            c._sync()
 
-    def _one(self, fn):
-        items = self._selected()
-        if len(items) == 1:
-            fn(items[0])
+    def fill_menu(self, menu, item):
+        menu.clear()
+        if not item:
+            return
+        menu.addAction("Xem", lambda: self.preview(item))
+        menu.addAction("Đổi tên / nhóm", lambda: self.edit(item))
+        menu.addAction("Tải về", lambda: self.download(item))
+        menu.addSeparator()
+        menu.addAction("Xóa khỏi thư viện", lambda: self.delete_ids([item["id"]]))
 
     def preview(self, item):
         if not item.get("available"):
@@ -181,7 +362,9 @@ class MediaPage(Page):
                   "Đã lưu.", refresh=False)
 
     def delete_selected(self):
-        ids = [i["id"] for i in self._selected()]
+        self.delete_ids([i["id"] for i in self._selected()])
+
+    def delete_ids(self, ids):
         if not ids or not confirm(self, f"Xóa {len(ids)} media khỏi thư viện?" if len(ids) > 1 else "Xóa media này khỏi thư viện?"):
             return
 
@@ -206,6 +389,7 @@ class MediaPage(Page):
             done(result)
 
         def done(result):
+            self.selected -= set(ids)
             self.toast(f"Đã xóa {result.get('deleted')} media" + (
                 f"; {result['hidden']} media chỉ được ẩn (file được giữ cho prompt/nhân vật hoặc là video kết quả)" if result.get("hidden") else "") + ".")
             self.load()
