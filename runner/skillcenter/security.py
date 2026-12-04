@@ -6,6 +6,8 @@ Vai trò Skill Center suy ra từ bản quyền sẵn có của app:
   editor       role "manager" — như content + chạy workflow
   content      role "user" — xem, chạy workflow được phép, sửa kịch bản / sườn, báo lỗi video
   viewer       role "viewer" / chưa kích hoạt — chỉ xem
+Super Admin gán vai trò riêng cho từng tài khoản ở mục Bản quyền (ô «Vai trò AI Skill Center», ghi vào key dưới dạng
+quyền skill_dev / skill_editor / skill_content / skill_viewer) — có thì dùng vai trò đó thay cho bảng suy từ role ở trên.
 Super Admin chỉnh được ma trận (tab Phân quyền), nhưng các quyền "approve", "publish", "rollback", "manage_permissions",
 "install_engine" luôn chỉ dành cho super_admin (không mở rộng được).
 """
@@ -45,6 +47,8 @@ DEFAULTS = {
     "viewer": ["view"],
 }
 LICENSE_ROLE = {"super_admin": "super_admin", "admin": "dev", "manager": "editor", "user": "content", "viewer": "viewer"}
+# Quyền trong key bản quyền → vai trò Skill Center (Super Admin chọn cho từng tài khoản ở mục Bản quyền)
+KEY_ROLE = {"skill_dev": "dev", "skill_editor": "editor", "skill_content": "content", "skill_viewer": "viewer"}
 
 # Mẫu thông tin xác thực: che trước khi ghi log / nhật ký / audit và dùng để chặn khi nhập kỹ năng.
 SECRET_PATTERNS = [
@@ -134,4 +138,10 @@ def role_for(is_owner, license_status):
         return "viewer"
     if status.get("state") == "not_enforced":
         return "content"
-    return LICENSE_ROLE.get(str(status.get("role") or ""), "viewer")
+    role = str(status.get("role") or "")
+    if role == "super_admin":
+        return "super_admin"
+    chosen = [KEY_ROLE[p] for p in status.get("allowed") or [] if p in KEY_ROLE]
+    if chosen:  # vai trò gán riêng cho tài khoản này; lỡ có nhiều thì lấy vai trò ít quyền nhất
+        return max(chosen, key=ROLES.index)
+    return LICENSE_ROLE.get(role, "viewer")

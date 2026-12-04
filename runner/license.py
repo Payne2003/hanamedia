@@ -37,15 +37,21 @@ ROLES = ("super_admin", "admin", "manager", "user", "viewer")
 ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin / Reseller", "manager": "Manager / Team Lead",
               "user": "User / Operator", "viewer": "Viewer / Support"}
 PERMISSIONS = ("create_users", "renew", "manage_roles", "view_revenue", "manage_quota", "view_audit", "create_jobs",
-               "upload_media", "ai_voice", "narration", "universal")
+               "upload_media", "ai_voice", "narration", "universal",
+               "skill_dev", "skill_editor", "skill_content", "skill_viewer")
 FEATURES = ("ai_voice", "narration", "universal")  # chức năng riêng: chỉ tài khoản được Super Admin tick mới dùng
 PERMISSION_NAMES = {"create_users": "Tạo tài khoản con", "renew": "Gia hạn tài khoản", "manage_roles": "Quản lý role",
                     "view_revenue": "Xem doanh thu", "manage_quota": "Quản lý quota", "view_audit": "Xem audit logs",
                     "create_jobs": "Tạo job", "upload_media": "Tải media",
                     "ai_voice": "AI Voice (nhân bản giọng, đọc văn bản)", "narration": "Thoại phim (viết thoại + ghép giọng)",
-                    "universal": "Universal (phân tích hàng loạt video, chạy lần lượt theo dự án)"}
+                    "universal": "Universal (phân tích hàng loạt video, chạy lần lượt theo dự án)",
+                    "skill_dev": "AI Skill Center: Dev", "skill_editor": "AI Skill Center: Edit",
+                    "skill_content": "AI Skill Center: Content", "skill_viewer": "AI Skill Center: Chỉ xem"}
+# Vai trò AI Skill Center gán cho từng tài khoản (tối đa một). Không chọn = suy từ role bản quyền như trước.
+# Không có "skill_super_admin": duyệt / phát hành / khôi phục kỹ năng luôn chỉ máy Super Admin làm được.
+SKILL_ROLE_PERMISSIONS = ("skill_dev", "skill_editor", "skill_content", "skill_viewer")
 ROLE_DEFAULTS = {
-    "super_admin": list(PERMISSIONS),
+    "super_admin": [p for p in PERMISSIONS if p not in SKILL_ROLE_PERMISSIONS],
     "admin": ["create_users", "renew", "manage_roles", "view_revenue", "manage_quota", "create_jobs", "upload_media"],
     "manager": ["create_users", "renew", "view_revenue", "create_jobs", "upload_media"],
     "user": ["create_jobs", "upload_media"],
@@ -295,6 +301,9 @@ def clean_record(data):
         permissions = ROLE_DEFAULTS[role]
     if not isinstance(permissions, list) or any(p not in PERMISSIONS for p in permissions):
         raise LicenseError("Quyền không hợp lệ.")
+    permissions = list(dict.fromkeys(permissions))
+    if sum(p in SKILL_ROLE_PERMISSIONS for p in permissions) > 1:
+        raise LicenseError("Chỉ chọn một vai trò AI Skill Center cho mỗi tài khoản.")
     entries = data.get("devices") or []
     if isinstance(entries, str):
         entries = [d for d in re.split(r"[\s,;]+", entries) if d]
