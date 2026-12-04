@@ -900,7 +900,7 @@ async function pollClaude(){
 }
 setInterval(pollClaude,6000);setTimeout(pollClaude,1500);
 $('claudeSend').onclick=async()=>{const b=$('claudeSend');b.disabled=true;claudeBusy=true;const label=b.innerHTML;b.textContent='Đang chép video, đo điểm cắt, làm tờ ảnh… (video dài mất vài phút)';
-  try{const r=await claudeCall('/api/claude/send',{workflow:wf.owner?wf.slug:'wildlife',multi:wf.owner&&wf.slug==='universal'});if(r.sent_many){const q=r.sent_many;toast(`Đã chép ${q.items.length} video vào input/. Mở từng đoạn chat Claude / Codex và dán lệnh của từng dự án (nút “Chép lệnh”).${q.failed.length?` Bỏ qua ${q.failed.length} video lỗi: ${q.failed[0]}`:''}`,q.failed.length>0&&!q.items.length);}else if(r.queued)toast(`Đã nhận "${r.queued.name}". ${r.queued.position>1?`Đang xếp hàng thứ ${r.queued.position}. `:''}Tool tự chạy workflow bằng ${r.queued.engine==='codex'?'Codex':'Claude Code'} — theo dõi trong không gian và bảng bên dưới, xong tự vào Studio.`);else if(r.sent&&r.autorun&&r.engines&&!r.engines.claude&&!r.engines.codex){toast(`Đã chép "${r.sent.name}" vào input nhưng CHƯA tự chạy: tool không tìm thấy Claude Code (bản dòng lệnh) hay Codex trên máy này. App Claude desktop / claude.ai không phải Claude Code — bấm Kiểm tra máy để cài và đăng nhập.`,true);$('claudeFlow').open=true;checkMachine();}else if(r.sent)toast(`Đã gửi "${r.sent.name}" vào thư mục input${r.sent.cuts!=null?` (kèm ${r.sent.cuts} điểm cắt)`:''}. ${r.sent.pack?` · ${r.sent.pack.sheets} tờ ảnh`:''}. Mở Claude desktop hoặc Codex và gõ: Chạy hanamedia-wildlife-workflow`);}
+  try{const r=await claudeCall('/api/claude/send',{workflow:wf.owner?wf.slug:'wildlife',multi:wf.owner&&wf.slug==='universal'});if(r.sent_many){const q=r.sent_many;toast(`Đã chép ${q.items.length} video vào input/. Mở từng đoạn chat Claude / Codex và dán lệnh của từng dự án (nút “Chép lệnh”).${q.failed.length?` Bỏ qua ${q.failed.length} video lỗi: ${q.failed[0]}`:''}`,q.failed.length>0&&!q.items.length);}else if(r.queued)toast(`Đã nhận "${r.queued.name}". ${r.queued.position>1?`Đang xếp hàng thứ ${r.queued.position}. `:''}Tool tự chạy workflow bằng ${r.queued.engine==='codex'?'Codex':'Claude Code'} — theo dõi thanh tiến độ, xong tự vào Studio.`);else if(r.sent&&r.autorun&&r.engines&&!r.engines.claude&&!r.engines.codex){toast(`Đã chép "${r.sent.name}" vào input nhưng CHƯA tự chạy: tool không tìm thấy Claude Code (bản dòng lệnh) hay Codex trên máy này. App Claude desktop / claude.ai không phải Claude Code — bấm Kiểm tra máy để cài và đăng nhập.`,true);$('claudeFlow').open=true;checkMachine();}else if(r.sent)toast(`Đã gửi "${r.sent.name}" vào thư mục input${r.sent.cuts!=null?` (kèm ${r.sent.cuts} điểm cắt)`:''}. ${r.sent.pack?` · ${r.sent.pack.sheets} tờ ảnh`:''}. Mở Claude desktop hoặc Codex và gõ: Chạy hanamedia-wildlife-workflow`);}
   catch(error){toast(error.message,true);}finally{b.disabled=false;b.innerHTML=label;claudeBusy=false;}};
 $('claudeOpen').onclick=()=>claudeCall('/api/claude/folder',{action:'open'}).catch(e=>toast(e.message,true));
 $('claudeFolder').onclick=async()=>{try{await claudeCall('/api/claude/folder',{action:'pick'});toast('Đã đổi thư mục chung. Nhớ mở đúng thư mục này trong Claude desktop / Codex.');}
@@ -915,7 +915,7 @@ $('claudeList').onclick=e=>{const c=e.target.closest('[data-copy-cmd]');
       .then(()=>toast(`Đã chép lệnh của dự án "${c.dataset.copyCmd}". Mở một đoạn chat Claude / Codex mới rồi dán vào.`)).catch(()=>toast('Không chép được lệnh.',true));return;}
   const rv=e.target.closest('[data-open-review]');if(rv){e.preventDefault();showView('skills');skillCenter.openReview(rv.dataset.openReview);return;}
   const b=e.target.closest('[data-claude-import]');if(b)claudeImport(b.dataset.claudeImport,b.dataset.claudeSig,false,b.dataset.again==='1');};
-// ---- Không gian Agent 3D: phòng điều khiển — Master Agent (điều phối) + 3 robot agent ngồi bàn, theo dõi tiến độ thật ----
+// ---- Không gian Agent: thanh tiến độ % của kịch bản đang chạy, khung yêu cầu / chạy / nhật ký, tóm tắt kịch bản ----
 const HQ_AGENTS={
   conductor:{title:'Master Agent',sub:'Điều phối',skill:'hanamedia-wildlife-workflow',color:'#5ab8ff',
     tasks:[['tool','Nhận video & gói đo sẵn'],['analyst','Lập kế hoạch cảnh'],['writer','Phân công 3 agent'],['writer','Kiểm soát chất lượng'],['conductor','Tổng hợp & xuất kết quả']]},
@@ -932,7 +932,7 @@ const WF_UI={
   wildlife:{theme:'default',order:['tool','analyst','writer','conductor','studio'],flow:HQ_FLOW,
     cols:{tool:'Tool',analyst:'Agent 1 · Phân tích',writer:'Agent 2 · Viết prompt',conductor:'Master · Điều phối',studio:'Agent 3 · Studio'},
     icons:{tool:'📥',analyst:'🔍',writer:'✍️',conductor:'🎛️',studio:'🎬',done:'✅'},item:'video',board:'Bảng workflow · Động vật hoang dã',
-    intro:'Master Agent điều phối 3 robot agent: Phân tích video → Viết prompt → Studio · Muse. Theo dõi từng video ngay trong phòng điều khiển.',
+    intro:'Master Agent điều phối 3 robot agent: Phân tích video → Viết prompt → Studio · Muse. Theo dõi tiến độ từng video ngay tại đây.',
     empty:'Chưa có video nào. Bấm <b>Gửi video cho agent</b>, rồi mở Claude desktop / Codex trong thư mục HanaMedia và gõ: <code>Chạy hanamedia-wildlife-workflow</code>',
     titles:{analyst:'LIVE · PHÂN TÍCH',writer:'LIVE · VIẾT PROMPT',studio:'LIVE · STUDIO MUSE'}},
   'thoai-phim':{theme:'studio',order:['tool','analyst','writer','studio','conductor'],
@@ -952,72 +952,52 @@ function wfUi(){const slug=wf.owner?wf.slug:'wildlife';if(WF_UI[slug])return WF_
     flow:[['tool','Nhận dữ liệu'],['analyst',n('analyst')],['writer',n('writer')],['conductor',n('conductor')],['studio',n('studio')],['done','Hoàn tất']],item:'việc',board:`Bảng workflow · ${w?.name||''}`,
     intro:w?.description||'Workflow riêng của bạn.',empty:`Chưa có việc nào đang chạy. Bấm <b>▶ Chạy</b> ở khung Workflow${w?.command?` — hoặc gõ: <code>${esc(w.command)}</code>`:''}`,
     titles:{analyst:`LIVE · ${n('analyst')}`.toUpperCase().slice(0,26),writer:`LIVE · ${n('writer')}`.toUpperCase().slice(0,26),studio:`LIVE · ${n('studio')}`.toUpperCase().slice(0,26)}};}
-let hqUiKey='';
-function applyWfUi(){const ui=wfUi(),k=(wf.owner?wf.slug:'wildlife')+'|'+JSON.stringify(ui.cols);
-  hq3d?.setTheme(ui.theme,ui.titles);
-  if(k===hqUiKey)return;hqUiKey=k;
-  $('hq').dataset.theme=ui.theme;$('hqFlow').dataset.theme=ui.theme;
-  $('hqFlow').innerHTML=ui.flow.map(([id,label],i)=>`<div class="fstep" data-step="${id}"><span class="fnum">${i+1}</span><span class="fico">${ui.icons[id]||'▫️'}</span><span class="flabel">${esc(label)}</span></div>${i<ui.flow.length-1?'<span class="farrow">➜</span>':''}`).join('');
-  $('boardTitle').textContent=ui.board;$('boardEmpty').innerHTML=ui.empty;$('agentsIntro').textContent=ui.intro;
-  for(const id of ['analyst','writer','studio'])HQ_AGENTS[id].tasks=ui.tasks?.[id]||(ui===WF_UI.wildlife?HQ_DEFAULTS[id].tasks:WF_GENERIC_TASKS);
-  HQ_AGENTS.conductor.tasks=ui.master||HQ_DEFAULTS.conductor.tasks;
-}
-let agentsData=null,agentsTimer=null,agentsRaf=0,hqBuilt=false;const hqCam={x:0,y:0,tx:0,ty:0,auto:true,t:0};
-let hq3d=null;
-function buildHQ(){
-  if(hqBuilt)return;hqBuilt=true;
-  const labelEls={};
-  for(const id of ['conductor','analyst','writer','studio']){
-    const a=HQ_AGENTS[id],el=document.createElement('div');el.className='hq-label'+(id==='conductor'?' master':'');el.dataset.agent=id;el.style.setProperty('--c',a.color);
-    el.innerHTML=id==='conductor'?`<div class="badge master"><b>${a.title}</b><small>(${a.sub})</small></div>`:`<div class="badge"><span class="ico">${a.icon}</span><b>${a.title}</b><small>(${a.sub})</small></div><ul class="tasks"></ul>`;
-    $('hqLabels').appendChild(el);labelEls[id]=el;
-  }
-  import('/hq3d.js').then(mod=>{
-    if(!mod.mount($('hq'),$('hqCanvas'),labelEls)){$('hqFallback').hidden=false;return;}
-    hq3d=mod;mod.setAuto(hqCam.auto);hqUiKey='';if(!$('agentsView').hidden)mod.start();renderAgents();
-  }).catch(()=>{$('hqFallback').hidden=false;});
-}
-function renderSpin(){$('agentsSpin').setAttribute('aria-pressed',String(hqCam.auto));$('agentsSpin').classList.toggle('active',hqCam.auto);}
+let agentsData=null,agentsTimer=null,agentFocusName='';
 function currentStage(item){return wfUi().order.find(id=>item.stages[id]!=='done')||'done';}
 function renderAgents(){
   const data=agentsData;if(!data)return;
-  try{applyWfUi();}catch{}
-  const ui=wfUi();
-  const board=data.board||[];
+  const ui=wfUi(),board=data.board||[];$('agentsIntro').textContent=ui.intro;
   const focus=board.find(b=>currentStage(b)!=='done')||board[0];
-  $('boardFolder').textContent=`Thư mục chung: ${data.folder}`;
-  const stateOf=id=>board.some(b=>b.stages[id]==='working')?'working':board.some(b=>b.stages[id]==='error')?'error':board.some(b=>b.stages[id]==='done')?'done':'waiting';
-  const states={},screens={};
-  for(const id of ['conductor','analyst','writer','studio']){
-    const a=HQ_AGENTS[id],st=stateOf(id);states[id]=st;
-    screens[id]=board.filter(b=>b.stages[id]==='working').slice(0,4).map(b=>({name:b.name,pct:id==='studio'&&b.studio.total?Math.round(100*b.studio.done/b.studio.total):b.percent}));
-    const el=document.querySelector(`.hq-label[data-agent="${id}"]`);if(!el)continue;
-    el.classList.remove('working','done','waiting','error');el.classList.add(st);
-    if(id==='conductor')continue;
-    const fs=focus?focus.stages[id]:'waiting';
-    el.querySelector('.tasks').innerHTML=a.tasks.map((t,i)=>{const on=fs==='done'||(fs==='working'&&i<2);const spin=fs==='working'&&i===2;return `<li class="${on?'on':spin?'spin':''}"><i></i>${esc(t)}</li>`;}).join('')+
-      `<li class="who">${st==='working'?`Đang làm ${board.filter(b=>b.stages[id]==='working').length} ${ui.item}`:st==='done'?`Đã xong ${board.filter(b=>b.stages[id]==='done').length} ${ui.item}`:'Đang chờ'}</li>`;
-  }
-  hq3d?.update(states,screens,focus?focus.percent:null);
-  const m=HQ_AGENTS.conductor;
-  $('hqMasterList').innerHTML=`<div class="cl-title">${focus?esc(focus.name):`Chưa có ${ui.item}`}</div>`+m.tasks.map(([stage,label])=>{const s=focus?focus.stages[stage]:'waiting';return `<div class="cl ${s==='done'?'on':s==='working'?'spin':''}"><i></i>${esc(label)}</div>`;}).join('');
-  const active=focus?currentStage(focus):null;
-  document.querySelectorAll('#hqFlow .fstep').forEach(f=>{const id=f.dataset.step,s=id==='done'?(active==='done'?'done':'waiting'):focus?focus.stages[id]:'waiting';f.className='fstep '+s+(id===active?' now':'');});
-  // bảng workflow
-  const order=ui.order,name=ui.cols;
-  const text={waiting:'Chờ',working:'Đang làm',done:'Xong',error:'Lỗi'};
-  $('boardHead').innerHTML=`<th>${ui.item.charAt(0).toUpperCase()+ui.item.slice(1)}</th>`+order.map(id=>`<th>${name[id]}</th>`).join('')+'<th>Tiến độ</th>';
-  $('boardRows').innerHTML=board.map(item=>`<tr><td><b>${esc(item.name)}</b><small>${esc(item.video||'(không còn video trong input)')}</small></td>${order.map(id=>{const st=item.stages[id];
-      const extra=id==='studio'&&item.studio.total?`<small>${item.studio.done}/${item.studio.total} video${item.studio.running?` · ${item.studio.running} đang chạy`:''}${item.studio.error?` · ${item.studio.error} lỗi`:''}</small>`:'';
-      return `<td><span class="stage ${st}">${text[st]||st}</span>${extra}</td>`;}).join('')}<td><div class="meter"><i data-w="${item.percent}"></i></div><small>${item.percent}%</small></td></tr>`).join('');
-  $('boardRows').querySelectorAll('.meter i').forEach(i=>i.style.width=i.dataset.w+'%');
-  $('boardEmpty').hidden=board.length>0;
+  const active=focus?currentStage(focus):null,step=ui.flow.find(([id])=>id===active);
+  const pct=focus?Math.max(0,Math.min(100,Math.round(Number(focus.percent)||0))):0;
+  const failed=!!focus&&Object.values(focus.stages).includes('error');
+  $('apName').textContent=focus?focus.name:`Chưa có ${ui.item} đang chạy`;
+  $('apStep').textContent=!focus?'':failed?' · có bước bị lỗi — xem nhật ký':active==='done'?' · hoàn tất':step?` · đang ở bước: ${step[1]}`:'';
+  $('apPct').textContent=pct+'%';$('apFill').style.width=pct+'%';$('apBar').setAttribute('aria-valuenow',String(pct));
+  $('agentProgress').classList.toggle('error',failed);$('agentProgress').classList.toggle('done',!!focus&&active==='done');
+  $('apSteps').innerHTML=ui.flow.map(([id,label],i)=>{const st=id==='done'?(active==='done'?'done':'waiting'):focus?focus.stages[id]||'waiting':'waiting';
+    return `<li class="${st}${id===active?' now':''}"><span>${i+1}</span>${esc(label)}</li>`;}).join('');
+  agentFocusName=focus?.name||'';renderScriptSummary();
 }
+// Tóm tắt kịch bản: kết quả trùng tên việc đang chạy, không có thì kịch bản mới nhất trong output/ (chỉ đọc, không mở bản duyệt)
+const asState={key:'',at:0,html:'',busy:false};
+function pickScript(){const list=(claude?.results||[]).filter(r=>!r.error&&/\.json$/i.test(r.file||''));if(!list.length)return null;
+  const n=agentFocusName.trim().toLowerCase();return (n&&list.find(r=>String(r.name||'').toLowerCase()===n))||list[0];}
+function scriptSummaryHtml(s){
+  const total=s.acts?.seconds??s.scenes.reduce((a,x)=>a+(x.duration||0),0);
+  const state=s.state==='Approved'?'<b class="ok">đã duyệt</b>':s.state==='Reviewing'?'<b class="bad">đang chờ duyệt</b>':'chưa mở duyệt';
+  return `<div class="as-stats"><span><b>${s.scenes.length}</b> cảnh</span><span><b>${Number(total).toLocaleString('vi-VN')}</b> giây${s.acts?.target?` · mục tiêu ${esc(s.acts.target)} giây`:''}</span>`+
+    `<span><b>${s.acts?.rows?.length||0}</b> hồi</span><span>Phiên bản v${s.version} · ${state}</span><span>Cập nhật ${new Date(s.updated*1000).toLocaleString('vi-VN',{dateStyle:'short',timeStyle:'short'})}</span></div>`+
+    (s.reply?`<div class="sc-reply as-reply"><b>Agent trả lời</b><p>${esc(s.reply)}</p></div>`:'')+skillCenter.actTable(s.acts)+
+    `<h3>Các cảnh</h3><ol class="as-scenes">${s.scenes.map(x=>`<li><div class="as-tags"><span class="as-n">Cảnh ${esc(x.scene)}</span>${x.act!=null&&x.act!==''?`<span class="as-act">Hồi ${esc(x.act)}</span>`:''}<span>${x.duration??'?'} giây</span></div>`+
+      `<div><b>${esc(x.title||'')}</b><small>${esc(x.text)}</small></div></li>`).join('')}</ol>`;
+}
+async function renderScriptSummary(){
+  if($('agentsView').hidden||asState.busy)return;const r=pickScript();
+  if(!r){asState.key='';asState.html='';$('asInfo').textContent='';$('asOpen').hidden=true;
+    $('asBody').innerHTML='<p class="detail">Chưa có kịch bản nào. Khi Claude Code / Codex viết xong kịch bản vào output/, tóm tắt hiện ở đây.</p>';return;}
+  const k=`${r.path}|${r.updated}|${r.script_review}`;if(k===asState.key&&Date.now()-asState.at<10000)return;
+  asState.busy=true;
+  try{const s=await api('/api/skills/script-summary',{file:r.path});const html=scriptSummaryHtml(s);
+    if(html!==asState.html){asState.html=html;$('asBody').innerHTML=html;}
+    $('asInfo').textContent=`· ${s.name}${agentFocusName&&s.name.toLowerCase()!==agentFocusName.toLowerCase()?' (kịch bản mới nhất)':''}`;$('asOpen').hidden=false;$('asOpen').dataset.file=s.file;}
+  catch(error){asState.html='';$('asBody').innerHTML=`<p class="detail error">${esc(error.message)}</p>`;$('asOpen').hidden=true;}
+  finally{asState.key=k;asState.at=Date.now();asState.busy=false;}
+}
+$('asOpen').onclick=()=>{const f=$('asOpen').dataset.file;if(f){showView('skills');skillCenter.openReview(f);}};
 async function pollAgents(){if($('agentsView').hidden||!key)return;try{agentsData=await api('/api/claude/board',{workflow:wf.slug});renderAgents();}catch(error){}if(wf.owner)pollWorkflow();}
-function openAgents(){buildHQ();loadWorkflows();renderSpin();if(!agentsData){agentsData={board:[],folder:''};renderAgents();}pollAgents();clearInterval(agentsTimer);agentsTimer=setInterval(pollAgents,3000);hq3d?.start();}
-function closeAgents(){clearInterval(agentsTimer);agentsTimer=null;hq3d?.stop();}
-$('agentsSpin').onclick=()=>{hqCam.auto=!hqCam.auto;hq3d?.setAuto(hqCam.auto);renderSpin();};
-$('agentsReset').onclick=()=>{hq3d?.resetView();};
+function openAgents(){loadWorkflows();if(!agentsData){agentsData={board:[],folder:''};renderAgents();}pollAgents();clearInterval(agentsTimer);agentsTimer=setInterval(pollAgents,3000);}
+function closeAgents(){clearInterval(agentsTimer);agentsTimer=null;}
 $('agentsSend').onclick=()=>$('claudeSend').click();
 // ---- Nhiều workflow (chỉ máy Super Admin): kỹ năng gốc, yêu cầu thay đổi, chạy Claude Code / Codex ----
 const wf={owner:false,list:[],engines:{},slug:(()=>{try{return localStorage.getItem('hq.workflow')||'wildlife';}catch{return 'wildlife';}})(),status:null,loaded:false};
@@ -1028,7 +1008,7 @@ function currentWf(){return wf.list.find(w=>w.slug===wf.slug)||wf.list[0];}
 async function loadWorkflows(){
   try{const r=await api('/api/workflows/list',{});wf.owner=true;wf.limited=!!r.limited;wf.list=r.workflows;wf.engines=r.engines;}
   catch{wf.owner=false;wf.list=[];}
-  $('wfPick').hidden=$('wfNew').hidden=$('wfPanel').hidden=!wf.owner;
+  $('wfPick').hidden=$('wfNew').hidden=$('wfPanel').hidden=$('wfSettings').hidden=!wf.owner;
   if(!wf.owner){wf.slug='wildlife';return;}
   if(!wf.list.some(w=>w.slug===wf.slug))wf.slug='wildlife';
   $('wfSelect').innerHTML=wf.list.map(w=>`<option value="${esc(w.slug)}">${esc(w.name)}</option>`).join('');$('wfSelect').value=wf.slug;
@@ -1075,7 +1055,7 @@ async function pollWorkflow(){if(!wf.owner)return;try{const r=await api('/api/wo
   const i=wf.list.findIndex(w=>w.slug===wf.slug);if(i>=0)wf.list[i]=r.workflow;
   if(was&&!r.status.running){toast(r.status.code===0?'Workflow đã chạy xong.':`Workflow dừng (mã ${r.status.code}). Xem nhật ký.`,r.status.code!==0);renderWorkflow();}else renderWfStatus();}catch{}}
 async function wfCall(path,body={}){const r=await api(path,{slug:wf.slug,...body});if(r.workflow){const i=wf.list.findIndex(w=>w.slug===r.workflow.slug);if(i>=0)wf.list[i]=r.workflow;else wf.list.push(r.workflow);}return r;}
-$('wfSelect').onchange=e=>{wf.slug=e.target.value;try{localStorage.setItem('hq.workflow',wf.slug);}catch{}wf.status=null;renderWorkflow();pollAgents();loadNarration();};
+$('wfSelect').onchange=e=>{wf.slug=e.target.value;asState.key='';try{localStorage.setItem('hq.workflow',wf.slug);}catch{}wf.status=null;renderWorkflow();pollAgents();loadNarration();};
 $('wfNew').onclick=async()=>{const name=prompt('Tên workflow mới (ví dụ: Phim hoạt hình, Review sản phẩm…)');if(!name||!name.trim())return;
   try{const r=await api('/api/workflows/save',{name:name.trim(),command:'',agents:{}});wf.list.push(r.workflow);wf.slug=r.workflow.slug;try{localStorage.setItem('hq.workflow',wf.slug);}catch{}
     $('wfSelect').insertAdjacentHTML('beforeend',`<option value="${esc(wf.slug)}">${esc(r.workflow.name)}</option>`);$('wfSelect').value=wf.slug;renderWorkflow();$('wfPanel').open=true;toast('Đã tạo workflow. Nạp kỹ năng rồi gắn kỹ năng cho từng agent.');}catch(error){toast(error.message,true);}};
@@ -1089,7 +1069,7 @@ $('wfOpen').onclick=()=>wfCall('/api/workflows/open').catch(e=>toast(e.message,t
 $('wfSync').onclick=async()=>{try{const r=await wfCall('/api/workflows/sync');toast(`Đã đồng bộ: ${r.sync.claude} kỹ năng cho Claude Code, ${r.sync.codex} cho Codex, ${r.sync.zip} file zip cho Claude desktop (thư mục dist của workflow).`);}catch(error){toast(error.message,true);}};
 $('wfAddRequest').onclick=async()=>{try{const r=await wfCall('/api/workflows/request',{text:$('wfRequest').value,target:$('wfTarget').value});currentWf().requests=r.requests;$('wfRequest').value='';renderWorkflow();toast('Đã thêm yêu cầu. Bấm Chạy (hoặc Chỉ áp dụng yêu cầu) để AI sửa kỹ năng.');}catch(error){toast(error.message,true);}};
 $('wfClearRequests').onclick=async()=>{if(!confirm('Xóa hết yêu cầu chưa xử lý?'))return;try{await wfCall('/api/workflows/clear-requests');currentWf().requests=[];renderWorkflow();}catch(error){toast(error.message,true);}};
-async function wfRun(engine,mode){try{const r=await wfCall('/api/workflows/run',{engine,mode});wf.status=r.status;renderWfStatus();toast(mode==='apply'?'Đang để AI sửa kỹ năng theo yêu cầu…':'Đã bắt đầu chạy workflow. Theo dõi trong không gian 3D và nhật ký.');}catch(error){toast(error.message,true);}}
+async function wfRun(engine,mode){try{const r=await wfCall('/api/workflows/run',{engine,mode});wf.status=r.status;renderWfStatus();toast(mode==='apply'?'Đang để AI sửa kỹ năng theo yêu cầu…':'Đã bắt đầu chạy workflow. Theo dõi thanh tiến độ và nhật ký.');}catch(error){toast(error.message,true);}}
 $('wfRunClaude').onclick=()=>wfRun('claude','run');$('wfRunCodex').onclick=()=>wfRun('codex','run');
 $('wfApply').onclick=()=>wfRun(wf.engines.claude?'claude':'codex','apply');
 $('wfStop').onclick=async()=>{try{const r=await wfCall('/api/workflows/stop');wf.status=r.status;renderWfStatus();}catch(error){toast(error.message,true);}};
@@ -1906,7 +1886,7 @@ $('jobReport').onclick=()=>{const m=location.hash.match(/^#job=([a-f0-9]{32})$/)
 $('reportClose').onclick=()=>$('reportDialog').close();
 $('reportForm').onsubmit=async e=>{e.preventDefault();const b=$('reportSend');b.disabled=true;
   try{const r=await api('/api/workflows/report-error',{slug:'universal',job_id:reportJob,text:$('reportText').value});
-    $('reportDialog').close();toast(r.applied?'Đã gửi báo lỗi. AI đang sửa kỹ năng và ghi bài học — theo dõi trong Không gian Agent 3D → Universal.':'Đã lưu báo lỗi. Máy chưa có Claude Code / Codex nên chưa tự sửa: vào Agent 3D → Universal → “Chỉ áp dụng yêu cầu”.');
+    $('reportDialog').close();toast(r.applied?'Đã gửi báo lỗi. AI đang sửa kỹ năng và ghi bài học — theo dõi trong Không gian Agent → Universal.':'Đã lưu báo lỗi. Máy chưa có Claude Code / Codex nên chưa tự sửa: vào Agent 3D → Universal → “Chỉ áp dụng yêu cầu”.');
   }catch(error){$('reportInfo').textContent=error.message;}finally{b.disabled=false;}};
 window.addEventListener('hashchange',updateReportButton);setInterval(updateReportButton,1500);setTimeout(()=>{if(!wf.loaded)loadWorkflows().catch(()=>{});},2500);
 function renderLibraryIfOpen(){if($('imageLibrary').open)loadPicker();}
