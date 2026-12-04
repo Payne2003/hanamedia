@@ -1,6 +1,6 @@
 # Thêm cho bản app Windows (cửa sổ app + đóng gói). Bản chạy bằng mã nguồn chỉ cần requirements.txt.
 -r requirements.txt
-PySide6>=6.6,<7  # giao diện mặc định (qtgui/)
+PySide6>=6.6,<7  # giao diện mặc định (hanaqt/)
 pywebview>=5,<7  # giao diện web dự phòng: desktop.py --web
 pyinstaller>=6.10,<7
 pillow>=10  # packaging/make_icons.py: đổi logo

@@ -1,4 +1,4 @@
-"""Kiểm thử giao diện Qt (qtgui/): hàm phụ trợ + smoke mở mọi trang trên backend thật với dữ liệu tạm.
+"""Kiểm thử giao diện Qt (hanaqt/): hàm phụ trợ + smoke mở mọi trang trên backend thật với dữ liệu tạm.
 
 Smoke chạy ở tiến trình con (QT_QPA_PLATFORM=offscreen, HOME tạm): không gọi AI / Muse, không gửi câu hỏi hỗ trợ,
 không tạo video. Bỏ qua khi máy không cài PySide6.
@@ -26,18 +26,18 @@ SMOKE = textwrap.dedent(r'''
     threading.Thread(target=server.serve_forever, daemon=True).start()
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
-    from qtgui.api import ApiClient
-    from qtgui.app import MainWindow
+    from hanaqt.api import ApiClient
+    from hanaqt.app import MainWindow
     qapp = QApplication(sys.argv)
     w = MainWindow(ApiClient(server.origin), "HANA MEDIA test", os.path.join(sys.argv[1], "web", "logo.png"))
     w.resize(1500, 950); w.show()
     keys = list(w.pages)
     def step(i=0):
         if i == len(keys):
-            from qtgui.support import SupportDialog
+            from hanaqt.support import SupportDialog
             d = SupportDialog(w); d.show()
             sk = w.pages["skills"]; w.show_page("skills")
-            from qtgui.pages.skills import TABS
+            from hanaqt.pages.skills import TABS
             tabs = [k for k, _ in TABS]
             def tab(j=0):
                 if j == len(tabs):
@@ -60,22 +60,33 @@ SMOKE = textwrap.dedent(r'''
 @unittest.skipUnless(HAS_QT, "chưa cài PySide6")
 class QtHelpers(unittest.TestCase):
     def test_cause_items_accepts_list_and_dict(self):
-        from qtgui.pages.skills import cause_items
+        from hanaqt.pages.skills import cause_items
         self.assertEqual(cause_items(["prompt", "lạ"])[0], ("prompt", "Prompt"))
         self.assertEqual(cause_items(["lạ"]), [("lạ", "lạ")])
         self.assertEqual(cause_items({"a": "A"}), [("a", "A")])
         self.assertEqual(cause_items(None), [])
 
     def test_media_aspect_text(self):
-        from qtgui.pages.media import aspect_text
+        from hanaqt.pages.media import aspect_text
         self.assertEqual(aspect_text(1920, 1080), "16:9")
         self.assertEqual(aspect_text(1080, 1920), "9:16")
 
     def test_license_months_and_money(self):
-        from qtgui.pages.license import add_months, dmy, vnd
+        from hanaqt.pages.license import add_months, dmy, vnd
         self.assertEqual(add_months("2026-01-31", 1), "2026-02-28")
         self.assertEqual(dmy("2026-12-04"), "04/12/2026")
         self.assertEqual(vnd(1500000), "1.500.000 đ")
+
+
+@unittest.skipUnless(HAS_QT, "chưa cài PySide6")
+class QtPackaging(unittest.TestCase):
+    def test_gui_package_name_does_not_clash_with_qt_on_case_insensitive_disks(self):
+        # macOS/Windows không phân biệt hoa/thường: gói "qtgui" trùng framework QtGui trong bản .app và không nạp được.
+        import PySide6
+        qt = {p.stem.lower() for p in Path(PySide6.__file__).parent.iterdir() if p.stem.startswith("Qt")}
+        ours = {p.name.lower() for p in ROOT.iterdir() if (p / "__init__.py").is_file()}
+        self.assertFalse(qt & ours, qt & ours)
+        self.assertIn("hanaqt", (ROOT / "packaging" / "HanaMedia.spec").read_text(encoding="utf-8"))
 
 
 @unittest.skipUnless(HAS_QT, "chưa cài PySide6")

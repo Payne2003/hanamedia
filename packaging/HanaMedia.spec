@@ -18,8 +18,11 @@ a = Analysis(
     # imageio_ffmpeg: ffmpeg.exe để nâng độ phân giải và ghép video trên máy.
     datas=[(str(root / "web"), "web")] + collect_data_files("selenium") + collect_data_files("imageio_ffmpeg") + collect_data_files("certifi"),
     # Selenium nạp các phần con khi cần (lazy import) nên PyInstaller không tự thấy: gom hết để Chrome mở được trong bản .exe.
-    # qtgui: giao diện PySide6 mặc định (desktop.py nạp trong try nên PyInstaller cần được chỉ rõ).
-    hiddenimports=["app", "folder_picker", "webview", "PySide6.QtMultimedia", "PySide6.QtSvg", "imageio_ffmpeg", "cryptography.hazmat.primitives.asymmetric.ed25519", "certifi", "openpyxl"] + collect_submodules("selenium") + collect_submodules("yt_dlp") + collect_submodules("qtgui"),
+    # hanaqt: giao diện PySide6 mặc định. Không đặt tên "qtgui": ổ đĩa macOS không phân biệt hoa/thường nên trùng với
+    # framework QtGui của Qt trong bản .app (lỗi "No module named 'qtgui.app'"). Liệt kê mô-đun theo thư mục, không dùng
+    # collect_submodules (hàm này không thấy gói khi thư mục gốc chưa nằm trong sys.path).
+    hiddenimports=["app", "folder_picker", "webview", "PySide6.QtMultimedia", "PySide6.QtSvg", "imageio_ffmpeg", "cryptography.hazmat.primitives.asymmetric.ed25519", "certifi", "openpyxl"] + collect_submodules("selenium") + collect_submodules("yt_dlp") + ["hanaqt"] + sorted("hanaqt." + str(p.relative_to(root / "hanaqt").with_suffix("")).replace("/", ".").replace("\\", ".")
+                       for p in (root / "hanaqt").rglob("*.py") if p.name != "__init__.py") + ["hanaqt.pages"],
     # GUI Qt không dùng trình duyệt nhúng: bỏ QtWebEngine và các mô-đun Qt nặng không dùng cho gọn bản cài.
     excludes=["pytest", "unittest.mock", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",
               "PySide6.QtQuick3D", "PySide6.Qt3DCore", "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtPdf"],
