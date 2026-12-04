@@ -52,7 +52,7 @@ def label(text="", kind=None, wrap=True):
 
 
 def button(text, primary=False, danger=False, slot=None, tip=None, icon=None):
-    b = QPushButton(text)
+    b = QPushButton(("  " + text) if icon and text else text)
     if icon:
         set_icon(b, icon, "accent_text" if primary else ("danger" if danger else "text"))
     if primary:

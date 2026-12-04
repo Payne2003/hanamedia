@@ -86,6 +86,16 @@ QLabel#pageSub {{ color: {c['muted']}; font-size: 13px; }}
 /* ---------- thẻ ---------- */
 QFrame.card, QFrame#card, QFrame#section {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}
 QFrame#stat {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}
+QFrame#jobCard {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}
+QFrame#jobCard:hover {{ border-color: {c['accent_line']}; }}
+QFrame#refTile {{ background: transparent; border: 1px solid {c['border']}; border-radius: 10px; }}
+QPushButton#addTile {{ background: {c['accent_soft']}; border: 1px dashed {c['accent_line']}; border-radius: 10px;
+    color: {c['text']}; font-weight: 600; }}
+QToolButton#refRemove {{ background: rgba(20, 22, 35, 180); border: 0; border-radius: 11px; padding: 4px; }}
+QToolButton#viewToggle {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 8px; padding: 6px; }}
+QToolButton#viewToggle:checked {{ background: {c['accent_soft']}; border-color: {c['accent_line']}; }}
+QToolButton#topIcon::menu-indicator {{ image: none; width: 0; }}
+QPushButton[small="true"] {{ padding: 4px 10px; font-size: 12px; }}
 QFrame#tile {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 10px; }}
 QFrame#tile[selected="true"] {{ border-color: {c['accent_line']}; background: {c['accent_soft']}; }}
 QLabel#statIcon {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 10px; }}
