@@ -326,7 +326,7 @@ function reviewEditor(v) {
       <button type="button" data-sc="review-revert" data-v="${x.v}"${dis('edit_script')}>Khôi phục</button></span></div>`).join('')}
     <div id="scDiff"></div>`;
 }
-function actTable(a) {
+export function actTable(a) {
   if (!a || !a.rows?.length) return '';
   const hasTarget = a.rows.some(r => r.expected != null);
   return `<div class="sc-acts"><h3>Bảng tóm tắt các hồi${a.outline ? ` · theo sườn «${esc(a.outline)}»` : ''}</h3>

@@ -179,6 +179,24 @@ class EngineStartFailureTests(Base):
         (task / "run.log").unlink()   # file log đã đóng: Windows cho xóa (trước đây bị khóa → dọn thư mục tạm lỗi)
 
 
+    def test_task_status_survives_a_transient_read_error(self):
+        runner = EngineRunner(lambda: self.home, finder=lambda engine: fake_bin(self.base))
+        folder = self.home / "skillcenter" / "tasks" / "abcdef123456"
+        folder.mkdir(parents=True)
+        runner._write(folder, {"id": "abcdef123456", "state": "Completed", "finished": 1})
+        real = Path.read_text
+        calls = []
+
+        def flaky(path, *args, **kwargs):  # như Windows: lần đọc đầu trùng lúc task.json đang được thay
+            if path.name == "task.json" and not calls:
+                calls.append(1)
+                raise PermissionError(13, "file đang được thay")
+            return real(path, *args, **kwargs)
+        with mock.patch("pathlib.Path.read_text", flaky):
+            self.assertEqual(runner.get("abcdef123456")["state"], "Completed")
+        with self.assertRaises(ValueError):
+            runner.get("000000000000")   # việc không có thật vẫn báo lỗi
+
 class LearningTests(Base):
     def test_failed_video_to_published_rule_with_regression_test_and_rollback(self):
         registry = Registry(lambda: self.home)

@@ -80,6 +80,25 @@ class CenterPermissionTests(unittest.TestCase):
         self.assertEqual(view["scenes"][0]["dialogue"], "Ta sẽ trở lại.")
         self.assertEqual(view["acts"]["rows"][0]["scenes"], 2)
 
+    def test_script_summary_is_read_only_and_follows_latest_review_version(self):
+        folder = Path(self.temp.name) / "HanaMedia" / "output" / "cao"
+        folder.mkdir(parents=True)
+        file = folder / "hanamedia_cao.json"
+        file.write_text(json.dumps(SCRIPT), encoding="utf-8")
+        summary = self.center.handle("script-summary", {"file": str(file)}, "viewer")
+        self.assertEqual((summary["name"], summary["state"], summary["version"]), ("cao", "", 0))
+        self.assertEqual([s["scene"] for s in summary["scenes"]], [1, 2])
+        self.assertEqual(summary["acts"]["seconds"], 16)
+        self.assertFalse((folder / "_review").exists())   # chỉ đọc: không tự mở bản duyệt
+        self.center.handle("review-open", {"file": str(file)}, "content")
+        view = self.center.handle("review", {"file": str(file)}, "viewer")
+        scenes = [dict({k: v for k, v in s.items() if k != "problems"}, _from=i) for i, s in enumerate(view["scenes"])][:1]
+        self.center.handle("review-save", {"file": str(file), "scenes": scenes}, "content")
+        summary = self.center.handle("script-summary", {"file": str(file)}, "viewer")
+        self.assertEqual((summary["state"], summary["version"], len(summary["scenes"])), ("Reviewing", 1, 1))
+        with self.assertRaises(ValueError):
+            self.center.handle("script-summary", {"file": str(Path(self.temp.name) / "ngoai.json")}, "viewer")
+
 
 class SkillHTTPTests(unittest.TestCase):
     role = "viewer"

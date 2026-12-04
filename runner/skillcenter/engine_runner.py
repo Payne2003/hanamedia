@@ -142,14 +142,31 @@ class EngineRunner:
     def _write(folder, info):
         temp = folder / "task.tmp"
         temp.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
-        temp.replace(folder / "task.json")
+        for attempt in range(40):  # Windows: không thay được file khi giao diện đang đọc task.json → đợi chút rồi thử lại
+            try:
+                temp.replace(folder / "task.json")
+                return
+            except PermissionError:
+                if attempt == 39:
+                    raise
+                time.sleep(.05)
+
+    @staticmethod
+    def _read(path):
+        for attempt in range(20):  # Windows: đọc đúng lúc file đang được thay (task.tmp → task.json) báo lỗi tạm thời
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                if attempt == 19 or not path.parent.is_dir():
+                    raise
+                time.sleep(.05)
 
     def get(self, task_id):
         if not re.fullmatch(r"[a-f0-9]{12}", str(task_id or "")):
             raise EngineError("Mã việc không hợp lệ.")
         folder = self.root / task_id
         try:
-            info = json.loads((folder / "task.json").read_text(encoding="utf-8"))
+            info = self._read(folder / "task.json")
         except (OSError, ValueError):
             raise EngineError("Không tìm thấy việc này.") from None
         live = self.tasks.get(task_id)

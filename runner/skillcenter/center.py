@@ -18,7 +18,7 @@ from .workflow import STATES, WorkflowBoard
 NEEDS = {
     "overview": "view", "env": "view", "library": "view", "skill": "view", "candidate": "view", "agents": "view",
     "board": "view", "tests": "view", "errors": "view", "permissions": "view", "outlines": "view", "outline": "view",
-    "reviews": "view", "review": "view", "review-diff": "view", "conflicts": "view", "verify": "view",
+    "reviews": "view", "review": "view", "script-summary": "view", "review-diff": "view", "conflicts": "view", "verify": "view",
     "logs": "view_logs", "task": "view_logs",
     "install": "install_engine", "login": "install_engine",
     "import": "import_skill",
@@ -350,6 +350,9 @@ class SkillCenter:
 
     def do_review(self, body, role):
         return self.review.view(str(body.get("file") or ""))
+
+    def do_script_summary(self, body, role):
+        return self.review.summary(str(body.get("file") or ""))
 
     def do_review_open(self, body, role):
         return self.review.open(str(body.get("file") or ""), role)

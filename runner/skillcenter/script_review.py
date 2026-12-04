@@ -132,6 +132,22 @@ class ScriptReview:
             raise ReviewError("Không có phiên bản này.")
         return self._load(target)
 
+    def summary(self, file):
+        """Tóm tắt kịch bản CHỈ ĐỌC cho trang Agent: phiên bản mới nhất nếu đã mở duyệt, không thì file gốc (không tạo _review/)."""
+        path = self._file(file)
+        state = self._state(path)
+        data = self.version_data(path, self.latest(path)) if state else self._load(path)
+        scenes = []
+        for index, scene in enumerate(data["scenes"][:MAX_SCENES]):
+            if isinstance(scene, dict):
+                scenes.append({"scene": scene.get("scene", index + 1), "act": scene.get("act"),
+                               "duration": _number(scene.get("duration")), "title": redact(str(scene.get("title") or ""))[:120],
+                               "text": redact(str(scene.get("description") or scene.get("prompt") or ""))[:240]})
+        versions = (state or {}).get("versions") or []
+        return {"file": str(path), "name": path.parent.name, "state": (state or {}).get("state", ""),
+                "version": self.latest(path) if state else 0, "reply": (versions[-1].get("summary") if versions else "") or "",
+                "scenes": scenes, "acts": self.act_summary(path, data), "updated": path.stat().st_mtime}
+
     def view(self, file):
         path = self._file(file)
         state = self._state(path)
