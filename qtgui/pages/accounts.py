@@ -5,10 +5,13 @@ Các thao tác đăng nhập tự động (đăng nhập hàng loạt, tự lấ
 """
 import time
 
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QLineEdit, QSpinBox
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QHBoxLayout, QLineEdit, QMenu, QSpinBox, QToolButton, QWidget
 
+from .. import icons
 from ..base import Page, scroll_page
-from ..widgets import button, card, confirm, fill, label, row, table
+from ..widgets import (Pill, StatCard, Switch, button, colors, confirm, field, fill, kv_row, label, note, page_header, row, section,
+                       stat_row, table)
 
 STATES = {"new": "Chưa kiểm tra", "authenticating": "Đang đăng nhập", "ready": "Sẵn sàng", "busy": "Đang chạy",
           "attention": "Cần kiểm tra", "limited": "Hết hạn mức", "reviewing": "Đang mở kiểm tra", "checking": "Đang kiểm tra phiên"}
@@ -35,6 +38,19 @@ def health(a):
     return "BUSY" if a.get("state") in LOCKED and a.get("health") != "CHECKING" else (a.get("health") or "UNKNOWN")
 
 
+STATE_KIND = {"ready": "ok", "busy": "accent", "authenticating": "accent", "reviewing": "info", "checking": "info",
+              "attention": "warn", "limited": "warn", "new": "muted"}
+
+
+def _cell(widget):
+    holder = QWidget()
+    h = QHBoxLayout(holder)
+    h.setContentsMargins(8, 0, 8, 0)
+    h.addWidget(widget)
+    h.addStretch(1)
+    return holder
+
+
 class AccountsPage(Page):
     key = "accounts"
     title = "Tài khoản Muse"
@@ -42,62 +58,101 @@ class AccountsPage(Page):
     def __init__(self, window):
         super().__init__(window)
         self._sig = None
+        self.accounts = []
         lay = scroll_page(self)
-        lay.addWidget(label("Tài khoản Muse", "h1"))
-        self.stats = label("", "muted")
-        lay.addWidget(self.stats)
+        lay.addWidget(page_header("Muse / Account management", "Tài khoản Muse",
+                                  "Mỗi tài khoản có phiên Chrome riêng · Không lưu mật khẩu."))
+        self.st_total = StatCard("users", "Tổng tài khoản", "0")
+        self.st_ready = StatCard("check", "Sẵn sàng", "0")
+        self.st_busy = StatCard("zap", "Đang bận", "0")
+        self.st_login = StatCard("alert", "Cần đăng nhập", "0")
+        lay.addWidget(stat_row(self.st_total, self.st_ready, self.st_busy, self.st_login))
 
-        add, al = card()
-        al.addWidget(label("Thêm tài khoản", "h2"))
-        form = QFormLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Tìm email…")
+        self.search.setFixedWidth(220)
+        self.search.addAction(icons.icon("search", colors()["muted"]), QLineEdit.LeadingPosition)
+        self.search.textChanged.connect(lambda _t: (setattr(self, "_sig", None), self.render()))
+        self.check_parallel = QSpinBox()
+        self.check_parallel.setRange(1, 5)
+        self.check_parallel.setValue(2)
+        self.check_parallel.setToolTip("Số phiên kiểm tra cùng lúc")
+        lay.addWidget(row(self.search, button("Kiểm tra tất cả", icon="refresh", slot=self.check_all), label("Luồng", "small", wrap=False),
+                          self.check_parallel, None, stretch_end=False))
+
+        self.table = table(["EMAIL", "TRẠNG THÁI", "PHIÊN", "CREDIT DỰ KIẾN", "CHẾ ĐỘ CHAT", "VIỆC", "BẬT", "THAO TÁC"], stretch_col=0)
+        self.table.setAlternatingRowColors(False)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setDefaultSectionSize(54)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.table.setMinimumHeight(240)
+        lay.addWidget(self.table)
+        self.empty = note("Chưa có tài khoản Muse nào. Thêm email ở khung bên dưới.", "accent", "users")
+        lay.addWidget(self.empty)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(14)
+        add, al = section("Thêm tài khoản")
         self.email = QLineEdit()
         self.email.setPlaceholderText("Một email, hoặc nhiều email cách nhau bởi dấu phẩy / xuống dòng")
         self.budget = QDoubleSpinBox()
         self.budget.setRange(0, 1_000_000)
         self.budget.setValue(100)
-        form.addRow("Email", self.email)
-        form.addRow("Credit dự kiến", self.budget)
-        al.addLayout(form)
-        al.addWidget(row(button("+ Thêm", primary=True, slot=self.add)))
-        al.addWidget(label("Đăng nhập Muse: dùng nút Đăng nhập trong bản web (desktop.py --web). Bản Qt không tự đăng nhập "
-                           "hay tự lấy mã OTP.", "muted"))
-        lay.addWidget(add)
-
-        lst, ll = card()
-        self.check_parallel = QSpinBox()
-        self.check_parallel.setRange(1, 5)
-        self.check_parallel.setValue(2)
-        ll.addWidget(row(label("Danh sách", "h2", wrap=False), None, label("Luồng kiểm tra", wrap=False), self.check_parallel,
-                         button("Kiểm tra tất cả phiên", slot=self.check_all), stretch_end=False))
-        self.table = table(["Email", "Trạng thái", "Phiên", "Kiểm tra", "Việc", "Sử dụng", "Chạy ở", "Credit", "Thao tác"], stretch_col=0)
-        ll.addWidget(self.table, 1)
-        self.table.setMinimumHeight(420)
-        lay.addWidget(lst, 1)
+        al.addWidget(field("Email hoặc danh sách email", self.email))
+        al.addWidget(field("Credit dự kiến (budget)", self.budget))
+        add_btn = button("Thêm tài khoản", primary=True, icon="plus", slot=self.add)
+        add_btn.setMinimumHeight(38)
+        al.addWidget(add_btn)
+        bottom.addWidget(add, 1)
+        safe, sl = section("Nhắc nhở an toàn")
+        sl.addWidget(note("Nếu đăng nhập hoặc kiểm tra thất bại, mở đúng Chrome phiên tài khoản và đăng nhập thủ công. "
+                          "Bản Qt không lưu mật khẩu, không tự đăng nhập hay tự lấy mã OTP — đăng nhập Muse dùng bản web "
+                          "(desktop.py --web).", "accent", "shield"))
+        self.kv_check = kv_row("Phiên kiểm tra")
+        self.kv_credit = kv_row("Credit sử dụng", label("Chỉ số dự kiến", "kvValue", wrap=False))
+        self.kv_data = kv_row("Dữ liệu", label("Lưu cục bộ", "kvValue", wrap=False))
+        for w in (self.kv_check, self.kv_credit, self.kv_data):
+            sl.addWidget(w)
+        bottom.addWidget(safe, 1)
+        lay.addLayout(bottom)
+        lay.addStretch(1)
 
     def on_state(self, state):
         super().on_state(state)
-        accounts = state.get("accounts") or []
+        accounts = self.accounts = state.get("accounts") or []
         badge = self.window.nav_buttons[self.key].badge
         badge.setText(str(len(accounts)))
         badge.setVisible(bool(accounts))
         count = lambda f: sum(1 for a in accounts if f(a))
-        self.stats.setText(
-            f"Tổng {len(accounts)} · Sẵn sàng {count(lambda a: a.get('state') == 'ready' or (a.get('state') == 'new' and a.get('health') == 'LIVE'))}"
-            f" · Cần đăng nhập {count(lambda a: a.get('health') in ('LOGIN_REQUIRED', 'EXPIRED') or a.get('state') == 'attention')}"
-            f" · Đang bận {count(lambda a: a.get('state') in ('busy', 'authenticating', 'reviewing', 'checking'))}")
+        self.st_total.set(str(len(accounts)))
+        self.st_ready.set(str(count(lambda a: a.get("state") == "ready" or (a.get("state") == "new" and a.get("health") == "LIVE"))))
+        self.st_busy.set(str(count(lambda a: a.get("state") in ("busy", "authenticating", "reviewing", "checking"))))
+        self.st_login.set(str(count(lambda a: a.get("health") in ("LOGIN_REQUIRED", "EXPIRED") or a.get("state") == "attention")))
+        checking = count(lambda a: a.get("state") == "checking" or a.get("health") == "CHECKING")
+        last = max((float(a.get("last_checked") or 0) for a in accounts), default=0)
+        self.kv_check.value.setText(f"Đang kiểm tra {checking}" if checking else ago(last) if last else "Chưa chạy")
+        self.render()
+
+    def render(self):
+        accounts = self.accounts
         # Không vẽ lại khi người dùng đang sửa một ô trong bảng (giống bản web).
-        if self.table.hasFocus() or (self.table.focusWidget() and self.table.isAncestorOf(self.table.focusWidget())):
+        fw = self.table.focusWidget()
+        if self.table.hasFocus() or (fw and fw.hasFocus() and self.table.isAncestorOf(fw)):
             return
+        q = self.search.text().strip().lower()
+        shown = [a for a in accounts if not q or q in str(a.get("email") or "").lower()]
         sig = repr([(a.get("id"), a.get("state"), a.get("health"), a.get("enabled"), a.get("budget"), a.get("chat_mode"),
                      a.get("last_checked"), a.get("jobs_assigned"), a.get("jobs_completed"), a.get("jobs_failed"),
-                     a.get("video_blocked"), a.get("detail"), a.get("last_error")) for a in accounts])
+                     a.get("video_blocked"), a.get("detail"), a.get("last_error")) for a in shown])
         if sig == self._sig:
             return
         self._sig = sig
+        self.empty.setVisible(not accounts)
+        self.table.setVisible(bool(accounts))
         rows = []
-        for a in accounts:
+        for a in shown:
             locked = a.get("state") in LOCKED
-            enabled = QCheckBox()
+            enabled = Switch()
             enabled.setChecked(bool(a.get("enabled")))
             enabled.setEnabled(not locked)
             chat = QComboBox()
@@ -110,21 +165,42 @@ class AccountsPage(Page):
             budget.setValue(float(a.get("budget") or 0))
             budget.setEnabled(not locked)
             status = STATES.get(a.get("state"), a.get("state"))
+            kind = STATE_KIND.get(a.get("state"), "muted")
             if a.get("state") == "limited" and a.get("limited_until"):
                 status += " · đặt lại " + time.strftime("%d/%m", time.localtime(float(a["limited_until"])))
             if a.get("video_blocked"):
-                status += " · ⛔ Muse chặn tạo video"
-            actions = [button("Lưu", slot=lambda _=False, a=a, e=enabled, b=budget, c=chat: self.save(a, e, b, c)),
-                       button("Kiểm tra", slot=lambda _=False, a=a: self.check(a))]
-            if a.get("video_blocked"):
-                actions.append(button("Bỏ chặn", slot=lambda _=False, a=a: self.unblock(a)))
-            actions.append(button("Xóa", danger=True, slot=lambda _=False, a=a: self.delete(a)))
+                status, kind = "Muse chặn tạo video", "danger"
+            pill = Pill(status, kind)
+            pill.setToolTip(str(a.get("detail") or ""))
+            h = health(a)
             detail = a.get("last_error") if a.get("last_error") and a.get("last_error") != a.get("detail") else ""
-            rows.append([a.get("email", ""), status + (f"\n{a.get('detail')}" if a.get("detail") else ""),
-                         HEALTH.get(health(a), health(a)) + (f"\n{detail}" if detail else ""), ago(a.get("last_checked")),
+            sess = label(f"{HEALTH.get(h, h)} · {ago(a.get('last_checked'))}", "small", wrap=False)
+            sess.setToolTip(str(detail or ""))
+            more = QToolButton()
+            more.setText("⋯")
+            more.setObjectName("topIcon")
+            more.setPopupMode(QToolButton.InstantPopup)
+            menu = QMenu(more)
+            menu.addAction("Kiểm tra phiên", lambda a=a: self.check(a))
+            if a.get("video_blocked"):
+                menu.addAction("Bỏ chặn", lambda a=a: self.unblock(a))
+            menu.addSeparator()
+            menu.addAction("Xóa tài khoản", lambda a=a: self.delete(a))
+            more.setMenu(menu)
+            save = button("Lưu", icon="check", slot=lambda _=False, a=a, e=enabled, b=budget, c=chat: self.save(a, e, b, c))
+            save.setObjectName("small")
+            acts = row(save, more, stretch_end=False)
+            rows.append([a.get("email", ""), _cell(pill), sess, budget, chat,
                          f"Chờ {int(a.get('jobs_assigned') or 0)} · Xong {int(a.get('jobs_completed') or 0)} · Lỗi {int(a.get('jobs_failed') or 0)}",
-                         enabled, chat, budget, row(*actions)])
+                         _cell(enabled), acts])
         fill(self.table, rows)
+        hh = self.table.horizontalHeader()
+        for col, width in ((1, 180), (2, 190), (3, 120), (4, 130), (5, 170), (6, 64), (7, 118)):
+            hh.setSectionResizeMode(col, hh.ResizeMode.Fixed)
+            self.table.setColumnWidth(col, width)
+        for i in range(len(rows)):
+            self.table.setRowHeight(i, 54)
+        self.table.setFixedHeight(min(560, self.table.horizontalHeader().height() + 6 + 54 * len(rows)))
 
     def add(self):
         emails = [e for e in self.email.text().replace(";", ",").replace("\n", ",").replace(" ", ",").split(",") if e]
