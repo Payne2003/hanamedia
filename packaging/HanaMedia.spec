@@ -18,8 +18,11 @@ a = Analysis(
     # imageio_ffmpeg: ffmpeg.exe để nâng độ phân giải và ghép video trên máy.
     datas=[(str(root / "web"), "web")] + collect_data_files("selenium") + collect_data_files("imageio_ffmpeg") + collect_data_files("certifi"),
     # Selenium nạp các phần con khi cần (lazy import) nên PyInstaller không tự thấy: gom hết để Chrome mở được trong bản .exe.
-    hiddenimports=["app", "folder_picker", "webview", "imageio_ffmpeg", "cryptography.hazmat.primitives.asymmetric.ed25519", "certifi", "openpyxl"] + collect_submodules("selenium") + collect_submodules("yt_dlp"),
-    excludes=["pytest", "unittest.mock"],
+    # qtgui: giao diện PySide6 mặc định (desktop.py nạp trong try nên PyInstaller cần được chỉ rõ).
+    hiddenimports=["app", "folder_picker", "webview", "PySide6.QtMultimedia", "PySide6.QtSvg", "imageio_ffmpeg", "cryptography.hazmat.primitives.asymmetric.ed25519", "certifi", "openpyxl"] + collect_submodules("selenium") + collect_submodules("yt_dlp") + collect_submodules("qtgui"),
+    # GUI Qt không dùng trình duyệt nhúng: bỏ QtWebEngine và các mô-đun Qt nặng không dùng cho gọn bản cài.
+    excludes=["pytest", "unittest.mock", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",
+              "PySide6.QtQuick3D", "PySide6.Qt3DCore", "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtPdf"],
 )
 pyz = PYZ(a.pure)
 exe = EXE(

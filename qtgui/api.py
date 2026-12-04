@@ -32,6 +32,11 @@ class ApiClient:
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     @property
+    def ready(self):
+        """Đã nhận khóa phiên từ /api/state chưa (không trả ra giá trị khóa)."""
+        return bool(self._key)
+
+    @property
     def netloc(self):
         return urlsplit(self.origin).netloc
 

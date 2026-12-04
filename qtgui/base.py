@@ -54,9 +54,10 @@ def scroll(inner):
 def scroll_page(page):
     """Bọc nội dung trang trong vùng cuộn; trả về layout để thêm widget."""
     inner = QWidget()
+    inner.setObjectName("pageInner")
     lay = QVBoxLayout(inner)
-    lay.setContentsMargins(16, 14, 16, 14)
-    lay.setSpacing(12)
+    lay.setContentsMargins(28, 24, 28, 22)
+    lay.setSpacing(14)
     outer = QVBoxLayout(page)
     outer.setContentsMargins(0, 0, 0, 0)
     outer.addWidget(scroll(inner))

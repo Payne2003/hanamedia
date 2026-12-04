@@ -5,12 +5,15 @@ Windows 10/11). Đóng cửa sổ = tắt tool: dừng nhận tác vụ mới, �
 Lần đầu chạy, tự chép dữ liệu cũ của bản mã nguồn (ví dụ D:\\Huy-Muse-Runner\\data) sang
 %LOCALAPPDATA%\\HanaMedia\\data, gồm cả các hồ sơ Chrome đã đăng nhập.
 
+Giao diện mặc định là PySide6 (thư mục qtgui/). HanaMedia.exe --web mở giao diện web cũ (pywebview) làm đường lui;
+máy không nạp được PySide6 cũng tự quay về giao diện web.
 Chạy thử không có cửa sổ: HanaMedia.exe --server-only (mở trong trình duyệt, Ctrl+C để tắt).
 """
 import os
 import sys
 import threading
 import webbrowser
+from pathlib import Path
 
 
 def message(text, title="HANA MEDIA", question=False):
@@ -70,7 +73,9 @@ def self_check():
         token = licensing.sign(raw, {"kid": licensing.key_id(public), "id": "self-check"})
         licensing.verify(token, {licensing.key_id(public): public})
         import tkinter  # noqa: F401  hộp chọn thư mục
-        import webview  # noqa: F401  cửa sổ app
+        import webview  # noqa: F401  cửa sổ web (đường lui: --web)
+        from PySide6.QtWidgets import QApplication  # noqa: F401  giao diện mặc định (PySide6)
+        import qtgui.app  # noqa: F401
         import app  # noqa: F401
         from runner import characters, engine, gemini_web, muse  # noqa: F401
         result, code = "ok", 0
@@ -117,6 +122,17 @@ def main():
             webbrowser.open(server.origin)
             print(f"{title}: {server.origin} · dữ liệu {data_root()} · Ctrl+C để tắt")
             threading.Event().wait()
+        # Giao diện mặc định: PySide6 (qtgui). "--web" (hoặc máy thiếu PySide6) dùng cửa sổ web cũ làm đường lui.
+        if "--web" not in sys.argv:
+            try:
+                from qtgui.app import run as run_qt
+            except Exception as error:  # noqa: BLE001 - thiếu PySide6 / thư viện hệ thống: quay về bản web
+                print(f"Không mở được giao diện Qt ({error}); dùng giao diện web.", file=sys.stderr)
+                run_qt = None
+            if run_qt is not None:
+                icon = Path(__file__).resolve().parent / "web" / "logo.png"
+                run_qt(server.origin, title, str(icon) if icon.exists() else None)
+                return 0
         try:
             import webview
         except Exception:

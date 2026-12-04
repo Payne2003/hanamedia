@@ -1,7 +1,45 @@
-"""Widget dùng chung: thẻ, nhãn, toast, hộp xác nhận, bảng đơn giản."""
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget, QAbstractItemView, QHeaderView)
+"""Widget dùng chung: thẻ, nhãn, toast, hộp xác nhận, bảng, và bộ thành phần của design system
+(tiêu đề trang, thẻ số liệu, nhãn trạng thái, tab segmented, công tắc, ghi chú)."""
+import weakref
+
+from PySide6.QtCore import Property, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+                               QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QAbstractItemView,
+                               QHeaderView)
+
+from . import icons, theme
+
+# ---- icon theo theme: đăng ký widget để vẽ lại khi đổi sáng/tối ----
+_THEME = {"name": "dark"}
+_THEMED = weakref.WeakKeyDictionary()   # widget -> callable(palette)
+
+
+def colors():
+    return theme.palette(_THEME["name"])
+
+
+def set_theme(name):
+    _THEME["name"] = name
+    c = colors()
+    for widget, apply in list(_THEMED.items()):
+        try:
+            apply(c)
+        except RuntimeError:  # widget C++ đã bị xoá
+            pass
+
+
+def themed(widget, apply):
+    """apply(palette) chạy ngay và mỗi lần đổi theme."""
+    _THEMED[widget] = apply
+    apply(colors())
+    return widget
+
+
+def set_icon(btn, name, role="text", active_role=None, size=16):
+    """Gắn icon nét cho QPushButton/QToolButton; role là khoá màu trong palette."""
+    btn.setIconSize(QSize(size, size))
+    return themed(btn, lambda c: btn.setIcon(icons.icon(name, c[role], c[active_role] if active_role else None, size)))
 
 
 def label(text="", kind=None, wrap=True):
@@ -13,8 +51,10 @@ def label(text="", kind=None, wrap=True):
     return w
 
 
-def button(text, primary=False, danger=False, slot=None, tip=None):
+def button(text, primary=False, danger=False, slot=None, tip=None, icon=None):
     b = QPushButton(text)
+    if icon:
+        set_icon(b, icon, "accent_text" if primary else ("danger" if danger else "text"))
     if primary:
         b.setProperty("primary", True)
     if danger:
@@ -30,9 +70,289 @@ def card(layout_cls=QVBoxLayout):
     frame = QFrame()
     frame.setObjectName("card")
     lay = layout_cls(frame)
-    lay.setContentsMargins(14, 12, 14, 12)
-    lay.setSpacing(8)
+    lay.setContentsMargins(16, 14, 16, 14)
+    lay.setSpacing(9)
     return frame, lay
+
+
+def section(title=None, *actions, subtitle=None):
+    """Thẻ có tiêu đề lớn (h2) và nút bên phải, như các khối 'Hàng đợi', 'Chạy & nhật ký'."""
+    frame, lay = card()
+    frame.setObjectName("section")
+    if title is not None:
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        frame.title = label(title, "h2", wrap=False)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(frame.title)
+        if subtitle:
+            frame.subtitle = label(subtitle, "muted")
+            col.addWidget(frame.subtitle)
+        head.addLayout(col, 1)
+        for a in actions:
+            if a is not None:
+                head.addWidget(a)
+        lay.addLayout(head)
+    return frame, lay
+
+
+def page_header(eyebrow, title, subtitle="", actions=()):
+    """Khối đầu trang: dòng nhỏ chữ tím, tiêu đề lớn, mô tả, nút hành động bên phải."""
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 4)
+    lay.setSpacing(8)
+    col = QVBoxLayout()
+    col.setSpacing(3)
+    w.eyebrow = label(eyebrow.upper(), "eyebrow", wrap=False)
+    w.title = label(title, "pageTitle", wrap=False)
+    w.subtitle = label(subtitle, "pageSub")
+    col.addWidget(w.eyebrow)
+    col.addWidget(w.title)
+    col.addWidget(w.subtitle)
+    w.subtitle.setVisible(bool(subtitle))
+    lay.addLayout(col, 1)
+    w.actions = QHBoxLayout()
+    w.actions.setSpacing(8)
+    for a in actions:
+        w.actions.addWidget(a)
+    lay.addLayout(w.actions)
+    lay.setAlignment(w.actions, Qt.AlignTop)
+    return w
+
+
+class Pill(QLabel):
+    """Nhãn trạng thái bo tròn: kind ∈ ok / warn / danger / info / accent / muted."""
+
+    def __init__(self, text="", kind="muted"):
+        super().__init__(text)
+        self.setObjectName("pill")
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.set(text, kind)
+
+    def set(self, text, kind=None):
+        self.setText(text)
+        if kind and kind != self.property("kind"):
+            self.setProperty("kind", kind)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        self.setVisible(bool(text))
+
+
+def pill(text="", kind="muted"):
+    return Pill(text, kind)
+
+
+class StatCard(QFrame):
+    """Thẻ số liệu: icon vuông, nhãn nhỏ, số lớn, dòng phụ."""
+
+    def __init__(self, icon_name, caption, value="—", sub=""):
+        super().__init__()
+        self.setObjectName("stat")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(12)
+        self.icon = QLabel()
+        self.icon.setObjectName("statIcon")
+        self.icon.setFixedSize(36, 36)
+        self.icon.setAlignment(Qt.AlignCenter)
+        themed(self.icon, lambda c: self.icon.setPixmap(icons.pixmap(icon_name, c["accent_fg"], 18)))
+        lay.addWidget(self.icon, 0, Qt.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        self.caption = label(caption, "statLabel", wrap=False)
+        self.value = label(str(value), "statValue", wrap=False)
+        self.sub = label(sub, "statSub", wrap=False)
+        for x in (self.caption, self.value, self.sub):
+            col.addWidget(x)
+        self.sub.setVisible(bool(sub))
+        lay.addLayout(col, 1)
+
+    def set(self, value, sub=None):
+        self.value.setText(str(value))
+        if sub is not None:
+            self.sub.setText(sub)
+            self.sub.setVisible(bool(sub))
+
+
+def stat_row(*cards):
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(12)
+    for x in cards:
+        lay.addWidget(x, 1)
+    return w
+
+
+class Segmented(QFrame):
+    """Nhóm tab dạng viên (Muse | Veo 3, Tất cả | Chờ | …). changed(key) khi đổi."""
+    changed = Signal(str)
+
+    def __init__(self, options, current=None):
+        super().__init__()
+        self.setObjectName("segmented")
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.lay = QHBoxLayout(self)
+        self.lay.setContentsMargins(4, 4, 4, 4)
+        self.lay.setSpacing(2)
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.buttons = {}
+        self.set_options(options, current)
+
+    def set_options(self, options, current=None):
+        """options: list (key, text) hoặc list text."""
+        keep = current or self.current()
+        for b in self.buttons.values():
+            self.group.removeButton(b)
+            b.deleteLater()
+        self.buttons = {}
+        for opt in options:
+            key, text = opt if isinstance(opt, (tuple, list)) else (opt, opt)
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self.changed.emit(k))
+            self.group.addButton(b)
+            self.lay.addWidget(b)
+            self.buttons[key] = b
+        if self.buttons:
+            self.set_current(keep if keep in self.buttons else next(iter(self.buttons)))
+
+    def set_text(self, key, text):
+        if key in self.buttons:
+            self.buttons[key].setText(text)
+
+    def current(self):
+        for k, b in getattr(self, "buttons", {}).items():
+            if b.isChecked():
+                return k
+        return None
+
+    def set_current(self, key):
+        if key in self.buttons:
+            self.buttons[key].setChecked(True)
+
+
+class Switch(QAbstractButton):
+    """Công tắc bật/tắt kiểu iOS; dùng như QCheckBox (isChecked/setChecked/toggled)."""
+
+    def __init__(self, text="", checked=False):
+        super().__init__()
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setText(text)
+        self.setCursor(Qt.PointingHandCursor)
+        self._pos = 1.0 if checked else 0.0
+        self._anim = QPropertyAnimation(self, b"knob", self)
+        self._anim.setDuration(120)
+        self.toggled.connect(self._animate)
+
+    def _animate(self, on):
+        self._anim.stop()
+        self._anim.setStartValue(self._pos)
+        self._anim.setEndValue(1.0 if on else 0.0)
+        self._anim.start()
+
+    def _get(self):
+        return self._pos
+
+    def _set(self, v):
+        self._pos = v
+        self.update()
+
+    knob = Property(float, _get, _set)
+
+    def sizeHint(self):
+        w = 34 + (self.fontMetrics().horizontalAdvance(self.text()) + 10 if self.text() else 0)
+        return QSize(w, 22)
+
+    def paintEvent(self, _event):
+        c = colors()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        x0 = self.width() - 34 if self.text() else 0
+        track = QRectF(x0, 3, 34, 18)
+        on = QColor(c["accent"])
+        off = QColor(c["border2"])
+        t = self._pos
+        mix = QColor(int(off.red() + (on.red() - off.red()) * t), int(off.green() + (on.green() - off.green()) * t),
+                     int(off.blue() + (on.blue() - off.blue()) * t))
+        if not self.isEnabled():
+            mix.setAlpha(110)
+        p.setPen(Qt.NoPen)
+        p.setBrush(mix)
+        p.drawRoundedRect(track, 9, 9)
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(QRectF(x0 + 2 + t * 16, 5, 14, 14))
+        if self.text():
+            p.setPen(QColor(c["text"] if self.isEnabled() else c["faint"]))
+            p.drawText(QRectF(0, 0, x0 - 8, self.height()), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        p.end()
+
+
+def switch_row(text, switch=None):
+    """Dòng 'Nhãn ............ [công tắc]'."""
+    sw = switch or Switch()
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 2, 0, 2)
+    lay.addWidget(label(text, wrap=True), 1)
+    lay.addWidget(sw)
+    w.switch = sw
+    return w
+
+
+def note(text, kind="accent", icon_name="help"):
+    """Hộp ghi chú một dòng có icon (ví dụ 'Kiểm thử là kiểm tra tĩnh/giả lập…')."""
+    frame = QFrame()
+    frame.setObjectName("note")
+    frame.setProperty("kind", kind)
+    lay = QHBoxLayout(frame)
+    lay.setContentsMargins(12, 9, 12, 9)
+    lay.setSpacing(9)
+    ic = QLabel()
+    ic.setFixedSize(16, 16)
+    role = {"ok": "success", "warn": "warn", "danger": "danger", "info": "info"}.get(kind, "accent_fg")
+    themed(ic, lambda c: ic.setPixmap(icons.pixmap(icon_name, c[role], 16)))
+    frame.text = label(text)
+    frame.text.setTextFormat(Qt.RichText)
+    lay.addWidget(ic, 0, Qt.AlignTop)
+    lay.addWidget(frame.text, 1)
+    return frame
+
+
+def field(caption, widget):
+    """Nhãn nhỏ đậm phía trên + ô nhập (bố cục form trong ảnh)."""
+    w = QWidget()
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(4)
+    lay.addWidget(label(caption, "fieldLabel", wrap=False))
+    lay.addWidget(widget)
+    w.input = widget
+    return w
+
+
+def kv_row(key, value_widget=None):
+    """Dòng khoá–giá trị có gạch dưới (Chi tiết bản quyền, Thông tin kỹ năng)."""
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 6, 0, 6)
+    lay.addWidget(label(key, "kv", wrap=False))
+    lay.addStretch(1)
+    v = value_widget if value_widget is not None else label("—", "kvValue", wrap=False)
+    lay.addWidget(v)
+    w.value = v
+    return w
+
+
+def hline():
+    line = QFrame()
+    line.setObjectName("hline")
+    return line
 
 
 def row(*widgets, stretch_end=True):

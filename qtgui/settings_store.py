@@ -34,11 +34,12 @@ class Prefs:
         self._check(name)
         self.s.setValue(name, value)
 
-    def get_json(self, name):
+    def get_json(self, name, default=None):
         try:
-            return json.loads(self.s.value(name, "") or "null")
+            value = json.loads(self.s.value(name, "") or "null")
         except (TypeError, ValueError):
-            return None
+            return default
+        return default if value is None else value
 
     def set_json(self, name, value):
         self.set(name, json.dumps(value, ensure_ascii=False))

@@ -1,13 +1,12 @@
 """Thư viện Video & Ảnh (mediaView): lọc, xem, tải ảnh lên, đổi tên/nhóm, xóa hàng loạt."""
-import os
 import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QInputDialog,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout)
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                               QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout)
 
 from ..api import ApiError, run_async
 from ..base import Page
