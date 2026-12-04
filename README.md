@@ -248,3 +248,12 @@ Mục **Wildlife · Sản xuất phim** bổ sung tám công đoạn sản xuấ
 ### API dùng chung cho nhiều người
 
 Tool hỗ trợ **Máy chủ dùng chung / API riêng / Trình duyệt** theo phòng ban. Gateway giữ khóa nhà cung cấp trên máy chủ, cấp mã riêng cho từng người, áp dụng hạn mức ngày và chống gọi trùng. Không đưa khóa của chủ tool vào bản `.exe` phân phối. Xem [thiết lập máy chủ và cấp quyền](docs/shared-api.md).
+
+## AI Skill Center (kỹ năng cho Claude Code & Codex)
+
+Menu **AI Skill Center**: thư viện kỹ năng có phiên bản và trạng thái (Nháp → Kiểm thử → Duyệt → Đang dùng / Tắt), nhập kỹ năng từ thư mục hoặc .zip (kiểm tra an toàn trước khi nhận), đồng bộ sang `.claude/skills`, `.agents/skills`, `~/.codex/skills` **không ghi đè bản người dùng đã sửa tay**, phân công 9 agent (giữ 4 ô cũ), Workflow Builder theo dự án / Scene ID, học luật từ video lỗi, **Sườn kịch bản** (lưu sườn theo hồi, AI trích sườn, viết kịch bản mới theo sườn bằng Claude Code / Codex trên máy) và **Duyệt kịch bản** (sửa, so phiên bản, Agent viết lại một cảnh, duyệt xong mới vào Studio).
+
+- Hướng dẫn theo vai trò: [docs/skill-center/](docs/skill-center/README.md) — Content, Edit, Dev, Super Admin.
+- Phân quyền kiểm ở backend; duyệt / phát hành / khôi phục / xử lý xung đột / cài engine / phân quyền chỉ dành cho máy Super Admin.
+- Nút **Kiểm thử** là kiểm tra tĩnh / giả lập, **không** chạy Claude Code / Codex hay tạo video. Test tự động dùng engine giả `tests/fake_skill_engine.py`.
+- Không tự gửi / tự gửi lại tác vụ tạo video; không đóng gói đăng nhập tự động, đọc OTP hay xoay vòng tài khoản thành kỹ năng.

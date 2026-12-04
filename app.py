@@ -290,6 +290,8 @@ class AppServer(ThreadingHTTPServer):
         from runner import claude_bridge as _bridge
         from runner.workflows import Workflows
         self.workflows = Workflows(lambda: store.setting("claude_folder") or _bridge.default_folder())
+        from runner.skillcenter.center import SkillCenter
+        self.skills = SkillCenter(self.workflows, (store.setting, store.save_setting))  # AI Skill Center
         from runner.autorun import AutoRunner
         # Gửi video là tự chạy workflow bằng Claude Code / Codex trên máy này (máy chủ lẫn máy khách)
         self.notices = []  # thông báo "đã cắt cảnh xong" cho giao diện (mới nhất cuối danh sách)
@@ -904,6 +906,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         mapping = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css",
                    "/production.js": "production.js", "/production-agents.js": "production-agents.js",
+                   "/skill-center.js": "skill-center.js", "/skill-center.css": "skill-center.css",
                    "/hq3d.js": "hq3d.js", "/three.module.min.js": "three.module.min.js",
                    "/logo.png": "logo.png", "/logo.svg": "logo.svg", "/favicon.ico": "favicon.ico"}
         addon = re.fullmatch(r"/addons/([A-Za-z]+\.js)", path)  # module hiệu ứng Three.js (web/addons/, thư mục phẳng)
@@ -1009,6 +1012,28 @@ class Handler(BaseHTTPRequestHandler):
         except (JobError, MediaError, ValueError, OSError) as error:
             return self.reply({"error": str(error)[:500]}, 400)
         return self.reply({"error": "Không tìm thấy."}, 404)
+
+    def skill_role(self):
+        """Vai trò AI Skill Center của máy này (suy từ bản quyền; máy Super Admin = super_admin)."""
+        from runner.skillcenter.security import role_for
+        try:
+            status = self.server.license.status()
+        except Exception:
+            status = {}
+        return role_for(self.is_owner(), status)
+
+    def skill_action(self, path, body):
+        """POST /api/skills/<thao tác>: AI Skill Center. Quyền kiểm ở SkillCenter.handle (phía backend)."""
+        action = path[len("/api/skills/"):]
+        try:
+            return self.reply(self.server.skills.handle(action, body, self.skill_role()))
+        except PermissionError as error:
+            return self.reply({"error": str(error)}, 403)
+        except LookupError as error:
+            return self.reply({"error": str(error)}, 404)
+        except (ValueError, OSError) as error:
+            from runner.skillcenter.security import redact
+            return self.reply({"error": redact(str(error))[:800]}, 400)
 
     def workflow_action(self, path, body):
         from runner.workflows import WorkflowError
@@ -1307,6 +1332,7 @@ class Handler(BaseHTTPRequestHandler):
                     "engine": store.setting("claude_engine") or "auto", "window": store.setting("claude_window", True) is not False, "chat": store.setting("claude_chat", True) is not False, "engines": self.server.workflows.engines(),
                     "queue": self.server.autorun.status(),
                     "notices": [n for n in self.server.notices if not n["seen"]][-3:],
+                    "review_required": self.server.skills.review_required(),
                     "results": bridge.results(folder, imported) if exists else []}
 
         if path == "/api/claude/status":
@@ -1423,7 +1449,7 @@ class Handler(BaseHTTPRequestHandler):
             file = str(body.get("path") or "")
             if not bridge.inside(folder, file):
                 raise ValueError("File kết quả không nằm trong thư mục output của HanaMedia.")
-            data = bridge.parse(file)
+            data = self.server.skills.review.import_data(file, self.server.skills.review_required())  # bản đã duyệt
             return self.reply({"name": data["name"], "batch": bridge.batch_id(file), "signature": bridge.signature(file),
                                "folder_key": bridge.folder_key(file),
                                "has_characters": bool(data["characters"]),
@@ -1435,7 +1461,7 @@ class Handler(BaseHTTPRequestHandler):
             file = str(body.get("path") or "")
             if not bridge.inside(folder, file):
                 raise ValueError("File kết quả không nằm trong thư mục output của HanaMedia.")
-            data = bridge.parse(file)
+            data = self.server.skills.review.import_data(file, self.server.skills.review_required())
             if not data["characters"]:
                 return self.reply({"scene_ids": None, "characters": 0})
             known = store.setting("claude_char_projects", {})
@@ -1986,6 +2012,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.claude_bridge(path, body)
             elif path.startswith("/api/workflows/"):
                 return self.workflow_action(path, body)
+            elif path.startswith("/api/skills/"):
+                return self.skill_action(path, body)
             elif path.startswith("/api/voice/"):
                 return self.voice_action(path, body)
             elif path.startswith("/api/narration/"):

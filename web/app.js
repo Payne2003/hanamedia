@@ -1,4 +1,5 @@
 import { initProduction, loadProduction } from '/production.js';
+import * as skillCenter from '/skill-center.js';
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const apiModels={},apiChoice={};  // Cài đặt → API key (Gemini, ChatGPT)
@@ -406,6 +407,7 @@ function showView(view){
   if(view==='content'||view==='short')view='studio';  // mục Content Studio, Short Veo hàng loạt đã bỏ
   if(view==='production')view='agents';  // mục Wildlife · Sản xuất phim đã bỏ: thay bằng Không gian Agent 3D
   const isAgents=view==='agents';$('agentsView').hidden=!isAgents;if(isAgents)openAgents();else closeAgents();
+  const isSkills=view==='skills';$('skillsView').hidden=!isSkills;if(isSkills)skillCenter.openSkillCenter();else skillCenter.closeSkillCenter();
   const isVoice=view==='voice';$('voiceView').hidden=!isVoice;if(isVoice)openVoice();else closeVoice();
   const isVeo=view==='veo';$('veoView').hidden=!isVeo;
   clearInterval(veoTimer);
@@ -413,7 +415,7 @@ function showView(view){
   const isShort=view==='short';$('shortView').hidden=!isShort;if(isShort)openShort();else closeShort();
   const isProduction=view==='production',isContent=view==='content',isSettings=view==='settings',isMedia=view==='media',isCommunity=view==='community',isLicense=view==='license';
   $('productionView').hidden=!isProduction;if(isProduction)loadProduction();
-  $('jobView').hidden=true;$('studioView').hidden=isVeo||isShort||isVoice||isAgents||isProduction||isContent||isSettings||isMedia||isCommunity||isLicense;$('communityView').hidden=!isCommunity;$('licenseView').hidden=!isLicense;$('contentView').hidden=!isContent;$('settingsView').hidden=!isSettings;$('mediaView').hidden=!isMedia;
+  $('jobView').hidden=true;$('studioView').hidden=isVeo||isShort||isVoice||isAgents||isSkills||isProduction||isContent||isSettings||isMedia||isCommunity||isLicense;$('communityView').hidden=!isCommunity;$('licenseView').hidden=!isLicense;$('contentView').hidden=!isContent;$('settingsView').hidden=!isSettings;$('mediaView').hidden=!isMedia;
   if(isMedia)loadMedia();
   if(isCommunity)renderCommunity();
   if(isLicense)loadLicense();
@@ -421,12 +423,12 @@ function showView(view){
   document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===view));
   try{markNarrationNav();}catch{}
   if(isContent){$('contentBrief').value=content.brief;$('contentVideo').value=content.video;renderVideoFile();$('contentLanguage').value=content.language;renderRunnerVersion();applyAutoSettings(true);renderAuto();renderScenes();$('englishInput').value=content.englishInput;$('englishStyle').value=content.englishStyle;$('englishAspect').value=content.englishAspect;$('englishStructured').checked=content.englishStructured;$('englishSeconds').value=String(content.englishSeconds);$('englishAngles').value=String(content.englishAngles??'3');renderEnglishEngine();openCharacters();}
-  const hash=isVeo?'#veo':isShort?'#short':isVoice?'#voice':isAgents?'#agents':isProduction?'#production':isContent?'#content':isSettings?'#settings':isMedia?'#media':isCommunity?'#community':isLicense?'#license':'';if(location.hash!==hash)history.replaceState(null,'',location.pathname+hash);
+  const hash=isVeo?'#veo':isShort?'#short':isVoice?'#voice':isAgents?'#agents':isSkills?'#skills':isProduction?'#production':isContent?'#content':isSettings?'#settings':isMedia?'#media':isCommunity?'#community':isLicense?'#license':'';if(location.hash!==hash)history.replaceState(null,'',location.pathname+hash);
   window.scrollTo(0,0);markSidebar();
 }
 document.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>showView(b.dataset.nav));
 $('closeContent').onclick=()=>showView('studio');
-window.addEventListener('hashchange',()=>{if(/^#job=/.test(location.hash))return;showView(location.hash==='#veo'?'veo':location.hash==='#short'?'short':location.hash==='#voice'?'voice':location.hash==='#agents'||location.hash==='#production'?'agents':location.hash==='#content'?'content':location.hash==='#settings'?'settings':location.hash==='#media'?'media':location.hash==='#community'?'community':location.hash==='#license'?'license':'studio');});
+window.addEventListener('hashchange',()=>{if(/^#job=/.test(location.hash))return;showView(location.hash==='#veo'?'veo':location.hash==='#short'?'short':location.hash==='#voice'?'voice':location.hash==='#agents'||location.hash==='#production'?'agents':location.hash==='#skills'?'skills':location.hash==='#content'?'content':location.hash==='#settings'?'settings':location.hash==='#media'?'media':location.hash==='#community'?'community':location.hash==='#license'?'license':'studio');});
 $('contentBrief').oninput=()=>{content.brief=$('contentBrief').value;saveContent();};
 $('contentVideo').oninput=()=>{content.video=$('contentVideo').value.trim();
   // File tải từ link cũ: đổi link thì bỏ file để không gửi nhầm video của lần trước cho Gemini.
@@ -857,7 +859,7 @@ function renderClaude(){
   $('claudeFolderInfo').textContent=`Thư mục chung: ${claude.folder}${claude.exists?'':' (chưa tạo — bấm Mở thư mục để tạo)'} · Claude desktop / Codex phải mở đúng thư mục này.`;
   $('claudeAuto').checked=claude.auto;$('claudeCuts').checked=claude.cuts;$('claudePack').checked=claude.pack&&claude.cuts;$('claudePack').disabled=!claude.cuts;
   const waiting=claude.pending.map(p=>`<div class="claude-item wait"><span>⏳ <b>${esc(p.video)}</b> <small>chờ bạn mở đoạn chat chạy workflow${p.cuts?' · có điểm cắt của tool':''}</small></span><button type="button" class="text-button" data-copy-cmd="${esc(p.name)}" data-copy-video="${esc(p.video)}" title="Chép lệnh chạy riêng dự án này, dán vào một đoạn chat Claude / Codex">Chép lệnh</button></div>`);
-  const done=claude.results.map(r=>`<div class="claude-item"><span>${r.error?'<b class="bad">✕</b>':(r.imported||r.folder_imported)?'<b class="ok">✓</b>':'🆕'} <b>${esc(r.name)}</b> <small>${r.error?esc(r.error):`${r.scenes} cảnh${r.duration?` · ${Number(r.duration).toLocaleString('vi-VN')} giây`:''}${r.cut_source==='hanamedia'?' · điểm cắt của tool':r.cut_source==='auto'?' · Claude tự dò điểm cắt':''} · ${esc(r.file)}${r.imported?' · đã vào Studio':''}${r.review_pending?` · <b class="bad">còn ${r.review_pending} cảnh xem kỹ chưa có kết luận</b>`:''}`}</small></span>${r.error?'':`<button type="button" data-claude-import="${esc(r.path)}" data-claude-sig="${r.signature}" data-again="${r.imported?1:0}">${r.imported?'Đưa lại vào Studio':'→ Đưa vào Studio'}</button>`}</div>`);
+  const done=claude.results.map(r=>`<div class="claude-item"><span>${r.error?'<b class="bad">✕</b>':(r.imported||r.folder_imported)?'<b class="ok">✓</b>':'🆕'} <b>${esc(r.name)}</b> <small>${r.error?esc(r.error):`${r.scenes} cảnh${r.duration?` · ${Number(r.duration).toLocaleString('vi-VN')} giây`:''}${r.cut_source==='hanamedia'?' · điểm cắt của tool':r.cut_source==='auto'?' · Claude tự dò điểm cắt':''} · ${esc(r.file)}${r.imported?' · đã vào Studio':''}${r.review_pending?` · <b class="bad">còn ${r.review_pending} cảnh xem kỹ chưa có kết luận</b>`:''}${claudeBlocked(r)?` · <b class="bad">${r.script_review==='Reviewing'?'kịch bản đang chờ duyệt':'cần duyệt kịch bản trước'}</b> <a href="#skills" data-open-review="${esc(r.path)}">Mở Duyệt kịch bản</a>`:r.script_review==='Approved'?' · <b class="ok">kịch bản đã duyệt</b>':''}`}</small></span>${r.error||claudeBlocked(r)?'':`<button type="button" data-claude-import="${esc(r.path)}" data-claude-sig="${r.signature}" data-again="${r.imported?1:0}">${r.imported?'Đưa lại vào Studio':'→ Đưa vào Studio'}</button>`}</div>`);
   $('claudeList').innerHTML=waiting.concat(done).join('');
   $('claudeAutorun').checked=claude.autorun!==false;$('claudeWindow').checked=claude.window!==false;if(document.activeElement!==$('claudeEngine'))$('claudeEngine').value=claude.engine||'auto';
   const q=claude.queue||{queue:[],history:[]},cur=q.current,eng={claude:'Claude Code',codex:'Codex'};
@@ -868,6 +870,8 @@ function renderClaude(){
     q.history.slice(0,4).map(h=>`<div class="claude-item"><span>${h.ok?'<b class="ok">✓</b>':'<b class="bad">✕</b>'} <b>${esc(h.name)}</b> <small>${esc(h.message)}</small></span></div>`).join('');
   $('claudeSummaryInfo').textContent=`· ${claude.results.length} kết quả${claude.pending.length?` · ${claude.pending.length} video đang chờ Claude/Codex`:''}`;
 }
+// Skill Center · Duyệt kịch bản: kết quả đang chờ duyệt (hoặc bật "bắt buộc duyệt" mà chưa mở bản duyệt) không được vào Studio
+function claudeBlocked(r){return r.script_review==='Reviewing'||(claude.review_required&&r.script_review!=='Approved'&&/\.json$/i.test(r.file||''));}
 async function claudeCall(path,body={}){claude=await api(path,body);renderClaude();return claude;}
 async function claudeImport(path,sig,auto=false,again=false){
   if(claudeImporting.has(sig))return;claudeImporting.add(sig);
@@ -885,14 +889,14 @@ async function claudeImport(path,sig,auto=false,again=false){
     await api('/api/claude/mark',{signature:r.signature,folder_key:r.folder_key});
     await claudeCall('/api/claude/status');await refresh();
     toast(`${auto?'Workflow xong · đã tự ':'Đã '}đưa ${prompts.length} prompt của "${r.name}" vào hàng đợi Studio, đúng thứ tự cảnh. Bấm ▶ Chạy để tạo video.${charCount?` Có ${charCount} nhân vật cần ảnh tham chiếu — xem khung "Nhân vật cần tham chiếu" ở hàng đợi.`:''}`);
-  }catch(error){toast(`Chưa đưa được kết quả workflow vào Studio: ${error.message}`,true);}
+  }catch(error){toast(`Chưa đưa được kết quả workflow vào Studio: ${error.message}`,true);if(/duyệt/i.test(error.message))await claudeCall('/api/claude/status').catch(()=>{});}
   finally{claudeImporting.delete(sig);}
 }
 async function pollClaude(){
   if(!key||claudeBusy)return;
   try{await claudeCall('/api/claude/status');}catch{return;}
   showCutNotice(claude.notices||[]);
-  if(claude.auto)for(const r of claude.results)if(!r.imported&&!r.folder_imported&&!r.error&&!r.review_pending&&Date.now()/1000-r.updated>40)await claudeImport(r.path,r.signature,true);  // còn yêu cầu xem kỹ chưa có kết luận: chưa tự vào Studio
+  if(claude.auto)for(const r of claude.results)if(!r.imported&&!r.folder_imported&&!r.error&&!r.review_pending&&!claudeBlocked(r)&&Date.now()/1000-r.updated>40)await claudeImport(r.path,r.signature,true);  // còn yêu cầu xem kỹ chưa có kết luận: chưa tự vào Studio
 }
 setInterval(pollClaude,6000);setTimeout(pollClaude,1500);
 $('claudeSend').onclick=async()=>{const b=$('claudeSend');b.disabled=true;claudeBusy=true;const label=b.innerHTML;b.textContent='Đang chép video, đo điểm cắt, làm tờ ảnh… (video dài mất vài phút)';
@@ -909,6 +913,7 @@ $('claudeList').onclick=e=>{const c=e.target.closest('[data-copy-cmd]');
   if(c){const cmd=(wf.owner&&currentWf()?.command)||'Chạy hanamedia-wildlife-workflow';
     navigator.clipboard.writeText(`${cmd} cho dự án "${c.dataset.copyCmd}" — chỉ làm video input/${c.dataset.copyVideo}, ghi kết quả vào output/${c.dataset.copyCmd}/, không đụng các video khác trong input/.`)
       .then(()=>toast(`Đã chép lệnh của dự án "${c.dataset.copyCmd}". Mở một đoạn chat Claude / Codex mới rồi dán vào.`)).catch(()=>toast('Không chép được lệnh.',true));return;}
+  const rv=e.target.closest('[data-open-review]');if(rv){e.preventDefault();showView('skills');skillCenter.openReview(rv.dataset.openReview);return;}
   const b=e.target.closest('[data-claude-import]');if(b)claudeImport(b.dataset.claudeImport,b.dataset.claudeSig,false,b.dataset.again==='1');};
 // ---- Không gian Agent 3D: phòng điều khiển — Master Agent (điều phối) + 3 robot agent ngồi bàn, theo dõi tiến độ thật ----
 const HQ_AGENTS={
@@ -1285,7 +1290,7 @@ $('downloadEnglish').onclick=()=>{const blob=new Blob([$('englishOutput').value]
 let studioJob=null,studioEditing=false,studioImages=[],studioMode='text';
 const statusLabel={waiting:'Chờ',running:'Đang chạy',done:'Xong',error:'Lỗi'};
 function jobViewShown(){return !$('jobView').hidden;}
-function setJobView(show){$('jobView').hidden=!show;if(show){$('shortView').hidden=true;closeShort();$('agentsView').hidden=true;closeAgents();$('voiceView').hidden=true;closeVoice();$('productionView').hidden=true;$('studioView').hidden=true;$('communityView').hidden=true;$('licenseView').hidden=true;$('contentView').hidden=true;$('mediaView').hidden=true;document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav==='studio'));window.scrollTo(0,0);}}
+function setJobView(show){$('jobView').hidden=!show;if(show){$('shortView').hidden=true;closeShort();$('agentsView').hidden=true;closeAgents();$('skillsView').hidden=true;skillCenter.closeSkillCenter();$('voiceView').hidden=true;closeVoice();$('productionView').hidden=true;$('studioView').hidden=true;$('communityView').hidden=true;$('licenseView').hidden=true;$('contentView').hidden=true;$('mediaView').hidden=true;document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav==='studio'));window.scrollTo(0,0);}}
 async function openJob(id){
   try{
     const response=await fetch('/api/job/'+id+(charPrefs.projectId?'?project='+charPrefs.projectId:''));const data=await response.json();if(!response.ok)throw Error(data.error||'Không mở được prompt.');
@@ -1593,7 +1598,8 @@ $('sharedAccount').onchange=()=>{const enabled=$('sharedAccount').checked;
 $('saveMuseProxy').onclick=()=>action(async()=>{await api('/api/settings/muse-proxy',{proxy:$('museProxy').value.trim()});$('museProxy').value='';await refresh();renderSettings(true);toast('Đã lưu proxy. Đóng và mở lại ứng dụng để áp dụng.');});
 $('sharedLogin').onclick=()=>action(async()=>{await api('/api/shared-login',{});$('sharedLogin').blur();toast('Đã mở Chrome thường với 3 tab: Google, ChatGPT, Flow. Đăng nhập xong thì đóng hẳn cửa sổ đó.');});
 initProduction({api,toast,showView,openJob,key:()=>key});
-renderMode();await refresh();if(state?.content?.web?.busy&&state.content.web.kind!=='production')autoJob={id:state.content.web.id,kind:state.content.web.kind||'generate'};if(state?.content?.chatgpt?.busy&&state.content.chatgpt.kind!=='production')chatJob={id:state.content.chatgpt.id,kind:state.content.chatgpt.kind};for(const [engine,web] of [['gemini',state?.content?.web],['chatgpt',state?.content?.chatgpt]])if(web?.busy&&web.kind==='characters')charJob={id:web.id,engine};if((location.hash==='#production'||location.hash==='#agents'))showView('agents');if(location.hash==='#veo')showView('veo');else if(location.hash==='#short')showView('short');else if(location.hash==='#voice')showView('voice');else if(location.hash==='#content')showView('content');else if(location.hash==='#media')showView('media');else if(location.hash==='#community')showView('community');else if(location.hash==='#license')showView('license');else if(location.hash==='#settings')showView('settings');{const m=location.hash.match(/^#job=([a-f0-9]{32})$/);if(m)openJob(m[1]);}setInterval(refresh,2000);setInterval(()=>{if(studioProvider==='veo'&&!$('studioView').hidden)loadVeo();},2500);
+skillCenter.initSkillCenter({api,toast,key:()=>key});
+renderMode();await refresh();if(state?.content?.web?.busy&&state.content.web.kind!=='production')autoJob={id:state.content.web.id,kind:state.content.web.kind||'generate'};if(state?.content?.chatgpt?.busy&&state.content.chatgpt.kind!=='production')chatJob={id:state.content.chatgpt.id,kind:state.content.chatgpt.kind};for(const [engine,web] of [['gemini',state?.content?.web],['chatgpt',state?.content?.chatgpt]])if(web?.busy&&web.kind==='characters')charJob={id:web.id,engine};if((location.hash==='#production'||location.hash==='#agents'))showView('agents');if(location.hash==='#veo')showView('veo');else if(location.hash==='#short')showView('short');else if(location.hash==='#voice')showView('voice');else if(location.hash==='#content')showView('content');else if(location.hash==='#media')showView('media');else if(location.hash==='#community')showView('community');else if(location.hash==='#license')showView('license');else if(location.hash==='#skills')showView('skills');else if(location.hash==='#settings')showView('settings');{const m=location.hash.match(/^#job=([a-f0-9]{32})$/);if(m)openJob(m[1]);}setInterval(refresh,2000);setInterval(()=>{if(studioProvider==='veo'&&!$('studioView').hidden)loadVeo();},2500);
 
 document.addEventListener('click',e=>{const b=e.target.closest('[data-review],[data-close-review]');if(!b)return;action(async()=>{await api(b.dataset.review?'/api/review':'/api/review-close',{id:b.dataset.review||b.dataset.closeReview});b.blur();toast(b.dataset.review?'Đang mở đúng phiên tài khoản. Đóng phiên trong mục Tài khoản khi kiểm tra xong.':'Đang đóng phiên kiểm tra.');});});
 
@@ -2395,7 +2401,7 @@ $('claudeWindow').onchange=e=>claudeCall('/api/claude/settings',{window:e.target
 $('claudeChat').onchange=e=>claudeCall('/api/claude/settings',{chat:e.target.checked}).catch(err=>toast(err.message,true));
 
 // ---- Short Veo hàng loạt: Thư viện Nhân vật × Sản phẩm → kịch bản (Claude/Codex) → Veo trên Flow → duyệt → dựng ----
-let shortData=null,shortTimer=null,shortLib={characters:[],products:[]};
+let shortData=null,shortLib={characters:[],products:[]};var shortTimer=null;  // var: showView gọi closeShort() trước khi module chạy tới đây (mở thẳng #hash)
 const shortPairs=(()=>{try{return JSON.parse(localStorage.getItem('short.pairs')||'[]');}catch{return [];}})();
 const SHORT_STATUS={READY:['Chờ gửi',''],CLAIMED:['Đang điền Flow','running'],SUBMITTING:['Đang bấm Tạo','running'],GENERATING:['Veo đang tạo','running'],
   DOWNLOADED:['Chờ duyệt','running'],APPROVED:['Đạt','done'],REVIEW_REQUIRED:['Cần bạn duyệt','error'],BLOCKED:['Bị chặn','error'],GEN_FAILED:['Flow lỗi','error']};
@@ -2488,7 +2494,7 @@ $('vaMusicVol').oninput=()=>{va.music_volume=Number($('vaMusicVol').value);vaSav
 $('vaNormalize').onchange=()=>{va.normalize=$('vaNormalize').checked;vaSave();};
 
 // ---- Báo "đã cắt cảnh xong" (mọi trang): vào Claude / Codex để phân tích ----
-let cutShown='',titleTimer=null;const baseTitle=document.title;
+var cutShown='';let titleTimer=null;  // var: pollClaude có thể chạy trước dòng này (await refresh lúc khởi động)const baseTitle=document.title;
 function cutBeep(){try{const ctx=new (window.AudioContext||window.webkitAudioContext)();[660,880].forEach((f,i)=>{const o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=f;o.connect(g);g.connect(ctx.destination);
   const t=ctx.currentTime+i*0.18;g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(0.25,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+0.16);o.start(t);o.stop(t+0.17);});}catch{}}
 function flashTitle(text){clearInterval(titleTimer);let on=false;titleTimer=setInterval(()=>{document.title=(on=!on)?text:baseTitle;},1000);

@@ -7,8 +7,9 @@ Mỗi workflow là một thư mục  <HanaMedia>/workflows/<slug>/ :
   requests-done.md   yêu cầu đã xử lý (AI chuyển sang sau khi sửa)
   CHANGELOG.md       AI ghi tóm tắt mỗi lần sửa kỹ năng
   runs/<thời gian>.log  nhật ký mỗi lần tool tự gọi Claude Code / Codex
-Trước khi chạy, tool chép kỹ năng sang  <HanaMedia>/.claude/skills/  (Claude Code) và  ~/.codex/skills/  (Codex),
-và đóng gói zip cho Claude desktop (dist/). Tiến độ: AI ghi  output/_status/<slug>.json .
+Trước khi chạy, tool chép kỹ năng sang  <HanaMedia>/.claude/skills/  (Claude Code),  <HanaMedia>/.agents/skills/  và
+~/.codex/skills/  (Codex), có bảo vệ bản người dùng tự sửa (xem skillcenter/installer.py), và đóng gói zip cho Claude
+desktop (dist/). Tiến độ: AI ghi  output/_status/<slug>.json .
 """
 import json
 import os
@@ -38,7 +39,7 @@ DEFAULT = {
 }
 
 
-BUILTIN = ("wildlife", "thoai-phim", "universal")
+BUILTIN = ("wildlife", "thoai-phim", "universal", "kich-ban")
 
 
 CLAUDE_TOOLS = ",".join(["Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "Skill", "TodoWrite"] + [
@@ -135,6 +136,7 @@ class Workflows:
         self.lock = threading.Lock()
         self.runs = {}  # slug -> {"process", "log", "engine", "mode", "started", "code"}
         self.chats = {}  # slug -> cửa sổ trò chuyện đang mở (người dùng tự đóng)
+        self.last_sync = []  # báo cáo đồng bộ gần nhất (Skill Center hiển thị)
 
     # ---- thư mục ----
     @property
@@ -162,6 +164,24 @@ class Workflows:
             self.write_json(path / "workflow.json", {k: v for k, v in DEFAULT.items() if k != "slug"})
         self.ensure_narration()
         self.ensure_universal()
+        self.ensure_story()
+
+    def ensure_story(self):
+        """Workflow "Kịch bản theo sườn": tạo lần đầu kèm 2 kỹ năng gốc + skill.json; file đã có thì KHÔNG ghi đè."""
+        from . import story_skills as pack
+        from .skillcenter import manifest as mf
+        path = self.root / pack.SLUG
+        if not (path / "workflow.json").is_file():
+            self.write_json(path / "workflow.json", pack.WORKFLOW)
+        for rel, text in pack.files().items():
+            target = path / "skills" / rel
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8", newline="\n")
+        for name, data in pack.manifests().items():
+            folder = path / "skills" / name
+            if folder.is_dir() and not (folder / mf.MANIFEST).exists():
+                mf.write(folder, data)
 
     def ensure_universal(self):
         """Workflow "Universal" (8 module): tạo lần đầu kèm bộ kỹ năng gốc + file bài học; file đã có thì KHÔNG ghi đè."""
@@ -296,37 +316,46 @@ class Workflows:
                         "chars": len(text), "updated": int(skill.stat().st_mtime)})
         return out
 
-    def import_skills(self, slug, source):
-        """Chép kỹ năng từ một thư mục: chính nó có SKILL.md, hoặc các thư mục con có SKILL.md, hoặc file .zip."""
+    def import_skills(self, slug, source, overwrite=False):
+        """Chép kỹ năng từ một thư mục: chính nó có SKILL.md, hoặc các thư mục con có SKILL.md, hoặc file .zip.
+        Giải nén / kiểm tra an toàn qua Skill Installer. Kỹ năng trùng tên mà nội dung khác: chỉ thay khi overwrite=True
+        (bản cũ được chụp vào skillcenter/versions trước). Cách khuyên dùng: nhập qua AI Skill Center (bản nháp → kiểm thử
+        → duyệt → phát hành)."""
+        from .skillcenter import installer
+        from .skillcenter.registry import Registry, tree_hash
         path = self.folder(slug)
-        source = Path(str(source or "").strip().strip('"')).expanduser()
-        if not source.exists():
-            raise WorkflowError("Không thấy thư mục / file kỹ năng.")
-        temp = None
-        if source.is_file() and source.suffix.lower() == ".zip":
-            temp = path / ".import"
-            shutil.rmtree(temp, ignore_errors=True)
-            with zipfile.ZipFile(source) as z:
-                for member in z.namelist():
-                    target = (temp / member).resolve()
-                    if not str(target).startswith(str(temp.resolve())):
-                        raise WorkflowError("File zip không hợp lệ.")
-                z.extractall(temp)
-            source = temp
-        found = [source] if (source / "SKILL.md").is_file() else sorted(p.parent for p in source.rglob("SKILL.md"))
-        found = [p for p in found if ".git" not in p.parts][:20]
-        if not found:
-            raise WorkflowError("Không có SKILL.md nào trong thư mục này.")
+        try:
+            temp, found = installer.collect(source)
+        except installer.InstallError as error:
+            raise WorkflowError(str(error)) from None
         names = []
-        for skill in found:
-            name = slugify(skill.name) if skill != temp else slugify(source.name)
-            target = path / "skills" / name
-            if target.exists():
-                shutil.rmtree(target)
-            shutil.copytree(skill, target, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc", "node_modules"))
-            names.append(name)
-        if temp:
-            shutil.rmtree(temp, ignore_errors=True)
+        try:
+            plan = []
+            for skill in found:
+                name = installer.skill_name(skill, Path(str(source)).stem)
+                problems = [p for p in installer.check_folder(skill) if not p.startswith("Tên thư mục kỹ năng")
+                            and "frontmatter thiếu description" not in p.lower() and "thiếu description" not in p]
+                if problems:
+                    raise WorkflowError(f"Kỹ năng «{name}» không hợp lệ: " + "; ".join(problems[:4]))
+                target = path / "skills" / name
+                if target.exists() and tree_hash(target) != tree_hash(skill) and not overwrite:
+                    raise WorkflowError(f"Kỹ năng «{name}» đã có và khác bản nhập. Xác nhận ghi đè (bản cũ được lưu "
+                                        "trong Lịch sử phiên bản) hoặc nhập qua AI Skill Center.")
+                plan.append((skill, name, target))
+            registry = Registry(lambda: self.home)
+            for skill, name, target in plan:
+                if target.exists():
+                    try:
+                        from .skillcenter import manifest as mf
+                        registry.snapshot(f"{slug}/{name}", mf.read(target, slug)[0]["version"], "Chụp trước khi nhập đè", "import")
+                    except Exception:
+                        pass
+                    shutil.rmtree(target)
+                shutil.copytree(skill, target, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc", "node_modules"))
+                names.append(name)
+        finally:
+            if temp:
+                shutil.rmtree(temp, ignore_errors=True)
         return names
 
     def remove_skill(self, slug, name):
@@ -348,28 +377,38 @@ class Workflows:
                 changed += 1
         return changed
 
+    def sync_targets(self):
+        """Chỗ Claude Code / Codex đọc kỹ năng: <HanaMedia>/.claude/skills, <HanaMedia>/.agents/skills (Codex, chuẩn mới)
+        và ~/.codex/skills (Codex bản cũ, giữ để tương thích)."""
+        return [("claude", self.home / ".claude" / "skills"), ("agents", self.home / ".agents" / "skills"),
+                ("codex", Path.home() / ".codex" / "skills")]
+
     def sync(self, slug):
-        """Chép bản gốc kỹ năng sang chỗ Claude Code / Codex đọc, đóng gói zip cho Claude desktop."""
+        """Chép bản gốc kỹ năng sang chỗ Claude Code / Codex đọc, đóng gói zip cho Claude desktop.
+        Bản sao người dùng đã sửa tay KHÔNG bị ghi đè (xung đột → chờ duyệt trong AI Skill Center). Kỹ năng Disabled không
+        được chép (bản sao cũ do tool tạo được gỡ)."""
+        from .skillcenter import installer
+        from .skillcenter import manifest as mf
         path = self.folder(slug)
         try:
             self.apply_managed_rules(slug)
         except (OSError, WorkflowError):
             pass
         done = {"claude": 0, "codex": 0, "zip": 0}
-        targets = [("claude", self.home / ".claude" / "skills"), ("codex", Path.home() / ".codex" / "skills")]
         dist = path / "dist"
         dist.mkdir(exist_ok=True)
-        for skill in (path / "skills").glob("*/SKILL.md"):
-            src = skill.parent
-            for key, base in targets:
-                try:
-                    dst = base / src.name
-                    if dst.exists():
-                        shutil.rmtree(dst)
-                    shutil.copytree(src, dst)
-                    done[key] += 1
-                except OSError:
-                    pass
+        skills = [s.parent for s in sorted((path / "skills").glob("*/SKILL.md"))]
+        report = installer.sync_skills(skills, self.sync_targets(), self.home / "skillcenter" / "sync.json",
+                                       self.home / "skillcenter" / "backups", slug)
+        self.last_sync = report
+        for name in {s.name for s in skills}:
+            items = [r for r in report if r["skill"] == name and r["status"] in ("copied", "unchanged")]
+            done["claude"] += any(r["target"] == "claude" for r in items)
+            done["codex"] += any(r["target"] in ("agents", "codex") for r in items)
+        for src in skills:
+            if mf.read(src, slug)[0].get("state") == "Disabled":
+                (dist / f"{src.name}.zip").unlink(missing_ok=True)
+                continue
             with zipfile.ZipFile(dist / f"{src.name}.zip", "w", zipfile.ZIP_DEFLATED) as z:
                 for file in src.rglob("*"):
                     if file.is_file():

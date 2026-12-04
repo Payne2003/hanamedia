@@ -676,12 +676,21 @@ def results(folder, imported=None):
         sig = signature(path)
         pending_reviews = review_pending(folder, source_name(path.parent))
         items.append({"name": data["name"], "file": path.name, "path": str(path), "scenes": data["scene_count"],
-                      "review_pending": len(pending_reviews),
+                      "review_pending": len(pending_reviews), "script_review": script_review_state(path),
                       "duration": data.get("duration"), "cut_source": data.get("cut_source", ""), "error": error,
                       "updated": stat.st_mtime, "signature": sig, "folder_key": folder_key(path),
                       "imported": bool(imported.get(sig)), "folder_imported": bool(imported.get(folder_key(path)))})
     items.sort(key=lambda item: -item["updated"])
     return items
+
+
+def script_review_state(path):
+    """Trạng thái «Duyệt kịch bản» (Skill Center) của một kết quả: "" (chưa mở bản duyệt) | "Reviewing" | "Approved"."""
+    try:
+        state = json.loads((Path(path).parent / "_review" / "state.json").read_text(encoding="utf-8"))
+        return str(state.get("state") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
 
 
 def inside(folder, path):
