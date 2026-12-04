@@ -88,6 +88,9 @@ QFrame.card, QFrame#card, QFrame#section {{ background: {c['panel']}; border: 1p
 QFrame#stat {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}
 QFrame#jobCard {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}
 QFrame#jobCard:hover {{ border-color: {c['accent_line']}; }}
+QFrame#sceneRow {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 10px; }}
+QLabel#sceneNo {{ color: {c['accent_fg']}; font-size: 15px; font-weight: 800; }}
+QLabel#bigPct {{ color: {c['accent_fg']}; font-size: 30px; font-weight: 800; }}
 QFrame#refTile {{ background: transparent; border: 1px solid {c['border']}; border-radius: 10px; }}
 QPushButton#addTile {{ background: {c['accent_soft']}; border: 1px dashed {c['accent_line']}; border-radius: 10px;
     color: {c['text']}; font-weight: 600; }}

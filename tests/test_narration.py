@@ -74,6 +74,16 @@ class NarrationTests(unittest.TestCase):
         self.assertIn("không có đoạn thoại", narration.results(self.home)[0]["error"] + narration.results(self.home)[1]["error"])
         self.assertTrue(bad.is_file())
 
+    def test_results_timeline_matches_lines_and_voice_status(self):
+        self.write("tl", [{"start": 0, "end": 2, "text": "Một."}, {"start": 2, "end": 5, "text": "Hai."}])
+        item = narration.results(self.home)[0]
+        self.assertEqual([(x["start"], x["end"], x["text"], x["voice"]) for x in item["timeline"]],
+                         [(0, 2, "Một.", ""), (2, 5, "Hai.", "")])
+        lines = [{"start": 0, "end": 1, "text": "a"}, {"start": 1, "end": 2, "text": "b"}]
+        rows = [{"index": 1, "status": "done"}, {"index": 0, "status": "draft"}]
+        self.assertEqual([x["voice"] for x in narration.timeline(lines, rows)], ["draft", "done"])
+        self.assertEqual(len(narration.timeline(lines * 40, [])), 60)
+
     def test_to_voice_then_mux_places_lines_on_timeline(self):
         try:
             video.ffmpeg()

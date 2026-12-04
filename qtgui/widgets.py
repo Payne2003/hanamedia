@@ -2,8 +2,8 @@
 (tiêu đề trang, thẻ số liệu, nhãn trạng thái, tab segmented, công tắc, ghi chú)."""
 import weakref
 
-from PySide6.QtCore import Property, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import Property, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
                                QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QAbstractItemView,
                                QHeaderView)
@@ -252,6 +252,9 @@ class Switch(QAbstractButton):
 
     def _animate(self, on):
         self._anim.stop()
+        if not self.isVisible():
+            self._set(1.0 if on else 0.0)
+            return
         self._anim.setStartValue(self._pos)
         self._anim.setEndValue(1.0 if on else 0.0)
         self._anim.start()
@@ -429,3 +432,67 @@ class Toast(QFrame):
         self.show()
         self.raise_()
         self.timer.start(12000 if error else 5500)
+
+
+class Stepper(QWidget):
+    """Thanh bước 1…n (Nhận video → … → Hoàn tất): vòng tròn nối nhau, bước xong có dấu ✓, bước đang chạy tô tím.
+    set_steps([(text, state)]) với state ∈ done / active / error / waiting."""
+
+    def __init__(self):
+        super().__init__()
+        self.steps = []
+        self.setMinimumHeight(56)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def set_steps(self, steps):
+        self.steps = list(steps)
+        self.update()
+
+    def sizeHint(self):
+        return QSize(600, 56)
+
+    def paintEvent(self, _e):
+        n = len(self.steps)
+        if not n:
+            return
+        c = colors()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w = self.width()
+        slot = w / n
+        cy, r = 16, 12
+        xs = [slot * (i + .5) for i in range(n)]
+        for i in range(n - 1):
+            done = self.steps[i][1] == "done"
+            p.setPen(QPen(QColor(c["success"] if done else c["border2"]), 1.2))
+            p.drawLine(QPointF(xs[i] + r + 2, cy), QPointF(xs[i + 1] - r - 2, cy))
+        f = QFont(self.font())
+        for i, (text, state) in enumerate(self.steps):
+            x = xs[i]
+            if state == "done":
+                p.setPen(QPen(QColor(c["success_line"]), 1.2))
+                p.setBrush(QColor(c["success_soft"]))
+                p.drawEllipse(QPointF(x, cy), r, r)
+                p.drawPixmap(int(x - 7), int(cy - 7), icons.pixmap("check", c["success"], 14))
+            elif state == "error":
+                p.setPen(QPen(QColor(c["danger_line"]), 1.2))
+                p.setBrush(QColor(c["danger_soft"]))
+                p.drawEllipse(QPointF(x, cy), r, r)
+                p.drawPixmap(int(x - 7), int(cy - 7), icons.pixmap("x", c["danger"], 14))
+            else:
+                active = state == "active"
+                p.setPen(QPen(QColor(c["accent_line"] if active else c["border2"]), 3 if active else 1.2))
+                p.setBrush(QColor(c["accent"] if active else c["panel2"]))
+                p.drawEllipse(QPointF(x, cy), r, r)
+                f.setPointSizeF(max(7.0, self.font().pointSizeF() * .78))
+                f.setBold(True)
+                p.setFont(f)
+                p.setPen(QColor("#ffffff" if active else c["muted"]))
+                p.drawText(QRectF(x - r, cy - r, 2 * r, 2 * r), Qt.AlignCenter, str(i + 1))
+            f.setPointSizeF(max(7.5, self.font().pointSizeF() * .9))
+            f.setBold(state == "active")
+            p.setFont(f)
+            p.setPen(QColor(c["accent"] if state == "active" else c["danger"] if state == "error" else c["muted"]))
+            p.drawText(QRectF(x - slot / 2 + 2, cy + r + 6, slot - 4, 18), Qt.AlignHCenter | Qt.AlignTop,
+                       p.fontMetrics().elidedText(text, Qt.ElideRight, int(slot - 6)))
+        p.end()

@@ -31,7 +31,8 @@ def page_classes():
     from .pages.license import LicensePage
     from .pages.settings import SettingsPage
     from .pages.voice import VoicePage
-    return [StudioPage, AgentsPage, VoicePage, MediaPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
+    from .pages.narration import NarrationPage
+    return [StudioPage, AgentsPage, NarrationPage, VoicePage, MediaPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
 
 
 class MainWindow(QMainWindow):

@@ -10,13 +10,13 @@ import uuid
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGridLayout, QInputDialog, QLineEdit, QPlainTextEdit,
-                               QProgressBar, QWidget, QVBoxLayout, QLabel)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit,
+                               QPlainTextEdit, QProgressBar, QVBoxLayout, QLabel)
 
 from ..api import run_async
 from ..base import Page, scroll_page
 from ..settings_store import prefs
-from ..widgets import button, card, confirm, label, row
+from ..widgets import Pill, Segmented, Stepper, button, card, confirm, label, note, page_header, row, section
 
 DEFAULT_COMMAND = "Chạy hanamedia-wildlife-workflow"
 NR_SLUG = "thoai-phim"
@@ -80,102 +80,140 @@ class AgentsPage(Page):
 
         lay = scroll_page(self)
         # ---- đầu trang ----
-        top, tl = card()
-        tl.addWidget(label("Không gian Agent", "h1"))
+        self.send_btn = button("Gửi video", primary=True, slot=self.send_video, icon="upload")
+        self.header = page_header("Agent workspace", "Không gian Agent",
+                                  "Điều phối Claude Code / Codex từ video nguồn đến kịch bản và Studio.",
+                                  [self.send_btn, button("Thư mục chung", icon="folder",
+                                                         slot=lambda: self.claude_call("/api/claude/folder", {"action": "open"}))])
+        lay.addWidget(self.header)
         self.intro = label(WF_UI["wildlife"]["intro"], "muted")
-        tl.addWidget(self.intro)
-        self.wf_select = QComboBox()
-        self.wf_select.currentIndexChanged.connect(self.select_workflow)
-        self.wf_pick_label = label("Workflow", wrap=False)
-        self.wf_new = button("＋ Workflow mới", slot=self.new_workflow)
-        self.send_btn = button("Gửi video cho agent", primary=True, slot=self.send_video)
-        tl.addWidget(row(self.wf_pick_label, self.wf_select, self.wf_new, None, self.send_btn,
-                         button("Chép lệnh chạy workflow", slot=self.copy_command), stretch_end=False))
-        lay.addWidget(top)
+        self.intro.hide()   # mô tả workflow hiện ở tooltip của tab
+        self.wf_select = Segmented([("wildlife", "Wildlife")], "wildlife")
+        self.wf_select.changed.connect(self.select_workflow)
+        self.wf_pick_label = self.wf_select
+        self.wf_new = button("Workflow", slot=self.new_workflow, icon="plus")
+        self.wf_new.setObjectName("ghost")
+        self.engine_pill = Pill("", "ok")
+        lay.addWidget(row(self.wf_select, self.wf_new, None, self.engine_pill, stretch_end=False))
 
         # ---- cắt cảnh xong ----
         self.notice, nl = card()
         self.notice.setObjectName("banner")
         self.notice_text = label("")
         nl.addWidget(self.notice_text)
-        self.notice_open = button("▶ Mở Claude / Codex phân tích", primary=True, slot=lambda: self.notice_action("open"))
-        self.notice_copy = button("Chép lệnh", slot=lambda: self.notice_action("copy"))
+        self.notice_open = button("Mở Claude / Codex phân tích", primary=True, icon="play", slot=lambda: self.notice_action("open"))
+        self.notice_copy = button("Chép lệnh", icon="copy", slot=lambda: self.notice_action("copy"))
         self.notice_later = button("Để sau", slot=lambda: self.notice_action("later"))
         nl.addWidget(row(self.notice_open, self.notice_copy, self.notice_later))
         self.notice.hide()
         lay.addWidget(self.notice)
 
-        # ---- tiến độ ----
+        # ---- dự án đang xử lý ----
         prog, pl = card()
+        prog.setObjectName("section")
+        pl.setSpacing(6)
+        head = QHBoxLayout()
+        left = QVBoxLayout()
+        left.setSpacing(3)
+        left.addWidget(label("DỰ ÁN ĐANG XỬ LÝ", "groupLabel", wrap=False))
         self.ap_name = label("Chưa có kịch bản đang chạy", "h2")
-        self.ap_pct = label("0%", "h2", wrap=False)
-        pl.addWidget(row(self.ap_name, None, self.ap_pct, stretch_end=False))
-        self.ap_step = label("", "muted")
-        pl.addWidget(self.ap_step)
+        left.addWidget(self.ap_name)
+        self.ap_sub = label("", "small", wrap=False)
+        left.addWidget(self.ap_sub)
+        head.addLayout(left, 1)
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        self.ap_pct = label("0%", "bigPct", wrap=False)
+        self.ap_pct.setAlignment(Qt.AlignRight)
+        self.ap_step = label("", "small", wrap=False)
+        self.ap_step.setAlignment(Qt.AlignRight)
+        right.addWidget(self.ap_pct)
+        right.addWidget(self.ap_step)
+        head.addLayout(right)
+        pl.addLayout(head)
         self.ap_bar = QProgressBar()
         self.ap_bar.setRange(0, 100)
         self.ap_bar.setTextVisible(False)
         pl.addWidget(self.ap_bar)
-        self.ap_steps = label("", "muted")
-        self.ap_steps.setTextFormat(Qt.RichText)
+        self.ap_steps = Stepper()
         pl.addWidget(self.ap_steps)
         lay.addWidget(prog)
 
-        # ---- khung workflow (yêu cầu thay đổi & chạy) ----
-        self.wf_panel, wl = card()
-        self.wf_title = label("🧩 Workflow", "h2")
-        wl.addWidget(self.wf_title)
-        wl.addWidget(label("Yêu cầu thay đổi", "h2"))
+        # ---- yêu cầu thay đổi (máy được quyền workflow) ----
         self.wf_target = QComboBox()
-        wl.addWidget(self.wf_target)
+        self.wf_target.setToolTip("Kỹ năng cần sửa")
+        self.wf_target.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.wf_target.setMinimumContentsLength(14)
+        self.req_panel, rl = section("Yêu cầu thay đổi", self.wf_target)
+        self.wf_title = self.req_panel.title
+        rl.addWidget(label("Gửi yêu cầu cho Agent", "fieldLabel", wrap=False))
         self.wf_request = QPlainTextEdit()
-        self.wf_request.setPlaceholderText("Ví dụ: Phần kiểm duyệt bỏ sót cảnh trùng nhân vật — thêm bước kiểm tra số con vật mỗi cảnh.")
-        self.wf_request.setMinimumHeight(150)
-        wl.addWidget(self.wf_request)
-        wl.addWidget(row(button("Thêm yêu cầu", primary=True, slot=self.add_request),
-                         button("Xóa hết yêu cầu", slot=self.clear_requests)))
-        self.wf_requests = label("", "muted")
+        self.wf_request.setPlaceholderText("Ví dụ: Tăng nhịp dựng ở đoạn săn đuổi, giữ đồng nhất nhân vật qua từng cảnh.")
+        self.wf_request.setFixedHeight(44)
+        self.wf_request.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        send_req = button("Gửi yêu cầu", primary=True, slot=self.add_request, icon="sparkles")
+        send_req.setFixedHeight(36)
+        req_row = row(self.wf_request, send_req, stretch_end=False)
+        req_row.layout().setAlignment(send_req, Qt.AlignTop)
+        rl.addWidget(req_row)
+        self.wf_requests = label("", "small")
         self.wf_requests.setTextFormat(Qt.RichText)
-        wl.addWidget(self.wf_requests)
-        self.wf_engines = label("", "h2")
-        wl.addWidget(self.wf_engines)
-        self.run_claude = button("▶ Chạy bằng Claude Code", primary=True, slot=lambda: self.wf_run("claude", "run"))
-        self.run_codex = button("▶ Chạy bằng Codex", primary=True, slot=lambda: self.wf_run("codex", "run"))
-        self.wf_apply = button("✎ Chỉ áp dụng yêu cầu (không chạy)",
-                               slot=lambda: self.wf_run("claude" if self.wf["engines"].get("claude") else "codex", "apply"))
-        self.wf_stop = button("■ Dừng", danger=True, slot=self.wf_stop_run)
-        wl.addWidget(row(self.run_claude, self.run_codex))
-        wl.addWidget(row(self.wf_apply, self.wf_stop, button("Chép lệnh cho Claude desktop", slot=self.wf_copy)))
-        self.wf_run_info = label("", "muted")
-        wl.addWidget(self.wf_run_info)
+        self.clear_req_btn = button("Xóa hết yêu cầu", slot=self.clear_requests, icon="trash")
+        self.clear_req_btn.setObjectName("ghost")
+        rl.addWidget(row(self.wf_requests, None, self.clear_req_btn, stretch_end=False))
+        lay.addWidget(self.req_panel)
+
+        # ---- chạy & nhật ký ----
+        self.run_pill = Pill("Chưa chạy", "muted")
+        copy_log = button("Sao chép", icon="copy", slot=lambda: (copy_text(self.wf_log.toPlainText()), self.toast("Đã chép nhật ký.")))
+        self.wf_stop = button("Dừng", icon="pause", slot=self.wf_stop_run)
+        self.wf_panel, wl = section("Chạy & nhật ký", self.run_pill, copy_log, self.wf_stop)
         self.wf_log = QPlainTextEdit()
+        self.wf_log.setObjectName("log")
         self.wf_log.setReadOnly(True)
-        self.wf_log.setMinimumHeight(220)
+        self.wf_log.setPlaceholderText("Nhật ký lần chạy hiện ở đây.")
+        self.wf_log.setFixedHeight(104)
         wl.addWidget(self.wf_log)
-        wl.addWidget(label("Nhật ký thay đổi kỹ năng (CHANGELOG)", "muted"))
-        self.wf_changelog = QPlainTextEdit()
-        self.wf_changelog.setReadOnly(True)
-        self.wf_changelog.setMaximumHeight(140)
-        wl.addWidget(self.wf_changelog)
+        self.wf_engines = label("", "small", wrap=False)
+        self.run_claude = button("Chạy bằng Claude Code", primary=True, icon="play", slot=lambda: self.wf_run("claude", "run"))
+        self.run_codex = button("Chạy bằng Codex", icon="play", slot=lambda: self.wf_run("codex", "run"))
+        self.wf_apply = button("Chỉ áp dụng yêu cầu", icon="pen",
+                               slot=lambda: self.wf_run("claude" if self.wf["engines"].get("claude") else "codex", "apply"),
+                               tip="AI chỉ sửa kỹ năng theo yêu cầu, không chạy workflow")
+        wl.addWidget(row(self.run_claude, self.run_codex, self.wf_apply,
+                         button("Chép lệnh cho Claude desktop", icon="copy", slot=self.wf_copy), None, self.wf_engines,
+                         stretch_end=False))
+        self.wf_run_info = label("", "small")
+        wl.addWidget(self.wf_run_info)
         self.wf_panel.hide()
+        self.req_panel.hide()
         lay.addWidget(self.wf_panel)
 
         # ---- tóm tắt kịch bản ----
-        sc, sl = card()
-        self.as_info = label("", "muted", wrap=False)
-        self.as_open = button("Mở Duyệt kịch bản", slot=self.open_review)
+        self.as_open = button("Mở Duyệt kịch bản", primary=True, slot=self.open_review, icon="file")
         self.as_open.hide()
-        sl.addWidget(row(label("Tóm tắt kịch bản", "h2", wrap=False), self.as_info, None, self.as_open, stretch_end=False))
+        sc, sl = section("Tóm tắt kịch bản", self.as_open)
+        self.as_info = label("", "small")
+        self.as_pills = [Pill("", "accent"), Pill("", "muted"), Pill("", "muted")]
+        self.as_state = Pill("", "warn")
+        sl.addWidget(row(*self.as_pills, None, self.as_state, stretch_end=False))
         self.as_body = label("Chưa có kịch bản nào. Khi Claude Code / Codex viết xong kịch bản vào output/, tóm tắt hiện ở đây.", "muted")
         self.as_body.setTextFormat(Qt.RichText)
         sl.addWidget(self.as_body)
+        self.as_rows = QVBoxLayout()
+        self.as_rows.setSpacing(6)
+        sl.addLayout(self.as_rows)
+        sl.addWidget(self.as_info)
         self.as_file = ""
         lay.addWidget(sc)
 
-        # ---- thoại phim ----
-        self.nr_panel = self._build_narration()
+        # ---- thoại phim: trang riêng ----
+        self.nr_panel = note("Bài thoại, giọng đọc và ghép video của workflow Thoại phim nằm ở trang Thoại phim.", "accent", "film")
+        go = button("Mở trang Thoại phim", icon="chevron-right", slot=lambda: self.window.show_page("narration"))
+        go.setObjectName("small")
+        self.nr_panel.layout().addWidget(go)
         self.nr_panel.hide()
-        lay.addWidget(self.nr_panel)
+        lay.insertWidget(lay.count(), self.nr_panel)
 
         # ---- cài đặt workflow + Claude / Codex ----
         self.wf_settings = self._build_wf_settings()
@@ -185,73 +223,14 @@ class AgentsPage(Page):
         lay.addStretch(1)
 
         self.board_timer = QTimer(self, interval=3000, timeout=self.poll_agents)
-        self.nr_timer = QTimer(self, interval=5000, timeout=self.load_narration)
         # Bản web chạy pollClaude mọi lúc (kể cả khi đang ở trang khác) để tự đưa kết quả vào Studio.
         self.claude_timer = QTimer(self, interval=6000, timeout=self.poll_claude)
         self.claude_timer.start()
         QTimer.singleShot(1500, self.poll_claude)
 
     # ------------------------------------------------------------------ dựng giao diện
-    def _build_narration(self):
-        frame, l = card()
-        l.addWidget(label("🎬 Thoại phim · thể loại, bài thoại & ghép giọng", "h2"))
-        grid = QGridLayout()
-        l.addLayout(grid)
-        a = QVBoxLayout()
-        a.addWidget(label("Thiết lập lần chạy", "h2"))
-        f = QFormLayout()
-        self.nr_genre = QComboBox()
-        self.nr_genre.currentIndexChanged.connect(self._nr_genre_info)
-        self.nr_language = QComboBox()
-        self.nr_note = QPlainTextEdit()
-        self.nr_note.setMaximumHeight(60)
-        self.nr_note.setPlaceholderText("Ví dụ: nhân vật chính là báo mẹ tên Sara, kết bằng câu hỏi mở.")
-        f.addRow("Thể loại", self.nr_genre)
-        f.addRow("Ngôn ngữ thoại", self.nr_language)
-        f.addRow("Ghi chú", self.nr_note)
-        a.addLayout(f)
-        a.addWidget(row(button("Lưu thiết lập", primary=True, slot=self.nr_save_brief),
-                        button("Mở thư mục thể loại", slot=self.nr_open_genre)))
-        a.addWidget(label("Cách dùng: ① Gửi video đã dựng cho agent ② Lưu thiết lập ③ Bấm Chạy ở khung Workflow ④ Bài thoại hiện ở cột bên phải.", "muted"))
-        b = QVBoxLayout()
-        self.nr_genre_info = label("", "muted")
-        b.addWidget(label("Huấn luyện thể loại", "h2"))
-        b.addWidget(self.nr_genre_info)
-        self.nr_sample = QPlainTextEdit()
-        self.nr_sample.setPlaceholderText("Dán nguyên một bài thoại của thể loại đang chọn… (AI bắt chước nhịp và cách kể, không chép câu)")
-        self.nr_sample.setMinimumHeight(110)
-        b.addWidget(self.nr_sample)
-        self.nr_sample_title = QLineEdit()
-        self.nr_sample_title.setMaxLength(60)
-        self.nr_sample_title.setPlaceholderText("Tên mẫu (không bắt buộc)")
-        b.addWidget(row(self.nr_sample_title, button("＋ Lưu mẫu vào thể loại", primary=True, slot=self.nr_add_sample), stretch_end=False))
-        self.nr_new_genre = QLineEdit()
-        self.nr_new_genre.setMaxLength(60)
-        self.nr_new_genre.setPlaceholderText("Tên thể loại mới (vd: Hài hước động vật)")
-        b.addWidget(row(self.nr_new_genre, button("＋ Thêm thể loại", slot=self.nr_add_genre), stretch_end=False))
-        c = QVBoxLayout()
-        self.nr_count = label("Bài thoại", "h2")
-        c.addWidget(self.nr_count)
-        self.nr_profile = QComboBox()
-        self.nr_profile.activated.connect(self.nr_profile_changed)
-        c.addWidget(row(label("Giọng đọc", wrap=False), self.nr_profile, stretch_end=False))
-        self.nr_auto = QCheckBox("Tự động hoàn toàn: có bài thoại là AI Voice đọc ngay, đọc xong tự ghép vào video")
-        self.nr_auto.clicked.connect(self.nr_auto_toggled)
-        c.addWidget(self.nr_auto)
-        self.nr_auto_info = label("", "muted")
-        c.addWidget(self.nr_auto_info)
-        self.nr_results = QVBoxLayout()
-        c.addLayout(self.nr_results)
-        c.addStretch(1)
-        for col, box in enumerate((a, b, c)):
-            holder = QWidget()
-            holder.setLayout(box)
-            grid.addWidget(holder, 0, col)
-        return frame
-
     def _build_wf_settings(self):
-        frame, l = card()
-        l.addWidget(label("⚙ Cài đặt workflow & kỹ năng", "h2"))
+        frame, l = section("Cài đặt workflow & kỹ năng")
         f = QFormLayout()
         self.wf_name = QLineEdit()
         self.wf_name.setMaxLength(60)
@@ -285,9 +264,15 @@ class AgentsPage(Page):
         l.addWidget(self.wf_skill_count)
         self.wf_skills = QVBoxLayout()
         l.addLayout(self.wf_skills)
-        self.wf_import_btn = button("＋ Nạp kỹ năng (thư mục / zip)", slot=self.wf_import)
-        l.addWidget(row(self.wf_import_btn, button("Mở thư mục", slot=lambda: self.wf_call("/api/workflows/open")),
-                        button("⟳ Đồng bộ", slot=self.wf_sync,
+        l.addWidget(label("Nhật ký thay đổi kỹ năng (CHANGELOG)", "fieldLabel"))
+        self.wf_changelog = QPlainTextEdit()
+        self.wf_changelog.setObjectName("log")
+        self.wf_changelog.setReadOnly(True)
+        self.wf_changelog.setMaximumHeight(140)
+        l.addWidget(self.wf_changelog)
+        self.wf_import_btn = button("Nạp kỹ năng (thư mục / zip)", slot=self.wf_import, icon="plus")
+        l.addWidget(row(self.wf_import_btn, button("Mở thư mục", icon="folder", slot=lambda: self.wf_call("/api/workflows/open")),
+                        button("Đồng bộ", icon="refresh", slot=self.wf_sync,
                                tip="Chép kỹ năng sang Claude Code, Codex và đóng gói zip cho Claude desktop")))
         return frame
 
@@ -326,12 +311,10 @@ class AgentsPage(Page):
         self.render_agents()
         self.poll_agents()
         self.board_timer.start()
-        self.nr_timer.start()
 
     def on_hide(self):
         super().on_hide()
         self.board_timer.stop()
-        self.nr_timer.stop()
 
     def _async(self, fn, done=None, fail=None):
         return run_async(fn, done or (lambda _r: None), fail or (lambda e: self.toast(e, True)))
@@ -469,19 +452,23 @@ class AgentsPage(Page):
         copy_text(self.command())
         self.toast("Đã chép lệnh. Dán vào Claude desktop hoặc Codex (mở thư mục HanaMedia).")
 
-    def send_video(self):
+    def send_video(self, workflow=None, btn=None):
+        """Gửi video cho workflow đang chọn (hoặc workflow chỉ định, ví dụ thoai-phim từ trang Thoại phim)."""
         if self.claude_busy:
             return
         self.claude_busy = True
-        self.send_btn.setEnabled(False)
-        self.send_btn.setText("Đang chép video, đo điểm cắt, làm tờ ảnh…")
+        btn = btn or self.send_btn
+        old_text = btn.text()
+        btn.setEnabled(False)
+        btn.setText("  Đang chép video…")
         owner = self.wf["owner"]
-        body = {"workflow": self.wf["slug"] if owner else "wildlife", "multi": bool(owner and self.wf["slug"] == "universal")}
+        slug = workflow if isinstance(workflow, str) and workflow else (self.wf["slug"] if owner else "wildlife")
+        body = {"workflow": slug, "multi": bool(owner and slug == "universal")}
 
         def finish():
             self.claude_busy = False
-            self.send_btn.setEnabled(True)
-            self.send_btn.setText("Gửi video cho agent")
+            btn.setEnabled(True)
+            btn.setText(old_text)
 
         def ok(r):
             finish()
@@ -692,17 +679,21 @@ class AgentsPage(Page):
             pct = 0
         failed = bool(focus) and "error" in (focus.get("stages") or {}).values()
         self.ap_name.setText(focus.get("name") if focus else f"Chưa có {ui['item']} đang chạy")
-        self.ap_step.setText("" if not focus else "có bước bị lỗi — xem nhật ký" if failed else "hoàn tất" if active == "done"
-                             else f"đang ở bước: {step[1]}" if step else "")
+        self.ap_step.setText("" if not focus else "Có bước bị lỗi — xem nhật ký" if failed else "Hoàn tất" if active == "done"
+                             else f"Đang {step[1][0].lower()}{step[1][1:]}" if step else "")
         self.ap_pct.setText(f"{pct}%")
         self.ap_bar.setValue(pct)
-        parts = []
-        for i, (sid, text) in enumerate(ui["flow"]):
+        steps = []
+        for sid, text in ui["flow"]:
             st = ("done" if active == "done" else "waiting") if sid == "done" else ((focus.get("stages") or {}).get(sid) or "waiting") if focus else "waiting"
-            mark = STAGE_MARK.get(st, "○")
-            item = f"{mark} {i + 1}. {esc(text)}"
-            parts.append(f"<b>{item}</b>" if sid == active else item)
-        self.ap_steps.setText(" &nbsp;→&nbsp; ".join(parts))
+            if sid == active and st not in ("error", "done"):
+                st = "active"
+            steps.append((text, st if st in ("done", "active", "error") else "waiting"))
+        self.ap_steps.set_steps(steps)
+        w = self.current_wf() if self.wf["owner"] else None
+        eng = (self.wf["status"] or {}).get("engine")
+        self.ap_sub.setText(" · ".join(x for x in ((w or {}).get("name") or "", "Claude Code" if eng == "claude" else "Codex" if eng == "codex" else "") if x)
+                            or "Master Agent")
         self.focus_name = (focus or {}).get("name") or ""
         self.render_script_summary()
 
@@ -721,6 +712,8 @@ class AgentsPage(Page):
             self.script_key = ("", 0)
             self.as_info.setText("")
             self.as_open.hide()
+            self._render_scenes(None)
+            self.as_body.show()
             self.as_body.setText("Chưa có kịch bản nào. Khi Claude Code / Codex viết xong kịch bản vào output/, tóm tắt hiện ở đây.")
             return
         k = f"{r.get('path')}|{r.get('updated')}|{r.get('script_review')}"
@@ -731,18 +724,81 @@ class AgentsPage(Page):
         def ok(s):
             self.script_busy = False
             self.script_key = (k, time.time())
-            self.as_body.setText(self.summary_html(s))
+            self._render_scenes(s)
             name = str(s.get("name") or "")
-            self.as_info.setText(f"· {name}" + (" (kịch bản mới nhất)" if self.focus_name and name.lower() != self.focus_name.lower() else ""))
+            self.as_info.setText(self.summary_info(s, name, self.focus_name))
             self.as_file = s.get("file") or ""
             self.as_open.show()
 
         def fail(e):
             self.script_busy = False
             self.script_key = (k, time.time())
+            self._render_scenes(None)
+            self.as_body.show()
             self.as_body.setText(f"<span style='color:#e66'>{esc(e)}</span>")
             self.as_open.hide()
         self._async(lambda: self.api.post("/api/skills/script-summary", {"file": r.get("path")}), ok, fail)
+
+    @staticmethod
+    def summary_info(s, name, focus):
+        acts = s.get("acts") or {}
+        parts = [name + (" (kịch bản mới nhất)" if focus and name.lower() != focus.lower() else ""),
+                 f"Phiên bản v{s.get('version')}" if s.get("version") not in (None, "") else "",
+                 f"mục tiêu {acts['target']} giây" if acts.get("target") else "",
+                 f"Cập nhật {fmt_time(s.get('updated'))}" if s.get("updated") else ""]
+        return " · ".join(p for p in parts if p)
+
+    def _render_scenes(self, s, limit=12):
+        self._clear(self.as_rows)
+        if not s:
+            for p in self.as_pills:
+                p.set("")
+            self.as_state.set("")
+            return
+        scenes = s.get("scenes") or []
+        acts = s.get("acts") or {}
+        total = acts.get("seconds") if acts.get("seconds") is not None else sum(float(x.get("duration") or 0) for x in scenes)
+        self.as_pills[0].set(f"{len(scenes)} cảnh")
+        self.as_pills[1].set(f"{float(total or 0):,.0f} giây".replace(",", "."))
+        self.as_pills[2].set(f"{len(acts.get('rows') or [])} hồi")
+        self.as_state.set(*{"Approved": ("Đã duyệt", "ok"), "Reviewing": ("Đang chờ duyệt", "warn")}.get(s.get("state"), ("Chưa mở duyệt", "muted")))
+        self.as_body.setVisible(bool(s.get("reply")))
+        if s.get("reply"):
+            self.as_body.setText(f"<b>Agent trả lời:</b> {esc(s['reply'])}")
+        for i, x in enumerate(scenes[:limit]):
+            self.as_rows.addWidget(self._scene_row(i, x))
+        if len(scenes) > limit:
+            more = button(f"Xem cả {len(scenes)} cảnh trong Duyệt kịch bản", icon="chevron-right", slot=self.open_review)
+            more.setObjectName("ghost")
+            self.as_rows.addWidget(more)
+
+    @staticmethod
+    def _scene_row(i, x):
+        fr = QFrame()
+        fr.setObjectName("sceneRow")
+        h = QHBoxLayout(fr)
+        h.setContentsMargins(14, 8, 14, 8)
+        h.setSpacing(14)
+        no = label(f"{int(x['scene']):02d}" if str(x.get("scene") or "").isdigit() else str(x.get("scene") or i + 1), "sceneNo", wrap=False)
+        no.setFixedWidth(36)
+        h.addWidget(no)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        col.addWidget(label(x.get("title") or f"Cảnh {x.get('scene') or i + 1}", "h3", wrap=False))
+        text = str(x.get("text") or "").replace("\n", " ")
+        act = f"Hồi {x.get('act')}" if x.get("act") not in (None, "") else ""
+        sub = label(" · ".join(p for p in (act, text[:140] + ("…" if len(text) > 140 else "")) if p), "small", wrap=False)
+        sub.setToolTip(text)
+        col.addWidget(sub)
+        h.addLayout(col, 1)
+        dur = x.get("duration")
+        if dur not in (None, ""):
+            try:
+                d = f"{float(dur):g}s"
+            except (TypeError, ValueError):
+                d = f"{dur}"
+            h.addWidget(Pill(d, "muted"))
+        return fr
 
     @staticmethod
     def summary_html(s):
@@ -797,7 +853,7 @@ class AgentsPage(Page):
 
     def _apply_owner(self):
         owner = self.wf["owner"]
-        for w in (self.wf_pick_label, self.wf_select, self.wf_new, self.wf_panel, self.wf_settings):
+        for w in (self.wf_select, self.wf_new, self.wf_panel, self.req_panel, self.wf_settings, self.engine_pill):
             w.setVisible(owner)
         if not owner:
             self.wf["slug"] = "wildlife"
@@ -805,17 +861,15 @@ class AgentsPage(Page):
             return
         if not any(w.get("slug") == self.wf["slug"] for w in self.wf["list"]):
             self.wf["slug"] = "wildlife"
-        self.wf_select.blockSignals(True)
-        self.wf_select.clear()
+        self.wf_select.set_options([(w.get("slug"), w.get("name") or w.get("slug")) for w in self.wf["list"]], self.wf["slug"])
         for w in self.wf["list"]:
-            self.wf_select.addItem(w.get("name") or w.get("slug"), w.get("slug"))
-        self.wf_select.setCurrentIndex(max(0, self.wf_select.findData(self.wf["slug"])))
-        self.wf_select.blockSignals(False)
+            b = self.wf_select.buttons.get(w.get("slug"))
+            if b is not None:
+                b.setToolTip(WF_UI.get(w.get("slug"), {}).get("intro") or w.get("description") or "")
         self.render_workflow()
-        self.load_narration()
+        self.nr_panel.setVisible(self.wf["slug"] == NR_SLUG and "narration" in self.window.pages)
 
-    def select_workflow(self, _index):
-        slug = self.wf_select.currentData()
+    def select_workflow(self, slug):
         if not slug or slug == self.wf["slug"]:
             return
         self.wf["slug"] = slug
@@ -824,14 +878,14 @@ class AgentsPage(Page):
         self.wf["status"] = None
         self.render_workflow()
         self.poll_agents()
-        self.load_narration()
+        self.nr_panel.setVisible(slug == NR_SLUG and "narration" in self.window.pages)
 
     def render_workflow(self):
         w = self.current_wf()
         if not w:
             return
         limited = self.wf["limited"]
-        self.wf_title.setText(f"🧩 Workflow {w.get('name')} · yêu cầu thay đổi & chạy")
+        self.wf_title.setText(f"Yêu cầu thay đổi · {w.get('name')}")
         self.wf_name.setText(w.get("name") or "")
         self.wf_command.setText(w.get("command") or "")
         self.wf_desc.setText(w.get("description") or "")
@@ -871,13 +925,16 @@ class AgentsPage(Page):
             self.wf_target.addItem(n, n)
         self.wf_target.setCurrentIndex(max(0, self.wf_target.findData(target)))
         reqs = w.get("requests") or []
+        self.clear_req_btn.setVisible(bool(reqs))
         if reqs:
-            self.wf_requests.setText("".join(f"<p>{self._req_html(r)}</p>" for r in reqs))
+            self.wf_requests.setText(f"<b>{len(reqs)} yêu cầu chờ xử lý</b>" + "".join(f"<p>{self._req_html(r)}</p>" for r in reqs))
         else:
             self.wf_requests.setText("Chưa có yêu cầu nào. Lần chạy tới, AI sẽ sửa kỹ năng theo các yêu cầu ở đây trước rồi mới chạy.")
         self.wf_changelog.setPlainText(w.get("changelog") or "(chưa có)")
         eng = self.wf["engines"]
-        self.wf_engines.setText(f"Chạy · Claude Code: {'có ✓' if eng.get('claude') else 'chưa cài'} · Codex: {'có ✓' if eng.get('codex') else 'chưa cài'}")
+        self.wf_engines.setText(f"Claude Code: {'có' if eng.get('claude') else 'chưa cài'} · Codex: {'có' if eng.get('codex') else 'chưa cài'}")
+        self.engine_pill.set(*(("Claude Code · Đã cài", "ok") if eng.get("claude") else ("Codex · Đã cài", "ok") if eng.get("codex")
+                               else ("Chưa cài Claude Code / Codex", "warn")))
         self.run_claude.setEnabled(bool(eng.get("claude")))
         self.run_codex.setEnabled(bool(eng.get("codex")))
         self.wf_apply.setEnabled(bool(eng.get("claude") or eng.get("codex")))
@@ -886,6 +943,7 @@ class AgentsPage(Page):
         self.wf_save_btn.setVisible(not limited)
         self.wf_import_btn.setVisible(not limited)
         self.wf_panel.setVisible(not (limited and w.get("slug") == "wildlife"))
+        self.req_panel.setVisible(self.wf_panel.isVisibleTo(self))
         self.render_wf_status()
 
     @staticmethod
@@ -896,6 +954,9 @@ class AgentsPage(Page):
     def render_wf_status(self):
         st = self.wf["status"] or {}
         self.wf_stop.setVisible(bool(st.get("running")))
+        self.run_pill.set(*(("Đang chạy", "accent") if st.get("running") else
+                            ("Thành công", "ok") if st.get("engine") and st.get("code") == 0 else
+                            ("Đã dừng", "danger") if st.get("engine") else ("Chưa chạy", "muted")))
         eng = "Claude Code" if st.get("engine") == "claude" else "Codex"
         if st.get("running"):
             self.wf_run_info.setText(f"Đang chạy bằng {eng} ({'chỉ sửa kỹ năng' if st.get('mode') == 'apply' else 'chạy workflow'}) · "
@@ -962,7 +1023,7 @@ class AgentsPage(Page):
         agents = {slot: {"name": n.text(), "role": r.text(), "skill": s.currentData() or ""} for slot, (n, r, s) in self.slot_widgets.items()}
 
         def done(_r):
-            self.wf_select.setItemText(self.wf_select.currentIndex(), self.wf_name.text())
+            self.wf_select.set_text(self.wf["slug"], self.wf_name.text())
             self.render_workflow()
             self.toast("Đã lưu workflow.")
         self.wf_call("/api/workflows/save", {"name": self.wf_name.text(), "command": self.wf_command.text(),
@@ -1042,193 +1103,3 @@ class AgentsPage(Page):
             copy_text(r.get("prompt") or "")
             self.toast("Đã chép lệnh. Mở Claude desktop với thư mục HanaMedia rồi dán vào.")
         self.wf_call("/api/workflows/prompt", {"mode": "run"}, done)
-
-    # ------------------------------------------------------------------ thoại phim
-    def nr_visible(self):
-        return self.wf["owner"] and self.wf["slug"] == NR_SLUG
-
-    def load_narration(self):
-        self.nr_panel.setVisible(self.nr_visible())
-        if not self.nr_visible() or self.nr_busy:
-            return
-
-        def ok(r):
-            self.nr = r
-            self.render_narration()
-        self._async(lambda: self.api.post("/api/narration/status", {}), ok, lambda _e: None)
-
-    def nr_call(self, path, body, done=None):
-        if self.nr_busy:
-            return
-        self.nr_busy = True
-
-        def ok(r):
-            self.nr_busy = False
-            self.nr = r
-            self.render_narration()
-            if done:
-                done(r)
-
-        def fail(e):
-            self.nr_busy = False
-            self.toast(e, True)
-        self._async(lambda: self.api.post(path, body), ok, fail)
-
-    def render_narration(self):
-        nr = self.nr
-        if not nr:
-            return
-        brief = nr.get("brief") or {}
-        focus = self.focusWidget()
-        if focus is not self.nr_genre:
-            v = self.nr_genre.currentData() or brief.get("genre") or ""
-            self.nr_genre.blockSignals(True)
-            self.nr_genre.clear()
-            for g in nr.get("genres") or []:
-                self.nr_genre.addItem(f"{g.get('name')} · {g.get('samples')} mẫu", g.get("slug"))
-            i = self.nr_genre.findData(v)
-            self.nr_genre.setCurrentIndex(i if i >= 0 else 0)
-            self.nr_genre.blockSignals(False)
-        if not self.nr_language.count():
-            for k, v in (nr.get("languages") or {}).items():
-                self.nr_language.addItem(v, k)
-            self.nr_language.setCurrentIndex(max(0, self.nr_language.findData(brief.get("language") or "vi")))
-            self.nr_note.setPlainText(brief.get("note") or "")
-        self._nr_genre_info()
-        auto = nr.get("auto") or {}
-        if focus is not self.nr_profile:
-            v = self.nr_profile.currentData() or ""
-            self.nr_profile.clear()
-            for p in nr.get("profiles") or []:
-                self.nr_profile.addItem(p.get("name"), p.get("id"))
-            if not self.nr_profile.count():
-                self.nr_profile.addItem("(chưa có giọng — vào AI Voice để nhân bản)", "")
-            if auto.get("enabled") and auto.get("profile") and self.nr_profile.findData(auto["profile"]) >= 0:
-                v = auto["profile"]
-            if self.nr_profile.findData(v) >= 0:
-                self.nr_profile.setCurrentIndex(self.nr_profile.findData(v))
-        results = nr.get("results") or []
-        self.nr_count.setText(f"Bài thoại · {len(results)} bài" if results else "Bài thoại")
-        if focus is not self.nr_auto:
-            self.nr_auto.setChecked(bool(auto.get("enabled")))
-        self.nr_auto_info.setText("" if not auto.get("enabled") else
-                                  "Chưa cài AI Engine trong AI Voice — cài xong tool mới tự đọc được." if not nr.get("voice_installed") else
-                                  f"Đang bật: bài thoại mới từ {fmt_time(auto.get('since') or 0)} sẽ tự đọc và tự ghép. Bài cũ hơn vẫn bấm tay như trước.")
-        sig = repr(results)
-        if self._lists.get("nr") == sig:
-            return
-        self._lists["nr"] = sig
-        self._clear(self.nr_results)
-        if not results:
-            self.nr_results.addWidget(label("Chưa có bài thoại nào. Gửi video, lưu thiết lập rồi bấm Chạy workflow.", "muted"))
-        for r in results:
-            self.nr_results.addWidget(self._nr_item(r))
-
-    def _nr_item(self, r):
-        frame, l = card()
-        l.addWidget(label(str(r.get("name")), "h2"))
-        if r.get("error"):
-            l.addWidget(label(str(r["error"]), "error"))
-            return frame
-        meta = f"{r.get('lines')} đoạn · {r.get('spoken')}s có thoại" + (f" / {r.get('duration')}s" if r.get("duration") else "") \
-            + (f" · {r.get('genre')}" if r.get("genre") else "")
-        l.addWidget(label(meta, "muted"))
-        l.addWidget(label(" ".join(r.get("preview") or []), "muted"))
-        if r.get("group"):
-            done_all = r.get("voice_done") == r.get("voice_total")
-            l.addWidget(label(f"{'🤖 Tự động · ' if r.get('auto') else ''}AI Voice: {r.get('voice_done')}/{r.get('voice_total')} dòng đã có giọng"
-                              + (" · đang ghép vào video…" if r.get("auto") and done_all and not r.get("muxed") and not r.get("mux_error") else ""),
-                              "ok" if done_all else None))
-        if r.get("auto_error"):
-            l.addWidget(label(f"Không tự tạo giọng được: {r['auto_error']}", "error"))
-        if r.get("mux_error"):
-            l.addWidget(label(f"Ghép tự động lỗi: {r['mux_error']} — bấm Ghép vào video để thử lại.", "error"))
-        path = r.get("path")
-        btns = [button("Đưa lại sang AI Voice" if r.get("group") else "→ Đưa sang AI Voice",
-                       slot=lambda _=False: self.nr_to_voice(path, bool(r.get("group"))))]
-        if r.get("group"):
-            btns.append(button("Mở dự án giọng", slot=lambda _=False, g=r["group"]: self.open_voice_group(g)))
-            mux = button("🎬 Ghép vào video", primary=True, slot=lambda _=False: self.nr_mux(path),
-                         tip="Ghép giọng vào video đúng mốc giây, giữ nhạc nền (hạ nhỏ)" if r.get("has_video")
-                         else "Không thấy video gốc trong input/ hoặc input-done/")
-            mux.setEnabled(r.get("voice_done") == r.get("voice_total") and bool(r.get("has_video")))
-            btns.append(mux)
-        btns.append(button("Mở file", slot=lambda _=False: self._async(lambda: self.api.post("/api/narration/reveal", {"path": path}))))
-        l.addWidget(row(*btns))
-        if r.get("muxed"):
-            l.addWidget(label(f"Đã ghép: {str(r['muxed']).replace(chr(92), '/').split('/')[-1]}", "ok"))
-        return frame
-
-    def _nr_genre_info(self, *_):
-        nr = self.nr or {}
-        cur = next((g for g in nr.get("genres") or [] if g.get("slug") == self.nr_genre.currentData()), None)
-        self.nr_genre_info.setText(f"{cur.get('name')}: {cur.get('samples')} kịch bản mẫu" if cur else "")
-
-    def nr_save_brief(self):
-        self.nr_call("/api/narration/brief", {"genre": self.nr_genre.currentData() or "", "language": self.nr_language.currentData() or "vi",
-                                              "note": self.nr_note.toPlainText()[:600]},
-                     lambda _r: self.toast("Đã lưu thiết lập. Bấm Chạy workflow để viết thoại."))
-
-    def nr_open_genre(self):
-        genre = self.nr_genre.currentData() or ""
-        self._async(lambda: self.api.post("/api/narration/open-genre", {"genre": genre}))
-
-    def nr_add_sample(self):
-        def done(r):
-            self.nr_sample.clear()
-            self.nr_sample_title.clear()
-            self.toast(f"Đã lưu mẫu {r.get('saved')} vào thể loại. Lần chạy tới AI sẽ đọc mẫu này.")
-        self.nr_call("/api/narration/sample", {"genre": self.nr_genre.currentData() or "", "text": self.nr_sample.toPlainText()[:60000],
-                                               "title": self.nr_sample_title.text()}, done)
-
-    def nr_add_genre(self):
-        def done(r):
-            self.nr_new_genre.clear()
-            i = self.nr_genre.findData(r.get("created"))
-            if i >= 0:
-                self.nr_genre.setCurrentIndex(i)
-            self.toast("Đã thêm thể loại. Dán vài kịch bản mẫu rồi mở thư mục để sửa phong-cach.md nếu muốn.")
-        self.nr_call("/api/narration/genre", {"name": self.nr_new_genre.text()}, done)
-
-    def _voice_settings(self):
-        s = va_settings()
-        return {"speed": s["speed"], "nfe": s["nfe"], "gap": s["gap"], "format": s["format"]}
-
-    def nr_to_voice(self, path, again):
-        profile = self.nr_profile.currentData()
-        if not profile:
-            return self.toast("Chưa có giọng đọc. Vào AI Voice để nhân bản giọng trước.", True)
-        if again and not confirm(self, "Tạo lại dự án giọng mới từ bài thoại này? (Dự án cũ vẫn còn trong AI Voice.)"):
-            return
-        self.nr_call("/api/narration/to-voice", {"path": path, "profile": profile, "settings": self._voice_settings()},
-                     lambda r: self.toast(f"Đã tạo dự án “{r['made'].get('title')}” ({r['made'].get('lines')} dòng) trong AI Voice. "
-                                          "Sửa chữ nếu cần rồi bấm Tạo giọng nói."))
-
-    def nr_mux(self, path):
-        self.toast("Đang ghép giọng vào video…")
-
-        def done(r):
-            m = r.get("muxed") or {}
-            late, over = m.get("late") or [], m.get("over")
-            out = str(m.get("output") or "").replace("\\", "/").split("/")[-1]
-            self.toast(f"Đã ghép xong: {out}" + (f" · đã nén nhẹ {len(m['fitted'])} câu cho vừa cảnh" if m.get("fitted") else "")
-                       + (f" · dòng {', '.join(str(x) for x in late[:8])} vẫn trễ — nên viết ngắn lại" if late else "")
-                       + (f" · giọng dài hơn video {over}s (phần cuối bị cắt)" if over else ""), bool(late or over))
-        self.nr_call("/api/narration/mux", {"path": path}, done)
-
-    def nr_auto_toggled(self, on):
-        if on and not self.nr_profile.currentData():
-            self.nr_auto.setChecked(False)
-            return self.toast("Chọn giọng đọc trước (nhân bản giọng trong AI Voice).", True)
-        self.nr_call("/api/narration/auto", {"enabled": bool(on), "profile": self.nr_profile.currentData() or "", "settings": self._voice_settings()},
-                     lambda _r: self.toast("Đã bật tự động: bài thoại mới sẽ tự đọc và tự ghép vào video." if on else "Đã tắt tự động."))
-
-    def nr_profile_changed(self, *_):
-        if self.nr_auto.isChecked():
-            self.nr_call("/api/narration/auto", {"enabled": True, "profile": self.nr_profile.currentData() or "", "settings": self._voice_settings()})
-
-    def open_voice_group(self, group):
-        voice = self.window.pages.get("voice")
-        self.window.show_page("voice")
-        if voice is not None and hasattr(voice, "open_group"):
-            voice.open_group(group)

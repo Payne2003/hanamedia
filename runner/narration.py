@@ -146,6 +146,13 @@ def find_video(home, data):
     return None
 
 
+def timeline(lines, rows, limit=60):
+    """Từng đoạn thoại (mốc giây + chữ) kèm trạng thái dòng AI Voice tương ứng (theo thứ tự dòng), tối đa limit đoạn."""
+    voice = [j.get("status") or "" for j in sorted(rows, key=lambda j: j.get("index", 0))]
+    return [{"start": l["start"], "end": l["end"], "text": l["text"], "voice": voice[i] if i < len(voice) else ""}
+            for i, l in enumerate(lines[:limit])]
+
+
 def results(home, jobs=()):
     """Các bài thoại trong output/ (mới nhất trước) + trạng thái dự án AI Voice đã tạo từ nó."""
     root = Path(home) / "output"
@@ -167,6 +174,7 @@ def results(home, jobs=()):
                       "duration": data.get("duration"), "spoken": round(spoken, 1), "genre": data.get("genre", ""),
                       "language": data.get("language", ""), "updated": path.stat().st_mtime,
                       "preview": [l["text"] for l in data["lines"][:3]],
+                      "timeline": timeline(data["lines"], rows),
                       "group": group if rows else "", "voice_total": len(rows),
                       "voice_done": sum(1 for j in rows if j.get("status") == "done"),
                       "has_video": bool(not error and find_video(home, data)),
