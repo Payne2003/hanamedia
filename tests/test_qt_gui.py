@@ -179,5 +179,32 @@ class QtSmoke(unittest.TestCase):
             self.assertIn(key, pages)
 
 
+class StudioRunWithEmptyComposer(unittest.TestCase):
+    """Prompt đưa từ Không gian Agent / nơi khác vào hàng đợi: ô nhập trống, bấm "Chạy ngay" vẫn phải bật bộ chạy."""
+
+    def page(self, jobs):
+        from types import SimpleNamespace
+        calls = []
+        page = SimpleNamespace(busy=False, provider="muse", state={"jobs": jobs},
+                               prompts=SimpleNamespace(toPlainText=lambda: "  \n"),
+                               separator=SimpleNamespace(currentData=lambda: "line"),
+                               run=lambda: calls.append("run"), toast=lambda text, error=False: calls.append(("toast", text)))
+        return page, calls
+
+    def test_run_now_starts_queued_prompts_when_composer_is_empty(self):
+        from hanaqt.pages.studio import StudioPage
+        page, calls = self.page([{"id": "1", "status": "waiting"}])
+        StudioPage.add_jobs(page, True)
+        self.assertEqual(calls, ["run"])
+
+    def test_add_only_or_empty_queue_still_asks_for_a_prompt(self):
+        from hanaqt.pages.studio import StudioPage
+        page, calls = self.page([{"id": "1", "status": "waiting"}])
+        StudioPage.add_jobs(page, False)
+        page2, calls2 = self.page([{"id": "1", "status": "done"}])
+        StudioPage.add_jobs(page2, True)
+        self.assertEqual([c[0] for c in calls + calls2], ["toast", "toast"])
+
+
 if __name__ == "__main__":
     unittest.main()
