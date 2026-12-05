@@ -1,6 +1,7 @@
 """Cổng duy nhất của AI Skill Center cho app.py: mọi yêu cầu /api/skills/<thao tác> đi qua handle(), kiểm quyền phía
 backend TRƯỚC khi làm gì (Permissions.require), lỗi trả về dạng chữ (không lộ đường dẫn / khóa)."""
 import json
+import os
 import time
 from pathlib import Path
 
@@ -20,7 +21,7 @@ NEEDS = {
     "board": "view", "tests": "view", "errors": "view", "permissions": "view", "outlines": "view", "outline": "view",
     "reviews": "view", "review": "view", "script-summary": "view", "review-diff": "view", "version-diff": "view", "conflicts": "view", "verify": "view",
     "logs": "view_logs", "task": "view_logs",
-    "install": "install_engine", "login": "install_engine",
+    "install": "install_engine", "login": "install_engine", "models": "view", "models-save": "install_engine",
     "import": "import_skill",
     "candidate-new": "edit_draft", "candidate-save": "edit_draft", "candidate-adopt": "edit_draft", "learning-ai": "edit_draft",
     "candidate-test": "test_skill", "approve": "approve", "reject": "approve", "publish": "publish",
@@ -118,6 +119,18 @@ class SkillCenter:
         from .. import agent_cli
         agent_cli.login(str(body.get("engine") or ""))  # đăng nhập do chủ máy tự làm; tool không đọc / lưu thông tin
         return {"ok": True, "note": "Đã mở cửa sổ đăng nhập. Đăng nhập xong bấm Kiểm tra lại."}
+
+    def do_models(self, body, role):
+        from .. import agent_cli
+        return {"models": agent_cli.models(self.workflows.home), "presets": agent_cli.MODEL_PRESETS,
+                "env": bool(os.environ.get("HANAMEDIA_MODEL", "").strip())}
+
+    def do_models_save(self, body, role):
+        from .. import agent_cli
+        values = {k: body.get(k) for k in ("claude", "codex") if k in body}
+        saved = agent_cli.save_models(self.workflows.home, values)
+        self.registry.audit(role, "models", " · ".join(f"{k}={v or 'mặc định'}" for k, v in saved.items()))
+        return {"ok": True, "models": saved}
 
     # ---- thư viện + phiên bản ----
     def do_library(self, body, role):

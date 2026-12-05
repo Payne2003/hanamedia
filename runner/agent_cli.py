@@ -3,7 +3,9 @@
 Không đọc hay lưu mật khẩu, mã đăng nhập: đăng nhập luôn do chủ máy tự làm trong cửa sổ dòng lệnh / trình duyệt.
 """
 import glob
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +14,48 @@ from pathlib import Path
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 WINDOWS = os.name == "nt"
 
+
+
+# Model Claude Code / Codex chọn ở AI Skill Center › Cài đặt (lưu trong <HanaMedia>/skillcenter/models.json, không chứa bí mật).
+# Biến môi trường HANAMEDIA_MODEL (nếu có) vẫn được ưu tiên như trước. Trống = để CLI tự dùng model mặc định của nó.
+MODEL_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]/-]{0,79}")
+MODEL_PRESETS = {"claude": ["opus", "sonnet", "haiku"], "codex": []}
+
+
+def _models_file(home):
+    return Path(home) / "skillcenter" / "models.json"
+
+
+def models(home):
+    try:
+        data = json.loads(_models_file(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    return {e: (str(data.get(e) or "") if MODEL_PATTERN.fullmatch(str(data.get(e) or "")) else "") for e in ("claude", "codex")}
+
+
+def save_models(home, values):
+    current = models(home)
+    for engine in ("claude", "codex"):
+        if engine not in (values or {}):
+            continue
+        value = str(values.get(engine) or "").strip()
+        if value and not MODEL_PATTERN.fullmatch(value):
+            raise ValueError(f"Tên model {'Claude Code' if engine == 'claude' else 'Codex'} không hợp lệ.")
+        current[engine] = value
+    path = _models_file(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
+    return current
+
+
+def model_for(engine, home):
+    """Model dùng khi gọi CLI: HANAMEDIA_MODEL > model đã chọn cho engine này > '' (mặc định của CLI)."""
+    env = os.environ.get("HANAMEDIA_MODEL", "").strip()
+    if env:
+        return env
+    return models(home).get(engine, "") if home else ""
 
 def _home():
     return Path(os.environ.get("USERPROFILE") or os.environ.get("HOME") or Path.home())

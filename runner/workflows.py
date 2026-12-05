@@ -21,6 +21,7 @@ import time
 import unicodedata
 import zipfile
 from pathlib import Path
+from .agent_cli import model_for
 
 SLOTS = ("conductor", "analyst", "writer", "studio")  # Master + 3 bàn trong không gian 3D
 SLOT_NAMES = {"conductor": "Master Agent", "analyst": "Agent 1", "writer": "Agent 2", "studio": "Agent 3"}
@@ -545,7 +546,7 @@ class Workflows:
         short = (f"Đây là lệnh tự động từ tool HanaMedia" + (f" cho DỰ ÁN «{project}» (video input/{project}.*; kết quả vào "
                                                                 f"output/{project}/)" if project else "") +
                  f". Đọc file {rel} và làm đúng theo hướng dẫn trong đó, chạy liền một mạch tới khi xong rồi báo ngắn gọn.")
-        model = os.environ.get("HANAMEDIA_MODEL", "").strip()
+        model = model_for(engine, self.home)
         if engine == "claude":
             args = [exe, "--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS] + (["--model", model] if model else [])
         else:
@@ -583,7 +584,7 @@ class Workflows:
             (self.home / "input").mkdir(parents=True, exist_ok=True)
             (self.home / "output" / "_status").mkdir(parents=True, exist_ok=True)
             prompt = self.prompt(slug, mode)
-            model = os.environ.get("HANAMEDIA_MODEL", "").strip()
+            model = model_for(engine, self.home)
             if engine == "claude":
                 # chỉ đọc / ghi file, gọi kỹ năng, chạy python / ffmpeg và vài lệnh xem thư mục — không toàn quyền shell
                 # stream-json: thấy từng bước Claude làm trong nhật ký / cửa sổ xem (text thường chỉ in khi xong hẳn)
