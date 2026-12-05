@@ -4,7 +4,6 @@
 Mỗi việc: <HanaMedia>/skillcenter/tasks/<mã>/ gồm prompt.md, run.log (đã che thông tin xác thực khi đọc ra), task.json.
 """
 import json
-import os
 import re
 import subprocess
 import threading
@@ -12,6 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
+from ..agent_cli import model_for
 from .security import redact
 
 MAX_LOG = 200_000
@@ -44,7 +44,7 @@ class EngineRunner:
 
     def command(self, engine, exe, chat=False):
         from ..workflows import CLAUDE_TOOLS
-        model = os.environ.get("HANAMEDIA_MODEL", "").strip()
+        model = model_for(engine, self.home)
         if engine == "claude":
             args = [exe] + ([] if chat else ["-p"]) + ["--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS]
             return args + (["--model", model] if model else [])

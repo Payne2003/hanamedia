@@ -54,6 +54,28 @@ class CenterPermissionTests(unittest.TestCase):
             self.center.handle("outline-extract", {"engine": "codex", "text": "x"}, "content")
         self.assertEqual(self.center.handle("outline-save", {"data": {"name": "A", "acts": [{"title": "1"}]}}, "content")["version"], 1)
 
+    def test_engine_model_choice_is_saved_and_used_by_cli_commands(self):
+        from runner.skillcenter.engine_runner import EngineRunner
+        home = self.center.workflows.home
+        with mock.patch.dict("os.environ", {"HANAMEDIA_MODEL": ""}):
+            self.assertEqual(self.center.handle("models", {}, "viewer")["models"], {"claude": "", "codex": ""})
+            with self.assertRaises(PermissionError):
+                self.center.handle("models-save", {"claude": "opus"}, "viewer")
+            with self.assertRaises(ValueError):
+                self.center.handle("models-save", {"claude": "--dangerously-skip-permissions"}, "super_admin")
+            self.center.handle("models-save", {"claude": "opus", "codex": "gpt-x"}, "super_admin")
+            runner = EngineRunner(lambda: home)
+            args = runner.command("claude", "claude")
+            self.assertEqual(args[args.index("--model") + 1], "opus")
+            args = runner.command("codex", "codex")
+            self.assertEqual(args[args.index("-m") + 1], "gpt-x")
+            self.center.handle("models-save", {"claude": ""}, "super_admin")  # về mặc định của CLI
+            self.assertNotIn("--model", runner.command("claude", "claude"))
+            self.assertEqual(self.center.handle("models", {}, "viewer")["models"]["codex"], "gpt-x")
+        with mock.patch.dict("os.environ", {"HANAMEDIA_MODEL": "sonnet"}):  # biến môi trường vẫn được ưu tiên
+            args = EngineRunner(lambda: home).command("codex", "codex")
+            self.assertEqual(args[args.index("-m") + 1], "sonnet")
+
     def test_engine_login_is_granted_freely_but_owner_only_actions_are_not(self):
         from runner.skillcenter.security import OWNER_ONLY, grants_for
         self.assertNotIn("install_engine", OWNER_ONLY)

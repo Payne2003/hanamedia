@@ -687,7 +687,32 @@ class StudioPage(Page):
         n = len(split_prompts(self.prompts.toPlainText(), self.separator.currentData()))
         self.count.setText(f"Prompt · {n} tác vụ")
         prefs.set("huy-runner-draft", self.prompts.toPlainText())
+        self.remap_assignments()
         self.render_assignments()
+
+    def remap_assignments(self):
+        """Ảnh gắn theo NỘI DUNG prompt: thêm / xóa / đổi chỗ dòng thì ảnh đi theo đúng prompt của nó (không lệch số thứ tự).
+        Prompt bị sửa chữ thì giữ ảnh ở vị trí cũ (hiện cảnh báo gắn lại)."""
+        if not self.prompt_images:
+            return
+        prompts = split_prompts(self.prompts.toPlainText(), self.separator.currentData())
+        old = dict(self.prompt_images)
+        new, used = {}, set()
+        for i, p in enumerate(prompts):
+            if old.get(i) and old[i]["prompt"] == p:
+                new[i] = old[i]
+                used.add(i)
+        for i, p in enumerate(prompts):
+            if i in new:
+                continue
+            match = next((k for k, e in sorted(old.items()) if k not in used and e["prompt"] == p), None)
+            if match is not None:
+                new[i] = old[match]
+                used.add(match)
+        for k, e in old.items():  # prompt bị sửa chữ: giữ ở chỗ cũ nếu chỗ đó còn trống
+            if k not in used and k < len(prompts) and k not in new:
+                new[k] = e
+        self.prompt_images = new
 
     def video_options(self):
         return {"aspect": self.v_aspect.currentData(), "duration": int(self.v_duration.currentData() or 0),
@@ -785,12 +810,16 @@ class StudioPage(Page):
         idx = self.image_prompt.currentData()
         if idx is None or idx >= len(prompts):
             return self.toast("Nhập prompt trước khi gắn ảnh.", True)
-        dlg = ImagePicker(self, self.api, f"Ảnh cho prompt {idx + 1} (tối đa 10)")
+        current = [a["token"] for a in (self.prompt_images.get(idx) or {}).get("assets") or []]
+        dlg = ImagePicker(self, self.api, f"Ảnh cho prompt {idx + 1} (tối đa 10)", selected=current)
 
         def chosen(items):
             if len(items) > 10:
                 return self.toast("Mỗi prompt tối đa 10 ảnh.", True)
-            self.prompt_images[idx] = {"prompt": prompts[idx], "assets": items}
+            if items:
+                self.prompt_images[idx] = {"prompt": prompts[idx], "assets": items}
+            else:  # bỏ chọn hết = gỡ ảnh khỏi prompt này
+                self.prompt_images.pop(idx, None)
             self.render_assignments()
         dlg.picked.connect(chosen)
         dlg.exec()
@@ -823,7 +852,7 @@ class StudioPage(Page):
         mode = "image" if self.mode_tabs.current() == "image" else "text"
         images = []
         for i, p in enumerate(prompts):
-            entry = self.prompt_images.get(i)
+            entry = self.prompt_images.get(i) if mode == "image" else None
             if entry and entry["prompt"] != p:
                 return self.toast(f"Prompt số {i + 1} đã đổi. Hãy gắn lại ảnh nhân vật.", True)
             images.append([a["token"] for a in entry["assets"]] if mode == "image" and entry else [])

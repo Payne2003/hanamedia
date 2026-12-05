@@ -98,6 +98,26 @@ class QtHelpers(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_QT, "chưa cài PySide6")
+class StudioImageAssignments(unittest.TestCase):
+    def test_images_follow_their_prompt_when_lines_are_added_or_removed(self):
+        from types import SimpleNamespace
+        from hanaqt.pages.studio import StudioPage
+        text = {"v": "a\nb\nc"}
+        page = SimpleNamespace(prompts=SimpleNamespace(toPlainText=lambda: text["v"]),
+                               separator=SimpleNamespace(currentData=lambda: "line"))
+        img = lambda t: {"assets": [{"token": t, "name": t}]}
+        page.prompt_images = {0: {"prompt": "a", **img("A")}, 2: {"prompt": "c", **img("C")}}
+        text["v"] = "c\nnew\na"  # đổi chỗ + thêm dòng
+        StudioPage.remap_assignments(page)
+        self.assertEqual({k: v["prompt"] for k, v in page.prompt_images.items()}, {0: "c", 2: "a"})
+        text["v"] = "a"  # xóa dòng: ảnh của prompt còn lại vẫn đúng, ảnh của prompt đã xóa bị bỏ
+        StudioPage.remap_assignments(page)
+        self.assertEqual({k: v["prompt"] for k, v in page.prompt_images.items()}, {0: "a"})
+        text["v"] = "a sửa"  # sửa chữ: giữ ở chỗ cũ để hiện cảnh báo gắn lại
+        StudioPage.remap_assignments(page)
+        self.assertEqual(page.prompt_images[0]["prompt"], "a")
+
+
 class QtWidgetsLayout(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

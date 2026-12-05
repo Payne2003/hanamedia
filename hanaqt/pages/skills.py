@@ -42,7 +42,8 @@ AUDIT_LABEL = {"install": ("Mở trình cài engine", "info"), "sync": ("Đồng
                "publish": ("Đã phát hành", "ok"), "published": ("Đã phát hành", "ok"), "rollback": ("Khôi phục phiên bản", "warn"),
                "test": ("Đã kiểm thử", "info"), "testing": ("Đưa vào kiểm thử", "info"), "candidate": ("Tạo bản nháp", "accent"),
                "draft": ("Tạo bản nháp", "accent"), "approved": ("Đã duyệt", "ok"), "rejected": ("Bị loại", "danger"),
-               "disabled": ("Đã tắt", "muted"), "permissions": ("Đổi phân quyền", "warn"), "learning-ai": ("Học từ AI", "accent")}
+               "disabled": ("Đã tắt", "muted"), "permissions": ("Đổi phân quyền", "warn"), "learning-ai": ("Học từ AI", "accent"),
+               "models": ("Đổi model engine", "info")}
 STATE_LABEL = {"Draft": "Nháp", "Testing": "Đang kiểm thử", "Approved": "Đã duyệt", "Published": "Đang dùng", "Disabled": "Tắt",
                "Rejected": "Bị loại", "Pending": "Chờ", "Ready": "Sẵn sàng", "Running": "Đang chạy", "Reviewing": "Chờ duyệt",
                "Completed": "Hoàn thành", "Failed": "Lỗi", "Blocked": "Bị chặn", "Cancelled": "Đã hủy"}
@@ -744,7 +745,7 @@ class SkillsPage(Page):
 
     # ------------------------------------------------------------------ 3. Cài đặt & đồng bộ
     def load_installer(self):
-        d = {"env": self.c("env"), "conflicts": self.c("conflicts"), "verify": None}
+        d = {"env": self.c("env"), "conflicts": self.c("conflicts"), "verify": None, "models": self.c("models")}
         try:
             d["verify"] = self.c("verify", {"workflow": self.ui["workflow"]}).get("verify") or []
         except Exception as error:  # noqa: BLE001 — không có quyền / chưa có workflow: bảng đồng bộ báo lý do
@@ -773,6 +774,37 @@ class SkillsPage(Page):
         if pill:
             tl.addWidget(Pill(*pill))
         return tile
+
+    def _model_row(self, key, info):
+        """Chọn model khi tool gọi CLI này (viết kịch bản, tách sườn, workflow…). Trống = model mặc định của CLI."""
+        box = QComboBox()
+        box.setEditable(True)
+        box.setInsertPolicy(QComboBox.NoInsert)
+        box.addItem("Mặc định của CLI", "")
+        for name in (info.get("presets") or {}).get(key) or []:
+            box.addItem(name, name)
+        current = ((info.get("models") or {}).get(key) or "")
+        i = box.findData(current)
+        if i < 0:
+            box.addItem(current, current)
+            i = box.count() - 1
+        box.setCurrentIndex(i)
+        box.setToolTip("Chọn sẵn hoặc gõ tên model (vd opus, sonnet, hoặc mã model đầy đủ).")
+        name = "Claude Code" if key == "claude" else "Codex"
+
+        def value():
+            text = box.currentText().strip()
+            return "" if text == "Mặc định của CLI" else text
+
+        save = self.pbtn("Lưu model", "install_engine", lambda _=False: self.run(
+            lambda: self.c("models-save", {key: value()}), f"Đã lưu model cho {name}. Lần chạy sau dùng model này."))
+        save.setProperty("small", True)
+        if not self.can("install_engine"):
+            box.setEnabled(False)
+        widgets = [label(f"Model {name}", "fieldLabel", wrap=False), box, save]
+        if info.get("env"):
+            widgets.append(label("Đang dùng HANAMEDIA_MODEL của máy", "small", wrap=False))
+        return row(*widgets)
 
     def build_installer(self, d):
         w, lay = self.page()
@@ -821,6 +853,8 @@ class SkillsPage(Page):
                 b.setProperty("small", True)
                 items.append(b)
             bl.addWidget(row(*items))
+            if c.get("ok") and c["key"] in ("claude", "codex"):
+                bl.addWidget(self._model_row(c["key"], d.get("models") or {}))
         # công cụ nền (Python, FFmpeg…) chỉ hiện khi còn thiếu — đủ rồi thì xem ở Tổng quan Engine
         for c in checks:
             if c.get("key") in ("claude", "codex") or c.get("ok"):

@@ -166,7 +166,7 @@ class ImagePicker(QDialog):
     """Chọn ảnh trong Thư viện Video & Ảnh (GET /api/library), có ảnh thu nhỏ."""
     picked = Signal(list)
 
-    def __init__(self, parent, api, title="Chọn ảnh từ thư viện", multi=True, exclude=()):
+    def __init__(self, parent, api, title="Chọn ảnh từ thư viện", multi=True, exclude=(), selected=()):
         super().__init__(parent)
         self.api = api
         self.setWindowTitle(title)
@@ -188,6 +188,7 @@ class ImagePicker(QDialog):
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
         self.exclude = set(exclude)
+        self.preselect = list(selected)
         run_async(lambda: api.get("/api/library"), self._got, lambda e: self.info.setText(str(e)))
 
     def _got(self, data):
@@ -199,6 +200,8 @@ class ImagePicker(QDialog):
             item.setData(Qt.UserRole, {"token": img["token"], "name": img.get("name") or "Ảnh"})
             item.setSizeHint(QSize(150, 170))
             self.list.addItem(item)
+            if img["token"] in self.preselect:
+                item.setSelected(True)
             load_pixmap(self.api, f"/api/media/item/{img['token']}/thumbnail", lambda px, it=item: it.setIcon(QIcon(px)))
 
     def _ok(self):
