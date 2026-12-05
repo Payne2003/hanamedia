@@ -5,7 +5,7 @@ import uuid
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QCursor, QDesktopServices, QIcon
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHeaderView,
                                QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QPushButton,
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
@@ -103,6 +103,19 @@ def short_prompt(text, n=64):
     text = " ".join(str(text or "").split())
     return text if len(text) <= n else text[:n - 1] + "…"
 
+
+
+def _mid(widget, stretch=False):
+    """Ô bảng: widget nằm giữa theo chiều dọc, giữ kích thước tự nhiên (không bị kéo cao theo dòng)."""
+    holder = QWidget()
+    h = QHBoxLayout(holder)
+    h.setContentsMargins(8, 0, 8, 0)
+    if stretch:
+        h.addWidget(widget, 1, Qt.AlignVCenter)
+    else:
+        h.addWidget(widget, 0, Qt.AlignVCenter)
+        h.addStretch(1)
+    return holder
 
 class JobCard(QFrame):
     """Thẻ một cảnh trong lưới hàng đợi."""
@@ -346,6 +359,11 @@ class StudioPage(Page):
         self.grid.addWidget(self.empty, 0, 0, 1, 3)
         self.queue_stack.addWidget(self.grid_area)
         self.table = table(["", "#", "Trạng thái", "Tiến độ", "Prompt", "Tài khoản", "Thao tác"], stretch_col=4)
+        # Prompt dài: một dòng, cắt "…" (không để mỗi dòng cao vọt và ô trạng thái bị kéo dài theo)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.ElideRight)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        self.table.verticalHeader().setDefaultSectionSize(52)
         self.table.cellDoubleClicked.connect(lambda r, _c: self.open_row(r))
         self.queue_stack.addWidget(self.table)
         left.addWidget(self.queue_stack, 1)
@@ -1029,8 +1047,16 @@ class StudioPage(Page):
             more.setMenu(QMenu(more))
             set_icon(more, "list", "muted", size=15)
             self.fill_menu(more.menu(), j)
-            rows.append([box, name, pill_w, bar, j.get("prompt", ""), account, more])
+            bar.setTextVisible(False)
+            bar.setFixedHeight(6)
+            prompt = " ".join(str(j.get("prompt") or "").split())  # một dòng; bản đầy đủ ở tooltip / Prompt Studio
+            rows.append([_mid(box), name, _mid(pill_w), _mid(bar, stretch=True), prompt, account, _mid(more)])
         fill(self.table, rows)
+        for r_, j in enumerate(self.visible):
+            item = self.table.item(r_, 4)
+            if item:
+                item.setToolTip(str(j.get("prompt") or "")[:4000])
+            self.table.setRowHeight(r_, 52)
         self.table.setColumnWidth(3, 160)
 
     def fill_menu(self, menu, j):
