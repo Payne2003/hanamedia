@@ -599,6 +599,8 @@ class Handler(BaseHTTPRequestHandler):
             return "upload_media"
         if path in self.MEDIA_PATHS:
             return "upload_media"
+        if method == "POST" and path.startswith("/api/references/"):
+            return "create_jobs"  # tạo ảnh qua Muse (tốn lượt), duyệt / gán ảnh vào prompt
         if path in self.JOB_PATHS or path.startswith("/api/content/") and path not in (
                 "/api/content/web-settings", "/api/content/web-stop"):
             return "create_jobs"
@@ -829,9 +831,13 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 return self.reply({"error": str(error)}, 404)
         if path == "/api/projects":
-            return self.reply({"projects": self.server.store.characters.projects()})
+            store = self.server.store
+            return self.reply({"projects": store.characters.projects(), "auto": store.setting("reference_auto", False) is True,
+                               "options": store.setting("reference_options", {}), "threads": store.setting("reference_threads", 1)})
         if path == "/api/references/projects":
-            return self.reply({"projects": self.server.store.characters.projects()})
+            store = self.server.store
+            return self.reply({"projects": store.characters.projects(), "auto": store.setting("reference_auto", False) is True,
+                               "options": store.setting("reference_options", {}), "threads": store.setting("reference_threads", 1)})
         reference_match = re.fullmatch(r"/api/references/project/([a-f0-9]{32})", path)
         if reference_match:
             try:
@@ -1399,6 +1405,14 @@ class Handler(BaseHTTPRequestHandler):
                 result = {}
             elif action == "estimate":
                 result = refs.estimate(project)
+            elif action == "auto":
+                # "Tự động tạo & gán" cho kịch bản nhập sau này: kiểm tra tùy chọn trước khi lưu.
+                options = body.get("options") if isinstance(body.get("options"), dict) else {}
+                options = {k: options[k] for k in ("max_tasks", "aspect", "auto_approve") if k in options}
+                refs.check_options(options)
+                store.save_setting("reference_auto", body.get("enabled") is True)
+                store.save_setting("reference_options", options)
+                result = {"auto": body.get("enabled") is True, "options": options}
             elif action == "map-apply":
                 result = refs.map_apply(project or None)
             elif action == "generate":
@@ -1621,7 +1635,10 @@ class Handler(BaseHTTPRequestHandler):
             if store.setting("reference_auto", False) is True:
                 # Người dùng bật "Tự tạo ảnh tham chiếu khi nhập kịch bản": bắt đầu lượt tạo Master + ảnh cảnh (chỉ ảnh)
                 options = store.setting("reference_options", {})
-                store.references.start(record["project_id"], options if isinstance(options, dict) else {})
+                try:
+                    store.references.start(record["project_id"], options if isinstance(options, dict) else {})
+                except ValueError:
+                    store.references.start(record["project_id"])  # tùy chọn lưu cũ không hợp lệ: dùng mặc định
                 self.server.engine.changed.set()
             known[key] = {"project_id": record["project_id"], "scene_ids": record["scene_ids"], "characters": record["characters"]}
             known[key]["file"] = file

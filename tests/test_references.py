@@ -391,12 +391,14 @@ class EngineWorkerTests(Base):
         return FakeBrowser
 
     def run_one(self, behaviour):
+        # Luồng điều phối nền của Engine không được tự nhận tác vụ ảnh (kể cả ngay lúc khởi tạo): test tự nhận rồi gọi
+        # work_reference trên luồng chính.
+        self.store.claim_reference = lambda limit=1: None
         engine = Engine(self.store, self.root / "engine-data")
-        engine.license_ok = lambda: False  # luồng điều phối nền không được tự nhận tác vụ: test tự gọi work_reference
         try:
             self.refs.start(self.project)
             with patch("runner.engine.MuseBrowser", self.make_browser(behaviour)):
-                task, account = self.store.claim_reference(1)
+                task, account = self.refs.claim(1)
                 engine.work_reference(task, account, False)
             with self.store.connect() as db:
                 return (dict(db.execute("SELECT * FROM reference_tasks WHERE id=?", (task["id"],)).fetchone()),

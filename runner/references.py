@@ -272,7 +272,8 @@ class ReferenceStudio:
                                          generation_mode,ordinal,folder FROM jobs WHERE scene_id=? ORDER BY created""", (scene["id"],)):
                     check = self.job_check(db, job)
                     images = loads(job["images"], [])
-                    jobs.append({"id": job["id"], "status": job["status"], "images": images, "mode": job["generation_mode"],
+                    jobs.append({"id": job["id"], "name": f"Prompt {job['ordinal'] + 1}", "status": job["status"],
+                                 "images": images, "mode": job["generation_mode"],
                                  "ready": bool(check and check["ready"]), "reason": check["reason"] if check else "",
                                  "own": check["own"] if check else images})
                 out.append({"scene_id": scene["id"], "code": scene["code"], "title": scene["title"],
@@ -457,9 +458,9 @@ class ReferenceStudio:
         return dict(row) if row else {"project_id": project_id, "state": "idle", "auto_approve": 0, "max_tasks": 200,
                                       "created_tasks": 0, "aspect": "16:9"}
 
-    def start(self, project_id, options=None):
-        """Bật Reference Studio cho dự án và bắt đầu nhận tác vụ tạo ảnh (chỉ tạo ảnh; không chạy video)."""
-        check_id(project_id, "Dự án")
+    @staticmethod
+    def check_options(options):
+        """(max_tasks, aspect, auto_approve) từ tùy chọn người dùng; sai thì ValueError."""
         options = options if isinstance(options, dict) else {}
         max_tasks = options.get("max_tasks", 200)
         if not isinstance(max_tasks, int) or isinstance(max_tasks, bool) or not 1 <= max_tasks <= 2000:
@@ -467,7 +468,12 @@ class ReferenceStudio:
         aspect = options.get("aspect") or "16:9"
         if aspect not in ASPECTS:
             raise ValueError("Tỉ lệ ảnh không hợp lệ.")
-        auto = 1 if options.get("auto_approve") is True else 0
+        return max_tasks, aspect, 1 if options.get("auto_approve") is True else 0
+
+    def start(self, project_id, options=None):
+        """Bật Reference Studio cho dự án và bắt đầu nhận tác vụ tạo ảnh (chỉ tạo ảnh; không chạy video)."""
+        check_id(project_id, "Dự án")
+        max_tasks, aspect, auto = self.check_options(options)
         now = time.time()
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")

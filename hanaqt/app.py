@@ -4,19 +4,19 @@ import sys
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QMainWindow, QMessageBox, QPushButton, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
+                               QMainWindow, QMessageBox, QPushButton, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from . import icons, theme
 from .api import ApiClient, run_async
 from .widgets import Pill, Toast, button, set_icon, set_theme, themed
 
-NAV = [("SẢN XUẤT", ["studio", "agents", "narration", "voice"]),
+NAV = [("SẢN XUẤT", ["studio", "agents", "references", "narration", "voice"]),
        ("TÀI NGUYÊN", ["media", "accounts", "proxy", "skills"]),
        ("QUẢN TRỊ", ["license", "settings"])]
-NAV_TITLES = {"studio": "Studio Video Queue", "agents": "Không gian Agent", "narration": "Thoại phim", "voice": "AI Voice",
+NAV_TITLES = {"studio": "Studio Video Queue", "agents": "Không gian Agent", "references": "Reference Studio", "narration": "Thoại phim", "voice": "AI Voice",
               "media": "Thư viện Video & Ảnh", "accounts": "Tài khoản Muse", "proxy": "Proxy Store", "skills": "AI Skill Center",
               "license": "Bản quyền", "settings": "Cài đặt"}
-NAV_ICONS = {"studio": "grid", "agents": "sparkles", "narration": "film", "voice": "mic", "media": "image",
+NAV_ICONS = {"studio": "grid", "agents": "sparkles", "references": "image", "narration": "film", "voice": "mic", "media": "image",
              "accounts": "users", "proxy": "globe", "skills": "layers", "license": "key", "settings": "settings"}
 
 ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin", "manager": "Manager", "user": "User", "viewer": "Viewer"}
@@ -33,7 +33,8 @@ def page_classes():
     from .pages.voice import VoicePage
     from .pages.narration import NarrationPage
     from .pages.proxy import ProxyPage
-    return [StudioPage, AgentsPage, NarrationPage, VoicePage, MediaPage, AccountsPage, ProxyPage, SkillsPage, LicensePage, SettingsPage]
+    from .pages.references import ReferencesPage
+    return [StudioPage, AgentsPage, ReferencesPage, NarrationPage, VoicePage, MediaPage, AccountsPage, ProxyPage, SkillsPage, LicensePage, SettingsPage]
 
 
 class MainWindow(QMainWindow):
@@ -50,7 +51,7 @@ class MainWindow(QMainWindow):
         if icon:
             self.setWindowIcon(QIcon(icon))
         self.resize(1600, 1000)
-        self.setMinimumSize(1100, 700)
+        self.setMinimumSize(940, 600)
 
         root = QWidget()
         lay = QHBoxLayout(root)
@@ -86,17 +87,32 @@ class MainWindow(QMainWindow):
             self.pages[page.key] = page
             self.stack.addWidget(page)
         self.section_labels = []
+        # Danh sách menu nằm trong vùng cuộn: cửa sổ thấp (laptop 768 px, cửa sổ thu nhỏ) thì cuộn thay vì ép nút dẹt lại.
+        nav_box = QWidget()
+        nav_box.setObjectName("navBox")
+        nl = QVBoxLayout(nav_box)
+        nl.setContentsMargins(0, 0, 0, 0)
+        nl.setSpacing(10)
         for section, keys in NAV:
             keys = [k for k in keys if k in self.pages]
             if not keys:
                 continue
             head = QLabel(section)
             head.setObjectName("navSection")
-            sl.addWidget(head)
+            nl.addWidget(head)
             self.section_labels.append(head)
             for key in keys:
-                sl.addWidget(self._nav_button(key))
-        sl.addStretch(1)
+                nl.addWidget(self._nav_button(key))
+        nl.addStretch(1)
+        nav_scroll = QScrollArea()
+        nav_scroll.setObjectName("navScroll")
+        nav_scroll.setWidgetResizable(True)
+        nav_scroll.setFrameShape(QFrame.NoFrame)
+        nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        nav_scroll.setWidget(nav_box)
+        nav_scroll.setStyleSheet("QScrollArea#navScroll, QWidget#navBox { background: transparent; }")
+        nav_scroll.viewport().setAutoFillBackground(False)
+        sl.addWidget(nav_scroll, 1)
         sl.addWidget(self._side_footer())
         lay.addWidget(side)
         lay.addWidget(body, 1)

@@ -80,11 +80,18 @@ def image_request(prompt, aspect="16:9"):
 
 
 def _debug(browser, name="muse-image-debug.html"):
+    """Ghi cấu trúc khung chat Muse (không có chữ, không có ảnh) để chẩn đoán khi Muse đổi giao diện."""
     try:
         html = browser.driver.execute_script("""
             const log=document.querySelector('[role="log"]')||document.querySelector('main')||document.body;
             const copy=log.cloneNode(true); copy.querySelectorAll('script,style,svg').forEach(e=>e.remove());
-            copy.querySelectorAll('img').forEach(e=>{ if ((e.getAttribute('src')||'').startsWith('data:')) e.setAttribute('src','data:…'); });
+            copy.querySelectorAll('img').forEach(e=>{ const s=e.getAttribute('src')||'';
+                e.setAttribute('src', s.startsWith('data:') ? 'data:…' : s.split('?')[0]); e.removeAttribute('srcset'); });
+            // Chỉ giữ cấu trúc trang để sửa bộ chọn: thay mọi chữ (prompt, câu trả lời) bằng độ dài, không ghi nội dung.
+            const walker=document.createTreeWalker(copy, NodeFilter.SHOW_TEXT); const texts=[];
+            while (walker.nextNode()) texts.push(walker.currentNode);
+            texts.forEach(t=>{ const n=t.nodeValue.trim().length; t.nodeValue = n ? `[${n} ký tự]` : ''; });
+            copy.querySelectorAll('textarea,input').forEach(e=>{ e.value=''; e.removeAttribute('value'); });
             return copy.outerHTML.slice(-200000);""")
         folder = browser.profile.parent.parent / "logs"
         folder.mkdir(parents=True, exist_ok=True)
