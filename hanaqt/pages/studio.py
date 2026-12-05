@@ -732,7 +732,13 @@ class StudioPage(Page):
         if self.provider == "veo":
             return self.call(lambda: self.api.post("/api/veo/start", {"provider": self.veo.get("method") or "chrome"}),
                              lambda _r: self.load_veo())
-        self.post("/api/start", self.start_body(), ok_message="Đã bật bộ chạy.")
+        body = self.start_body()
+
+        def work():
+            self.api.post("/api/start", body)
+            return (self.api.get("/api/state") or {}).get("assign_hint") or ""
+        # bật xong mà prompt vẫn không chạy được (vd tài khoản thiếu credit dự kiến): báo ngay lý do thay vì im lặng
+        self.call(work, lambda hint: self.toast(f"Đã bật bộ chạy, nhưng: {hint}" if hint else "Đã bật bộ chạy.", bool(hint)))
 
     def pause(self):
         if self.provider == "veo":
