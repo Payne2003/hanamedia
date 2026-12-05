@@ -4,9 +4,9 @@ Vai trò Skill Center suy ra từ bản quyền sẵn có của app:
   super_admin  máy Super Admin (giữ khóa ký gốc, Handler.is_owner()) — mọi quyền, kể cả duyệt / phát hành / rollback
   dev          role "admin" trong bản quyền — nhập, sửa bản nháp, kiểm thử, đồng bộ (không duyệt / phát hành)
   editor       role "manager" — như content + chạy workflow
-  content      chỉ khi key nhân viên (admin / manager) gắn skill_content — xem, chạy workflow, sửa kịch bản / sườn, báo lỗi
+  content      key gắn skill_content (khách: chỉ key cấp từ bản 1.1.348) — xem, chạy workflow, sửa kịch bản / sườn, báo lỗi
   viewer       khách hàng (role "user" / "viewer"), máy chưa kích hoạt / chưa bật bản quyền — chỉ xem;
-               key khách gắn skill_content cũng thành Chỉ xem, muốn mở thì gắn skill_dev / skill_editor
+               key khách cấp trước bản 1.1.348 gắn skill_content cũng thành Chỉ xem; key cấp sau đó dùng đúng vai trò đã chọn
 Super Admin gán vai trò riêng cho từng tài khoản ở mục Bản quyền (ô «Vai trò AI Skill Center», ghi vào key dưới dạng
 quyền skill_dev / skill_editor / skill_content / skill_viewer) — có thì dùng vai trò đó thay cho bảng suy từ role ở trên.
 Super Admin chỉnh được ma trận (tab Phân quyền), nhưng các quyền "approve", "publish", "rollback", "resolve_conflict",
@@ -53,6 +53,9 @@ DEFAULTS = {
 LICENSE_ROLE = {"super_admin": "super_admin", "admin": "dev", "manager": "editor", "user": "viewer", "viewer": "viewer"}
 # Role bản quyền của khách hàng: Skill Center mặc định Chỉ xem, chỉ mở khi key gắn Dev / Edit.
 CUSTOMER_ROLES = ("user", "viewer")
+# Từ bản 1.1.348 (phát hành lúc này) ô «Vai trò AI Skill Center» mặc định Chỉ xem: key cấp từ đó trở đi mà gắn Content là
+# Super Admin chủ động chọn → dùng đúng Content. Key khách cấp trước mốc này (ô mặc định Content) vẫn ép về Chỉ xem.
+EXPLICIT_ROLE_SINCE = 1796444546  # 2026-12-05T04:22:26Z
 # Quyền trong key bản quyền → vai trò Skill Center (Super Admin chọn cho từng tài khoản ở mục Bản quyền)
 KEY_ROLE = {"skill_dev": "dev", "skill_editor": "editor", "skill_content": "content", "skill_viewer": "viewer"}
 
@@ -154,8 +157,8 @@ def role_for(is_owner, license_status):
     if role == "super_admin":
         return "super_admin"
     chosen = [KEY_ROLE[p] for p in status.get("allowed") or [] if p in KEY_ROLE]
-    if role in CUSTOMER_ROLES:
-        # Khách hàng mặc định Chỉ xem (kể cả key cũ gắn Content); Super Admin muốn mở thì chọn Dev / Edit trong key.
+    if role in CUSTOMER_ROLES and int(status.get("issued") or 0) < EXPLICIT_ROLE_SINCE:
+        # Key khách cũ: ô vai trò mặc định Content (không phải Super Admin chọn) → Chỉ xem, trừ khi gắn Dev / Edit.
         chosen = [c for c in chosen if c in ("dev", "editor")]
     if chosen:  # vai trò gán riêng cho tài khoản này; lỡ có nhiều thì lấy vai trò ít quyền nhất
         return max(chosen, key=ROLES.index)

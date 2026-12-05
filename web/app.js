@@ -2141,7 +2141,7 @@ async function loadClients(){
   try{
     const r=await api('/api/license/clients',{});const rows=r.clients||[],online=rows.filter(c=>c.online).length;
     $('clientsChip').textContent=`${online} online / ${rows.length} máy`;$('clientsChip').className='status-chip '+(online?'ok':'');
-    $('clientsText').textContent=r.error?`Chưa tải được: ${r.error}`:rows.length?'Online = có nhịp tim trong 20 phút gần nhất. Danh sách giữ các máy đã báo trong 12 giờ qua; tự làm mới mỗi phút.':'Chưa có máy khách nào báo về. Máy khách cần cập nhật app bản mới và mở tool; key mới được tự nhận trong khoảng 15 phút.';
+    $('clientsText').textContent=r.error?`Chưa tải được: ${r.error}`:rows.length?'Online = có nhịp tim trong 20 phút gần nhất. Danh sách giữ các máy đã báo trong 12 giờ qua; tự làm mới mỗi phút.':'Chưa có máy khách nào báo về. Máy khách cần cập nhật app bản mới và mở tool; key mới được tự nhận trong khoảng 5 phút.';
     const stateText={active:'Đang dùng',expiring:'Sắp hết hạn',expired:'Hết hạn',revoked:'Đã thu hồi',offline:'Mất kiểm tra',wrong_device:'Sai máy',clock:'Sai đồng hồ',not_started:'Chưa bắt đầu'};
     const clim=limitRows('clients',rows,8,16,false);
     $('clientsRows').innerHTML=clim.rows.map(c=>`<tr class="${c.online?'on':'off'}"><td><span class="dot-status ${c.online?'on':'off'}" title="${c.online?'Đang online':'Không online'}"></span></td><td><b>${esc(c.account)}</b><small>${esc(licenseData?.roles?.[c.role]||c.role||'')}</small></td><td><code>${esc(String(c.machine||'').split('.')[0])}</code></td><td>${esc(c.ver||'')}${olderVersion(c.ver,state?.app_version)?' <small class="warn-text">cũ</small>':''}</td><td>${esc(c.os||'')}</td><td>${esc(stateText[c.state]||c.state||'')}<small>${c.expires?'đến '+dmy(c.expires):''}</small></td><td>${c.running||0} đang chạy<small>${c.waiting||0} chờ</small></td><td>${agoText(c.seen)}<small>${new Date(c.seen*1000).toLocaleString('vi-VN',{dateStyle:'short',timeStyle:'short'})}</small></td></tr>`).join('')+clim.foot||'<tr><td colspan="8" class="detail">Chưa có dữ liệu.</td></tr>';
@@ -2150,7 +2150,7 @@ async function loadClients(){
 }
 $('clientsRefresh').onclick=()=>loadClients();
 $('clientsRepublish').onclick=async()=>{const b=$('clientsRepublish');b.disabled=true;const label=b.textContent;b.textContent='Đang đăng key…';
-  try{const r=await api('/api/license/beacon',{});toast(r.error?`Đăng được ${r.published}/${r.count} key; lỗi: ${r.error}`:`Đã đăng ${r.published}/${r.count} key. Máy khách (bản 1.1.200 trở lên) tự nhận trong khoảng 15 phút rồi hiện ở bảng.`,Boolean(r.error));}
+  try{const r=await api('/api/license/beacon',{});toast(r.error?`Đăng được ${r.published}/${r.count} key; lỗi: ${r.error}`:`Đã đăng ${r.published}/${r.count} key. Máy khách (bản 1.1.200 trở lên) tự nhận trong khoảng 5 phút rồi hiện ở bảng.`,Boolean(r.error));}
   catch(error){toast(error.message,true);}finally{b.disabled=false;b.textContent=label;}};
 $('clientsEnable').onclick=async()=>{if(!confirm('Bật theo dõi máy khách online? Tool cấp lại key (giữ nguyên hạn, role, quyền) cho mọi tài khoản đang hoạt động và đăng lên kênh tự cập nhật.'))return;
   try{const r=await api('/api/license/beacon',{});toast(r.error?`Đã bật. Đăng được ${r.published}/${r.count} key; lỗi: ${r.error}`:`Đã bật theo dõi. ${r.published}/${r.count} máy khách sẽ tự nhận key mới và báo online trong khoảng 15–25 phút.`,Boolean(r.error));await loadLicense();}catch(error){toast(error.message,true);}};
@@ -2230,13 +2230,13 @@ $('ldSave').onclick=async()=>{
   if(old&&old.name.trim()!==body.name.trim()&&!confirm(`Bạn đang SỬA tài khoản “${old.name}” thành “${body.name.trim()}”, KHÔNG tạo tài khoản mới.\n\nMuốn thêm khách mới: bấm Hủy rồi bấm “+ Thêm tài khoản”.\n\nVẫn đổi tên tài khoản này?`))return;
   try{const r=await api('/api/license/accounts',body);await loadLicense();
     if(old)fillLicenseForm(r.account);else fillLicenseForm(null);  // tạo xong: khung trở về "Thêm tài khoản" để nhập khách tiếp theo
-    renderLicenseRows();showKey(r.key,r.account.name,r.short);toast(old?(r.short?.code?'Đã lưu. Máy khách tự nhận thay đổi trong khoảng 15 phút (hoặc khi mở lại app), không cần gửi key mới.':`Đã lưu và tạo key mới. ${r.short?.error||''} Gửi key mới cho khách.`):`Đã tạo tài khoản ${r.account.name}. Sao chép mã kích hoạt gửi cho khách.`);}catch(error){toast(error.message,true);}
+    renderLicenseRows();showKey(r.key,r.account.name,r.short);toast(old?(r.short?.code?'Đã lưu. Máy khách tự nhận thay đổi trong khoảng 5 phút (hoặc khi mở lại app), không cần gửi key mới.':`Đã lưu và tạo key mới. ${r.short?.error||''} Gửi key mới cho khách.`):`Đã tạo tài khoản ${r.account.name}. Sao chép mã kích hoạt gửi cho khách.`);}catch(error){toast(error.message,true);}
 };
 async function renewAccount(id){
   const a=licenseData.dashboard.accounts.find(x=>x.id===id);if(!a)return;
   const plan=prompt(`Gia hạn "${a.name}" (hết hạn ${dmy(a.expires)}).\nNhập gói: 1m = 1 tháng (${vnd(licenseData.prices?.['1m'])}), 1y = 1 năm (${vnd(licenseData.prices?.['1y'])}), 3y = 3 năm, trial = thêm 2 ngày dùng thử`,'1y');if(plan===null)return;
   const amount=prompt('Số tiền thu (VNĐ). Mặc định theo bảng giá, nhập 0 nếu miễn phí:',String(licenseData.prices?.[plan.trim()]??0));if(amount===null)return;
-  try{const r=await api('/api/license/renew',{id,plan:plan.trim(),amount:Number(amount)||0});await loadLicense();fillLicenseForm(r.account);renderLicenseRows();showKey(r.key,r.account.name,r.short);toast(r.short?.code?`Đã gia hạn tới ${dmy(r.account.expires)}. Máy khách tự cập nhật trong khoảng 15 phút (hoặc khi mở lại app).`:`Đã gia hạn tới ${dmy(r.account.expires)}. ${r.short?.error||''} Gửi key mới cho khách.`);}catch(error){toast(error.message,true);}
+  try{const r=await api('/api/license/renew',{id,plan:plan.trim(),amount:Number(amount)||0});await loadLicense();fillLicenseForm(r.account);renderLicenseRows();showKey(r.key,r.account.name,r.short);toast(r.short?.code?`Đã gia hạn tới ${dmy(r.account.expires)}. Máy khách tự cập nhật trong khoảng 5 phút (hoặc khi mở lại app).`:`Đã gia hạn tới ${dmy(r.account.expires)}. ${r.short?.error||''} Gửi key mới cho khách.`);}catch(error){toast(error.message,true);}
 }
 $('ldRenew').onclick=()=>licenseEditing&&renewAccount(licenseEditing);
 $('ldLock').onclick=async()=>{const a=licenseData.dashboard.accounts.find(x=>x.id===licenseEditing);if(!a)return;
