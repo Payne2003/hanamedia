@@ -1439,3 +1439,71 @@ class FlowPromptTests(unittest.TestCase):
                 flow.prompt("x", timeout=60)
         self.assertEqual(len(clicked), 3)  # không tạo hàng loạt dự án trống
         self.assertIn("Không tìm thấy ô prompt", flow.debug_path.read_text(encoding="utf-8"))
+
+
+class DispatchResilienceTests(unittest.TestCase):
+    """Lỗi "bấm Chạy nhưng không mở Chrome": vòng điều phối không được chết vì một lỗi tạm thời."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.store = Store(self.root / "studio.sqlite3")
+        self.store.add_account("a@x.vn", "", 10000)
+        (self.root / "out").mkdir()
+        self.store.save_setting("output_folder", str(self.root / "out"))
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_dispatch_survives_a_transient_error_and_still_launches_the_job(self):
+        self.store.enqueue(["Cảnh 1"], 1, uuid.uuid4().hex)
+        engine = Engine(self.store, self.root / "engine")
+        launched, calls = threading.Event(), {"n": 0}
+        engine.work = lambda *args: launched.set()
+
+        def flaky():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return True
+        engine.license_ok = flaky
+        try:
+            engine.start(1, False)
+            self.assertTrue(launched.wait(10), "vòng điều phối đã chết sau một lỗi tạm thời")
+            self.assertTrue(engine.supervisor.is_alive())
+            log = (self.root / "engine" / "logs" / "runner.log").read_text(encoding="utf-8")
+            self.assertIn("điều phối · OperationalError: database is locked", log)
+        finally:
+            engine.shutdown()
+
+    def test_visible_run_replaces_a_hidden_chrome_left_from_an_earlier_run(self):
+        account = self.store.snapshot()["accounts"][0]
+        self.store.set_account(account["id"], "ready")
+        self.store.enqueue(["Cảnh 1"], 1, uuid.uuid4().hex)
+        engine = Engine(self.store, self.root / "engine")
+        opened, closed = [], []
+
+        class Browser:
+            def __init__(self, profile, downloads, headless, phase, **kwargs):
+                self.headless, self.downloads = headless, Path(downloads)
+                self.driver = type("D", (), {"window_handles": ["w"], "current_url": "https://muse.ai"})()
+                opened.append(headless)
+            def login(self, account):
+                pass
+            def session_ready(self):
+                return True
+            def close(self):
+                closed.append(self.headless)
+        hidden = Browser(None, self.root, True, None)
+        opened.clear()
+        engine.browsers[account["id"]] = hidden
+        job, acc = self.store.claim(1)
+        try:
+            with patch("runner.engine.MuseBrowser", Browser):
+                browser = engine.root_session(job, acc, False, self.root)
+            self.assertFalse(browser.headless)  # người dùng thấy cửa sổ Chrome
+            self.assertEqual(opened, [False])
+            self.assertEqual(closed, [True])
+        finally:
+            engine.shutdown()
+            engine.close_browsers()

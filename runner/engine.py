@@ -335,11 +335,19 @@ class Engine:
                 except Exception:
                     pass
             self.awake.set(working)
-            with self.lock:
-                pair = (self.store.claim(self.limit) if self.enabled and self.license_ok()
-                        and time.monotonic() >= self.network_pause else None)
-                if pair:
-                    self.launch(self.work, *pair, self.headless, self.store.setting("output_folder"), self.automatic)
+            try:
+                with self.lock:
+                    pair = (self.store.claim(self.limit) if self.enabled and self.license_ok()
+                            and time.monotonic() >= self.network_pause else None)
+                    if pair:
+                        self.launch(self.work, *pair, self.headless, self.store.setting("output_folder"), self.automatic)
+            except Exception as error:
+                # Một lỗi tạm thời (CSDL bận, đọc giấy phép lỗi...) từng làm chết hẳn luồng điều phối: app vẫn báo
+                # "đang chạy" nhưng không bao giờ mở Chrome nữa. Ghi log rồi thử lại sau 2 giây.
+                self.log_dispatch_error(error)
+                self.changed.wait(2)
+                self.changed.clear()
+                continue
             if not pair and not self.enabled and self.auto_plan and time.monotonic() - planned > 3:
                 # Bộ chạy chưa bật (vừa mở lại app): vẫn chia prompt đang chờ cho các tài khoản để thấy ngay ai chạy gì.
                 planned = time.monotonic()
@@ -463,6 +471,13 @@ class Engine:
             except Exception:
                 pass  # người dùng đã đóng cả Chrome: mở Chrome mới bên dưới
         if browser is not None and not self.alive(browser):
+            with self.lock:
+                if self.browsers.get(account["id"]) is browser:
+                    self.browsers.pop(account["id"])
+            browser.close()
+            browser = None
+        if browser is not None and getattr(browser, "headless", False) and not headless:
+            # Chrome ẩn còn lại từ lần "Chạy ẩn" / kiểm tra trước: người dùng chọn chạy có cửa sổ thì phải mở Chrome hiện.
             with self.lock:
                 if self.browsers.get(account["id"]) is browser:
                     self.browsers.pop(account["id"])
@@ -744,6 +759,20 @@ class Engine:
         except OSError:
             pass
         return ""
+
+    def log_dispatch_error(self, error):
+        """Lỗi của vòng điều phối (không thuộc tác vụ nào): ghi tên lỗi + stack vào runner.log, không ghi dữ liệu riêng tư."""
+        import traceback
+        first = (str(error).strip().splitlines() or [""])[0][:160]
+        try:
+            folder = self.data / "logs"
+            folder.mkdir(parents=True, exist_ok=True)
+            stack = "".join(traceback.format_exception(type(error), error, error.__traceback__, limit=12))
+            with (folder / "runner.log").open("a", encoding="utf-8") as handle:
+                handle.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] điều phối · {type(error).__name__}: {first} "
+                             f"(sẽ thử lại)\n{stack}")
+        except OSError:
+            pass
 
     def log_error(self, job, account, error):
         """Ghi lỗi kỹ thuật (không ghi prompt, cookie hay OTP) vào data/logs/runner.log; trả về tên lỗi ngắn gọn."""
