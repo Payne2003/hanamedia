@@ -67,15 +67,17 @@ class SkillCenter:
         return bool(self.setting("review_required", False))
 
     # ---- cổng ----
-    def handle(self, action, body, role):
+    def handle(self, action, body, role, grants=()):
         if action not in NEEDS:
             raise LookupError("Không có thao tác này.")
         perms = self.permissions
-        perms.require(role, NEEDS[action])
+        perms.require(role, NEEDS[action], grants)
         if action in ENGINE_ACTIONS:
-            perms.require(role, "run_workflow")
+            perms.require(role, "run_workflow", grants)
         body = body if isinstance(body, dict) else {}
         result = getattr(self, "do_" + action.replace("-", "_"))(body, role)
+        if action == "overview" and grants:
+            result["allowed"] = perms.allowed(role, grants)
         return result
 
     # ---- tổng quan + môi trường ----

@@ -37,7 +37,7 @@ ROLES = ("super_admin", "admin", "manager", "user", "viewer")
 ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin / Reseller", "manager": "Manager / Team Lead",
               "user": "User / Operator", "viewer": "Viewer / Support"}
 PERMISSIONS = ("create_users", "renew", "manage_roles", "view_revenue", "manage_quota", "view_audit", "create_jobs",
-               "upload_media", "ai_voice", "narration", "universal",
+               "upload_media", "ai_voice", "narration", "universal", "engine_login",
                "skill_dev", "skill_editor", "skill_content", "skill_viewer")
 FEATURES = ("ai_voice", "narration", "universal")  # chức năng riêng: chỉ tài khoản được Super Admin tick mới dùng
 PERMISSION_NAMES = {"create_users": "Tạo tài khoản con", "renew": "Gia hạn tài khoản", "manage_roles": "Quản lý role",
@@ -45,6 +45,7 @@ PERMISSION_NAMES = {"create_users": "Tạo tài khoản con", "renew": "Gia hạ
                     "create_jobs": "Tạo job", "upload_media": "Tải media",
                     "ai_voice": "AI Voice (nhân bản giọng, đọc văn bản)", "narration": "Thoại phim (viết thoại + ghép giọng)",
                     "universal": "Universal (phân tích hàng loạt video, chạy lần lượt theo dự án)",
+                    "engine_login": "Cài / đăng nhập Claude Code, Codex (AI Skill Center)",
                     "skill_dev": "AI Skill Center: Dev", "skill_editor": "AI Skill Center: Edit",
                     "skill_content": "AI Skill Center: Content", "skill_viewer": "AI Skill Center: Chỉ xem"}
 # Vai trò AI Skill Center gán cho từng tài khoản (tối đa một). Không chọn = suy từ role bản quyền như trước.

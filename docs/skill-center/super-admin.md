@@ -22,6 +22,7 @@ Bản ở `.claude/skills`, `.agents/skills` hoặc `~/.codex/skills` khác vớ
 ## Phân quyền và cài đặt
 - **Phân quyền**: ma trận vai trò × quyền, lưu ở `skillcenter/permissions.json`.
 - **Gán vai trò cho từng người**: mục **Bản quyền** → sửa / thêm tài khoản → **Vai trò AI Skill Center** (Dev, Edit, Content, Chỉ xem) → *Lưu*. Vai trò được ghi vào key (quyền `skill_dev` / `skill_editor` / `skill_content` / `skill_viewer`); máy khách nhận trong khoảng 15 phút hoặc khi mở lại app. Để «Theo role bản quyền» thì: Admin → Dev, Manager → Edit; khách hàng (User, Viewer) luôn **Chỉ xem** — kể cả key cũ gắn Content — trừ khi key gắn Dev hoặc Edit. Không có vai trò Super Admin để cấp: duyệt / phát hành / khôi phục kỹ năng luôn chỉ máy Super Admin. Đại lý chỉ cấp được vai trò mà key của chính họ có.
+- **Cho ai cài / đăng nhập Claude Code, Codex**: mục **Bản quyền** → sửa tài khoản → tick **Cài / đăng nhập Claude Code, Codex (AI Skill Center)** → *Lưu* (key mới). Cấp riêng cho đúng tài khoản đó, không phụ thuộc vai trò (khách Chỉ xem vẫn dùng được). Trên máy Super Admin, dòng này trong tab **Phân quyền** cũng tick được cho từng vai trò.
 - **Tổng quan Engine** › «Bắt buộc duyệt MỌI kịch bản»: bật thì mọi kết quả `.json` phải qua Duyệt kịch bản mới vào Studio (mặc định chỉ kịch bản đã mở bản duyệt, ví dụ viết theo sườn).
 
 ## Nhật ký

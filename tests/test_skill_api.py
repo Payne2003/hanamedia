@@ -54,6 +54,22 @@ class CenterPermissionTests(unittest.TestCase):
             self.center.handle("outline-extract", {"engine": "codex", "text": "x"}, "content")
         self.assertEqual(self.center.handle("outline-save", {"data": {"name": "A", "acts": [{"title": "1"}]}}, "content")["version"], 1)
 
+    def test_engine_login_is_granted_freely_but_owner_only_actions_are_not(self):
+        from runner.skillcenter.security import OWNER_ONLY, grants_for
+        self.assertNotIn("install_engine", OWNER_ONLY)
+        # cấp riêng trong key: khách Chỉ xem vẫn được cài / đăng nhập engine; không cấp được quyền chỉ Super Admin
+        self.assertIn("install_engine", self.center.handle("overview", {}, "viewer", ("install_engine",))["allowed"])
+        self.assertNotIn("install_engine", self.center.handle("overview", {}, "viewer")["allowed"])
+        self.assertTrue(self.center.permissions.allows("viewer", "install_engine", ("install_engine",)))
+        self.assertFalse(self.center.permissions.allows("viewer", "publish", ("publish",)))
+        self.assertEqual(grants_for(False, {"state": "active", "allowed": ["engine_login"]}), ("install_engine",))
+        self.assertEqual(grants_for(False, {"state": "expired", "allowed": ["engine_login"]}), ())
+        self.assertEqual(grants_for(False, {"state": "not_enforced", "allowed": ["engine_login"]}), ())
+        # hoặc tick trong ma trận cho một vai trò
+        self.center.handle("permissions-save", {"matrix": {"editor": ["view", "install_engine"]}}, "super_admin")
+        self.assertTrue(self.center.permissions.allows("editor", "install_engine"))
+        self.assertFalse(self.center.permissions.allows("dev", "install_engine"))
+
     def test_review_setting_is_owner_only_and_persists(self):
         with self.assertRaises(PermissionError):
             self.center.handle("review-setting", {"required": True}, "dev")

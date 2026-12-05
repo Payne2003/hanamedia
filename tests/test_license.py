@@ -169,6 +169,12 @@ class LicenseTests(unittest.TestCase):
         self.client.activate(token)
         self.assertEqual(role_for(False, self.client.status()), "editor")
         self.assertEqual(role_for(False, {"state": "not_enforced"}), "viewer")
+        # Super Admin tick «Cài / đăng nhập Claude Code, Codex» cho riêng một khách
+        from runner.skillcenter.security import grants_for
+        _, token = self.create(name="Khách được cài", permissions=["create_jobs", "engine_login"])
+        self.client.activate(token)
+        self.assertEqual(role_for(False, self.client.status()), "viewer")
+        self.assertEqual(grants_for(False, self.client.status()), ("install_engine",))
         # Super Admin gán vai trò Dev cho một User; hạ một Admin xuống Chỉ xem
         _, token = self.create(name="Dev", permissions=["create_jobs", "upload_media", "skill_dev"])
         self.client.activate(token)
