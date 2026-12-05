@@ -1001,6 +1001,10 @@ class StudioPage(Page):
                     self.api.post("/api/veo/start", {"provider": method})
             return self._submit(work, lambda _r: (self.prompts.clear(), self.load_veo()))
         if not prompts:
+            # Prompt đưa từ Không gian Agent / Content Studio / nơi khác đã nằm sẵn trong hàng đợi, ô nhập thì trống:
+            # "Chạy ngay" phải bật bộ chạy cho các prompt đang chờ đó (trước đây chỉ báo "nhập prompt" và không chạy).
+            if run and any(j.get("status") == "waiting" for j in (self.state or {}).get("jobs") or []):
+                return self.run()
             return self.toast("Hãy nhập ít nhất một prompt.", True)
         if len(prompts) > 200:
             return self.toast("Mỗi lần thêm tối đa 200 prompt.", True)
