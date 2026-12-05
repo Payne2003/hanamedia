@@ -1130,26 +1130,79 @@ class LicenseManager:
             raise LicenseError("Chỉ máy Super Admin xem được bảng máy khách online.")
         return context
 
-    def enable_beacon(self, relay=None):
+    CUSTOMER_LICENSE_ROLES = ("user", "viewer")  # «khách»: User / Operator và Viewer / Support (không gồm nhân sự)
+
+    def enable_beacon(self, relay=None, skill_role=None, progress=None):
         """Bật theo dõi: tạo khóa + kênh (một lần), cấp lại key cho mọi tài khoản có nhịp tim và đăng lên kênh tự cập
-        nhật để máy khách tự nhận (không cần gửi key). Trả về {"count", "published", "error"}."""
+        nhật để máy khách tự nhận (không cần gửi key). Trả về {"count", "published", "error", "changed"}.
+
+        skill_role (vd "skill_content"): trước khi cấp lại, đặt vai trò AI Skill Center này cho MỌI khách (role User /
+        Viewer, chưa khóa) — bỏ vai trò AI Skill Center cũ của họ. Nhân sự (Manager, Admin) giữ nguyên.
+        progress(done, total): gọi sau mỗi tài khoản đăng xong (chạy nền: mỗi key đăng lên GitHub mất vài giây)."""
         from .beacon import DEFAULT_RELAY
         context = self.require_root()
+        if skill_role is not None and skill_role not in SKILL_ROLE_PERMISSIONS:
+            raise LicenseError("Vai trò AI Skill Center không hợp lệ.")
         self.beacon_keys.create(relay or DEFAULT_RELAY)
-        tokens = []
+        tokens, changed = [], 0
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if skill_role:
+                marks = ",".join("?" * len(self.CUSTOMER_LICENSE_ROLES))
+                for row in db.execute(f"SELECT id,name,permissions FROM licenses WHERE locked=0 AND role IN ({marks})",
+                                      self.CUSTOMER_LICENSE_ROLES).fetchall():
+                    old = json.loads(row["permissions"] or "[]")
+                    perms = [p for p in old if p not in SKILL_ROLE_PERMISSIONS] + [skill_role]
+                    if perms != old:
+                        db.execute("UPDATE licenses SET permissions=?,updated=? WHERE id=?",
+                                   (json.dumps(perms), self.clock(), row["id"]))
+                        db.execute("INSERT INTO license_events(license_id,at,action,actor,detail) VALUES(?,?,?,?,?)",
+                                   (row["id"], self.clock(), "update", self.actor(context),
+                                    f"Đặt {PERMISSION_NAMES[skill_role]} cho {row['name']}"))
+                        changed += 1
             for row in db.execute("SELECT * FROM licenses WHERE locked=0").fetchall():
                 tokens.append((row["id"], self.issue(db, row, context)))
         published, error = 0, ""
-        for license_id, token in tokens:
+        for done, (license_id, token) in enumerate(tokens, 1):
             result = self.share_code(license_id, token)
             if result["code"]:
                 published += 1
             else:
                 error = result["error"]
-        self.audit("beacon", f"Bật bảng theo dõi máy khách ({len(tokens)} tài khoản)")
-        return {"count": len(tokens), "published": published, "error": error}
+            if progress:
+                progress(done, len(tokens))
+        self.audit("beacon", f"Bật bảng theo dõi máy khách ({len(tokens)} tài khoản)" +
+                   (f"; {PERMISSION_NAMES[skill_role]} cho {changed} khách" if skill_role else ""))
+        return {"count": len(tokens), "published": published, "error": error, "changed": changed}
+
+    def start_beacon(self, relay=None, skill_role=None):
+        """Chạy enable_beacon NỀN (tránh hết giờ chờ khi có nhiều tài khoản); xem tiến độ bằng beacon_job()."""
+        self.require_root()
+        if skill_role is not None and skill_role not in SKILL_ROLE_PERMISSIONS:
+            raise LicenseError("Vai trò AI Skill Center không hợp lệ.")
+        with self.usage_lock:
+            job = getattr(self, "_beacon_job", None)
+            if job and job["running"]:
+                return dict(job)
+            job = self._beacon_job = {"running": True, "done": 0, "total": 0, "count": 0, "published": 0, "error": "",
+                                      "changed": 0, "started": self.clock(), "finished": None}
+
+        def progress(done, total):
+            job.update(done=done, total=total)
+
+        def work():
+            try:
+                job.update(self.enable_beacon(relay, skill_role, progress))
+            except Exception as error:  # lỗi không làm sập luồng; báo ra bảng (không kèm token / khóa)
+                job["error"] = str(error)[:300] if isinstance(error, LicenseError) else "Lỗi khi đăng lại key."
+            finally:
+                job.update(running=False, finished=self.clock())
+        threading.Thread(target=work, daemon=True, name="license-beacon").start()
+        return dict(job)
+
+    def beacon_job(self):
+        job = getattr(self, "_beacon_job", None)
+        return dict(job) if job else {"running": False}
 
     def beacon_info(self):
         data = self.beacon_keys.load()

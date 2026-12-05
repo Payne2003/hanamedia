@@ -650,7 +650,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/license/clients":
                 return self.reply({"ok": True, **manager.clients()})
             if path == "/api/license/beacon":
-                return self.reply({"ok": True, **manager.enable_beacon(str(body.get("relay") or "").strip() or None)})
+                relay = str(body.get("relay") or "").strip() or None
+                skill_role = body.get("skill_role") or None
+                if body.get("background"):  # app Qt: chạy nền, xem tiến độ ở /api/license/beacon-status
+                    return self.reply({"ok": True, "job": manager.start_beacon(relay, skill_role)})
+                return self.reply({"ok": True, **manager.enable_beacon(relay, skill_role)})
+            if path == "/api/license/beacon-status":
+                manager.require_root()
+                return self.reply({"ok": True, "job": manager.beacon_job()})
             if path == "/api/license/check":
                 result = manager.check_revocations()
                 return self.reply({"ok": True, "check": result, "status": manager.status()})
