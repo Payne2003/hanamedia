@@ -18,7 +18,7 @@ from .workflow import STATES, WorkflowBoard
 NEEDS = {
     "overview": "view", "env": "view", "library": "view", "skill": "view", "candidate": "view", "agents": "view",
     "board": "view", "tests": "view", "errors": "view", "permissions": "view", "outlines": "view", "outline": "view",
-    "reviews": "view", "review": "view", "script-summary": "view", "review-diff": "view", "conflicts": "view", "verify": "view",
+    "reviews": "view", "review": "view", "script-summary": "view", "review-diff": "view", "version-diff": "view", "conflicts": "view", "verify": "view",
     "logs": "view_logs", "task": "view_logs",
     "install": "install_engine", "login": "install_engine",
     "import": "import_skill",
@@ -174,6 +174,9 @@ class SkillCenter:
         skill_id = str(body.get("id") or "")
         data = self.registry.rollback(skill_id, body.get("version_id"), role)
         return {"manifest": data, "sync": self._sync(skill_id.split("/")[0])}
+
+    def do_version_diff(self, body, role):
+        return self.registry.version_diff(str(body.get("id") or ""), body.get("version_id"))
 
     def do_tests(self, body, role):
         return {"tests": self.registry.tests()}

@@ -8,17 +8,18 @@ import json
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
-                               QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame,
+                               QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QMenu, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTextEdit, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from .. import icons
 from ..api import run_async
 from ..base import Page
-from ..widgets import (Pill, StatCard, button, card, colors, confirm, fill, label, note, page_header, row, section, stat_row,
-                       table)
+from ..widgets import (DropZone, Pill, Segmented, StatCard, Switch, button, card, colors, confirm, field, fill, hline, kv_row, label,
+                       note, page_header, row, section, set_icon, stat_row, switch_row, table)
 
-TABS = [("overview", "Tổng quan Engine"), ("library", "Thư viện Skill"), ("installer", "Cài đặt & Đồng bộ"),
+TABS = [("overview", "Tổng quan Engine"), ("library", "Thư viện Skill"), ("installer", "Cài đặt & đồng bộ"),
         ("agents", "Phân công Agent"), ("board", "Workflow Builder"), ("outlines", "Sườn kịch bản"), ("reviews", "Duyệt kịch bản"),
         ("logs", "Nhật ký chạy"), ("versions", "Lịch sử phiên bản"), ("testing", "Kiểm thử"), ("errors", "Trung tâm lỗi"),
         ("permissions", "Phân quyền")]
@@ -71,6 +72,20 @@ def when(t):
         return time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(float(t))) if t else ""
     except (TypeError, ValueError):
         return ""
+
+
+AGENT_ROLE = {"system": "Điều phối workflow", "analysis": "Phân tích video", "content": "Kịch bản & sườn",
+              "character": "Nhân vật và môi trường", "prompt": "Viết prompt video", "rendering": "Quy trình tạo cảnh",
+              "narration": "Lời thoại / lời dẫn", "editing": "Dựng video", "qc": "Kiểm soát chất lượng"}
+STATE_KIND = {"Published": "ok", "Draft": "warn", "Testing": "accent", "Approved": "info", "Disabled": "muted", "Rejected": "danger"}
+
+
+def fmt_num(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v or "")
+    return str(int(f)) if f == int(f) else f"{f:g}"
 
 
 def st(s):
@@ -160,7 +175,7 @@ class SkillsPage(Page):
         group = QButtonGroup(self)
         group.setExclusive(True)
         for key, name in TABS:
-            b = QPushButton("  " + name)
+            b = QPushButton("  " + name.replace("&", "&&"))
             b.setObjectName("subnavItem")
             b.setCheckable(True)
             b.setIcon(icons.icon(TAB_ICONS.get(key, "dot"), colors()["muted"]))
@@ -176,8 +191,17 @@ class SkillsPage(Page):
         col.setSpacing(4)
         self.tab_title = label("", "h1", wrap=False)
         self.tab_sub = label("", "muted")
-        col.addWidget(self.tab_title)
-        col.addWidget(self.tab_sub)
+        th = QHBoxLayout()
+        th.setSpacing(10)
+        tc = QVBoxLayout()
+        tc.setSpacing(4)
+        tc.addWidget(self.tab_title)
+        tc.addWidget(self.tab_sub)
+        th.addLayout(tc, 1)
+        self.tab_actions = QHBoxLayout()
+        self.tab_actions.setSpacing(10)
+        th.addLayout(self.tab_actions)
+        col.addLayout(th)
         self.area = QScrollArea()
         self.area.setObjectName("plainScroll")
         self.area.setFrameShape(QFrame.NoFrame)
@@ -223,10 +247,10 @@ class SkillsPage(Page):
             self.toast(e, True)
         run_async(fn, ok, fail)
 
-    def wf_combo(self, value):
+    def wf_combo(self, value, short=False):
         cb = QComboBox()
         for w in (self.info or {}).get("workflows") or []:
-            cb.addItem(f"{w.get('name')} ({w.get('slug')})", w.get("slug"))
+            cb.addItem(str(w.get("name")) if short else f"{w.get('name')} ({w.get('slug')})", w.get("slug"))
         cb.setCurrentIndex(max(0, cb.findData(value)))
         return cb
 
@@ -344,6 +368,128 @@ class SkillsPage(Page):
 
     refresh_tab = render
 
+    # ------------------------------------------------------------------ khối dựng chung (theo ảnh thiết kế)
+    def set_actions(self, *widgets):
+        """Nút bên phải tiêu đề tab (Nhập kỹ năng, Lưu phân công, …)."""
+        while self.tab_actions.count():
+            it = self.tab_actions.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        for x in widgets:
+            if x is not None:
+                self.tab_actions.addWidget(x, 0, Qt.AlignBottom)
+
+    @staticmethod
+    def holder(widget, align=Qt.AlignLeft):
+        h = QWidget()
+        hl = QHBoxLayout(h)
+        hl.setContentsMargins(8, 0, 8, 0)
+        if align != Qt.AlignLeft:
+            hl.addStretch(1)
+        hl.addWidget(widget)
+        hl.addStretch(1)
+        return h
+
+    def dtable(self, headers, rows, widths=None, row_h=44, select=None, selected=None, stretch=None, max_rows=None):
+        """Bảng kiểu thiết kế: không lưới, tiêu đề chữ hoa trái, hàng 44px, cao vừa đủ; select(i) khi bấm một hàng."""
+        t = table(headers, stretch_col=stretch if stretch is not None else 0)
+        t.setShowGrid(False)
+        t.setAlternatingRowColors(False)
+        t.setWordWrap(False)
+        t.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        t.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if max_rows else Qt.ScrollBarAlwaysOff)
+        t.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        cells = [[self.holder(v) if isinstance(v, (Pill, QPushButton)) else v for v in r] for r in rows]
+        fill(t, cells)
+        hh = t.horizontalHeader()
+        if widths:
+            for col, wd in widths.items():
+                hh.setSectionResizeMode(col, QHeaderView.Fixed)
+                t.setColumnWidth(col, wd)
+        for i in range(len(rows)):
+            t.setRowHeight(i, row_h)
+        shown = min(len(rows), max_rows) if max_rows else len(rows)
+        t.setFixedHeight(hh.height() + 4 + row_h * shown if rows else hh.height() + 4)
+        if selected is not None and 0 <= selected < len(rows):
+            t.selectRow(selected)
+        if select:
+            t.cellClicked.connect(lambda r, _c: select(r))
+        return t
+
+    @staticmethod
+    def collapsible(text, widget, opened=False):
+        """Nút 'Tùy chọn nâng cao' bật / tắt một khối (giữ chức năng cũ mà ảnh không vẽ)."""
+        b = QPushButton(text)
+        b.setCheckable(True)
+        b.setChecked(opened)
+        b.setProperty("ghost", True)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setIcon(icons.icon("chevron-down", colors()["muted"]))
+        widget.setVisible(opened)
+        b.toggled.connect(widget.setVisible)
+        return b
+
+    def tile_button(self, tile, slot):
+        tile.setCursor(Qt.PointingHandCursor)
+        tile.mousePressEvent = lambda _e: slot()
+        return tile
+
+    def mono(self, text, height=200):
+        t = QPlainTextEdit(text or "")
+        t.setObjectName("log")
+        t.setReadOnly(True)
+        t.setMinimumHeight(height)
+        return t
+
+    def text_dialog(self, title, text):
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        dlg.resize(820, 620)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(self.mono(text, 500))
+        lay.addWidget(row(None, button("Đóng", slot=dlg.accept), stretch_end=False))
+        dlg.exec()
+
+    def form_dialog(self, title, fields, ok_text, on_ok, intro=""):
+        """Hộp nhập nhỏ: fields = [(nhãn, widget)]; on_ok() chạy khi bấm nút chính."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        dlg.setMinimumWidth(560)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        lay.addWidget(label(title, "h2"))
+        if intro:
+            lay.addWidget(label(intro, "muted"))
+        for cap, wdg in fields:
+            lay.addWidget(field(cap, wdg) if cap else wdg)
+        go = button(ok_text, primary=True)
+        go.clicked.connect(lambda: (dlg.accept(), on_ok()))
+        lay.addWidget(row(None, button("Hủy", slot=dlg.reject), go, stretch_end=False))
+        dlg.exec()
+
+    def grid2(self, *widgets):
+        w = QWidget()
+        g = QGridLayout(w)
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setHorizontalSpacing(14)
+        g.setVerticalSpacing(14)
+        for i, x in enumerate(widgets):
+            g.addWidget(x, i // 2, i % 2)
+        g.setColumnStretch(0, 1)
+        g.setColumnStretch(1, 1)
+        return w
+
+    def hbox(self, *pairs, spacing=14):
+        """[(widget, stretch)] cạnh nhau."""
+        w = QWidget()
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(spacing)
+        for x, s in pairs:
+            lay.addWidget(x, s)
+        return w
+
     # ------------------------------------------------------------------ 1. Tổng quan
     def load_overview(self):
         self.info = self.c("overview")
@@ -353,79 +499,57 @@ class SkillsPage(Page):
                 audit = (self.c("logs").get("audit") or [])[:6]
             except Exception:  # noqa: BLE001 — nhật ký là phần phụ, lỗi thì bỏ qua
                 audit = []
-        return {**self.info, "_audit": audit}
-
-    def env_table(self, env, actions):
-        box, lay = card()
-        for c in env.get("checks") or []:
-            status = ("✓ Có" if c.get("ok") else "✕ Chưa có") + (" · chưa đăng nhập" if c.get("login") is False else " · đã đăng nhập" if c.get("login") else "")
-            text = f"<b>{esc(c.get('name'))}</b>{' <small>(bắt buộc)</small>' if c.get('required') else ''} · {esc(status)} · " \
-                   f"{esc(c.get('version'))}<br><small>{esc(c.get('note'))}</small>"
-            items = [rich(text, "ok" if c.get("ok") else "error"), None]
-            if actions:
-                if not c.get("ok") and c.get("install"):
-                    items.append(self.pbtn("Cài", "install_engine", lambda _=False, w=c["install"]: self.run(
-                        lambda: self.c("install", {"what": w}), lambda r: r.get("note") or "Đã mở trình cài.")))
-                if c.get("ok") and c.get("key") in ("claude", "codex"):
-                    items.append(self.pbtn("Đăng nhập", "install_engine", lambda _=False, k=c["key"]: self.run(
-                        lambda: self.c("login", {"engine": k}), lambda r: r.get("note") or "Đã mở cửa sổ đăng nhập.")))
-            lay.addWidget(row(*items, stretch_end=False))
-        return box
+        try:
+            cands = self.c("library").get("candidates") or []
+        except Exception:  # noqa: BLE001
+            cands = []
+        return {**self.info, "_audit": audit, "_cands": cands}
 
     def build_overview(self, info):
+        self.set_actions()
         w, lay = self.page()
         c, env = info.get("counts") or {}, info.get("environment") or {}
         lay.addWidget(stat_row(StatCard("box", "Skill đang dùng", str(c.get("published", 0))),
                                StatCard("pen", "Bản nháp", str(c.get("candidates", 0))),
                                StatCard("layers", "Dự án", str(c.get("projects", 0))),
                                StatCard("shield", "Xung đột", str(c.get("conflicts", 0)))))
-        mid = QHBoxLayout()
-        mid.setSpacing(14)
+        checks = env.get("checks") or []
+        # như ảnh: Claude Code, Codex, Python Runtime; công cụ khác chỉ hiện khi thiếu
+        shown = sorted([x for x in checks if x.get("key") in ("claude", "codex", "python")],
+                       key=lambda x: ("claude", "codex", "python").index(x.get("key"))) + \
+                [x for x in checks if x.get("key") not in ("claude", "codex", "python") and not x.get("ok")]
         box, bl = section("Môi trường Engine")
-        for chk in env.get("checks") or []:
-            tile = QFrame()
-            tile.setObjectName("sceneRow")
-            tl = QHBoxLayout(tile)
-            tl.setContentsMargins(12, 9, 12, 9)
-            tl.setSpacing(12)
-            ic = QLabel()
-            ic.setObjectName("statIcon")
-            ic.setFixedSize(30, 30)
-            ic.setAlignment(Qt.AlignCenter)
-            ic.setPixmap(icons.pixmap("monitor" if chk.get("key") in ("python", "node", "git", "ffmpeg") else "terminal",
-                                      colors()["muted"], 15))
-            tl.addWidget(ic)
-            tc = QVBoxLayout()
-            tc.setSpacing(1)
-            tc.addWidget(label(str(chk.get("name") or "") + ("  · bắt buộc" if chk.get("required") else ""), "strong", wrap=False))
-            sub = str(chk.get("version") or chk.get("note") or "").splitlines()[0][:70] if (chk.get("version") or chk.get("note")) else ""
-            if chk.get("login") is True:
-                sub = (sub + " · đã đăng nhập").strip(" ·")
-            elif chk.get("login") is False:
-                sub = (sub + " · chưa đăng nhập").strip(" ·")
-            sl = label(sub, "small", wrap=False)
-            sl.setToolTip(str(chk.get("note") or ""))
-            tc.addWidget(sl)
-            tl.addLayout(tc, 1)
-            if chk.get("ok"):
-                tl.addWidget(Pill("LIVE" if chk.get("key") in ("claude", "codex") else "OK", "ok"))
+        for chk in shown:
+            key = chk.get("key")
+            if key in ("claude", "codex"):
+                sub = ("CLI đã sẵn sàng" if chk.get("login") is not False else "CLI chưa đăng nhập") if chk.get("ok") else "Chưa cài"
+                if chk.get("login") is True:
+                    sub = "CLI đã đăng nhập"
+                pill = ("LIVE", "ok") if chk.get("ok") else ("Chưa có", "muted")
+                name = chk.get("name")
+            elif key == "python":
+                name, sub = "Python Runtime", "Môi trường cục bộ" + (f" · {str(chk.get('version') or '').split()[-1]}" if chk.get("version") else "")
+                pill = ("OK", "ok") if chk.get("ok") else ("Chưa có", "danger")
             else:
-                tl.addWidget(Pill("Chưa có", "danger" if chk.get("required") else "muted"))
-            bl.addWidget(tile)
-        bl.addWidget(button("Kiểm tra môi trường", icon="refresh", slot=lambda: self.run(
-            lambda: self.c("env", {"refresh": True}), "Đã kiểm tra lại môi trường.", lambda _r: self.load())))
-        bl.addWidget(label(("Máy đủ điều kiện chạy Agent." if env.get("ready") else
-                            "Chưa đủ: cần Python, FFmpeg và ít nhất Claude Code hoặc Codex. Vào mục «Cài đặt & đồng bộ».")
-                           + " HanaMedia dùng phiên đăng nhập của chính Claude Code / Codex, không lưu API key.", "small"))
+                name, sub = chk.get("name"), str(chk.get("note") or "Chưa cài")[:70]
+                pill = ("Chưa có", "danger" if chk.get("required") else "muted")
+            t = self._tile("terminal" if key in ("claude", "codex") else "monitor", str(name or ""), sub, pill)
+            t.setToolTip(str(chk.get("version") or chk.get("note") or ""))
+            bl.addWidget(t)
+        chk_btn = button("Kiểm tra môi trường", icon="refresh", slot=lambda: self.run(
+            lambda: self.c("env", {"refresh": True}), "Đã kiểm tra lại môi trường.", lambda _r: self.load()))
+        bl.addWidget(chk_btn)
         bl.addStretch(1)
-        mid.addWidget(box, 1)
-        box, bl = section("Trạng thái kỹ năng")
-        bars = (("Đang dùng", c.get("published", 0), "ok"), ("Chờ kiểm thử / duyệt", c.get("candidates", 0), "accent"),
-                ("Đã tắt", c.get("disabled", 0), "warn"), ("Lỗi manifest", c.get("with_errors", 0), "danger"))
+        right, rl = section("Trạng thái kỹ năng")
+        cands = info.get("_cands") or []
+        bars = (("Published", c.get("published", 0), "ok"),
+                ("Draft", sum(1 for x in cands if x.get("state") == "Draft"), "accent"),
+                ("Testing", sum(1 for x in cands if x.get("state") in ("Testing", "Approved")), "accent"),
+                ("Disabled", c.get("disabled", 0), "warn"))
         top = max([1] + [int(v or 0) for _t, v, _k in bars])
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(12)
+        grid.setVerticalSpacing(14)
         for i, (text, value, tone) in enumerate(bars):
             grid.addWidget(label(text, "muted", wrap=False), i, 0)
             bar = QProgressBar()
@@ -437,96 +561,145 @@ class SkillsPage(Page):
             grid.addWidget(bar, i, 1)
             grid.addWidget(label(str(value or 0), "strong", wrap=False), i, 2)
         grid.setColumnStretch(1, 1)
-        bl.addLayout(grid)
-        bl.addWidget(label(f"Tổng {c.get('skills', 0)} kỹ năng · {c.get('outlines', 0)} sườn kịch bản.", "small"))
-        bl.addWidget(note(SIM_NOTE, "accent", "help"))
-        bl.addStretch(1)
-        mid.addWidget(box, 1)
-        lay.addLayout(mid)
+        grid.setColumnMinimumWidth(0, 90)
+        rl.addLayout(grid)
+        if c.get("with_errors"):
+            rl.addWidget(label(f"{c['with_errors']} kỹ năng lỗi manifest — xem Trung tâm lỗi.", "error"))
+        rl.addWidget(hline())
+        rl.addWidget(note("Kiểm thử là kiểm tra tĩnh/giả lập, không phải chạy AI thực tế.", "accent", "help"))
+        rl.addStretch(1)
+        lay.addWidget(self.hbox((box, 1), (right, 1)))
         box, bl = section("Hoạt động gần đây")
         audit = info.get("_audit") or []
         if audit:
-            t = table(["THỜI GIAN", "SỰ KIỆN", "ĐỐI TƯỢNG", "TRẠNG THÁI"], stretch_col=2)
-            t.setShowGrid(False)
-            t.setAlternatingRowColors(False)
-            t.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             rows = []
             for a in audit:
                 text, kind = AUDIT_LABEL.get(str(a.get("action")), (str(a.get("action")), "muted"))
-                holder = QWidget()
-                hl = QHBoxLayout(holder)
-                hl.setContentsMargins(8, 0, 8, 0)
-                hl.addWidget(Pill(str(a.get("actor") or ""), kind))
-                hl.addStretch(1)
-                rows.append([time.strftime("%H:%M · %d/%m", time.localtime(float(a.get("at") or 0))), text,
-                             str(a.get("target") or ""), holder])
-            fill(t, rows)
-            for i in range(len(rows)):
-                t.setRowHeight(i, 44)
-            t.setColumnWidth(0, 150)
-            t.setColumnWidth(1, 200)
-            t.setFixedHeight(t.horizontalHeader().height() + 6 + 44 * len(rows))
-            bl.addWidget(t)
+                act, det = str(a.get("action")), str(a.get("detail") or "")
+                status = {"publish": ("Published", "ok"), "published": ("Published", "ok"), "candidate": ("Draft", "warn"),
+                          "draft": ("Draft", "warn"), "testing": ("Testing", "accent"), "approved": ("Approved", "info"),
+                          "rejected": ("Rejected", "danger"), "disabled": ("Disabled", "muted"), "sync": ("Đã xong", "ok"),
+                          "rollback": ("Đã khôi phục", "warn"), "resolve": ("Đã xử lý", "ok"), "permissions": ("Đã lưu", "ok"),
+                          "install": ("Đã mở", "info"), "learning-ai": ("Đang chạy", "accent")}.get(act)
+                if act == "test":
+                    status = ("Passed", "ok") if det.startswith("đạt") else ("Failed", "danger")
+                pill = Pill(*(status or (text, kind)))
+                pill.setToolTip(f"{a.get('actor') or ''} · {det}")
+                rows.append([time.strftime("%H:%M", time.localtime(float(a.get("at") or 0))), text, str(a.get("target") or ""), pill])
+            bl.addWidget(self.dtable(["THỜI GIAN", "SỰ KIỆN", "ĐỐI TƯỢNG", "TRẠNG THÁI"], rows, {0: 190, 1: 300, 3: 200}, stretch=2))
         else:
             bl.addWidget(label("Chưa có thao tác nào được ghi." if self.can("view_logs") else "Vai trò của bạn không xem được nhật ký.", "muted"))
         lay.addWidget(box)
         if c.get("candidates"):
-            lay.addWidget(note(f"Có {c['candidates']} bản nháp đang chờ kiểm thử / duyệt. Mở Thư viện Skill để quản lý.", "accent", "box"))
-        box, bl = card()
-        bl.addWidget(label("Duyệt kịch bản trước khi vào Studio", "h2"))
-        chk = QCheckBox("Bắt buộc duyệt MỌI kịch bản")
-        chk.setChecked(bool(info.get("review_required")))
-        chk.setEnabled(self.can("manage_permissions"))
-        chk.clicked.connect(lambda on: self.run(lambda: self.c("review-setting", {"required": bool(on)}),
-                                                lambda r: "Đã bật bắt buộc duyệt mọi kịch bản." if r.get("review_required")
-                                                else "Đã tắt bắt buộc duyệt mọi kịch bản.", lambda _r: self.load()))
-        bl.addWidget(chk)
-        bl.addWidget(label("Tắt: chỉ kịch bản đã mở bản duyệt (vd viết theo sườn) mới phải duyệt. Bật: mọi kết quả .json phải duyệt mới vào Studio.", "muted"))
-        lay.addWidget(box)
-        box, bl = card()
-        bl.addWidget(label("Quyền của bạn", "h2"))
-        acts = info.get("actions") or {}
-        bl.addWidget(label(" · ".join(acts.get(a, a) for a in info.get("allowed") or []) or "Chỉ xem", "muted"))
-        lay.addWidget(box)
+            lay.addWidget(note(f"Có {c['candidates']} bản nháp đang chờ kiểm thử/duyệt. Mở Thư viện Skill để quản lý.", "accent", "box"))
         lay.addStretch(1)
         return w
 
     # ------------------------------------------------------------------ 2. Thư viện
     def load_library(self):
         data = {"lib": self.c("library")}
+        skills = data["lib"].get("skills") or []
+        if not self.ui["skill"] and skills:
+            self.ui["skill"] = skills[0].get("id") or ""
         if self.ui["candidate"]:
             data["candidate"] = self.c("candidate", {"id": self.ui["candidate"]})
         elif self.ui["skill"]:
-            data["skill"] = self.c("skill", {"id": self.ui["skill"]})
+            try:
+                data["skill"] = self.c("skill", {"id": self.ui["skill"]})
+            except Exception:  # noqa: BLE001 — kỹ năng đã bị gỡ
+                self.ui["skill"] = ""
         return data
 
     def build_library(self, data):
-        left, ll = card()
-        groups = {}
-        for s in data["lib"].get("skills") or []:
-            groups.setdefault(s.get("workflow"), []).append(s)
-        for wf, skills in groups.items():
-            ll.addWidget(label(str(wf), "h2"))
-            for s in skills:
-                extra = st(s.get("state")) + (f" · {s['candidates']} bản chờ" if s.get("candidates") else "") + (" · lỗi manifest" if s.get("errors") else "")
-                ll.addWidget(self.pick_row(f"{s.get('name')}  v{s.get('version')} · {s.get('category')}", s.get("id") == self.ui["skill"],
-                                           lambda _=False, i=s.get("id"): self._pick_skill(i), extra))
-        if not groups:
-            ll.addWidget(label("Chưa có kỹ năng nào.", "muted"))
+        self.set_actions(self.pbtn("  Nhập kỹ năng", "import_skill", lambda: self._tab_clicked("installer"), primary=True))
+        self.nav_icon_btn(self.tab_actions.itemAt(0).widget(), "upload")
+        w, lay = self.page()
+        lib = data["lib"]
+        wf_names = {x.get("slug"): x.get("name") for x in (self.info or {}).get("workflows") or []}
+        search = QLineEdit(self.ui.get("lib_q", ""))
+        search.setPlaceholderText("Tìm tên kỹ năng...")
+        search.addAction(icons.icon("search", colors()["muted"]), QLineEdit.LeadingPosition)
+        search.setFixedWidth(160)
+        wf = QComboBox()
+        wf.addItem("Workflow: Tất cả", "")
+        for slug, name in wf_names.items():
+            wf.addItem(f"Workflow: {name}", slug)
+        wf.setFixedWidth(200)
+        wf.setCurrentIndex(max(0, wf.findData(self.ui.get("lib_wf", ""))))
+        seg = Segmented([("all", "Tất cả"), ("Published", "Published"), ("draft", "Bản nháp")], self.ui.get("lib_state") or "all")
+        lay.addWidget(row(search, wf, None, seg, stretch_end=False))
+
+        def shown_skills():
+            q, f, s = search.text().strip().lower(), wf.currentData(), seg.current()
+            out = []
+            for sk in lib.get("skills") or []:
+                if q and q not in str(sk.get("name") or "").lower():
+                    continue
+                if f and sk.get("workflow") != f:
+                    continue
+                if s == "Published" and sk.get("state") != "Published":
+                    continue
+                if s == "draft" and not sk.get("candidates"):
+                    continue
+                out.append(sk)
+            return out
+
+        left, ll = section("Danh sách kỹ năng")
+        holder = QVBoxLayout()
+        ll.addLayout(holder)
         ll.addStretch(1)
-        right, rl = card()
+
+        def refill():
+            self.ui.update(lib_q=search.text(), lib_wf=wf.currentData() or "", lib_state=seg.current() or "all")
+            while holder.count():
+                it = holder.takeAt(0)
+                if it.widget():
+                    it.widget().deleteLater()
+            items = shown_skills()
+            rows = []
+            for sk in items:
+                state = sk.get("state")
+                pill = Pill("Lỗi" if sk.get("errors") else state, "danger" if sk.get("errors") else STATE_KIND.get(state, "muted"))
+                if sk.get("candidates") and state == "Published":
+                    pill.setToolTip(f"{sk['candidates']} bản nháp chờ")
+                rows.append([sk.get("name"), wf_names.get(sk.get("workflow"), sk.get("workflow")), str(sk.get("version") or ""), pill])
+            sel = next((i for i, sk in enumerate(items) if sk.get("id") == self.ui["skill"]), None)
+            if rows:
+                t = self.dtable(["TÊN SKILL", "WORKFLOW", "VERSION", "TRẠNG THÁI"], rows, {1: 150, 2: 86, 3: 124},
+                                select=lambda r: self._pick_skill(items[r].get("id")), selected=sel)
+                for r in range(len(rows)):
+                    it = t.item(r, 0)
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                holder.addWidget(t)
+            else:
+                holder.addWidget(label("Không có kỹ năng khớp bộ lọc." if lib.get("skills") else "Chưa có kỹ năng nào.", "muted"))
+        search.textChanged.connect(lambda _t: refill())
+        wf.currentIndexChanged.connect(lambda _i: refill())
+        seg.changed.connect(lambda _k: refill())
+        refill()
+
+        right, rl = section("Thông tin kỹ năng")
+        right.setFixedWidth(392)
         if "candidate" in data:
+            right.setFixedWidth(560)
             self.candidate_view(rl, data["candidate"])
         elif "skill" in data:
             self.skill_view(rl, data["skill"])
         else:
             rl.addWidget(label("Chọn một kỹ năng để xem chi tiết.", "muted"))
         rl.addStretch(1)
-        return self.split(left, right)
+        lay.addWidget(self.hbox((left, 1), (right, 0)), 1)
+        return w
+
+    def nav_icon_btn(self, b, name):
+        if b is not None:
+            b.setIcon(icons.icon(name, colors()["accent_text"] if b.property("primary") else colors()["text"]))
 
     def _pick_skill(self, sid):
         self.ui.update(skill=sid, candidate="")
-        self.render()
+        self.render(quiet=True)
 
     def _pick_candidate(self, cid, go=None):
         self.ui["candidate"] = cid
@@ -536,160 +709,230 @@ class SkillsPage(Page):
 
     def skill_view(self, lay, d):
         m, sid = d.get("manifest") or {}, self.ui["skill"]
-        lay.addWidget(label(f"{m.get('name')} · {st(m.get('state'))}", "h2"))
-        lay.addWidget(label(f"{sid} · v{m.get('version')}", "muted"))
-        lay.addWidget(label(str(m.get("description") or "")))
-        lay.addWidget(label(f"Danh mục: {m.get('category')} · Engine: {', '.join(m.get('engines') or [])} · Quyền: "
-                            f"{', '.join(m.get('permissions') or []) or '—'} · Tác giả: {m.get('author') or '—'}"
-                            + (" · kỹ năng cũ được chuyển vào sổ (mặc định Đang dùng)" if m.get("migrated") else ""), "muted"))
+        state = m.get("state")
+        lay.addWidget(Pill(f"{state} · v{m.get('version')}", STATE_KIND.get(state, "muted")))
+        lay.addWidget(label(str(m.get("name") or ""), "h3"))
+        lay.addWidget(label(str(m.get("description") or ""), "muted"))
+        wf_names = {x.get("slug"): x.get("name") for x in (self.info or {}).get("workflows") or []}
+        engines = {"claude": "Claude Code", "codex": "Codex"}
+        for k, v in (("Workflow", wf_names.get(sid.split("/")[0], sid.split("/")[0])), ("Phiên bản", m.get("version")),
+                     ("Manifest", "skill.json"), ("Nguồn", "SKILL.md"),
+                     ("Kết nối", " / ".join(engines.get(e, e) for e in m.get("engines") or []) or "—")):
+            lay.addWidget(kv_row(k, label(str(v or "—"), "kvValue", wrap=False)))
+            lay.addWidget(hline())
         if d.get("errors"):
-            lay.addWidget(label("Lỗi manifest: " + "; ".join(d["errors"]), "error"))
-        state_btn = (self.pbtn("Bật lại", "publish", lambda: self._skill_state(sid, "Published")) if m.get("state") == "Disabled"
+            lay.addWidget(note("Lỗi manifest: " + esc("; ".join(d["errors"])), "danger", "alert"))
+        lay.addWidget(label("TỆP KỸ NĂNG", "groupLabel", wrap=False))
+        lay.addWidget(self.tile_button(self._tile("file", "SKILL.md", "Hướng dẫn chính"),
+                                       lambda: self.text_dialog(f"{sid} · SKILL.md (chỉ đọc)", d.get("skill_md") or "")))
+        lay.addWidget(self.tile_button(self._tile("file", "skill.json", "Metadata & schema"),
+                                       lambda: self.text_dialog(f"{sid} · skill.json (chỉ đọc)", json.dumps(m, ensure_ascii=False, indent=2))))
+        new = self.pbtn("  Tạo bản nháp", "edit_draft", lambda: self._candidate_new(sid), primary=True)
+        self.nav_icon_btn(new, "pen")
+        lay.addWidget(new)
+        hist = button("Xem phiên bản", icon="clock", slot=lambda: (self.ui.__setitem__("skill", sid), self._tab_clicked("versions")))
+        lay.addWidget(hist)
+        state_btn = (self.pbtn("Bật lại kỹ năng", "publish", lambda: self._skill_state(sid, "Published")) if state == "Disabled"
                      else self.pbtn("Tắt kỹ năng", "publish", lambda: self._skill_state(sid, "Disabled")))
-        lay.addWidget(row(self.pbtn("Tạo bản nháp để sửa", "edit_draft", lambda: self._candidate_new(sid)), state_btn,
-                          button("Lịch sử phiên bản", slot=lambda: (self.ui.__setitem__("skill", sid), setattr(self, "tab", "versions"), self.render()))))
         if d.get("candidates"):
-            lay.addWidget(label("Bản ứng viên", "h2"))
+            lay.addWidget(label("BẢN ỨNG VIÊN", "groupLabel", wrap=False))
             for cnd in d["candidates"]:
-                lay.addWidget(self.pick_row(f"{cnd.get('note') or cnd.get('source')}  {when(cnd.get('updated'))}", False,
-                                            lambda _=False, i=cnd.get("id"): self._pick_candidate(i), st(cnd.get("state"))))
-        lay.addWidget(label("SKILL.md (bản đang dùng, chỉ đọc)", "h2"))
-        lay.addWidget(textedit(d.get("skill_md"), 260, readonly=True))
-
-    def _skill_state(self, sid, state):
-        self.run(lambda: self.c("skill-state", {"id": sid, "state": state}),
-                 "Đã tắt kỹ năng và gỡ bản sao do tool tạo." if state == "Disabled" else "Đã bật lại kỹ năng.", lambda _r: self.render())
-
-    def _candidate_new(self, sid):
-        note, ok = QInputDialog.getText(self, "Bản nháp", "Ghi chú cho bản sửa:", text="Sửa kỹ năng")
-        if not ok:
-            return
-        self.run(lambda: self.c("candidate-new", {"id": sid, "note": note or "Sửa kỹ năng"}), "Đã tạo bản nháp. Bản đang dùng không đổi.",
-                 lambda r: self._pick_candidate(r.get("id")))
-
-    def candidate_view(self, lay, c):
-        cid = self.ui["candidate"]
-        tests = c.get("tests") or []
-        last = tests[0] if tests else None
-        is_open = c.get("state") in ("Draft", "Testing", "Approved")
-        engine_fail = next((t for t in tests if t.get("kind") == "engine" and not t.get("ok")), None)
-        lay.addWidget(row(label(f"Bản ứng viên · {st(c.get('state'))}", "h2", wrap=False), None,
-                          button(f"← {c.get('skill_id')}", slot=lambda: (self.ui.__setitem__("candidate", ""), self.render())), stretch_end=False))
-        lay.addWidget(label(f"Nguồn: {c.get('source')} · Từ phiên bản {c.get('base_version') or '—'} · {c.get('note') or ''} · "
-                            f"Cập nhật {when(c.get('updated'))}", "muted"))
-        lay.addWidget(label(SIM_NOTE, "muted"))
-        if c.get("changed_since_test"):
-            lay.addWidget(label("Nội dung đã đổi sau lần kiểm thử gần nhất: phải kiểm thử lại trước khi duyệt.", "error"))
-        if engine_fail:
-            lay.addWidget(label("Có lần kiểm thử bằng engine thật không đạt: không duyệt được.", "error"))
-        text = textedit(c.get("skill_md"), 320, readonly=not (is_open and self.can("edit_draft")))
-        lay.addWidget(row(
-            self.pbtn("Lưu SKILL.md", "edit_draft", lambda: self.run(lambda: self.c("candidate-save", {"id": cid, "file": "SKILL.md", "text": text.toPlainText()}),
-                                                                       "Đã lưu bản nháp. Cần kiểm thử lại.", lambda _r: self.render()), enabled=is_open),
-            self.pbtn("Kiểm thử", "test_skill", lambda: self._test(cid), enabled=is_open),
-            self.pbtn("Duyệt", "approve", lambda: self.run(lambda: self.c("approve", {"id": cid}), "Đã duyệt. Bấm Phát hành để đưa vào dùng.",
-                                                           lambda _r: self.render()), enabled=c.get("state") == "Testing"),
-            self.pbtn("Phát hành + đồng bộ", "publish", lambda: self._publish(cid), enabled=c.get("state") == "Approved", primary=True),
-            self.pbtn("Loại", "approve", lambda: self._reject(cid), enabled=is_open, danger=True)))
-        if last:
-            res = last.get("result") or {}
-            lay.addWidget(label(f"Kiểm thử gần nhất · {'Đạt' if last.get('ok') else 'Không đạt'} "
-                                f"({'engine thật' if last.get('kind') == 'engine' else 'giả lập'}, {when(last.get('created'))})",
-                                "ok" if last.get("ok") else "error"))
-            lay.addWidget(label("\n".join(f"{'✓' if k.get('ok') else '✕'} {k.get('name')}" + (f" — {k['detail']}" if k.get("detail") else "")
-                                          for k in res.get("checks") or [])))
-        else:
-            lay.addWidget(label("Chưa kiểm thử.", "muted"))
-        lay.addWidget(label("Khác biệt so với bản đang dùng", "h2"))
-        lay.addWidget(textedit(c.get("diff") or "(không có khác biệt)", 160, readonly=True))
-        lay.addWidget(label("SKILL.md của bản ứng viên", "h2"))
-        lay.addWidget(text)
-
-    def _test(self, cid):
-        self.run(lambda: self.c("candidate-test", {"id": cid}),
-                 lambda r: "Kiểm thử giả lập: ĐẠT." if ((r.get("tests") or [{}])[0]).get("ok") else "Kiểm thử giả lập: KHÔNG ĐẠT — xem chi tiết.",
-                 lambda _r: self.render())
-
-    def _publish(self, cid):
-        if not confirm(self, "Phát hành bản này thành bản đang dùng và đồng bộ sang Claude Code / Codex?"):
-            return
-        self.run(lambda: self.c("publish", {"id": cid}), lambda r: f"Đã phát hành v{r.get('version')}. Đồng bộ: {sync_count(r.get('sync'))}.",
-                 lambda _r: (self.ui.__setitem__("candidate", ""), self.render()))
-
-    def _reject(self, cid):
-        note, ok = QInputDialog.getText(self, "Loại bản ứng viên", "Lý do loại:")
-        if ok:
-            self.run(lambda: self.c("reject", {"id": cid, "note": note or ""}), "Đã loại bản ứng viên.", lambda _r: self.render())
+                t = self._tile("pen", str(cnd.get("note") or cnd.get("source") or "Bản nháp")[:48], when(cnd.get("updated")),
+                               (st(cnd.get("state")), STATE_KIND.get(cnd.get("state"), "muted")))
+                lay.addWidget(self.tile_button(t, lambda i=cnd.get("id"): self._pick_candidate(i)))
+        lay.addWidget(state_btn)
 
     # ------------------------------------------------------------------ 3. Cài đặt & đồng bộ
     def load_installer(self):
-        return {"env": self.c("env"), "conflicts": self.c("conflicts")}
+        d = {"env": self.c("env"), "conflicts": self.c("conflicts"), "verify": None}
+        try:
+            d["verify"] = self.c("verify", {"workflow": self.ui["workflow"]}).get("verify") or []
+        except Exception as error:  # noqa: BLE001 — không có quyền / chưa có workflow: bảng đồng bộ báo lý do
+            d["verify_error"] = str(error)
+        return d
+
+    def _tile(self, icon_name, title, sub, pill=None):
+        tile = QFrame()
+        tile.setObjectName("sceneRow")
+        tl = QHBoxLayout(tile)
+        tl.setContentsMargins(12, 10, 12, 10)
+        tl.setSpacing(12)
+        ic = QLabel()
+        ic.setObjectName("statIcon")
+        ic.setFixedSize(32, 32)
+        ic.setAlignment(Qt.AlignCenter)
+        ic.setPixmap(icons.pixmap(icon_name, colors()["accent_fg"], 16))
+        tl.addWidget(ic)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        col.addWidget(label(title, "strong", wrap=False))
+        sl = label(sub, "small", wrap=False)
+        sl.setToolTip(sub)
+        col.addWidget(sl)
+        tl.addLayout(col, 1)
+        if pill:
+            tl.addWidget(Pill(*pill))
+        return tile
 
     def build_installer(self, d):
         w, lay = self.page()
-        box, bl = card()
-        bl.addWidget(row(label("Kiểm tra môi trường", "h2", wrap=False), None, button(
-            "Kiểm tra lại (gồm đăng nhập)", slot=lambda: self.run(lambda: self.c("env", {"refresh": True}), "Đã kiểm tra lại.", lambda _r: self.render())),
-            stretch_end=False))
-        bl.addWidget(self.env_table(d["env"], True))
-        bl.addWidget(label("Nút Cài / Đăng nhập mở cửa sổ cài đặt hoặc đăng nhập chính thức trên máy để bạn tự làm. "
-                           "Tool không đọc, không lưu mật khẩu hay mã xác minh.", "muted"))
-        lay.addWidget(box)
+        checks = d["env"].get("checks") or []
+        engines = [c for c in checks if c.get("key") in ("claude", "codex")]
+        conflicts = d["conflicts"].get("conflicts") or []
+        verify = d.get("verify") or []
+        synced = {v.get("skill") for v in verify} - {v.get("skill") for v in verify if not v.get("ok")}
+        ready = sum(1 for c in engines if c.get("ok") and c.get("login") is not False)
+        lay.addWidget(stat_row(StatCard("terminal", "Engine sẵn sàng", f"{ready}/{len(engines) or 2}"),
+                               StatCard("box", "Kỹ năng đồng bộ", str(len(synced))),
+                               StatCard("shield", "Xung đột", str(len(conflicts)))))
 
-        box, bl = card()
-        bl.addWidget(label("Nhập kỹ năng (thư mục hoặc ZIP)", "h2"))
-        form = QFormLayout()
-        imp_wf, imp_src = self.wf_combo(self.ui["workflow"]), line(placeholder="C:\\Users\\...\\my-skill.zip")
-        form.addRow("Workflow nhận", imp_wf)
-        form.addRow("Đường dẫn thư mục / file .zip trên máy", imp_src)
-        bl.addLayout(form)
-        imp_result = label("", "muted")
-        bl.addWidget(row(self.pbtn("Kiểm tra & nhập vào khu chờ", "import_skill", lambda: self.run(
-            lambda: self.c("import", {"workflow": imp_wf.currentData(), "source": imp_src.text().strip()}), None,
-            lambda r: imp_result.setText(f"Đã nhập {len(r.get('imported') or [])} kỹ năng vào khu chờ: "
-                                         f"{', '.join(i.get('name') for i in r.get('imported') or []) or '—'}"
-                                         + "".join(f"\n{x.get('name')}: {'; '.join(x.get('errors') or [])}" for x in r.get("errors") or []))))))
-        bl.addWidget(label("Kỹ năng nhập vào thành bản nháp (không đè bản đang dùng). Phải kiểm thử → duyệt → phát hành mới được dùng.", "muted"))
+        top = QHBoxLayout()
+        top.setSpacing(14)
+        # ---- cài đặt engine ----
+        box, bl = section("Cài đặt Engine")
+        refresh = lambda _=False: self.run(lambda: self.c("env", {"refresh": True}), "Đã kiểm tra lại (gồm đăng nhập).",
+                                           lambda _r: self.render())
+        for c in engines:
+            if c.get("ok"):
+                sub = "Tìm thấy CLI · " + ("Đã đăng nhập" if c.get("login") else "Chưa đăng nhập" if c.get("login") is False else "chưa rõ đăng nhập")
+                pill = ("Sẵn sàng", "ok") if c.get("login") is not False else ("Cần đăng nhập", "warn")
+            else:
+                sub, pill = "Chưa tìm thấy CLI trên máy", ("Chưa cài", "danger")
+            version = str(c.get("version") or "").splitlines()[0] if c.get("version") else ""
+            tile = self._tile("terminal", c.get("name") or c.get("key"), sub, pill)
+            tile.setToolTip(" · ".join(x for x in (version, str(c.get("note") or "")) if x))
+            bl.addWidget(tile)
+            check = button("Kiểm tra", icon="refresh", slot=refresh)
+            check.setProperty("small", True)
+            items = [check]
+            if c.get("ok"):
+                b = self.pbtn("Đăng nhập", "install_engine", lambda _=False, k=c["key"]: self.run(
+                    lambda: self.c("login", {"engine": k}), lambda r: r.get("note") or "Đã mở cửa sổ đăng nhập."))
+                set_icon(b, "link", "text")
+                b.setText("  Đăng nhập")
+            elif c.get("install"):
+                b = self.pbtn("Cài", "install_engine", lambda _=False, wh=c["install"]: self.run(
+                    lambda: self.c("install", {"what": wh}), lambda r: r.get("note") or "Đã mở trình cài."))
+                set_icon(b, "download", "text")
+                b.setText("  Cài")
+            else:
+                b = None
+            if b:
+                b.setProperty("small", True)
+                items.append(b)
+            bl.addWidget(row(*items))
+        # công cụ nền (Python, FFmpeg…) chỉ hiện khi còn thiếu — đủ rồi thì xem ở Tổng quan Engine
+        for c in checks:
+            if c.get("key") in ("claude", "codex") or c.get("ok"):
+                continue
+            bl.addWidget(self._tile("monitor", f"{c.get('name')}" + (" · bắt buộc" if c.get("required") else ""),
+                                    str(c.get("note") or "Chưa có trên máy"), ("Chưa có", "danger" if c.get("required") else "muted")))
+            if c.get("install"):
+                b = self.pbtn("  Cài", "install_engine", lambda _=False, wh=c["install"]: self.run(
+                    lambda: self.c("install", {"what": wh}), lambda r: r.get("note") or "Đã mở trình cài."))
+                set_icon(b, "download", "text")
+                b.setProperty("small", True)
+                bl.addWidget(row(b))
+        hint = label("Đăng nhập mở cửa sổ chính thức của Claude Code / Codex; tool không đọc, không lưu mật khẩu hay mã xác minh.", "small")
+        bl.addWidget(hint)
+        bl.addStretch(1)
+        top.addWidget(box, 1)
+
+        # ---- nhập kỹ năng ----
+        box, bl = section("Nhập kỹ năng")
+        drop = DropZone()
+        bl.addWidget(drop)
+        imp_wf = self.wf_combo(self.ui["workflow"])
+        imp_wf.currentIndexChanged.connect(lambda _i: self.ui.__setitem__("workflow", imp_wf.currentData()))
+        cap = label("Workflow", "fieldLabel", wrap=False)
+        bl.addWidget(cap)
+        bl.addWidget(imp_wf)
+        imp_result = label("", "small")
+
+        def do_import():
+            if not drop.path:
+                self.toast("Chọn thư mục hoặc file ZIP kỹ năng trước.", True)
+                return
+            self.run(lambda: self.c("import", {"workflow": imp_wf.currentData(), "source": drop.path}), None,
+                     lambda r: imp_result.setText(f"Đã nhập {len(r.get('imported') or [])} kỹ năng vào khu chờ: "
+                                                  f"{', '.join(i.get('name') for i in r.get('imported') or []) or '—'}"
+                                                  + "".join(f"\n{x.get('name')}: {'; '.join(x.get('errors') or [])}" for x in r.get("errors") or [])))
+        imp = self.pbtn("  Nhập vào staging", "import_skill", do_import, primary=True)
+        set_icon(imp, "upload", "accent_text")
+        imp.setToolTip("Kỹ năng nhập vào thành bản nháp (không đè bản đang dùng). Phải kiểm thử → duyệt → phát hành mới được dùng.")
+        bl.addWidget(imp)
         bl.addWidget(imp_result)
-        lay.addWidget(box)
+        bl.addStretch(1)
+        top.addWidget(box, 1)
+        lay.addLayout(top)
 
-        box, bl = card()
-        bl.addWidget(label("Đồng bộ sang Claude Code / Codex", "h2"))
-        sync_wf = self.wf_combo(self.ui["workflow"])
-        bl.addWidget(row(label("Workflow", wrap=False), sync_wf, stretch_end=False))
-        sync_result = rich("")
+        # ---- đồng bộ được bảo vệ ----
+        box, bl = section("Đồng bộ được bảo vệ")
+        names = {"claude": ("Claude Code", ".claude/skills"), "agents": ("Codex", ".agents/skills"), "codex": ("Codex global", "~/.codex/skills")}
+        t = table(["ĐÍCH ĐỒNG BỘ", "PHIÊN BẢN", "TRẠNG THÁI", "XÁC MINH"], stretch_col=1)
+        t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        style_rows = []
+        for key, (name, folder) in names.items():
+            items = [v for v in verify if v.get("target") == key]
+            bad = [v for v in items if not v.get("ok")]
+            if d.get("verify_error"):
+                state, check = Pill("Không xác minh được", "muted"), "—"
+            elif not items:
+                state, check = Pill("Chưa có kỹ năng", "muted"), "—"
+            elif bad:
+                state = Pill("Cần đồng bộ" if any("chưa có bản sao" in (v.get("problems") or []) for v in bad) else "Lệch", "warn")
+                check = f"✕ {len(bad)}/{len(items)} lệch"
+            else:
+                state, check = Pill("Đã đồng bộ", "ok"), "✓ SHA khớp"
+            holder = QWidget()
+            hl = QHBoxLayout(holder)
+            hl.setContentsMargins(8, 0, 8, 0)
+            hl.addWidget(state)
+            hl.addStretch(1)
+            style_rows.append([name, folder, holder, check])
+        fill(t, style_rows)
+        t.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        for r in range(t.rowCount()):
+            t.setRowHeight(r, 40)
+        t.setFixedHeight(t.horizontalHeader().height() + 40 * t.rowCount() + 4)
+        bl.addWidget(t)
+        if d.get("verify_error"):
+            bl.addWidget(label(d["verify_error"], "small"))
+        foot = QHBoxLayout()
+        warn = note("Nếu file thay đổi ngoài app, yêu cầu xử lý xung đột trước khi ghi đè.", "muted", "alert")
+        warn.text.setWordWrap(False)
+        foot.addWidget(warn)
+        foot.addStretch(1)
 
         def do_sync():
-            self.ui["workflow"] = sync_wf.currentData()
             self.run(lambda: self.c("sync", {"workflow": self.ui["workflow"]}), lambda r: f"Đồng bộ: {sync_count(r)}.",
-                     lambda r: sync_result.setText(self.sync_report(r)))
-        bl.addWidget(row(self.pbtn("Đồng bộ + xác minh", "sync", do_sync),
-                         button("Chỉ xác minh", slot=lambda: self.run(lambda: self.c("verify", {"workflow": sync_wf.currentData()}), None,
-                                                                      lambda r: sync_result.setText(self.sync_report(r))))))
-        bl.addWidget(label("Chép tới .claude/skills, .agents/skills và ~/.codex/skills. Bản người dùng đã sửa tay không bị ghi đè: hiện thành xung đột bên dưới.", "muted"))
-        bl.addWidget(sync_result)
+                     lambda _r: self.render())
+        sync_btn = self.pbtn("  Đồng bộ ngay", "sync", do_sync, primary=True)
+        set_icon(sync_btn, "refresh", "accent_text")
+        sync_btn.setToolTip("Chép kỹ năng của workflow đang chọn tới .claude/skills, .agents/skills và ~/.codex/skills, rồi xác minh. "
+                            "Bản người dùng đã sửa tay không bị ghi đè.")
+        foot.addWidget(sync_btn, 0, Qt.AlignVCenter)
+        bl.addLayout(foot)
         lay.addWidget(box)
 
-        conflicts = d["conflicts"].get("conflicts") or []
-        box, bl = card()
-        bl.addWidget(label(f"Xung đột đồng bộ ({len(conflicts)})", "h2"))
-        for cf in conflicts:
-            p = cf.get("path")
-            bl.addWidget(label(f"{cf.get('workflow')}/{cf.get('skill')} → {cf.get('target')}\n{p} · bản ở đây đã bị sửa tay {when(cf.get('at'))}"))
-            bl.addWidget(row(self.pbtn("Giữ bản sửa tay", "resolve_conflict", lambda _=False, p=p: self._resolve(p, "keep_mine")),
-                             self.pbtn("Dùng bản nguồn (có sao lưu)", "resolve_conflict", lambda _=False, p=p: self._resolve(p, "use_source")),
-                             self.pbtn("Đưa bản sửa tay thành bản nháp", "edit_draft", lambda _=False, p=p: self.run(
-                                 lambda: self.c("candidate-adopt", {"path": p}), "Đã tạo bản nháp từ bản sửa tay.",
-                                 lambda r: (self.ui.__setitem__("candidate", r.get("id")), setattr(self, "tab", "library"), self.render())))))
-        if not conflicts:
-            bl.addWidget(label("Không có xung đột.", "muted"))
         pinned = d["conflicts"].get("pinned") or []
-        if pinned:
-            bl.addWidget(label("Đang ghim (giữ bản sửa tay)", "h2"))
-            for cf in pinned:
-                bl.addWidget(row(label(f"{cf.get('workflow') or ''}/{cf.get('skill') or ''} → {cf.get('path')}"), None,
-                                 self.pbtn("Bỏ ghim", "resolve_conflict", lambda _=False, p=cf.get("path"): self._resolve(p, "unpin")), stretch_end=False))
-        lay.addWidget(box)
+        if conflicts or pinned:
+            box, bl = section(f"Xung đột đồng bộ ({len(conflicts)})")
+            for cf in conflicts:
+                p = cf.get("path")
+                bl.addWidget(label(f"{cf.get('workflow')}/{cf.get('skill')} → {cf.get('target')}\n{p} · bản ở đây đã bị sửa tay {when(cf.get('at'))}"))
+                bl.addWidget(row(self.pbtn("Giữ bản sửa tay", "resolve_conflict", lambda _=False, p=p: self._resolve(p, "keep_mine")),
+                                 self.pbtn("Dùng bản nguồn (có sao lưu)", "resolve_conflict", lambda _=False, p=p: self._resolve(p, "use_source")),
+                                 self.pbtn("Đưa bản sửa tay thành bản nháp", "edit_draft", lambda _=False, p=p: self.run(
+                                     lambda: self.c("candidate-adopt", {"path": p}), "Đã tạo bản nháp từ bản sửa tay.",
+                                     lambda r: (self.ui.__setitem__("candidate", r.get("id")), setattr(self, "tab", "library"), self.render())))))
+            if pinned:
+                bl.addWidget(label("Đang ghim (giữ bản sửa tay)", "h3"))
+                for cf in pinned:
+                    bl.addWidget(row(label(f"{cf.get('workflow') or ''}/{cf.get('skill') or ''} → {cf.get('path')}"), None,
+                                     self.pbtn("Bỏ ghim", "resolve_conflict", lambda _=False, p=cf.get("path"): self._resolve(p, "unpin")),
+                                     stretch_end=False))
+            lay.addWidget(box)
         lay.addStretch(1)
         return w
 
@@ -717,30 +960,65 @@ class SkillsPage(Page):
 
     def build_agents(self, d):
         w, lay = self.page()
-        box, bl = card()
-        wf = self.wf_combo(self.ui["workflow"])
+        wf = self.wf_combo(self.ui["workflow"], short=True)
         wf.currentIndexChanged.connect(lambda _i: (self.ui.__setitem__("workflow", wf.currentData()), self.render()))
-        bl.addWidget(row(label("Phân công Agent", "h2", wrap=False), None, wf, stretch_end=False))
-        bl.addWidget(label("9 agent; 4 ô cũ (Điều phối, Phân tích, Viết prompt, Studio) vẫn được ghi lại vào workflow như trước. "
-                           "Agent Rendering chỉ xếp hàng video, người dùng tự bấm gửi.", "muted"))
         agents = d.get("agents") or []
         ids = [a.get("id") for a in agents]
-        t = table(["Bật", "Agent", "Kỹ năng (theo thứ tự)", "Engine", "Chạy sau", "Thứ tự"], stretch_col=2)
-        rows, fields = [], {}
+        skills_all = d.get("skills") or []
+        assigned = sum(1 for a in agents if a.get("enabled") and a.get("skills"))
+        lay.addWidget(row(field("Workflow", wf), None, self.holder(Pill(f"{assigned} phân công", "accent")), stretch_end=False))
+        fields, cards = {}, []
         for a in agents:
-            en = QCheckBox()
-            en.setChecked(bool(a.get("enabled")))
-            skills = QListWidget()
-            skills.setSelectionMode(QAbstractItemView.MultiSelection)
-            for s in d.get("skills") or []:
-                it = QListWidgetItem(s)
-                skills.addItem(it)
-                it.setSelected(s in (a.get("skills") or []))
-            skills.setMaximumHeight(80)
+            box, bl = card()
+            box.setObjectName("section")
+            head = QHBoxLayout()
+            head.setSpacing(12)
+            ic = QLabel()
+            ic.setObjectName("statIcon")
+            ic.setFixedSize(40, 40)
+            ic.setAlignment(Qt.AlignCenter)
+            ic.setPixmap(icons.pixmap("sparkles", colors()["accent_fg"], 20))
+            head.addWidget(ic, 0, Qt.AlignTop)
+            col = QVBoxLayout()
+            col.setSpacing(1)
+            col.addWidget(label(str(a.get("name") or a.get("id")), "h2", wrap=False))
+            role_txt = AGENT_ROLE.get(a.get("category"), a.get("category") or "")
+            sub = label(role_txt + (f" · ô cũ: {a['slot']}" if a.get("slot") else ""), "muted", wrap=False)
+            sub.setToolTip(str(a.get("done") or ""))
+            col.addWidget(sub)
+            head.addLayout(col, 1)
+            on = bool(a.get("enabled"))
+            head.addWidget(Pill("Đã gán" if on and a.get("skills") else ("Đang tắt" if not on else "Chưa gán"),
+                                "ok" if on and a.get("skills") else "muted"), 0, Qt.AlignTop)
+            bl.addLayout(head)
+            main = QComboBox()
+            main.addItem("— Chưa chọn —", "")
+            for s in skills_all:
+                main.addItem(s, s)
+            cur = (a.get("skills") or [""])[0]
+            if cur and main.findData(cur) < 0:
+                main.addItem(cur, cur)
+            main.setCurrentIndex(max(0, main.findData(cur)))
+            bl.addWidget(field("Kỹ năng chính", main))
+            more = QWidget()
+            ml = QVBoxLayout(more)
+            ml.setContentsMargins(0, 4, 0, 0)
+            ml.setSpacing(8)
+            en = Switch(checked=on)
             eng = QComboBox()
-            for e in ("auto", "claude", "codex"):
-                eng.addItem(e, e)
+            for e, t in (("auto", "Tự động"), ("claude", "Claude Code"), ("codex", "Codex")):
+                eng.addItem(t, e)
             eng.setCurrentIndex(max(0, eng.findData(a.get("engine"))))
+            order = QSpinBox()
+            order.setRange(0, 99)
+            order.setValue(int(a.get("order") or 0))
+            extra = QListWidget()
+            extra.setSelectionMode(QAbstractItemView.MultiSelection)
+            for s in skills_all:
+                it = QListWidgetItem(s)
+                extra.addItem(it)
+                it.setSelected(s in (a.get("skills") or [])[1:])
+            extra.setFixedHeight(84)
             dep = QListWidget()
             dep.setSelectionMode(QAbstractItemView.MultiSelection)
             for i in ids:
@@ -748,115 +1026,207 @@ class SkillsPage(Page):
                     it = QListWidgetItem(i)
                     dep.addItem(it)
                     it.setSelected(i in (a.get("depends") or []))
-            dep.setMaximumHeight(80)
-            order = QSpinBox()
-            order.setRange(0, 99)
-            order.setValue(int(a.get("order") or 0))
-            fields[a.get("id")] = (en, skills, eng, dep, order)
-            rows.append([en, f"{a.get('name')}" + (f" (ô cũ: {a.get('slot')})" if a.get("slot") else "") + f"\n{a.get('role') or ''}",
-                         skills, eng, dep, order])
-        fill(t, rows)
-        for r in range(t.rowCount()):
-            t.setRowHeight(r, 86)
-        t.setMinimumHeight(min(900, 40 + 88 * len(rows)))
-        bl.addWidget(t)
-        bl.addWidget(label("Thứ tự chạy: " + " → ".join(d.get("plan") or []), "muted"))
+            dep.setFixedHeight(84)
+            ml.addWidget(switch_row("Bật agent", en))
+            ml.addWidget(row(field("Engine", eng), field("Thứ tự", order), stretch_end=False))
+            ml.addWidget(field("Kỹ năng phụ (chạy sau kỹ năng chính)", extra))
+            ml.addWidget(field("Chạy sau agent", dep))
+            bl.addWidget(self.collapsible("Tùy chọn khác", more))
+            bl.addWidget(more)
+            fields[a.get("id")] = (en, main, extra, eng, dep, order)
+            cards.append(box)
+        lay.addWidget(self.grid2(*cards))
+        if d.get("plan"):
+            lay.addWidget(label("Thứ tự chạy: " + " → ".join(d.get("plan") or []), "small"))
+        lay.addWidget(label("Map Agent tới skill được lưu trong cấu hình workflow. Agent Rendering chỉ xếp hàng video, người dùng tự bấm gửi.", "small"))
 
         def save():
-            out = {aid: {"enabled": en.isChecked(), "skills": [skills.item(i).text() for i in range(skills.count()) if skills.item(i).isSelected()],
-                         "engine": eng.currentData(), "depends": [dep.item(i).text() for i in range(dep.count()) if dep.item(i).isSelected()],
-                         "order": order.value()} for aid, (en, skills, eng, dep, order) in fields.items()}
+            out = {}
+            for aid, (en, main, extra, eng, dep, order) in fields.items():
+                first = main.currentData()
+                rest = [extra.item(i).text() for i in range(extra.count()) if extra.item(i).isSelected() and extra.item(i).text() != first]
+                out[aid] = {"enabled": en.isChecked(), "skills": ([first] if first else []) + rest, "engine": eng.currentData(),
+                            "depends": [dep.item(i).text() for i in range(dep.count()) if dep.item(i).isSelected()], "order": order.value()}
             self.run(lambda: self.c("agents-save", {"workflow": self.ui["workflow"], "agents": out}),
                      "Đã lưu phân công (4 ô cũ đã ghi lại vào workflow).", lambda _r: self.render())
-        bl.addWidget(row(self.pbtn("Lưu phân công", "assign_agents", save, primary=True)))
-        lay.addWidget(box)
+        save_btn = self.pbtn("  Lưu phân công", "assign_agents", save, primary=True)
+        set_icon(save_btn, "check", "accent_text")
+        self.set_actions(save_btn)
         lay.addStretch(1)
         return w
 
     # ------------------------------------------------------------------ 5. Workflow builder
     def load_board(self):
-        return self.c("board", {"project": self.ui["project"]})
+        d = self.c("board", {"project": self.ui["project"]})
+        projects = d.get("projects") or []
+        if projects and not any(p.get("project") == self.ui["project"] for p in projects):
+            self.ui["project"] = projects[0].get("project")
+            d = self.c("board", {"project": self.ui["project"]})
+        return d
+
+    BOARD_COLS = (("Sẵn sàng", ("Pending", "Ready"), "warn"), ("Đang chạy", ("Running",), "accent"),
+                  ("Chờ duyệt", ("Reviewing", "Approved"), "info"), ("Hoàn thành", ("Completed",), "ok"))
 
     def build_board(self, d):
-        left, ll = card()
-        ll.addWidget(label("Dự án", "h2"))
-        for p in d.get("projects") or []:
-            counts = " ".join(f"{st(s)} {n}" for s, n in (p.get("counts") or {}).items())
-            ll.addWidget(self.pick_row(f"{p.get('project')} · {p.get('workflow')}", p.get("project") == self.ui["project"],
-                                       lambda _=False, i=p.get("project"): (self.ui.__setitem__("project", i), self.render()), counts))
-        if not d.get("projects"):
-            ll.addWidget(label("Chưa có dự án.", "muted"))
-        ll.addWidget(label("Tạo kế hoạch", "h2"))
-        form = QFormLayout()
-        name, wf, scenes = line(), self.wf_combo(self.ui["workflow"]), textedit(height=80)
-        form.addRow("Tên dự án", name)
-        form.addRow("Workflow", wf)
-        form.addRow("Scene ID (mỗi dòng một cảnh)", scenes)
-        ll.addLayout(form)
-
-        def plan():
-            project = name.text().strip()
-            self.run(lambda: self.c("board-plan", {"project": project, "workflow": wf.currentData(), "scenes": scenes.toPlainText()}),
-                     lambda r: f"Đã tạo {len(r.get('items') or [])} việc.", lambda _r: (self.ui.__setitem__("project", project), self.render()))
-        ll.addWidget(row(self.pbtn("Tạo kế hoạch theo phân công agent", "manage_workflow", plan)))
-        ll.addStretch(1)
-
-        right, rl = card()
-        head = [label(self.ui["project"] or "Chọn dự án", "h2", wrap=False), None]
+        w, lay = self.page()
+        projects = d.get("projects") or []
+        proj = QComboBox()
+        for p in projects:
+            proj.addItem(str(p.get("project")), p.get("project"))
+        if not projects:
+            proj.addItem("Chưa có dự án", "")
+        proj.setCurrentIndex(max(0, proj.findData(self.ui["project"])))
+        proj.currentIndexChanged.connect(lambda _i: (self.ui.__setitem__("project", proj.currentData()), self.render()))
+        cur = next((p for p in projects if p.get("project") == self.ui["project"]), {})
+        wf_name = next((x.get("name") for x in (self.info or {}).get("workflows") or [] if x.get("slug") == cur.get("workflow")),
+                       cur.get("workflow") or "—")
+        wf = QComboBox()
+        wf.addItem(str(wf_name))
+        wf.setEnabled(False)
+        wf.setToolTip("Workflow của dự án được chọn lúc lập kế hoạch.")
+        lay.addWidget(row(field("Dự án", proj), field("Workflow", wf), stretch_end=True))
+        plan_btn = self.pbtn("  Lập kế hoạch", "manage_workflow", self._board_plan_dialog)
+        set_icon(plan_btn, "plus", "text")
+        ver_btn = button("Xác minh", icon="shield", slot=self._board_verify_pick)
+        acts = [plan_btn, ver_btn]
         if self.ui["project"]:
-            head.append(self.pbtn("Hủy dự án", "manage_workflow", self._board_cancel, danger=True))
-        rl.addWidget(row(*head, stretch_end=False))
-        rl.addWidget(label("Pending → Ready → Running → Reviewing → Approved → Completed (+ Failed / Blocked / Cancelled). Việc tốn phí "
-                           "(tạo video) không bao giờ tự thử lại; chỉ thử lại khi đã xác minh không có video và bạn xác nhận chi phí.", "muted"))
-        for i in d.get("items") or []:
-            meta = " · ".join(x for x in (i.get("step"), i.get("scene_id"), "TỐN PHÍ" if i.get("costly") else "",
-                                          "đã gửi" if i.get("submitted") else "", f"xác minh: {i['verified']}" if i.get("verified") else "") if x)
-            rl.addWidget(label(f"#{i.get('id')} {i.get('title')} — {st(i.get('state'))}" + (f" (lần {i['attempts']})" if i.get("attempts") else "")
-                               + f"\n{meta}" + (f"\n{i['note']}" if i.get("note") else ""), "error" if i.get("costly") else None))
-            acts = self.board_actions(i)
-            if acts:
-                rl.addWidget(row(*acts))
-        events = d.get("events") or []
-        rl.addWidget(label(f"Sự kiện gần đây ({len(events)})", "h2"))
-        rl.addWidget(label("\n".join(f"{when(e.get('at'))} · #{e.get('item_id')} {e.get('source') or ''} → {e.get('target')}  "
-                                     f"{e.get('actor') or ''} {e.get('note') or ''}" for e in events), "muted"))
-        rl.addStretch(1)
-        return self.split(left, right)
+            acts.append(self.pbtn("Hủy dự án", "manage_workflow", self._board_cancel, danger=True))
+        self.set_actions(*acts)
+        items = d.get("items") or []
+        n = lambda states: sum(1 for i in items if i.get("state") in states)
+        lay.addWidget(stat_row(StatCard("layers", "Tác vụ", str(len(items))), StatCard("zap", "Đang chạy", str(n(("Running",)))),
+                               StatCard("file", "Chờ duyệt", str(n(("Reviewing", "Approved")))),
+                               StatCard("check", "Hoàn thành", str(n(("Completed",))))))
+        cols = list(self.BOARD_COLS)
+        if n(("Failed", "Blocked", "Cancelled")):
+            cols.append(("Lỗi / dừng", ("Failed", "Blocked", "Cancelled"), "danger"))
+        board = QWidget()
+        bl = QHBoxLayout(board)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(12)
+        for title, states, kind in cols:
+            colw, cl = section(None)
+            colw.setMinimumHeight(520)
+            mine = [i for i in items if i.get("state") in states]
+            cl.addWidget(row(label(title, "h2", wrap=False), None, self._count_badge(len(mine), kind), stretch_end=False))
+            for i in mine:
+                cl.addWidget(self._board_card(i, kind))
+            cl.addStretch(1)
+            bl.addWidget(colw, 1)
+        lay.addWidget(board, 1)
+        if not projects:
+            lay.addWidget(label("Chưa có dự án. Bấm «Lập kế hoạch» để tạo việc theo phân công agent.", "muted"))
+        lay.addWidget(note("Chỉ thao tác hợp lệ theo trạng thái và quyền mới được backend cho phép. Việc tốn phí (tạo video) không bao giờ "
+                           "tự thử lại.", "accent", "shield"))
+        return w
+
+    def _count_badge(self, n, kind):
+        b = QLabel(str(n))
+        b.setObjectName("navBadge")
+        b.setFixedSize(22, 22)
+        b.setAlignment(Qt.AlignCenter)
+        return b
+
+    def _board_card(self, i, kind):
+        f = QFrame()
+        f.setObjectName("sceneRow")
+        fl = QVBoxLayout(f)
+        fl.setContentsMargins(10, 8, 10, 8)
+        fl.setSpacing(6)
+        title = f"SCENE {i['scene_id']}" if i.get("scene_id") else f"#{i.get('id')}"
+        menu_btn = QToolButton()
+        menu_btn.setObjectName("topIcon")
+        menu_btn.setIcon(icons.icon("more-h", colors()["muted"]))
+        menu_btn.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(menu_btn)
+        for text, slot in self.board_actions(i):
+            menu.addAction(text, slot)
+        if not menu.actions():
+            a = menu.addAction("Không có thao tác hợp lệ")
+            a.setEnabled(False)
+        menu_btn.setMenu(menu)
+        fl.addWidget(row(label(title, "strong", wrap=False), None, menu_btn, stretch_end=False))
+        sub = label(str(i.get("title") or i.get("step") or ""), "small", wrap=False)
+        sub.setToolTip(str(i.get("note") or i.get("title") or ""))
+        fl.addWidget(sub)
+        pill = Pill(st(i.get("state")) + (" · TỐN PHÍ" if i.get("costly") else ""), kind)
+        pill.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        fl.addWidget(pill)
+        tl = QHBoxLayout()
+        tl.setSpacing(6)
+        ic = QLabel()
+        ic.setPixmap(icons.pixmap("clock", colors()["muted"], 13))
+        tl.addWidget(ic)
+        tl.addWidget(label("Cập nhật " + (time.strftime("%H:%M · %d/%m", time.localtime(float(i["updated"]))) if i.get("updated") else "gần đây"), "small", wrap=False), 1)
+        fl.addLayout(tl)
+        return f
 
     def board_actions(self, i):
+        """[(chữ, slot)] — thao tác backend cho phép với việc này."""
         iid, out = int(i.get("id")), []
-        b = lambda text, slot: self.pbtn(text, "manage_workflow", slot)
+        if not self.can("manage_workflow"):
+            return out
         if i.get("costly"):
             if i.get("state") == "Ready" or (i.get("state") == "Running" and not i.get("submitted")):
-                out.append(b("Đánh dấu đã gửi", lambda: self.run(lambda: self.c("board-submitted", {"id": iid}),
+                out.append(("Đánh dấu đã gửi", lambda: self.run(lambda: self.c("board-submitted", {"id": iid}),
                                                                 "Đã ghi nhận: bạn đã tự gửi tác vụ tạo video.", lambda _r: self.render())))
             if i.get("submitted") and i.get("state") not in ("Completed", "Cancelled", "Approved") and i.get("verified") != "ok":
-                out.append(b("Xác minh: có video", lambda: self._board_verify(iid, "ok")))
-                out.append(b("Xác minh: không có video", lambda: self._board_verify(iid, "failed")))
+                out.append(("Xác minh: có video", lambda: self._board_verify(iid, "ok")))
+                out.append(("Xác minh: không có video", lambda: self._board_verify(iid, "failed")))
             if i.get("state") == "Failed":
-                out.append(b("Thử lại (tốn phí)", lambda: self._board_retry(iid, True)))
+                out.append(("Thử lại (tốn phí)", lambda: self._board_retry(iid, True)))
         elif i.get("state") == "Failed":
-            out.append(b("Thử lại", lambda: self._board_retry(iid, False)))
+            out.append(("Thử lại", lambda: self._board_retry(iid, False)))
         for target in i.get("actions") or []:
             if target == "Ready" and i.get("state") == "Failed":
                 continue
             if i.get("costly") and target == "Running":
                 continue
-            out.append(b(st(target), lambda _=False, t=target: self._board_move(iid, t)))
+            out.append(("→ " + st(target), lambda t=target: self._board_move(iid, t)))
         return out
 
-    def _board_move(self, iid, target):
-        note = ""
-        if target in ("Failed", "Blocked"):
-            note, ok = QInputDialog.getText(self, "Ghi chú", "Ghi chú:")
+    def _board_verify_pick(self):
+        """Nút «Xác minh»: các việc tốn phí đã gửi nhưng chưa xác minh của dự án đang xem."""
+        def got(d):
+            todo = [i for i in d.get("items") or [] if i.get("costly") and i.get("submitted") and i.get("verified") != "ok"
+                    and i.get("state") not in ("Completed", "Cancelled", "Approved")]
+            if not todo:
+                self.toast("Không có việc tạo video nào đang chờ xác minh.")
+                return
+            names = [f"#{i['id']} {i.get('scene_id') or ''} {i.get('title') or ''}" for i in todo]
+            pick, ok = QInputDialog.getItem(self, "Xác minh", "Việc đã gửi (bạn đã kiểm tra trên nền tảng):", names, 0, False)
             if not ok:
                 return
-        self.run(lambda: self.c("board-move", {"id": iid, "target": target, "note": note or ""}), None, lambda _r: self.render())
+            item = todo[names.index(pick)]
+            res, ok = QInputDialog.getItem(self, "Xác minh", "Kết quả:", ["Có video", "Không có video"], 0, False)
+            if ok:
+                self._board_verify(int(item["id"]), "ok" if res == "Có video" else "failed")
+        if self.ui["project"]:
+            run_async(lambda: self.c("board", {"project": self.ui["project"]}), got, lambda e: self.toast(e, True))
+
+    def _board_plan_dialog(self):
+        name, wf, scenes = line(placeholder="vd: Wildlife · Tập 03"), self.wf_combo(self.ui["workflow"]), textedit(height=120)
+
+        def plan():
+            project = name.text().strip()
+            self.run(lambda: self.c("board-plan", {"project": project, "workflow": wf.currentData(), "scenes": scenes.toPlainText()}),
+                     lambda r: f"Đã tạo {len(r.get('items') or [])} việc.", lambda _r: (self.ui.__setitem__("project", project), self.render()))
+        self.form_dialog("Lập kế hoạch", [("Tên dự án", name), ("Workflow", wf), ("Scene ID (mỗi dòng một cảnh)", scenes)],
+                         "Tạo kế hoạch theo phân công agent", plan,
+                         "Pending → Ready → Running → Reviewing → Approved → Completed (+ Failed / Blocked / Cancelled).")
+
+    def _board_move(self, iid, target):
+        note_text = ""
+        if target in ("Failed", "Blocked"):
+            note_text, ok = QInputDialog.getText(self, "Ghi chú", "Ghi chú:")
+            if not ok:
+                return
+        self.run(lambda: self.c("board-move", {"id": iid, "target": target, "note": note_text or ""}), None, lambda _r: self.render())
 
     def _board_verify(self, iid, result):
-        note, ok = QInputDialog.getText(self, "Xác minh", "Ghi chú xác minh (bạn đã kiểm tra trên nền tảng):")
+        note_text, ok = QInputDialog.getText(self, "Xác minh", "Ghi chú xác minh (bạn đã kiểm tra trên nền tảng):")
         if ok:
-            self.run(lambda: self.c("board-verify", {"id": iid, "result": result, "note": note or ""}), None, lambda _r: self.render())
+            self.run(lambda: self.c("board-verify", {"id": iid, "result": result, "note": note_text or ""}), None, lambda _r: self.render())
 
     def _board_retry(self, iid, costly):
         if costly and not confirm(self, "Việc này TỐN PHÍ. Bạn đã xác minh trên nền tảng là KHÔNG có video và đồng ý tạo lại (phát sinh chi phí mới)?"):
@@ -870,116 +1240,170 @@ class SkillsPage(Page):
     # ------------------------------------------------------------------ 6. Sườn kịch bản
     def load_outlines(self):
         d = {"list": self.c("outlines"), "outline": None}
+        outs = d["list"].get("outlines") or []
+        if not self.ui["outline"] and outs:
+            self.ui["outline"] = outs[0].get("slug") or ""
         o = self.ui["outline"]
         if o and o != "__new" and not o.startswith("draft:"):
-            d["outline"] = self.c("outline", {"slug": o})
+            try:
+                d["outline"] = self.c("outline", {"slug": o})
+            except Exception:  # noqa: BLE001 — sườn đã bị xóa
+                self.ui["outline"] = ""
         return d
 
     def build_outlines(self, d):
+        self.set_actions()
+        w, lay = self.page()
         data = d["list"]
-        left, ll = card()
-        ll.addWidget(row(label("Thư viện sườn", "h2", wrap=False), None,
-                         self.pbtn("+ Sườn mới", "edit_outline", lambda: (self.ui.__setitem__("outline", "__new"), self.render())), stretch_end=False))
-        for o in data.get("outlines") or []:
-            ll.addWidget(self.pick_row(f"{o.get('name')} · {o.get('genre')} · {o.get('acts')} hồi · v{o.get('version')}"
-                                       + (f" · Học từ: {o['source']}" if o.get("source") else ""), o.get("slug") == self.ui["outline"],
-                                       lambda _=False, s=o.get("slug"): (self.ui.__setitem__("outline", s), self.render())))
-        if not data.get("outlines"):
-            ll.addWidget(label("Chưa có sườn. Tạo mới hoặc trích từ đoạn chat / câu chuyện bên dưới.", "muted"))
-        ll.addWidget(label("AI trích sườn", "h2"))
-        ll.addWidget(label("Dán đoạn chat với Codex / Claude, câu chuyện, hoặc bản tả video. Thông tin xác thực trong văn bản bị che trước khi gửi cho engine.", "muted"))
-        ex_text = textedit(height=110, placeholder="Hồi 1: ... Hồi 2: ... Hồi 3: ...")
-        ex_file, ex_engine, ex_chat = line(placeholder="input/cau-chuyen.txt"), engine_combo(), QCheckBox("Mở cửa sổ trò chuyện (chat tiếp với Agent)")
-        ll.addWidget(ex_text)
-        form = QFormLayout()
-        form.addRow("Hoặc file trong input/ (txt, md, json, srt)", ex_file)
-        form.addRow("Engine", ex_engine)
-        ll.addLayout(form)
-        ll.addWidget(ex_chat)
-
-        def extract():
-            chat = ex_chat.isChecked()
-            self.run(lambda: self.c("outline-extract", {"engine": ex_engine.currentData(), "text": ex_text.toPlainText(),
-                                                        "file": ex_file.text().strip(), "chat": chat}),
-                     lambda r: "Đã mở cửa sổ trò chuyện. Agent ghi sườn xong sẽ hiện ở «Bản trích chờ lưu»." if r.get("chat")
-                     else "Agent đang trích sườn (chạy nền). Theo dõi ở tab Nhật ký.",
-                     lambda r: (self.ui.__setitem__("task", r.get("id")), self.render()))
-        ll.addWidget(row(self.pbtn("Trích sườn bằng AI", "edit_outline", extract, enabled=self.can("run_workflow"))))
         drafts = data.get("drafts") or []
-        if drafts:
-            ll.addWidget(label("Bản trích chờ lưu", "h2"))
-            for x in drafts:
-                items = [label(f"{(x.get('outline') or {}).get('name') or x.get('id')} · bản AI trích · {x.get('engine') or ''} {when(x.get('created'))}"
-                               + (f"\n{x['error']}" if x.get("error") else ""), "error" if x.get("error") else None), None]
-                if x.get("outline"):
-                    items.append(button("Xem & lưu", slot=lambda _=False, i=x.get("id"): (self.ui.__setitem__("outline", "draft:" + i), self.render())))
-                ll.addWidget(row(*items, stretch_end=False))
+        left, ll = section("Thư viện sườn")
+        sel = self.ui["outline"]
+        for o in data.get("outlines") or []:
+            dur = o.get("duration")
+            sub = f"v{o.get('version')} · {o.get('acts')} hồi" + (f" · {fmt_num(dur)} giây" if dur else "")
+            pill = ("Đang chọn", "accent") if o.get("slug") == sel else None
+            t = self._tile("file", str(o.get("name") or o.get("slug")), sub, pill)
+            ll.addWidget(self.tile_button(t, lambda s=o.get("slug"): (self.ui.__setitem__("outline", s), self.render())))
+        for x in drafts:
+            name = (x.get("outline") or {}).get("name") or x.get("id")
+            t = self._tile("sparkles", f"{name}", f"Bản AI trích · {x.get('engine') or ''} {when(x.get('created'))}",
+                           ("Lỗi", "danger") if x.get("error") else (("Đang chọn", "accent") if sel == "draft:" + str(x.get("id")) else ("Chờ lưu", "warn")))
+            t.setToolTip(str(x.get("error") or ""))
+            if x.get("outline"):
+                self.tile_button(t, lambda i=x.get("id"): (self.ui.__setitem__("outline", "draft:" + str(i)), self.render()))
+            ll.addWidget(t)
+        if not data.get("outlines") and not drafts:
+            ll.addWidget(label("Chưa có sườn. Thêm sườn mới hoặc chạy tách sườn bên dưới.", "muted"))
+        add = self.pbtn("  Thêm sườn mới", "edit_outline", lambda: (self.ui.__setitem__("outline", "__new"), self.render()), primary=True)
+        set_icon(add, "plus", "accent_text")
+        ll.addWidget(add)
         ll.addStretch(1)
 
-        right, rl = card()
+        right, rl = section("Chỉnh sửa sườn")
         o, slug, draft_id, warnings = None, None, "", []
-        sel = self.ui["outline"]
         if sel == "__new":
             o = {"name": "", "acts": [{"title": "Hồi 1", "share": 25}, {"title": "Hồi 2", "share": 50}, {"title": "Hồi 3", "share": 25}]}
         elif sel.startswith("draft:"):
             draft = next((x for x in drafts if "draft:" + str(x.get("id")) == sel), None)
             if draft:
                 o, draft_id, warnings = draft.get("outline"), draft.get("id"), draft.get("warnings") or []
-            else:
-                rl.addWidget(label("Bản nháp không còn.", "muted"))
         elif sel:
             o, slug = d["outline"], sel
         if o:
             self.outline_editor(rl, o, slug, draft_id, warnings)
-        elif not sel.startswith("draft:"):
-            rl.addWidget(label("Chọn một sườn, hoặc bấm «+ Sườn mới».", "muted"))
+        else:
+            rl.addWidget(label("Chọn một sườn, hoặc bấm «Thêm sườn mới».", "muted"))
         rl.addStretch(1)
-        return self.split(left, right)
+        lay.addWidget(self.hbox((left, 2), (right, 3)))
+
+        # Tác vụ Agent: tách sườn từ kịch bản / câu chuyện
+        box1, b1 = section("Tác vụ Agent")
+        b1.addWidget(self._tile("sparkles", "Tách sườn từ kịch bản", "Claude Code / Codex",
+                                ("Sẵn sàng", "ok") if self.can("run_workflow") else ("Không có quyền", "muted")))
+        run_ex = self.pbtn("Chạy tách sườn", "edit_outline", self._outline_extract_dialog, enabled=self.can("run_workflow"))
+        set_icon(run_ex, "play", "text")
+        b1.addWidget(run_ex)
+        box2, b2 = section("Viết kịch bản theo sườn")
+        ok_write = bool(slug) and self.can("run_workflow")
+        b2.addWidget(self._tile("pen", "Tạo kịch bản mới", "Dựa trên sườn đã chọn" if slug else "Lưu sườn vào thư viện trước",
+                                ("Sẵn sàng", "ok") if ok_write else ("Chưa sẵn sàng", "muted")))
+        go = self.pbtn("  Giao Agent viết", "run_workflow", lambda: self._outline_write_dialog(slug, o or {}), enabled=ok_write, primary=True)
+        set_icon(go, "sparkles", "accent_text")
+        b2.addWidget(go)
+        lay.addWidget(self.hbox((box1, 1), (box2, 1)))
+        lay.addStretch(1)
+        return w
 
     def outline_editor(self, lay, o, slug, draft_id, warnings):
-        lay.addWidget(label(o.get("name") if slug else "Bản AI trích (chưa lưu)" if draft_id else "Sườn mới", "h2"))
-        if slug:
-            lay.addWidget(label(f"v{o.get('version')} · {slug}", "muted"))
+        if draft_id:
+            lay.addWidget(note("Bản AI trích (chưa lưu). Kiểm tra rồi bấm «Lưu vào thư viện».", "warn", "alert"))
         warn = list(warnings) + list(o.get("warnings") or [])
         if warn:
-            lay.addWidget(label(" · ".join(warn), "error"))
-        f = {"name": line(o.get("name")), "genre": line(o.get("genre")), "duration": line(o.get("duration") or ""),
-             "hook": line(o.get("hook")), "ending": line(o.get("ending")), "source": line((o.get("source") or {}).get("title") or ""),
+            lay.addWidget(note(esc(" · ".join(warn)), "warn", "alert"))
+        f = {"name": line(o.get("name")), "genre": line(o.get("genre")), "duration": line(fmt_num(o.get("duration")) if o.get("duration") else ""),
+             "hook": textedit(o.get("hook"), 64), "ending": line(o.get("ending")), "source": line((o.get("source") or {}).get("title") or ""),
              "rules": textedit("\n".join(o.get("rules") or []), 70),
              "characters": textedit("\n".join(f"{c.get('role') or ''} | {c.get('description') or ''}" for c in o.get("characters") or []), 70),
              "tags": line(", ".join(o.get("tags") or [])), "note": line(placeholder="vd: thêm hồi hậu truyện")}
-        form = QFormLayout()
-        for k, text in (("name", "Tên sườn"), ("genre", "Thể loại"), ("duration", "Thời lượng mục tiêu (giây)"), ("hook", "Mở đầu (hook)"),
-                        ("ending", "Kết"), ("source", "Nguồn học được")):
-            form.addRow(text, f[k])
-        lay.addLayout(form)
-        lay.addWidget(label("Các hồi", "h2"))
+        f["duration"].setPlaceholderText("giây")
+        lay.addWidget(row(field("Tên sườn", f["name"]), field("Mục tiêu thời lượng (giây)", f["duration"]), stretch_end=False))
+        lay.addWidget(field("Logline / mở đầu", f["hook"]))
         acts_box = QVBoxLayout()
+        acts_box.setSpacing(8)
         lay.addLayout(acts_box)
         acts = []
+        total = o.get("duration")
 
-        def add_act(a):
+        def add_act(a, opened=False):
             frame = QFrame()
-            frame.setObjectName("card")
-            fl = QFormLayout(frame)
+            frame.setObjectName("sceneRow")
+            fl = QVBoxLayout(frame)
+            fl.setContentsMargins(12, 8, 12, 8)
+            fl.setSpacing(6)
+            n = len(acts) + 1
+            num = QLabel(str(n))
+            num.setObjectName("sceneNo")
+            num.setFixedWidth(22)
             w = {"title": line(a.get("title")), "share": line(a.get("share") if a.get("share") is not None else ""),
                  "purpose": line(a.get("purpose")), "events": textedit("\n".join(a.get("events") or []), 50), "frame": frame}
-            fl.addRow("Tên hồi", w["title"])
-            fl.addRow("Tỉ lệ thời lượng (%)", w["share"])
-            fl.addRow("Mục đích", w["purpose"])
-            fl.addRow("Sự kiện (mỗi dòng một)", w["events"])
-            fl.addRow("", button("Bỏ hồi này", slot=lambda: (acts.remove(w), frame.deleteLater())))
+            head_title = label(str(a.get("title") or f"Hồi {n}"), "strong", wrap=False)
+            sub_txt = " · ".join(x for x in (a.get("purpose"), (a.get("events") or [""])[0]) if x)
+            head_sub = label(sub_txt or "Bấm để sửa mục đích và sự kiện", "small", wrap=False)
+            secs = ""
+            try:
+                if a.get("share") and total:
+                    secs = f"{round(float(total) * float(a['share']) / 100)}s"
+                elif a.get("share"):
+                    secs = f"{fmt_num(a['share'])}%"
+            except (TypeError, ValueError):
+                secs = ""
+            hl = QHBoxLayout()
+            hl.setSpacing(10)
+            hl.addWidget(num)
+            tc = QVBoxLayout()
+            tc.setSpacing(1)
+            tc.addWidget(head_title)
+            tc.addWidget(head_sub)
+            hl.addLayout(tc, 1)
+            if secs:
+                hl.addWidget(Pill(secs, "muted"))
+            fl.addLayout(hl)
+            body = QWidget()
+            bl2 = QVBoxLayout(body)
+            bl2.setContentsMargins(32, 4, 0, 4)
+            bl2.setSpacing(6)
+            bl2.addWidget(row(field("Tên hồi", w["title"]), field("Tỉ lệ thời lượng (%)", w["share"]), stretch_end=False))
+            bl2.addWidget(field("Mục đích", w["purpose"]))
+            bl2.addWidget(field("Sự kiện (mỗi dòng một)", w["events"]))
+            bl2.addWidget(row(button("Bỏ hồi này", icon="trash", slot=lambda: (acts.remove(w), frame.deleteLater())), stretch_end=True))
+            body.setVisible(opened)
+            frame.setCursor(Qt.PointingHandCursor)
+            frame.mousePressEvent = lambda e: body.setVisible(not body.isVisible()) if e.position().y() < 46 else None
+            fl.addWidget(body)
             acts.append(w)
             acts_box.addWidget(frame)
         for a in o.get("acts") or []:
             add_act(a)
-        lay.addWidget(row(button("+ Thêm hồi", slot=lambda: add_act({"title": f"Hồi {len(acts) + 1}"}))))
-        form = QFormLayout()
-        form.addRow("Luật bắt buộc (mỗi dòng một)", f["rules"])
-        form.addRow("Vai nhân vật (vai | mô tả)", f["characters"])
-        form.addRow("Thẻ (cách nhau dấu phẩy)", f["tags"])
-        form.addRow("Ghi chú phiên bản", f["note"])
-        lay.addLayout(form)
+
+        adv = QWidget()
+        al = QVBoxLayout(adv)
+        al.setContentsMargins(0, 0, 0, 0)
+        al.setSpacing(8)
+        al.addWidget(row(field("Thể loại", f["genre"]), field("Kết", f["ending"]), stretch_end=False))
+        al.addWidget(field("Nguồn học được", f["source"]))
+        al.addWidget(field("Luật bắt buộc (mỗi dòng một)", f["rules"]))
+        al.addWidget(field("Vai nhân vật (vai | mô tả)", f["characters"]))
+        al.addWidget(row(field("Thẻ (cách nhau dấu phẩy)", f["tags"]), field("Ghi chú phiên bản", f["note"]), stretch_end=False))
+        versions = o.get("versions") or []
+        if versions:
+            al.addWidget(label(f"PHIÊN BẢN ({len(versions)})", "groupLabel", wrap=False))
+            for v in versions:
+                al.addWidget(row(label(f"v{v.get('version')} · {when(v.get('at'))} · {v.get('by') or ''} {v.get('note') or ''}", "small"), None,
+                                 self.pbtn("Khôi phục", "edit_outline", lambda _=False, n=v.get("version"): self.run(
+                                     lambda: self.c("outline-revert", {"slug": slug, "version": int(n)}), lambda r: f"Đã khôi phục → v{r.get('version')}.",
+                                     lambda _r: self.render())), stretch_end=False))
+        if slug:
+            al.addWidget(row(self.pbtn("Xóa sườn (chuyển vào _deleted)", "edit_outline", lambda: self._outline_delete(slug), danger=True)))
 
         def read():
             lines = lambda t: [s.strip() for s in t.toPlainText().split("\n") if s.strip()]
@@ -1002,55 +1426,64 @@ class SkillsPage(Page):
                 out_acts.append(act)
             src = f["source"].text().strip()
             return {"name": f["name"].text().strip(), "genre": f["genre"].text().strip(), "duration": num(f["duration"].text().strip()) or 0,
-                    "hook": f["hook"].text().strip(), "ending": f["ending"].text().strip(), "source": {"title": src} if src else {},
+                    "hook": f["hook"].toPlainText().strip(), "ending": f["ending"].text().strip(), "source": {"title": src} if src else {},
                     "rules": lines(f["rules"]), "tags": [s.strip() for s in f["tags"].text().split(",") if s.strip()],
                     "characters": chars, "acts": out_acts}
 
         if draft_id:
-            save = self.pbtn("Lưu vào thư viện", "edit_outline", lambda: self.run(
+            save = self.pbtn("  Lưu vào thư viện", "edit_outline", lambda: self.run(
                 lambda: self.c("outline-promote", {"draft": draft_id, "data": read()}), "Đã lưu sườn vào thư viện.",
                 lambda r: (self.ui.__setitem__("outline", r.get("slug")), self.render())), primary=True)
         else:
-            save = self.pbtn("Lưu phiên bản mới" if slug else "Lưu sườn", "edit_outline", lambda: self.run(
+            save = self.pbtn("  Lưu phiên bản", "edit_outline", lambda: self.run(
                 lambda: self.c("outline-save", {"data": read(), "slug": slug or None, "note": f["note"].text()}),
                 lambda r: f"Đã lưu sườn v{r.get('version')}." + (" Lưu ý: " + "; ".join(r["warnings"]) if r.get("warnings") else ""),
                 lambda r: (self.ui.__setitem__("outline", r.get("slug")), self.render())), primary=True)
-        btns = [save]
-        if slug:
-            btns.append(self.pbtn("Xóa (chuyển vào _deleted)", "edit_outline", lambda: self._outline_delete(slug), danger=True))
-        lay.addWidget(row(*btns))
-        if not slug:
-            return
-        lay.addWidget(label("Viết kịch bản mới theo sườn này", "h2"))
-        lay.addWidget(label("HanaMedia gọi Claude Code / Codex trên máy bạn với sườn + kỹ năng story-outline-writer. "
-                            "Kết quả dừng ở Duyệt kịch bản, không tự vào Studio.", "muted"))
+        set_icon(save, "check", "accent_text")
+        add = self.pbtn("  Thêm hồi", "edit_outline", lambda: add_act({"title": f"Hồi {len(acts) + 1}"}, opened=True))
+        set_icon(add, "plus", "text")
+        lay.addWidget(row(add, save))
+        lay.addWidget(self.collapsible("Tùy chọn nâng cao", adv))
+        lay.addWidget(adv)
+
+    def _outline_extract_dialog(self):
+        ex_text = textedit(height=160, placeholder="Dán kịch bản, đoạn chat, câu chuyện… Hồi 1: … Hồi 2: …")
+        ex_file, ex_engine = line(placeholder="input/cau-chuyen.txt"), engine_combo()
+        ex_chat = QCheckBox("Mở cửa sổ trò chuyện (chat tiếp với Agent)")
+
+        def extract():
+            chat = ex_chat.isChecked()
+            self.run(lambda: self.c("outline-extract", {"engine": ex_engine.currentData(), "text": ex_text.toPlainText(),
+                                                        "file": ex_file.text().strip(), "chat": chat}),
+                     lambda r: "Đã mở cửa sổ trò chuyện. Agent ghi sườn xong sẽ hiện trong Thư viện sườn (Chờ lưu)." if r.get("chat")
+                     else "Agent đang tách sườn (chạy nền). Theo dõi ở tab Nhật ký chạy.",
+                     lambda r: (self.ui.__setitem__("task", r.get("id")), self.render()))
+        self.form_dialog("Tách sườn từ kịch bản", [("Văn bản", ex_text), ("Hoặc file trong input/ (txt, md, json, srt)", ex_file),
+                                                    ("Engine", ex_engine), ("", ex_chat)], "Chạy tách sườn", extract,
+                         "Thông tin xác thực trong văn bản bị che trước khi gửi cho engine.")
+
+    def _outline_write_dialog(self, slug, o):
         topic, chars, dur = line(), line(placeholder="Linh: cô bé chăn trâu"), QSpinBox()
         dur.setRange(10, 100000)
-        dur.setValue(int(o.get("duration") or 60) if str(o.get("duration") or "").replace(".", "").isdigit() else 60)
+        try:
+            dur.setValue(int(float(o.get("duration") or 60)))
+        except (TypeError, ValueError):
+            dur.setValue(60)
         lang = QComboBox()
         lang.addItem("Tiếng Việt", "vi")
         lang.addItem("English", "en")
-        eng, note, chat = engine_combo(), line(), QCheckBox("Mở cửa sổ trò chuyện (chat tiếp với Agent; xong bấm «Lấy kết quả» ở tab Nhật ký)")
-        form = QFormLayout()
-        for text, wdg in (("Chủ đề / câu chuyện mới", topic), ("Nhân vật", chars), ("Thời lượng (giây)", dur), ("Ngôn ngữ", lang),
-                          ("Engine", eng), ("Ghi chú thêm", note)):
-            form.addRow(text, wdg)
-        lay.addLayout(form)
-        lay.addWidget(chat)
+        eng, note_w = engine_combo(), line()
+        chat = QCheckBox("Mở cửa sổ trò chuyện (xong bấm «Lấy kết quả» ở tab Nhật ký chạy)")
 
         def write():
             body = {"slug": slug, "engine": eng.currentData(), "topic": topic.text(), "characters": chars.text(), "duration": dur.value(),
-                    "language": lang.currentData(), "note": note.text(), "chat": chat.isChecked()}
+                    "language": lang.currentData(), "note": note_w.text(), "chat": chat.isChecked()}
             self.run(lambda: self.c("outline-write", body), lambda r: f"Agent đang viết dự án «{r.get('project')}». Xong sẽ dừng ở tab Duyệt kịch bản.",
                      lambda r: (self.ui.__setitem__("task", r.get("id")), setattr(self, "tab", "logs"), self.render()))
-        lay.addWidget(row(self.pbtn("Viết kịch bản theo sườn", "run_workflow", write)))
-        versions = o.get("versions") or []
-        lay.addWidget(label(f"Phiên bản ({len(versions)})", "h2"))
-        for v in versions:
-            lay.addWidget(row(label(f"v{v.get('version')} · {when(v.get('at'))} · {v.get('by') or ''} {v.get('note') or ''}"), None,
-                              self.pbtn("Khôi phục", "edit_outline", lambda _=False, n=v.get("version"): self.run(
-                                  lambda: self.c("outline-revert", {"slug": slug, "version": int(n)}), lambda r: f"Đã khôi phục → v{r.get('version')}.",
-                                  lambda _r: self.render())), stretch_end=False))
+        self.form_dialog("Viết kịch bản theo sườn", [("Chủ đề / câu chuyện mới", topic), ("Nhân vật", chars), ("Thời lượng (giây)", dur),
+                                                     ("Ngôn ngữ", lang), ("Engine", eng), ("Ghi chú thêm", note_w), ("", chat)],
+                         "Giao Agent viết", write,
+                         "HanaMedia gọi Claude Code / Codex trên máy bạn với sườn + kỹ năng story-outline-writer. Kết quả dừng ở Duyệt kịch bản.")
 
     def _outline_delete(self, slug):
         if confirm(self, "Xóa sườn này? (chuyển vào outlines/_deleted, khôi phục tay được)"):
@@ -1059,6 +1492,9 @@ class SkillsPage(Page):
     # ------------------------------------------------------------------ 7. Duyệt kịch bản
     def load_reviews(self):
         d = {"list": self.c("reviews"), "review": None, "missing": False}
+        items = d["list"].get("items") or []
+        if not self.ui["review"] and items:
+            self.ui["review"] = next((i.get("file") for i in items if i.get("state")), items[0].get("file"))
         if self.ui["review"]:
             try:
                 d["review"] = self.c("review", {"file": self.ui["review"]})
@@ -1067,202 +1503,242 @@ class SkillsPage(Page):
         return d
 
     def build_reviews(self, d):
-        data = d["list"]
-        left, ll = card()
-        ll.addWidget(label("Kết quả Agent", "h2"))
-        ll.addWidget(label("Đang bật: mọi kịch bản phải duyệt mới vào Studio." if data.get("review_required")
-                           else "Kịch bản đã mở bản duyệt phải duyệt xong mới vào Studio.", "muted"))
-        for i in data.get("items") or []:
-            ll.addWidget(self.pick_row(f"{i.get('name')}  {when(i.get('updated'))}", i.get("file") == self.ui["review"],
-                                       lambda _=False, f=i.get("file"): (self.ui.__setitem__("review", f), self.render()),
-                                       st(i.get("state")) if i.get("state") else "chưa mở duyệt"))
-        if not data.get("items"):
-            ll.addWidget(label("Chưa có kết quả nào trong output/.", "muted"))
-        ll.addStretch(1)
-        right, rl = card()
-        if d["missing"]:
-            rl.addWidget(label("Kết quả này chưa mở bản duyệt.", "muted"))
-            rl.addWidget(row(self.pbtn("Mở bản duyệt", "edit_script", lambda: self.run(
-                lambda: self.c("review-open", {"file": self.ui["review"]}), "Đã mở bản duyệt (bản Agent gốc được giữ làm v0).",
+        w, lay = self.page()
+        data, v, file = d["list"], d["review"], self.ui["review"]
+        items = data.get("items") or []
+        pick = QComboBox()
+        for i in items:
+            pick.addItem(f"{i.get('name')} · {st(i.get('state')) if i.get('state') else 'chưa mở duyệt'} · {when(i.get('updated'))}", i.get("file"))
+        pick.setCurrentIndex(max(0, pick.findData(file)))
+        pick.currentIndexChanged.connect(lambda _i: (self.ui.update(review=pick.currentData(), scene=0), self.render()))
+        if not items:
+            self.set_actions()
+            lay.addWidget(note("Chưa có kết quả nào trong output/. Agent viết kịch bản xong sẽ dừng ở đây để duyệt.", "accent", "help"))
+            lay.addStretch(1)
+            return w
+        lay.addWidget(field("Kết quả Agent", pick))
+        if d["missing"] or not v:
+            self.set_actions()
+            lay.addWidget(note("Kết quả này chưa mở bản duyệt. Mở để sửa, tạo phiên bản và duyệt (bản Agent gốc được giữ làm v0).", "warn", "alert"))
+            lay.addWidget(row(self.pbtn("Mở bản duyệt", "edit_script", lambda: self.run(
+                lambda: self.c("review-open", {"file": file}), "Đã mở bản duyệt (bản Agent gốc được giữ làm v0).",
                 lambda _r: self.render()), primary=True)))
-        elif d["review"]:
-            self.review_editor(rl, d["review"])
-        else:
-            rl.addWidget(label("Chọn một kết quả để mở bản duyệt.", "muted"))
-        rl.addStretch(1)
-        return self.split(left, right)
-
-    @staticmethod
-    def act_table_html(a):
-        if not a or not a.get("rows"):
-            return ""
-        has_target = any(r.get("expected") is not None for r in a["rows"])
-        headers = ["Hồi", "Tên", "Số cảnh", "Số giây", "Tỉ lệ"] + (["Sườn", "Lệch"] if has_target else [])
-        rows = []
-        for r in a["rows"]:
-            cells = [esc(r.get("act")), esc(r.get("title") or ""), esc(r.get("scenes") if r.get("scenes") is not None else ""),
-                     esc(r.get("seconds")), f"{esc(r.get('share'))}%"]
-            if has_target:
-                diff = r.get("diff") or 0
-                cells += [f"{esc(r.get('expected'))}%", ("<b>" if abs(float(diff)) > 10 else "") + ("+" if float(diff) > 0 else "") + esc(diff)]
-            rows.append(cells)
-        out = f"<h3>Bảng tóm tắt các hồi{' · theo sườn «' + esc(a['outline']) + '»' if a.get('outline') else ''}</h3>" + html_table(headers, rows)
-        out += f"<p>Tổng {esc(a.get('seconds'))} giây{' · mục tiêu ' + esc(a['target']) + ' giây' if a.get('target') else ''}. " \
-               "Tool tự tính từ các cảnh của phiên bản đang xem.</p>"
-        if a.get("errors"):
-            out += f"<p><b>{esc(' · '.join(a['errors']))}</b></p>"
-        if a.get("warnings"):
-            out += f"<p>{esc(' · '.join(a['warnings']))}</p>"
-        return out
-
-    def review_editor(self, lay, v):
-        file = self.ui["review"]
+            lay.addStretch(1)
+            return w
         editable = self.can("edit_script")
-        lay.addWidget(label(f"{v.get('name')} · {st(v.get('state'))}", "h2"))
-        lay.addWidget(label(f"phiên bản {v.get('version')}" + (f" · đã duyệt v{v['approved']}" if v.get("approved") is not None else ""), "muted"))
-        acts = self.act_table_html(v.get("acts"))
-        if acts:
-            lay.addWidget(rich(acts))
+        scenes = v.get("scenes") or []
         versions = v.get("versions") or []
-        last = versions[-1] if versions else {}
-        if last.get("summary"):
-            lay.addWidget(label(f"Agent trả lời (v{last.get('v')}): {last['summary']}"))
-        box, bl = card()
-        bl.addWidget(label("Yêu cầu sửa kịch bản (Claude Code / Codex)", "h2"))
-        rv_note = textedit(height=70, placeholder="vd: Hồi 2 ngắn lại còn 3 cảnh, thêm một cảnh đối đầu ở hồi 3, lời thoại tự nhiên hơn")
+        cur_v = v.get("version")
+        diff_btn = button("So sánh diff", icon="layers", slot=lambda: self._diff_dialog(file, versions))
+        diff_btn.setEnabled(bool(cur_v))
+        approve = self.pbtn("  Duyệt kịch bản", "edit_script", lambda: self.run(
+            lambda: self.c("review-approve", {"file": file}), "Đã duyệt. Quay lại Không gian Agent và bấm «Đưa vào Studio».",
+            lambda _r: self.render()), primary=True, enabled=v.get("state") != "Approved")
+        set_icon(approve, "check", "accent_text")
+        self.set_actions(diff_btn, approve)
+        secs = sum(float(s.get("duration") or 0) for s in scenes)
+        lay.addWidget(stat_row(StatCard("film", "Số cảnh", str(len(scenes))), StatCard("clock", "Thời lượng", f"{fmt_num(secs)}s"),
+                               StatCard("file", "Phiên bản", f"v{cur_v}", "Bản gốc v0 giữ nguyên")))
+        if v.get("state") == "Approved" or v.get("approved") == cur_v:
+            lay.addWidget(note(f"<b>Kịch bản đã duyệt (v{v.get('approved')}).</b> Có thể đưa vào Studio từ Không gian Agent.", "ok", "check"))
+        else:
+            extra = f" · {v['blocking']} lỗi chặn duyệt" if v.get("blocking") else ""
+            lay.addWidget(note(f"<b>Kịch bản đang chờ duyệt.</b> Chỉ khi được duyệt theo yêu cầu, nội dung mới có thể nhập vào Studio.{esc(extra)}",
+                               "warn", "shield"))
+        sel = min(int(self.ui.get("scene") or 0), max(0, len(scenes) - 1))
+        left, ll = section("Cảnh trong kịch bản")
+        rows = []
+        for s in scenes:
+            probs = s.get("problems") or {}
+            qc = Pill("Cần sửa", "warn") if probs.get("blocking") else (Pill("Chờ", "muted") if probs.get("warnings") else Pill("Đạt", "ok"))
+            qc.setToolTip(" · ".join((probs.get("blocking") or []) + (probs.get("warnings") or [])))
+            rows.append([f"{int(s.get('scene') or 0):03d}", s.get("title") or "", f"{fmt_num(s.get('duration'))}s" if s.get("duration") else "—",
+                         s.get("camera") or "—", qc])
+        if rows:
+            ll.addWidget(self.dtable(["SCENE", "TIÊU ĐỀ", "GIÂY", "CAMERA", "QC"], rows, {0: 68, 2: 64, 3: 150, 4: 96}, stretch=1,
+                                     select=lambda r: (self.ui.__setitem__("scene", r), self.render(quiet=True)), selected=sel, max_rows=12))
+        else:
+            ll.addWidget(label("Bản duyệt chưa có cảnh.", "muted"))
+        acts_box, al = section("Tổng quan theo hồi")
+        a = v.get("acts") or {}
+        for r in a.get("rows") or []:
+            al.addWidget(kv_row(f"Hồi {r['act']}" if r.get("act") not in (None, "", "—") else "Chưa gán hồi",
+                                label(f"{fmt_num(r.get('seconds'))}s" + (f" · {r['title']}" if r.get("title") else ""), "kvValue", wrap=False)))
+            al.addWidget(hline())
+        if not a.get("rows"):
+            al.addWidget(label("Chưa chia hồi.", "muted"))
+        for msg, kind in ((" · ".join(a.get("errors") or []), "danger"), (" · ".join(a.get("warnings") or []), "warn")):
+            if msg:
+                al.addWidget(note(esc(msg), kind, "alert"))
+        rv, rvl = section("Yêu cầu sửa cả kịch bản")
+        rv_note = textedit(height=60, placeholder="vd: Hồi 2 ngắn lại còn 3 cảnh, lời thoại tự nhiên hơn")
         rv_note.setEnabled(editable)
         rv_engine, rv_chat = engine_combo(), QCheckBox("mở cửa sổ chat")
-        bl.addWidget(rv_note)
+        rvl.addWidget(rv_note)
 
         def revise():
-            note, chat = rv_note.toPlainText().strip(), rv_chat.isChecked()
+            text, chat = rv_note.toPlainText().strip(), rv_chat.isChecked()
 
             def after(r):
                 self.ui["task"] = r.get("id")
                 if not r.get("chat"):
                     self.watch_task(r.get("id"), file, "Sửa kịch bản")
-            self.run(lambda: self.c("review-revise", {"file": file, "note": note, "engine": rv_engine.currentData(), "chat": chat}),
-                     lambda r: "Đã mở cửa sổ chat với yêu cầu sửa. Agent ghi xong, vào Nhật ký chạy bấm «Áp dụng bản sửa»." if r.get("chat")
+            self.run(lambda: self.c("review-revise", {"file": file, "note": text, "engine": rv_engine.currentData(), "chat": chat}),
+                     lambda r: "Đã mở cửa sổ chat. Agent ghi xong, vào Nhật ký chạy bấm «Áp dụng bản sửa»." if r.get("chat")
                      else "Agent đang sửa kịch bản (chạy nền). Xong tool tự lưu phiên bản mới.", after)
-        bl.addWidget(row(label("Engine", wrap=False), rv_engine, rv_chat,
-                         self.pbtn("Gửi yêu cầu sửa", "edit_script", revise, enabled=self.can("run_workflow"))))
-        bl.addWidget(label("Agent đọc phiên bản đang xem (và sườn nếu có), ghi bản sửa + lời trả lời. Tool kiểm tra rồi lưu thành phiên bản mới — "
-                           "bảng hồi ở trên được tính lại; bạn vẫn phải bấm Duyệt.", "muted"))
-        lay.addWidget(box)
-        scenes = v.get("scenes") or []
-        lay.addWidget(label(f"{len(scenes)} cảnh · " + (f"{v['blocking']} lỗi chặn duyệt" if v.get("blocking") else "không có lỗi chặn")
-                            + f" · {v.get('warnings')} cảnh báo. Bản Agent gốc (v0) luôn được giữ nguyên.", "error" if v.get("blocking") else "muted"))
-        rw_engine, rw_chat, rw_note = engine_combo(), QCheckBox("cửa sổ chat"), line(placeholder="Ghi chú (lưu / viết lại cảnh)")
-        scene_box = QVBoxLayout()
-        items = []   # [{"from": i, "frame": QFrame, "fields": {...}}]
+        send = self.pbtn("Gửi yêu cầu sửa", "edit_script", revise, enabled=self.can("run_workflow"))
+        set_icon(send, "send", "text")
+        rvl.addWidget(row(rv_engine, rv_chat, None, send, stretch_end=False))
+        leftcol = QWidget()
+        lc = QVBoxLayout(leftcol)
+        lc.setContentsMargins(0, 0, 0, 0)
+        lc.setSpacing(14)
+        for x in (left, acts_box, rv):
+            lc.addWidget(x)
+        lc.addStretch(1)
 
-        def relayout():
-            for it in items:
-                scene_box.removeWidget(it["frame"])
-            for it in items:
-                scene_box.addWidget(it["frame"])
-
-        def move(it, step):
-            i = items.index(it)
-            j = i + step
-            if 0 <= j < len(items):
-                items[i], items[j] = items[j], items[i]
-                relayout()
-
-        def remove(it):
-            if confirm(self, "Xóa cảnh này khỏi bản duyệt? (lưu mới có hiệu lực)"):
-                items.remove(it)
-                it["frame"].deleteLater()
-
-        def rewrite(n):
-            def after(r):
-                self.ui["task"] = r.get("id")
-                if not r.get("chat"):
-                    self.watch_task(r.get("id"), file, f"Viết lại cảnh {n}")
-            self.run(lambda: self.c("review-rewrite", {"file": file, "scene": int(n), "note": rw_note.text(), "engine": rw_engine.currentData(),
-                                                       "chat": rw_chat.isChecked()}),
-                     lambda r: "Đã mở cửa sổ chat. Agent ghi xong, vào Nhật ký bấm «Áp dụng cảnh viết lại»." if r.get("chat")
-                     else f"Agent đang viết lại cảnh {n}. Xong sẽ thành phiên bản mới (cần duyệt lại).", after)
-
-        for i, s in enumerate(scenes):
-            frame = QFrame()
-            frame.setObjectName("card")
-            fl = QVBoxLayout(frame)
+        rightcol = QWidget()
+        rc = QVBoxLayout(rightcol)
+        rc.setContentsMargins(0, 0, 0, 0)
+        rc.setSpacing(14)
+        if scenes:
+            s = scenes[sel]
             probs = s.get("problems") or {}
-            it = {"from": i, "frame": frame}
-            fl.addWidget(row(label(f"Cảnh {s.get('scene')}" + (f" · hồi {s.get('act')}" if s.get("act") else ""), "h2", wrap=False), None,
-                             button("↑", slot=lambda _=False, it=it: move(it, -1)), button("↓", slot=lambda _=False, it=it: move(it, 1)),
-                             button("Xóa", slot=lambda _=False, it=it: remove(it)),
-                             self.pbtn("Agent viết lại cảnh này", "edit_script", lambda _=False, n=s.get("scene"): rewrite(n)), stretch_end=False))
-            if probs.get("blocking"):
-                fl.addWidget(label(" · ".join(probs["blocking"]), "error"))
-            if probs.get("warnings"):
-                fl.addWidget(label(" · ".join(probs["warnings"]), "muted"))
+            state = "Cần sửa" if probs.get("blocking") else ("Chờ" if probs.get("warnings") else "Đạt")
+            ed, el = section(f"Cảnh {int(s.get('scene') or 0):03d} · {state}")
             dur = QDoubleSpinBox()
             dur.setRange(0, 100000)
             dur.setSingleStep(0.5)
-            dur.setSpecialValueText(" ")
+            dur.setSuffix(" giây")
             dur.setValue(float(s["duration"]) if s.get("duration") not in (None, "") else 0)
             fields = {"title": line(s.get("title")), "duration": dur, "camera": line(s.get("camera")),
-                      "description": textedit(s.get("description"), 50), "dialogue": textedit(s.get("dialogue"), 50),
+                      "description": textedit(s.get("description"), 110), "dialogue": textedit(s.get("dialogue"), 50),
                       "prompt": textedit(s.get("prompt"), 70)}
-            form = QFormLayout()
-            for k, text in (("title", "Tiêu đề"), ("duration", "Số giây"), ("camera", "Máy quay"), ("description", "Diễn biến"),
-                            ("dialogue", "Lời thoại"), ("prompt", "Prompt (gửi nền tảng tạo video)")):
-                wdg = fields[k]
+            for k, wdg in fields.items():
                 if isinstance(wdg, (QLineEdit, QPlainTextEdit)):
                     wdg.setReadOnly(not editable)
                 else:
                     wdg.setEnabled(editable)
-                form.addRow(text, wdg)
-            fl.addLayout(form)
-            it["fields"] = fields
-            items.append(it)
-            scene_box.addWidget(frame)
+            el.addWidget(field("Tiêu đề", fields["title"]))
+            el.addWidget(row(field("Thời lượng", fields["duration"]), field("Máy quay", fields["camera"]), stretch_end=False))
+            el.addWidget(field("Nội dung cảnh", fields["description"]))
+            more = QWidget()
+            ml = QVBoxLayout(more)
+            ml.setContentsMargins(0, 0, 0, 0)
+            ml.setSpacing(8)
+            ml.addWidget(field("Lời thoại", fields["dialogue"]))
+            ml.addWidget(field("Prompt (gửi nền tảng tạo video)", fields["prompt"]))
+            rw_engine, rw_chat, rw_note = engine_combo(), QCheckBox("cửa sổ chat"), line(placeholder="Ghi chú cho Agent / cho phiên bản")
+            ml.addWidget(row(field("Engine viết lại", rw_engine), field("Ghi chú", rw_note), stretch_end=False))
+            ml.addWidget(rw_chat)
+            ml.addWidget(row(button("↑ Lên", slot=lambda: self._scene_save(file, scenes, sel, None, -1, rw_note.text())),
+                             button("↓ Xuống", slot=lambda: self._scene_save(file, scenes, sel, None, 1, rw_note.text())),
+                             self.pbtn("Xóa cảnh", "edit_script", lambda: self._scene_save(file, scenes, sel, None, 0, rw_note.text(), drop=True),
+                                       danger=True)))
+            el.addWidget(self.collapsible("Lời thoại, prompt và thứ tự cảnh", more))
+            el.addWidget(more)
+            qc = (probs.get("blocking") or []) + (probs.get("warnings") or [])
+            if qc:
+                el.addWidget(note("QC: " + esc(" · ".join(qc)), "warn", "alert"))
 
-        def read_scenes():
-            # bắt đầu từ cảnh gốc (giữ act, nhân vật, ghi chú…), chỉ ghi đè trường người dùng thật sự sửa
-            out = []
-            for n, it in enumerate(items):
-                orig = {k: val for k, val in scenes[it["from"]].items() if k != "problems"}
-                sc = dict(orig, _from=it["from"], scene=n + 1)
-                for k, wdg in it["fields"].items():
+            def rewrite():
+                n = s.get("scene")
+
+                def after(r):
+                    self.ui["task"] = r.get("id")
+                    if not r.get("chat"):
+                        self.watch_task(r.get("id"), file, f"Viết lại cảnh {n}")
+                self.run(lambda: self.c("review-rewrite", {"file": file, "scene": int(n), "note": rw_note.text(), "engine": rw_engine.currentData(),
+                                                           "chat": rw_chat.isChecked()}),
+                         lambda r: "Đã mở cửa sổ chat. Agent ghi xong, vào Nhật ký bấm «Áp dụng cảnh viết lại»." if r.get("chat")
+                         else f"Agent đang viết lại cảnh {n}. Xong sẽ thành phiên bản mới (cần duyệt lại).", after)
+            rw = self.pbtn("Viết lại cảnh", "edit_script", rewrite, enabled=self.can("run_workflow"))
+            set_icon(rw, "sparkles", "text")
+            sv = self.pbtn("  Lưu chỉnh sửa", "edit_script",
+                           lambda: self._scene_save(file, scenes, sel, fields, 0, rw_note.text()), primary=True)
+            set_icon(sv, "check", "accent_text")
+            el.addWidget(row(rw, sv))
+            rc.addWidget(ed)
+        hist, hl = section("Lịch sử bản duyệt")
+        for x in reversed(versions):
+            n = x.get("v")
+            is_cur = n == cur_v
+            pill = ("Hiện tại", "accent") if is_cur else (("Khóa", "ok") if n == 0 else ("Đã lưu", "muted"))
+            t = self._tile("file", f"v{n} · " + ("Bản gốc" if n == 0 else ("Đang sửa" if is_cur else str(x.get("note") or "Đã lưu")[:40])),
+                           ("Không thay đổi" if n == 0 else f"{when(x.get('at'))} · {x.get('by') or ''}"), pill)
+            if x.get("summary"):
+                t.setToolTip("Agent: " + str(x["summary"])[:400])
+            if not is_cur and n is not None:
+                self.tile_button(t, lambda n=n: confirm(self, f"Khôi phục bản duyệt về v{n}? (tạo phiên bản mới, cần duyệt lại)") and self.run(
+                    lambda: self.c("review-revert", {"file": file, "version": int(n)}), lambda r: f"Đã khôi phục thành phiên bản {r.get('version')}.",
+                    lambda _r: self.render()))
+            hl.addWidget(t)
+        rc.addWidget(hist)
+        rc.addStretch(1)
+        lay.addWidget(self.hbox((leftcol, 1), (rightcol, 1)))
+        lay.addStretch(1)
+        return w
+
+    def _scene_save(self, file, scenes, sel, fields, step, note_text, drop=False):
+        """Lưu phiên bản mới: sửa cảnh đang chọn (fields), đổi chỗ (step ±1) hoặc bỏ cảnh (drop). Chỉ ghi trường thật sự đổi."""
+        order = list(range(len(scenes)))
+        if drop:
+            if not confirm(self, "Xóa cảnh này khỏi bản duyệt? (tạo phiên bản mới)"):
+                return
+            order.pop(sel)
+        elif step:
+            j = sel + step
+            if not 0 <= j < len(order):
+                return
+            order[sel], order[j] = order[j], order[sel]
+        out = []
+        for n, i in enumerate(order):
+            orig = {k: val for k, val in scenes[i].items() if k != "problems"}
+            sc = dict(orig, _from=i, scene=n + 1)
+            if fields is not None and i == sel:
+                for k, wdg in fields.items():
                     before = orig.get(k)
                     if k == "duration":
                         val = wdg.value()
-                        before_num = float(before) if before not in (None, "") else 0.0
-                        if abs(val - before_num) > 1e-9:
+                        if abs(val - (float(before) if before not in (None, "") else 0.0)) > 1e-9:
                             sc[k] = val if val else None
                     else:
                         val = wdg.toPlainText() if isinstance(wdg, QPlainTextEdit) else wdg.text()
                         if str(before if before is not None else "") != val:
                             sc[k] = val
-                out.append(sc)
-            return out
+            out.append(sc)
+        new_sel = sel if not step else sel + step
+        self.run(lambda: self.c("review-save", {"file": file, "scenes": out, "note": note_text}),
+                 lambda r: f"Đã lưu phiên bản {r.get('version')}. Cần duyệt lại.",
+                 lambda _r: (self.ui.__setitem__("scene", max(0, min(new_sel, len(out) - 1))), self.render(quiet=True)))
 
-        lay.addWidget(row(self.pbtn("Lưu phiên bản mới", "edit_script", lambda: self.run(
-            lambda: self.c("review-save", {"file": file, "scenes": read_scenes(), "note": rw_note.text()}),
-            lambda r: f"Đã lưu phiên bản {r.get('version')}. Cần duyệt lại.", lambda _r: self.render())),
-            self.pbtn("Duyệt → cho phép vào Studio", "edit_script", lambda: self.run(
-                lambda: self.c("review-approve", {"file": file}), "Đã duyệt. Quay lại Không gian Agent và bấm «Đưa vào Studio».",
-                lambda _r: self.render()), primary=True)))
-        lay.addWidget(row(label("Engine viết lại", wrap=False), rw_engine, rw_chat, rw_note, stretch_end=False))
-        lay.addLayout(scene_box)
-        lay.addWidget(label("Phiên bản", "h2"))
-        diff = rich("")
-        for x in versions:
-            n = x.get("v")
-            btns = []
-            if n:
-                btns.append(button(f"So với v{n - 1}", slot=lambda _=False, a=n - 1, b=n: self._diff(file, a, b, diff)))
-                btns.append(button("So với bản Agent", slot=lambda _=False, b=n: self._diff(file, 0, b, diff)))
-            btns.append(self.pbtn("Khôi phục", "edit_script", lambda _=False, n=n: self.run(
-                lambda: self.c("review-revert", {"file": file, "version": int(n)}), lambda r: f"Đã khôi phục thành phiên bản {r.get('version')}.",
-                lambda _r: self.render())))
-            lay.addWidget(label(f"v{n} · {when(x.get('at'))} · {x.get('by') or ''} · {x.get('note') or ''}"
-                                + (f"\nAgent: {str(x['summary'])[:300]}" if x.get("summary") else "")))
-            lay.addWidget(row(*btns))
-        lay.addWidget(diff)
+    def _diff_dialog(self, file, versions):
+        nums = [x.get("v") for x in versions if x.get("v") is not None]
+        if len(nums) < 2:
+            self.toast("Chỉ có bản gốc v0 — chưa có gì để so sánh.")
+            return
+        a, b = (nums[-2], nums[-1])
+        dlg = QDialog(self)
+        dlg.setWindowTitle("So sánh diff")
+        dlg.resize(820, 600)
+        lay = QVBoxLayout(dlg)
+        ca, cb = QComboBox(), QComboBox()
+        for n in nums:
+            ca.addItem(f"v{n}", n)
+            cb.addItem(f"v{n}", n)
+        ca.setCurrentIndex(ca.findData(a))
+        cb.setCurrentIndex(cb.findData(b))
+        out = rich("")
+        out.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setWidget(out)
+        go = button("So sánh", primary=True, slot=lambda: self._diff(file, ca.currentData(), cb.currentData(), out))
+        lay.addWidget(row(field("Từ", ca), field("Đến", cb), go))
+        lay.addWidget(area, 1)
+        lay.addWidget(row(None, button("Đóng", slot=dlg.accept), stretch_end=False))
+        self._diff(file, a, b, out)
+        dlg.exec()
 
     def _diff(self, file, a, b, target):
         def show(r):
@@ -1301,6 +1777,9 @@ class SkillsPage(Page):
     # ------------------------------------------------------------------ 8. Nhật ký
     def load_logs(self):
         d = {"logs": self.c("logs"), "task": None, "task_error": ""}
+        tasks = d["logs"].get("tasks") or []
+        if not self.ui["task"] and tasks:
+            self.ui["task"] = tasks[0].get("id")
         if self.ui["task"]:
             try:
                 d["task"] = self.c("task", {"id": self.ui["task"]})
@@ -1308,56 +1787,105 @@ class SkillsPage(Page):
                 d["task_error"] = str(error)
         return d
 
+    TASK_KIND = {"Running": "accent", "Completed": "ok", "Failed": "danger", "Chat": "info", "Stopped": "muted"}
+
     def build_logs(self, d):
+        w, lay = self.page()
         data = d["logs"]
-        left, ll = card()
-        ll.addWidget(label("Tác vụ Agent (Skill Center)", "h2"))
-        for t in data.get("tasks") or []:
-            items = [self.pick_row(str(t.get("label")), t.get("id") == self.ui["task"],
-                                   lambda _=False, i=t.get("id"): (self.ui.__setitem__("task", i), self.render()),
-                                   f"{st(t.get('state'))} · {t.get('engine') or ''} {when(t.get('started'))}")]
+        tasks = data.get("tasks") or []
+        self.set_actions(button("Làm mới", icon="refresh", slot=lambda: self.render()))
+        search = QLineEdit(self.ui.get("log_q", ""))
+        search.setPlaceholderText("Tìm tác vụ hoặc tên workflow...")
+        search.addAction(icons.icon("search", colors()["muted"]), QLineEdit.LeadingPosition)
+        search.setFixedWidth(210)
+        eng = QComboBox()
+        eng.addItem("Tất cả engine", "")
+        eng.addItem("Claude Code", "claude")
+        eng.addItem("Codex", "codex")
+        eng.setCurrentIndex(max(0, eng.findData(self.ui.get("log_eng", ""))))
+        running = sum(1 for t in tasks if t.get("state") == "Running")
+        lay.addWidget(row(search, eng, None, self.holder(Pill(f"● {running} tác vụ đang chạy", "accent" if running else "muted")),
+                          stretch_end=False))
+        box, bl = section("Tác vụ gần đây")
+        holder = QVBoxLayout()
+        bl.addLayout(holder)
+        names = {"claude": "Claude Code", "codex": "Codex"}
+
+        def refill():
+            self.ui.update(log_q=search.text(), log_eng=eng.currentData() or "")
+            while holder.count():
+                it = holder.takeAt(0)
+                if it.widget():
+                    it.widget().deleteLater()
+            q, e = search.text().strip().lower(), eng.currentData()
+            shown = [t for t in tasks if (not q or q in f"{t.get('label')} {t.get('id')} {t.get('project') or ''}".lower())
+                     and (not e or t.get("engine") == e)]
+            rows = [[str(t.get("id") or "")[:14], t.get("label") or "", names.get(t.get("engine"), t.get("engine") or "—"),
+                     time.strftime("%H:%M", time.localtime(float(t.get("started") or 0))) if t.get("started") else "—",
+                     Pill(st(t.get("state")), self.TASK_KIND.get(t.get("state"), "muted"))] for t in shown]
+            if rows:
+                sel = next((i for i, t in enumerate(shown) if t.get("id") == self.ui["task"]), None)
+                holder.addWidget(self.dtable(["ID", "TÁC VỤ", "ENGINE", "BẮT ĐẦU", "TRẠNG THÁI"], rows, {0: 150, 2: 200, 3: 150, 4: 150},
+                                             stretch=1, max_rows=8, selected=sel,
+                                             select=lambda r: (self.ui.__setitem__("task", shown[r].get("id")), self.render(quiet=True))))
+            else:
+                holder.addWidget(label("Chưa có tác vụ." if not tasks else "Không có tác vụ khớp bộ lọc.", "muted"))
+        search.textChanged.connect(lambda _t: refill())
+        eng.currentIndexChanged.connect(lambda _i: refill())
+        refill()
+        runs = data.get("runs") or []
+        if runs:
+            bl.addWidget(label("Lần chạy workflow: " + " · ".join(
+                f"{r.get('workflow')} {r.get('file') or ('đang chạy' if r.get('running') else '')}" for r in runs[:4]), "small"))
+        lay.addWidget(box)
+        t = d["task"]
+        logbox, ll = section(f"Nhật ký · {t.get('id')}" if t else "Nhật ký")
+        if d["task_error"]:
+            ll.addWidget(label(d["task_error"], "error"))
+        elif t:
+            pills = [Pill(names.get(t.get("engine"), t.get("engine") or "—"), "accent"),
+                     Pill("● " + st(t.get("state")), self.TASK_KIND.get(t.get("state"), "muted"))]
+            if t.get("chat"):
+                pills.append(Pill("Cửa sổ trò chuyện", "info"))
+            acts = [button("Sao chép", icon="copy", slot=lambda: (QApplication.clipboard().setText(t.get("log") or ""),
+                                                                self.toast("Đã sao chép nhật ký (đã che thông tin xác thực).")))]
             if t.get("state") == "Running":
-                items.append(self.pbtn("Dừng", "run_workflow", lambda _=False, i=t.get("id"): self.run(
-                    lambda: self.c("task-stop", {"id": i}), "Đã dừng.", lambda _r: self.render())))
+                acts.append(self.pbtn("Dừng tác vụ", "run_workflow", lambda: self.run(
+                    lambda: self.c("task-stop", {"id": t.get("id")}), "Đã dừng.", lambda _r: self.render())))
+                set_icon(acts[-1], "pause", "text")
             if t.get("project"):
-                items.append(self.pbtn("Lấy kết quả", "run_workflow", lambda _=False, p=t.get("project"): self._collect(p)))
+                acts.append(self.pbtn("Lấy kết quả", "run_workflow", lambda: self._collect(t.get("project"))))
             if t.get("kind") == "review-revise" and t.get("chat") and t.get("file"):
-                items.append(self.pbtn("Áp dụng bản sửa", "edit_script", lambda _=False, t=t: self.run(
+                acts.append(self.pbtn("Áp dụng bản sửa", "edit_script", lambda: self.run(
                     lambda: self.c("review-apply-revise", {"file": t["file"], "note": t.get("note") or ""}),
                     lambda r: f"Đã áp dụng bản sửa → phiên bản {r.get('version')}. Cần duyệt lại.", lambda _r: self._to_review(t["file"]))))
             if t.get("kind") == "review-rewrite" and t.get("chat") and t.get("file"):
-                items.append(self.pbtn("Áp dụng cảnh viết lại", "edit_script", lambda _=False, t=t: self.run(
+                acts.append(self.pbtn("Áp dụng cảnh viết lại", "edit_script", lambda: self.run(
                     lambda: self.c("review-apply-rewrite", {"file": t["file"], "scene": int(t.get("scene") or 0)}),
                     lambda r: f"Đã áp dụng cảnh {t.get('scene')} → phiên bản {r.get('version')}. Cần duyệt lại.",
                     lambda _r: self._to_review(t["file"]))))
-            ll.addWidget(row(*items, stretch_end=False) if len(items) > 1 else items[0])
-        if not data.get("tasks"):
-            ll.addWidget(label("Chưa có tác vụ.", "muted"))
-        ll.addWidget(label("Lần chạy workflow", "h2"))
-        runs = data.get("runs") or []
-        ll.addWidget(label("\n".join(f"{r.get('workflow')} · {r.get('file') or ('đang chạy' if r.get('running') else 'lần gần nhất')}  "
-                                     f"{when(r.get('updated')) if r.get('updated') else (r.get('engine') or '')}" for r in runs) or "Chưa có.", "muted"))
-        ll.addStretch(1)
-        right, rl = card()
-        t = d["task"]
-        if d["task_error"]:
-            rl.addWidget(label(d["task_error"], "error"))
-        elif t:
-            rl.addWidget(label(f"{t.get('label')} · {st(t.get('state'))}", "h2"))
-            rl.addWidget(label(f"{t.get('engine')} · {'cửa sổ trò chuyện' if t.get('chat') else 'chạy nền'} · bắt đầu {when(t.get('started'))}"
-                               + (f" · xong {when(t['finished'])}" if t.get("finished") else "") + (f" · {t['error']}" if t.get("error") else ""), "muted"))
+            ll.addWidget(row(*pills, None, *acts, stretch_end=False))
+            info = f"{t.get('label')} · bắt đầu {when(t.get('started'))}" + (f" · xong {when(t['finished'])}" if t.get("finished") else "") \
+                + (f" · {t['error']}" if t.get("error") else "")
+            ll.addWidget(label(info, "error" if t.get("error") else "small"))
             chk = t.get("check")
             if chk:
-                rl.addWidget(label("Kiểm tra theo sườn: " + ("đủ hồi" if chk.get("ok") else "; ".join(chk.get("errors") or []))
-                                   + (" · " + "; ".join(chk["warnings"]) if chk.get("warnings") else ""), "ok" if chk.get("ok") else "error"))
-            rl.addWidget(textedit(t.get("log") or "", 260, readonly=True))
+                ll.addWidget(note("Kiểm tra theo sườn: " + esc("đủ hồi" if chk.get("ok") else "; ".join(chk.get("errors") or []))
+                                  + esc(" · " + "; ".join(chk["warnings"]) if chk.get("warnings") else ""),
+                                  "ok" if chk.get("ok") else "danger", "check" if chk.get("ok") else "alert"))
+            view = self.mono(t.get("log") or "", 250)
+            ll.addWidget(view)
+            follow = QCheckBox("Tự cuộn khi đang ở cuối")
+            follow.setChecked(self.ui.get("log_follow", True))
+            follow.toggled.connect(lambda on: self.ui.__setitem__("log_follow", on))
+            ll.addWidget(follow)
+            if follow.isChecked():
+                QTimer.singleShot(0, lambda: view.verticalScrollBar().setValue(view.verticalScrollBar().maximum()))
         else:
-            rl.addWidget(label("Chọn một tác vụ để xem nhật ký (thông tin xác thực đã được che).", "muted"))
-        rl.addWidget(label("Sổ thao tác", "h2"))
-        rl.addWidget(label("\n".join(f"{when(a.get('at'))} · {a.get('actor')} {a.get('action')} {a.get('target')} {a.get('detail') or ''}"
-                                     for a in data.get("audit") or []), "muted"))
-        rl.addStretch(1)
-        return self.split(left, right)
+            ll.addWidget(label("Chọn một tác vụ để xem nhật ký (thông tin xác thực đã được che).", "muted"))
+        ll.addStretch(1)
+        lay.addWidget(logbox, 1)
+        return w
 
     def _to_review(self, file):
         self.ui["review"] = file
@@ -1377,39 +1905,103 @@ class SkillsPage(Page):
         lib = self.c("library")
         if not self.ui["skill"]:
             self.ui["skill"] = ((lib.get("skills") or [{}])[0]).get("id") or ""
-        return {"lib": lib, "skill": self.c("skill", {"id": self.ui["skill"]}) if self.ui["skill"] else None}
+        d = {"lib": lib, "skill": None, "diff": None}
+        if self.ui["skill"]:
+            d["skill"] = self.c("skill", {"id": self.ui["skill"]})
+            vers = d["skill"].get("versions") or []
+            cur = (d["skill"].get("manifest") or {}).get("version")
+            vid = self.ui.get("version_id")
+            if not any(v.get("id") == vid for v in vers):
+                vid = next((v.get("id") for v in vers if v.get("version") != cur), None)
+                self.ui["version_id"] = vid
+            if vid:
+                try:
+                    d["diff"] = self.c("version-diff", {"id": self.ui["skill"], "version_id": int(vid)})
+                except Exception as error:  # noqa: BLE001
+                    d["diff"] = {"error": str(error)}
+        return d
 
     def build_versions(self, d):
         w, lay = self.page()
-        box, bl = card()
         sel = QComboBox()
         for s in d["lib"].get("skills") or []:
-            sel.addItem(f"{s.get('id')} · v{s.get('version')}", s.get("id"))
+            sel.addItem(str(s.get("name") or s.get("id")), s.get("id"))
+            sel.setItemData(sel.count() - 1, s.get("id"), Qt.ToolTipRole)
         sel.setCurrentIndex(max(0, sel.findData(self.ui["skill"])))
-        sel.currentIndexChanged.connect(lambda _i: (self.ui.__setitem__("skill", sel.currentData()), self.render()))
-        bl.addWidget(row(label("Lịch sử phiên bản", "h2", wrap=False), None, sel, stretch_end=False))
+        sel.currentIndexChanged.connect(lambda _i: (self.ui.update(skill=sel.currentData(), version_id=None), self.render()))
+        lay.addWidget(field("Kỹ năng", sel))
         sk = d["skill"]
-        if sk:
-            m = sk.get("manifest") or {}
-            bl.addWidget(label(f"Đang dùng: v{m.get('version')} · {st(m.get('state'))}. Khôi phục tạo phiên bản mới (tăng số cuối) và đồng bộ lại.", "muted"))
-            for v in sk.get("versions") or []:
-                bl.addWidget(row(label(f"v{v.get('version')} · {when(v.get('created'))} · {v.get('by') or ''} · {v.get('note') or ''}"), None,
-                                 self.pbtn("Khôi phục", "rollback", lambda _=False, vid=v.get("id"): self._rollback(vid)), stretch_end=False))
-            if m.get("changelog"):
-                bl.addWidget(label("Changelog", "h2"))
-                bl.addWidget(label("\n".join(f"v{c.get('version')} · {c.get('note')}  {c.get('date') or ''} {c.get('by') or ''}"
-                                             for c in m["changelog"]), "muted"))
-        else:
-            bl.addWidget(label("Chưa có kỹ năng.", "muted"))
+        vid = self.ui.get("version_id")
+        back = self.pbtn("Quay lại phiên bản", "rollback", lambda: self._rollback(vid), enabled=bool(vid))
+        set_icon(back, "refresh", "text")
+        self.set_actions(back)
+        if not sk:
+            lay.addWidget(label("Chưa có kỹ năng.", "muted"))
+            lay.addStretch(1)
+            return w
+        m = sk.get("manifest") or {}
+        cur = m.get("version")
+        vers = sk.get("versions") or []
+        box, bl = section("Phiên bản đã lưu")
+        rows = []
+        for v in vers:
+            live = v.get("version") == cur
+            rows.append([f"v{v.get('version')}", v.get("note") or "—", time.strftime("%d/%m/%Y", time.localtime(float(v.get("created") or 0))),
+                         Pill(m.get("state") if live else "Đã lưu", STATE_KIND.get(m.get("state"), "ok") if live else "muted")])
+        idx = next((i for i, v in enumerate(vers) if v.get("id") == vid), None)
+        bl.addWidget(self.dtable(["VERSION", "GHI CHÚ THAY ĐỔI", "NGÀY", "TRẠNG THÁI"], rows, {0: 190, 2: 230, 3: 200}, stretch=1,
+                                 max_rows=6, selected=idx,
+                                 select=lambda r: (self.ui.__setitem__("version_id", vers[r].get("id")), self.render(quiet=True))))
         lay.addWidget(box)
+        df = d.get("diff") or {}
+        before_lines, after_lines = [], []
+        for ln in str(df.get("diff") or "").splitlines():
+            if ln.startswith(("---", "+++", "@@")):
+                if ln.startswith("@@"):
+                    before_lines.append(("", "…"))
+                    after_lines.append(("", "…"))
+                continue
+            if ln.startswith("-"):
+                before_lines.append(("-", ln))
+            elif ln.startswith("+"):
+                after_lines.append(("+", ln))
+            else:
+                before_lines.append(("", ln))
+                after_lines.append(("", ln))
+        old_v = next((v.get("version") for v in vers if v.get("id") == vid), None)
+
+        def panel(title, lines, empty):
+            p, pl = section(title)
+            view = QTextEdit()
+            view.setObjectName("log")
+            view.setReadOnly(True)
+            view.setMinimumHeight(220)
+            c = colors()
+            html_lines = []
+            for kind, text in lines:
+                color = c["danger"] if kind == "-" else c["success"] if kind == "+" else c["text"]
+                html_lines.append(f"<span style='color:{color}'>{esc(text) or '&nbsp;'}</span>")
+            view.setHtml("<pre style='margin:0'>" + "<br>".join(html_lines) + "</pre>" if lines else f"<p>{esc(empty)}</p>")
+            pl.addWidget(view)
+            return p
+        if df.get("error"):
+            lay.addWidget(note(esc(df["error"]), "danger", "alert"))
+        elif old_v:
+            same = not df.get("diff")
+            lay.addWidget(self.hbox((panel(f"v{old_v} · Trước", before_lines, "Giống bản hiện tại." if same else ""), 1),
+                                    (panel(f"v{cur} · Hiện tại", after_lines, "Không khác." if same else ""), 1)))
+        else:
+            lay.addWidget(label("Chỉ có một phiên bản — chưa có gì để so sánh.", "muted"))
+        lay.addWidget(note("Rollback chỉ được thực hiện khi người dùng có quyền và đã xác nhận; lưu lịch sử phiên bản. "
+                           "Khôi phục tạo phiên bản mới (tăng số cuối) và đồng bộ lại.", "accent", "shield"))
         lay.addStretch(1)
         return w
 
     def _rollback(self, version_id):
-        if confirm(self, "Khôi phục phiên bản này? Bản hiện tại được chụp lại trước."):
+        if version_id and confirm(self, "Khôi phục phiên bản này? Bản hiện tại được chụp lại trước."):
             self.run(lambda: self.c("rollback", {"id": self.ui["skill"], "version_id": int(version_id)}),
                      lambda r: f"Đã khôi phục → v{(r.get('manifest') or {}).get('version')}. Đồng bộ: {sync_count(r.get('sync'))}.",
-                     lambda _r: self.render())
+                     lambda _r: (self.ui.__setitem__("version_id", None), self.render()))
 
     # ------------------------------------------------------------------ 10. Kiểm thử
     def load_testing(self):
@@ -1417,29 +2009,63 @@ class SkillsPage(Page):
 
     def build_testing(self, d):
         w, lay = self.page()
-        box, bl = card()
-        bl.addWidget(label("Kiểm thử", "h2"))
-        bl.addWidget(label(SIM_NOTE, "muted"))
-        waiting = [c for c in d["lib"].get("candidates") or [] if c.get("state") in ("Draft", "Testing")]
-        bl.addWidget(label(f"Bản chờ kiểm thử ({len(waiting)})", "h2"))
-        for c in waiting:
-            bl.addWidget(row(label(f"{c.get('skill_id')} · {c.get('note') or c.get('source')} · {st(c.get('state'))}"), None,
-                             self.pbtn("Kiểm thử", "test_skill", lambda _=False, i=c.get("id"): self._test(i)),
-                             button("Mở", slot=lambda _=False, i=c.get("id"): self._pick_candidate(i, "library")), stretch_end=False))
-        if not waiting:
-            bl.addWidget(label("Không có.", "muted"))
-        bl.addWidget(label("Kết quả gần đây", "h2"))
-        t = table(["Lúc", "Kỹ năng", "Loại", "Kết quả", "Chi tiết"], stretch_col=4)
-        rows = [[when(x.get("created")), x.get("skill_id"), "Engine thật" if x.get("kind") == "engine" else "Giả lập",
-                 "Đạt" if x.get("ok") else "Không đạt",
-                 "; ".join(k.get("name") for k in (x.get("result") or {}).get("checks") or [] if not k.get("ok")) or "—"]
-                for x in d["tests"].get("tests") or []]
-        fill(t, rows)
-        t.setMinimumHeight(min(600, 40 + 30 * len(rows)))
-        bl.addWidget(t)
+        lib = d["lib"]
+        skills = lib.get("skills") or []
+        if not self.ui.get("test_skill") and skills:
+            pend = [c.get("skill_id") for c in lib.get("candidates") or [] if c.get("state") in ("Draft", "Testing")]
+            self.ui["test_skill"] = pend[0] if pend else skills[0].get("id")
+        sid = self.ui.get("test_skill")
+        pick = QComboBox()
+        for s in skills:
+            pick.addItem(str(s.get("name")), s.get("id"))
+        pick.setCurrentIndex(max(0, pick.findData(sid)))
+        pick.currentIndexChanged.connect(lambda _i: (self.ui.__setitem__("test_skill", pick.currentData()), self.render(quiet=True)))
+        open_c = [c for c in lib.get("candidates") or [] if c.get("skill_id") == sid and c.get("state") in ("Draft", "Testing")]
+        target = open_c[0] if open_c else None
+        run_btn = self.pbtn("  Chạy kiểm thử", "test_skill", lambda: self._test(target["id"]), primary=True, enabled=bool(target))
+        set_icon(run_btn, "play", "accent_text")
+        if not target:
+            run_btn.setToolTip("Kỹ năng này không có bản nháp Draft / Testing để kiểm thử. Tạo bản nháp ở Thư viện Skill.")
+        self.set_actions(field("Skill", pick), run_btn)
+        lay.addWidget(note("<b>Kiểm thử tĩnh / giả lập.</b> Kết quả này không phải lần chạy thật của Claude Code, Codex hay nền tảng tạo video.",
+                           "accent", "help"))
+        tests = [x for x in d["tests"].get("tests") or [] if x.get("skill_id") == sid]
+        last = tests[0] if tests else None
+        checks = (last.get("result") or {}).get("checks") or [] if last else []
+        ok_n = sum(1 for k in checks if k.get("ok"))
+        lay.addWidget(stat_row(StatCard("shield", "Tổng kiểm tra", str(len(checks))), StatCard("check", "Đạt", str(ok_n)),
+                               StatCard("alert", "Cần sửa", str(len(checks) - ok_n))))
+        title = "Kết quả kiểm thử"
+        if last:
+            title += f" · {'engine thật' if last.get('kind') == 'engine' else 'giả lập'} · {when(last.get('created'))}"
+        box, bl = section(title)
+        if checks:
+            desc = lambda k: k.get("detail") or {"Định dạng SKILL.md + skill.json": "Frontmatter, nội dung và skill.json hợp lệ",
+                                                  "Không chứa thông tin xác thực": "Không có khóa / token trong kỹ năng",
+                                                  "Chính sách nền tảng": "Không hướng dẫn vượt CAPTCHA / giới hạn"}.get(k.get("name"), "Theo test khai báo")
+            rows = [[k.get("name"), desc(k), Pill("Passed" if k.get("ok") else "Failed", "ok" if k.get("ok") else "danger")] for k in checks]
+            bl.addWidget(self.dtable(["KIỂM TRA", "MÔ TẢ", "KẾT QUẢ"], rows, {0: 330, 2: 140}, stretch=1))
+        else:
+            bl.addWidget(label("Kỹ năng này chưa có lần kiểm thử nào." + ("" if target else " Tạo bản nháp ở Thư viện Skill để kiểm thử."), "muted"))
         lay.addWidget(box)
+        fails = [k for k in checks if not k.get("ok")]
+        if fails:
+            eb, el = section("Chi tiết lỗi")
+            for k in fails:
+                el.addWidget(note(esc(f"{k.get('name')}: {k.get('detail') or 'không đạt'}"), "danger", "alert"))
+            el.addWidget(self.mono("\n".join(f"CHECK: {k.get('name')}\nActual: {k.get('detail') or 'failed'}" for k in fails), 90))
+            cid = last.get("candidate_id") if last else None
+            fix = self.pbtn("  Mở bản nháp để sửa", "edit_draft", lambda: self._pick_candidate(cid, "library"), primary=True, enabled=bool(cid))
+            set_icon(fix, "pen", "accent_text")
+            el.addWidget(fix)
+            lay.addWidget(eb)
         lay.addStretch(1)
         return w
+
+    def _test(self, cid):
+        self.run(lambda: self.c("candidate-test", {"id": cid}),
+                 lambda r: "Kiểm thử giả lập: ĐẠT." if ((r.get("tests") or [{}])[0]).get("ok") else "Kiểm thử giả lập: KHÔNG ĐẠT — xem chi tiết.",
+                 lambda _r: self.render())
 
     # ------------------------------------------------------------------ 11. Trung tâm lỗi
     def load_errors(self):
@@ -1448,66 +2074,120 @@ class SkillsPage(Page):
     def build_errors(self, d):
         w, lay = self.page()
         data, causes = d["errors"], (self.info or {}).get("causes") or {}
-        box, bl = card()
-        bl.addWidget(label("Báo lỗi video → học thành luật cho kỹ năng", "h2"))
-        bl.addWidget(label("Mô tả lỗi của video đã tạo. Tool tạo bản nháp có luật mới + kiểm thử hồi quy; phải kiểm thử → duyệt → phát hành "
-                           "mới dùng. Không tự gửi lại tác vụ tạo video.", "muted"))
+        cstate = {c.get("id"): c.get("state") for c in d["lib"].get("candidates") or []}
+        reports = data.get("reports") or []
+        rows, open_n, fixing, solved = [], 0, 0, 0
+        for r in reports:
+            s = cstate.get(r.get("candidate"))
+            if s == "Published":
+                pill, solved = Pill("Đã xong", "ok"), solved + 1
+            elif s == "Rejected":
+                pill, solved = Pill("Đã loại", "muted"), solved + 1
+            elif s in ("Testing", "Approved") or (s == "Draft" and r.get("rule")):
+                pill, fixing = Pill("Đang sửa", "accent"), fixing + 1
+            else:
+                pill, open_n = Pill("Cần xử lý", "warn"), open_n + 1
+            code = "ERR-" + str(r.get("id") or "")[-5:]
+            rows.append(([code, r.get("scene_id") and f"SCENE {r['scene_id']}" or (r.get("video") or "—"),
+                          r.get("description") or dict(cause_items(causes)).get(r.get("cause"), ""), r.get("skill_id") or "", pill],
+                         ("candidate", r.get("candidate"))))
+        for i in data.get("failed_items") or []:
+            open_n += 1
+            rows.append(([f"#{i.get('id')}", i.get("scene_id") and f"SCENE {i['scene_id']}" or str(i.get("project") or ""),
+                          (i.get("title") or "") + (" · TỐN PHÍ" if i.get("costly") else "") + (f" · {i['note']}" if i.get("note") else ""),
+                          i.get("step") or "", Pill("Lỗi" if i.get("state") == "Failed" else st(i.get("state")), "danger")], ("board", i.get("project"))))
+        for t in data.get("failed_tasks") or []:
+            open_n += 1
+            rows.append(([str(t.get("id") or "")[:14], "TASK", f"{t.get('label')} {t.get('error') or ''}", t.get("engine") or "",
+                          Pill("Lỗi", "danger")], ("task", t.get("id"))))
+        for s in data.get("skill_errors") or []:
+            open_n += 1
+            rows.append(([s.get("id"), "manifest", "; ".join(s.get("errors") or []), s.get("name") or "", Pill("Lỗi", "danger")], ("skill", s.get("id"))))
+        for c in data.get("conflicts") or []:
+            open_n += 1
+            rows.append((["SYNC", c.get("target") or "", f"Xung đột đồng bộ {c.get('workflow')}/{c.get('skill')}", "Đồng bộ",
+                          Pill("Cần xử lý", "warn")], ("installer", None)))
+        for r in data.get("requests") or []:
+            rows.append((["VIDEO", r.get("workflow") or "", str(r.get("text") or "")[:200], "Yêu cầu", Pill("Ghi nhận", "muted")], (None, None)))
+        lay.addWidget(stat_row(StatCard("alert", "Lỗi chưa xử lý", str(open_n)), StatCard("pen", "Đang sửa", str(fixing)),
+                               StatCard("check", "Đã giải quyết", str(solved))))
+        box, bl = section("Danh sách sự cố")
+
+        def open_row(r):
+            kind, ref = rows[r][1]
+            if kind == "candidate" and ref:
+                self._pick_candidate(ref, "library")
+            elif kind == "board":
+                self.ui["project"] = ref or ""
+                self._tab_clicked("board")
+            elif kind == "task":
+                self.ui["task"] = ref
+                self._tab_clicked("logs")
+            elif kind == "skill":
+                (self.ui.update(skill=ref, candidate=""), self._tab_clicked("library"))
+            elif kind == "installer":
+                self._tab_clicked("installer")
+        if rows:
+            t = self.dtable(["MÃ LỖI", "SCENE / TASK", "MÔ TẢ", "AGENT", "TRẠNG THÁI"], [x[0] for x in rows], {0: 150, 1: 170, 3: 210, 4: 150},
+                            stretch=2, max_rows=8, select=open_row)
+            t.setToolTip("Bấm một dòng để mở bản nháp / việc / tác vụ liên quan")
+            bl.addWidget(t)
+        else:
+            bl.addWidget(label("Không có sự cố.", "muted"))
+        lay.addWidget(box)
+
+        form, fl = section("Báo lỗi / học từ video")
         skill, cause = QComboBox(), QComboBox()
         for s in d["lib"].get("skills") or []:
-            skill.addItem(s.get("id"), s.get("id"))
+            skill.addItem(s.get("name") or s.get("id"), s.get("id"))
         for k, v in cause_items(causes):
             cause.addItem(v, k)
-        scene, video, rule, text = line(), line(), line(placeholder="Để trống nếu muốn nhờ AI viết"), textedit(height=70)
-        form = QFormLayout()
-        for t, wdg in (("Kỹ năng", skill), ("Nguyên nhân", cause), ("Scene ID", scene), ("Video / dự án", video), ("Luật rút ra", rule),
-                       ("Mô tả lỗi", text)):
-            form.addRow(t, wdg)
-        bl.addLayout(form)
-        bl.addWidget(row(self.pbtn("Tạo bản nháp sửa kỹ năng", "report_error", lambda: self.run(
+        scene, video, rule = line(placeholder="vd: 018"), line(), line(placeholder="Để trống nếu muốn nhờ AI viết")
+        text = textedit(height=90, placeholder="Mô tả lỗi bạn thấy trong video")
+        self.f["err_scene"] = scene
+        fl.addWidget(field("Scene ID", scene))
+        fl.addWidget(field("Skill cần xem xét", skill))
+        fl.addWidget(field("Mô tả lỗi", text))
+        adv = QWidget()
+        al = QVBoxLayout(adv)
+        al.setContentsMargins(0, 0, 0, 0)
+        al.setSpacing(8)
+        al.addWidget(row(field("Nguyên nhân", cause), field("Video / dự án", video), stretch_end=False))
+        al.addWidget(field("Luật rút ra", rule))
+        fl.addWidget(self.collapsible("Nguyên nhân, video và luật rút ra", adv))
+        fl.addWidget(adv)
+        go = self.pbtn("  Tạo đề xuất sửa skill", "report_error", lambda: self.run(
             lambda: self.c("error-report", {"skill_id": skill.currentData(), "cause": cause.currentData(), "description": text.toPlainText(),
                                             "video": video.text(), "scene_id": scene.text(), "rule": rule.text()}),
-            "Đã tạo bản nháp. Kiểm thử → duyệt → phát hành để áp dụng.", lambda _r: self.render()))))
-        lay.addWidget(box)
-        reports = data.get("reports") or []
-        box, bl = card()
-        bl.addWidget(label(f"Báo cáo lỗi ({len(reports)})", "h2"))
-        for r in reports:
-            bl.addWidget(label(f"{r.get('skill_id')} · {dict(cause_items(causes)).get(r.get('cause'), r.get('cause'))}  {when(r.get('at'))} {r.get('scene_id') or ''}\n"
-                               f"{r.get('description') or ''}"))
-            if r.get("candidate"):
-                eng = engine_combo()
-                cid = r["candidate"]
-                bl.addWidget(row(button("Mở bản nháp", slot=lambda _=False, i=cid: self._pick_candidate(i, "library")), eng,
-                                 self.pbtn("Nhờ AI viết luật", "edit_draft", lambda _=False, i=cid, e=eng: self.run(
-                                     lambda: self.c("learning-ai", {"id": i, "engine": e.currentData()}),
-                                     "Agent đang viết luật vào bản nháp (chỉ sửa khu chờ). Theo dõi ở Nhật ký."))))
-        if not reports:
-            bl.addWidget(label("Chưa có.", "muted"))
-        lay.addWidget(box)
-        box, bl = card()
-        bl.addWidget(label("Việc lỗi / bị chặn", "h2"))
-        n = 0
-        for i in data.get("failed_items") or []:
-            bl.addWidget(label(f"#{i.get('id')} {i.get('project')} · {i.get('title')}{' · TỐN PHÍ' if i.get('costly') else ''} · {st(i.get('state'))}"))
-            n += 1
-        for t in data.get("failed_tasks") or []:
-            bl.addWidget(label(f"{t.get('label')} {t.get('error') or ''} · {st(t.get('state'))}"))
-            n += 1
-        for s in data.get("skill_errors") or []:
-            bl.addWidget(label(f"{s.get('id')} · {'; '.join(s.get('errors') or [])} · manifest", "error"))
-            n += 1
-        for c in data.get("conflicts") or []:
-            bl.addWidget(row(label(f"Xung đột đồng bộ: {c.get('workflow')}/{c.get('skill')} → {c.get('target')}"), None,
-                             button("Xử lý", slot=lambda: (setattr(self, "tab", "installer"), self.render())), stretch_end=False))
-            n += 1
-        for r in data.get("requests") or []:
-            bl.addWidget(label(f"[{r.get('workflow')}] {str(r.get('text') or '')[:300]}", "muted"))
-            n += 1
-        if not n:
-            bl.addWidget(label("Không có.", "muted"))
-        lay.addWidget(box)
+            "Đã tạo bản nháp. Kiểm thử → duyệt → phát hành để áp dụng.", lambda _r: self.render()), primary=True)
+        set_icon(go, "sparkles", "accent_text")
+        fl.addWidget(go)
+        pending = [r for r in reports if r.get("candidate") and cstate.get(r["candidate"]) in ("Draft", "Testing")]
+        if pending:
+            r = pending[0]
+            eng = engine_combo()
+            fl.addWidget(row(label(f"Nhờ AI viết luật cho {r.get('skill_id')}", "small", wrap=False), eng,
+                             self.pbtn("Nhờ AI viết luật", "edit_draft", lambda _=False, i=r["candidate"], e=eng: self.run(
+                                 lambda: self.c("learning-ai", {"id": i, "engine": e.currentData()}),
+                                 "Agent đang viết luật vào bản nháp (chỉ sửa khu chờ). Theo dõi ở Nhật ký.")), stretch_end=False))
+        fl.addStretch(1)
+        steps, sl = section("Quy trình cải tiến")
+        for n, (icon_name, t1, t2) in enumerate((("alert", "Báo lỗi", "Đã ghi nhận"), ("pen", "Tạo ứng viên", "Bản nháp, chưa phát hành"),
+                                                  ("shield", "Kiểm thử & duyệt", "Cần xác minh"), ("check", "Phát hành", "Chỉ khi được duyệt")), 1):
+            tile = self._tile(icon_name, t1, t2)
+            tile.layout().addWidget(self._count_badge(n, "accent"))
+            sl.addWidget(tile)
+        sl.addStretch(1)
+        lay.addWidget(self.hbox((form, 1), (steps, 1)))
+        self.set_actions(self._new_report_btn())
         lay.addStretch(1)
         return w
+
+    def _new_report_btn(self):
+        b = self.pbtn("  Báo lỗi mới", "report_error", lambda: (self.area.ensureWidgetVisible(self.f["err_scene"]),
+                                                               self.f["err_scene"].setFocus()), primary=True)
+        set_icon(b, "plus", "accent_text")
+        return b
 
     # ------------------------------------------------------------------ 12. Phân quyền
     def load_permissions(self):
@@ -1515,35 +2195,77 @@ class SkillsPage(Page):
 
     def build_permissions(self, d):
         w, lay = self.page()
-        box, bl = card()
-        bl.addWidget(label("Phân quyền", "h2"))
-        bl.addWidget(label("Kiểm ở backend cho mọi thao tác. Duyệt, phát hành, khôi phục, xử lý xung đột, cài engine và sửa phân quyền luôn "
-                           "chỉ dành cho Super Admin (chủ máy).", "muted"))
         roles = list((d.get("roles") or {}).keys())
         owner = self.can("manage_permissions")
         owner_only = d.get("owner_only") or []
-        t = table(["Quyền"] + [d["roles"][r] for r in roles], stretch_col=0)
-        checks, rows = [], []
+        lay.addWidget(note("<b>Quyền được xác minh phía backend.</b> Giao diện chỉ trình bày trạng thái và khóa hành động không hợp lệ.",
+                           "ok", "shield"))
+        me, ml = section("Vai trò hiện tại")
+        role_name = str((self.info or {}).get("role_name") or "")
+        tile = self._tile("shield", role_name or "—", f"{len((self.info or {}).get('allowed') or [])} quyền trong Skill Center",
+                          ("Đã xác minh", "ok"))
+        ml.addWidget(tile)
+        pol, pl = section("Chính sách duyệt")
+        sw = Switch(checked=bool((self.info or {}).get("review_required")))
+        sw.setEnabled(owner)
+        sw.toggled.connect(lambda on: self.run(lambda: self.c("review-setting", {"required": bool(on)}),
+                                               lambda r: "Đã bật: mọi kịch bản phải duyệt trước khi vào Studio." if r.get("review_required")
+                                               else "Đã tắt: chỉ kịch bản đã mở bản duyệt mới phải duyệt.", lambda _r: self.load()))
+        pl.addWidget(switch_row("Yêu cầu duyệt kịch bản trước khi vào Studio", sw))
+        pl.addWidget(label("Thiết lập có hiệu lực theo quyền và workflow." + ("" if owner else " Chỉ Super Admin đổi được."), "small"))
+        pl.addStretch(1)
+        lay.addWidget(self.hbox((me, 1), (pol, 1)))
+        box, bl = section("Ma trận phân quyền")
+        matrix = {r: set((d.get("matrix") or {}).get(r) or []) for r in roles}
+        cells = []
+        t = table(["QUYỀN"] + [str(d["roles"][r]).upper() for r in roles], stretch_col=0)
+        t.setShowGrid(False)
+        t.setAlternatingRowColors(False)
+        t.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        t.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        rows = []
         for a, text in (d.get("actions") or {}).items():
-            cells = [text + (" (chỉ Super Admin)" if a in owner_only else "")]
+            line_cells = [text]
             for r in roles:
-                chk = QCheckBox()
-                chk.setChecked(a in ((d.get("matrix") or {}).get(r) or []))
-                chk.setEnabled(owner and r != "super_admin" and a not in owner_only)
-                checks.append((r, a, chk))
-                cells.append(chk)
-            rows.append(cells)
+                b = QToolButton()
+                b.setObjectName("permCell")
+                b.setCheckable(True)
+                b.setChecked(a in matrix[r])
+                editable = owner and r != "super_admin" and a not in owner_only
+                b.setEnabled(editable)
+                b.setCursor(Qt.PointingHandCursor if editable else Qt.ArrowCursor)
+                b.setAutoRaise(True)
+                paint = lambda on, b=b: (b.setText("✓" if on else "—"),
+                                         b.setStyleSheet(f"color:{colors()['success'] if on else colors()['muted']}; font-weight:800; border:0;"))
+                paint(b.isChecked())
+                b.toggled.connect(paint)
+                if a in owner_only and r != "super_admin":
+                    b.setToolTip("Chỉ Super Admin")
+                cells.append((r, a, b))
+                line_cells.append(self.holder(b))
+            rows.append(line_cells)
         fill(t, rows)
-        t.setMinimumHeight(min(900, 40 + 30 * len(rows)))
+        for i in range(len(rows)):
+            t.setRowHeight(i, 35)
+            it = t.item(i, 0)
+            f = it.font()
+            f.setBold(True)
+            it.setFont(f)
+        for col in range(1, len(roles) + 1):
+            t.horizontalHeader().setSectionResizeMode(col, QHeaderView.Fixed)
+            t.setColumnWidth(col, 150)
+        t.setFixedHeight(t.horizontalHeader().height() + 4 + 35 * len(rows))
         bl.addWidget(t)
+        lay.addWidget(box)
 
         def save():
-            matrix = {}
-            for r, a, chk in checks:
-                if chk.isChecked():
-                    matrix.setdefault(r, []).append(a)
-            self.run(lambda: self.c("permissions-save", {"matrix": matrix}), "Đã lưu phân quyền.", lambda _r: self.load())
-        bl.addWidget(row(self.pbtn("Lưu phân quyền", "manage_permissions", save, primary=True)))
-        lay.addWidget(box)
+            out = {}
+            for r, a, b in cells:
+                if b.isChecked():
+                    out.setdefault(r, []).append(a)
+            self.run(lambda: self.c("permissions-save", {"matrix": out}), "Đã lưu phân quyền.", lambda _r: self.load())
+        sv = self.pbtn("  Lưu quyền", "manage_permissions", save, primary=True)
+        set_icon(sv, "check", "accent_text")
+        self.set_actions(sv)
         lay.addStretch(1)
         return w

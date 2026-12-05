@@ -61,8 +61,8 @@ class MainWindow(QMainWindow):
         side.setObjectName("sidebar")
         side.setFixedWidth(236)
         sl = QVBoxLayout(side)
-        sl.setContentsMargins(16, 20, 16, 14)
-        sl.setSpacing(6)
+        sl.setContentsMargins(16, 26, 16, 14)
+        sl.setSpacing(10)
         sl.addWidget(self._brand(icon))
         self.nav = QButtonGroup(self)
         self.nav.setExclusive(True)
@@ -147,8 +147,10 @@ class MainWindow(QMainWindow):
         inner.addStretch(1)
         b.badge = QLabel()
         b.badge.setObjectName("navBadge")
+        b.badge.setFixedHeight(18)
+        b.badge.setAlignment(Qt.AlignCenter)
         b.badge.hide()
-        inner.addWidget(b.badge)
+        inner.addWidget(b.badge, 0, Qt.AlignVCenter)
         self.nav.addButton(b)
         self.nav_buttons[key] = b
         return b

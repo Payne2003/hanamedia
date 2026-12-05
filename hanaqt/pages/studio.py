@@ -14,7 +14,7 @@ from ..api import run_async
 from ..base import Page, scroll
 from ..settings_store import prefs
 from ..visuals import ImagePicker, SceneArt, load_pixmap
-from ..widgets import (Pill, Segmented, StatCard, Switch, button, confirm, field, fill, hline, label, note,
+from ..widgets import (colors, Pill, Segmented, StatCard, Switch, button, confirm, field, fill, hline, label, note,
                        page_header, row, section, set_icon, stat_row, switch_row, table, themed)
 
 STATUS = {"waiting": "Chờ", "running": "Đang chạy", "done": "Xong", "error": "Lỗi"}
@@ -113,7 +113,7 @@ class JobCard(QFrame):
         self.job = None
         self.setObjectName("jobCard")
         self.setFixedHeight(224)
-        self.setMinimumWidth(240)
+        self.setMinimumWidth(230)
         self.setCursor(Qt.PointingHandCursor)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(1, 1, 1, 1)
@@ -218,7 +218,7 @@ class JobCard(QFrame):
         self.check.blockSignals(False)
         self.page.fill_menu(self.more.menu(), job)
         name = "download" if done else "more"
-        set_icon(self.more, "download" if name == "download" else "list", "muted", size=15)
+        set_icon(self.more, "download" if name == "download" else "more-h", "muted", size=15)
 
 
 class StudioPage(Page):
@@ -254,8 +254,8 @@ class StudioPage(Page):
         self.views.addWidget(self.detail)
 
         root = QVBoxLayout(queue_view)
-        root.setContentsMargins(28, 22, 28, 12)
-        root.setSpacing(12)
+        root.setContentsMargins(28, 30, 28, 12)
+        root.setSpacing(16)
 
         # ---- đầu trang ----
         self.folder_btn = button("Thư mục kết quả", icon="folder", slot=self.open_or_pick_folder)
@@ -289,12 +289,12 @@ class StudioPage(Page):
         left.setSpacing(10)
         head = QHBoxLayout()
         self.heading = label("Hàng đợi", "h1", wrap=False)
-        self.heading_count = label("", "muted", wrap=False)
+        self.heading.setTextFormat(Qt.RichText)
+        self.heading_count = self.heading
         self.copy_btn = button("Sao chép tất cả", icon="copy", slot=self.copy_all)
         self.pause_btn = button("Dừng nhận mới", icon="pause", slot=self.pause)
         self.run_btn = button("Chạy", primary=True, icon="play", slot=self.run)
         head.addWidget(self.heading)
-        head.addWidget(self.heading_count, 0, Qt.AlignBottom)
         head.addStretch(1)
         for b in (self.copy_btn, self.pause_btn, self.run_btn):
             head.addWidget(b)
@@ -304,7 +304,7 @@ class StudioPage(Page):
         self.filters.changed.connect(self.set_filter)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Tìm prompt…")
-        self.search.setFixedWidth(200)
+        self.search.setFixedWidth(160)
         themed(self.search, lambda c: self._search_icon(c))
         self.search.textChanged.connect(lambda: (self._reset_page(), self.render()))
         frow.addWidget(self.filters)
@@ -315,6 +315,7 @@ class StudioPage(Page):
         self.select_all = QCheckBox("Chọn tất cả")
         self.select_all.clicked.connect(self.toggle_all)
         self.delete_btn = button("Xóa (0)", icon="trash", slot=self.delete_selected)
+        self.delete_btn.setProperty("small", True)
         self.grid_btn = QToolButton()
         self.list_btn = QToolButton()
         for b, mode, ic in ((self.grid_btn, "grid", "grid"), (self.list_btn, "list", "list")):
@@ -367,16 +368,23 @@ class StudioPage(Page):
         # ---- khung tạo video ----
         panel = QFrame()
         panel.setObjectName("section")
+        panel.setProperty("compose", True)
         panel.setFixedWidth(330)
+        compose = QFrame()
+        compose.setObjectName("compose")
         pl = QVBoxLayout(panel)
         pl.setContentsMargins(0, 0, 0, 0)
+        cwrap = QVBoxLayout(compose)
+        cwrap.setContentsMargins(0, 0, 0, 0)
+        cwrap.setSpacing(0)
+        pl.addWidget(compose)
         inner = QWidget()
         cl = QVBoxLayout(inner)
-        cl.setContentsMargins(14, 14, 14, 14)
-        cl.setSpacing(7)
+        cl.setContentsMargins(14, 14, 14, 6)
+        cl.setSpacing(6)
         area = scroll(inner)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        pl.addWidget(area)
+        cwrap.addWidget(area, 1)
         top = QHBoxLayout()
         self.compose_title = label("Tạo video", "h2", wrap=False)
         top.addWidget(self.compose_title, 1)
@@ -395,7 +403,7 @@ class StudioPage(Page):
         self.prompts = QPlainTextEdit()
         self.prompts.setPlaceholderText("Mỗi dòng là một prompt. Viết mô tả video bạn muốn tạo…")
         self.prompts.setPlainText(prefs.get("huy-runner-draft", ""))
-        self.prompts.setFixedHeight(66)
+        self.prompts.setFixedHeight(58)
         self.prompts.textChanged.connect(self.count_prompts)
         cl.addWidget(self.prompts)
 
@@ -425,7 +433,7 @@ class StudioPage(Page):
         mg = QGridLayout(self.muse_box)
         mg.setContentsMargins(0, 0, 0, 0)
         mg.setHorizontalSpacing(10)
-        mg.setVerticalSpacing(7)
+        mg.setVerticalSpacing(6)
         self.v_aspect = combo(ASPECTS, saved.get("aspect", "16:9"))
         self.v_duration = combo(DURATIONS, str(saved.get("duration") or "10") if saved.get("duration") != 0 else "")
         self.v_resolution = combo(RESOLUTIONS, saved.get("resolution", "1080p"))
@@ -477,10 +485,26 @@ class StudioPage(Page):
         self.cost.setRange(0.01, 100000)
         self.cost.setValue(1)
         self.operation = combo([("auto", "Tự gửi & tải"), ("assisted", "Điền sẵn để tôi gửi")])
-        mg.addWidget(field("Credit / video", self.cost), 7, 0)
-        mg.addWidget(field("Cách chạy", self.operation), 7, 1)
+        # Không có trong ảnh thiết kế nhưng là chức năng thật (credit, cách gửi, Chrome ẩn): giữ, thu gọn dưới "Tùy chọn nâng cao".
+        self.advanced_btn = QPushButton("Tùy chọn nâng cao")
+        self.advanced_btn.setProperty("ghost", True)
+        self.advanced_btn.setCheckable(True)
+        self.advanced_btn.setCursor(Qt.PointingHandCursor)
+        set_icon(self.advanced_btn, "chevron-right", "muted", size=12)
+        self.advanced = QWidget()
+        ag = QGridLayout(self.advanced)
+        ag.setContentsMargins(0, 0, 0, 0)
+        ag.setHorizontalSpacing(10)
+        ag.setVerticalSpacing(6)
+        ag.addWidget(field("Credit / video", self.cost), 0, 0)
+        ag.addWidget(field("Cách chạy", self.operation), 0, 1)
         self.headless = Switch()
-        mg.addWidget(switch_row("Chạy ẩn cửa sổ Chrome", self.headless), 8, 0, 1, 2)
+        ag.addWidget(switch_row("Chạy ẩn cửa sổ Chrome", self.headless), 1, 0, 1, 2)
+        self.advanced.hide()
+        self.advanced_btn.toggled.connect(lambda on: (self.advanced.setVisible(on), set_icon(
+            self.advanced_btn, "chevron-down" if on else "chevron-right", "muted", size=12)))
+        mg.addWidget(self.advanced_btn, 7, 0, 1, 2, Qt.AlignLeft)
+        mg.addWidget(self.advanced, 8, 0, 1, 2)
         cl.addWidget(self.muse_box)
         for w in (self.v_aspect, self.v_duration, self.v_resolution, self.v_account):
             w.currentIndexChanged.connect(self.save_video_settings)
@@ -510,8 +534,12 @@ class StudioPage(Page):
         cl.addStretch(1)
         self.create_btn = button("Chạy ngay", primary=True, icon="zap", slot=lambda: self.add_jobs(True))
         self.add_btn = button("Chỉ thêm vào hàng đợi", icon="plus", slot=lambda: self.add_jobs(False))
-        cl.addWidget(self.create_btn)
-        cl.addWidget(self.add_btn)
+        actions = QVBoxLayout()
+        actions.setContentsMargins(14, 6, 14, 14)
+        actions.setSpacing(7)
+        actions.addWidget(self.create_btn)
+        actions.addWidget(self.add_btn)
+        cwrap.addLayout(actions)
         main.addWidget(panel)
         for c in inner.findChildren(QComboBox):
             c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -877,7 +905,8 @@ class StudioPage(Page):
         for key in labels:
             n = total if key == "all" else counts.get(key, 0)
             self.filters.set_text(key, f"{labels[key]}  {n}")
-        self.heading_count.setText(f"{total} tác vụ")
+        muted = colors()["muted"]
+        self.heading.setText(f'Hàng đợi&nbsp;<span style="font-size:12px; font-weight:500; color:{muted}">{total} tác vụ</span>')
         query = self.search.text().lower()
         self.visible = [j for j in jobs if (self.filter == "all" or j["_group"] == self.filter)
                         and query in str(j.get("prompt", "")).lower()]
@@ -920,11 +949,13 @@ class StudioPage(Page):
             first = self.page_index * PAGE_SIZE
             shown = self.visible[first:first + PAGE_SIZE]
             self._show_cards(shown, jobs, veo)
-            self.pager.setText(f"{first + 1 if shown else 0}–{first + len(shown)} · Trang {self.page_index + 1}/{pages}")
+            page_no = f"{self.page_index + 1}" if pages == 1 else f"{self.page_index + 1}/{pages}"
+            self.pager.setText(f"{first + 1 if shown else 0}–{first + len(shown)} · Trang {page_no}")
             self.prev_btn.setEnabled(self.page_index > 0)
             self.next_btn.setEnabled(self.page_index < pages - 1)
-            for w in (self.pager, self.prev_btn, self.next_btn):
-                w.setVisible(True)
+            self.pager.setVisible(True)
+            for w in (self.prev_btn, self.next_btn):
+                w.setVisible(pages > 1)
         else:
             self._fill_table(jobs, veo)
             for w in (self.pager, self.prev_btn, self.next_btn):
@@ -956,7 +987,7 @@ class StudioPage(Page):
     def _layout_cards(self):
         n = getattr(self, "_shown_count", 0)
         width = self.grid_area.viewport().width() or 900
-        cols = max(1, min(4, (width + 13) // (290 + 13)))
+        cols = max(1, min(4, (width + 13) // (262 + 13)))
         if getattr(self, "_layout_key", None) == (n, cols):
             return
         self._layout_key = (n, cols)

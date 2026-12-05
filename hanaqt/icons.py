@@ -49,6 +49,8 @@ PATHS = {
     "chevron-right": '<path d="M9 6l6 6-6 6"/>',
     "chevron-left": '<path d="M15 6l-6 6 6 6"/>',
     "chevron-down": '<path d="M6 9l6 6 6-6"/>',
+    "chevron-up": '<path d="M6 15l6-6 6 6"/>',
+    "more-h": '<circle cx="5" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/>',
     "trash": '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     "box": '<rect x="4" y="4" width="16" height="16" rx="2"/>',
     "send": '<path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/>',

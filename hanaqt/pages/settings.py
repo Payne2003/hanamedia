@@ -26,6 +26,11 @@ class SettingsPage(Page):
     key = "settings"
     title = "Cài đặt"
 
+    def _retired(self, box):
+        """Thẻ đã bỏ khỏi giao diện: vẫn giữ widget (ẩn, có cha) để phần đọc trạng thái không lỗi; khóa đã lưu không bị xóa."""
+        box.setParent(self)
+        box.hide()
+
     def __init__(self, window):
         super().__init__(window)
         self.models = []
@@ -124,7 +129,7 @@ class SettingsPage(Page):
                          self.gemini_remove))
         bl.addWidget(row(button("Cách lấy API key", icon="link", slot=lambda: self.post("/api/gemini-api/key-page", {}, refresh=False))))
         bl.addStretch(1)
-        grid.addWidget(box, 1, 0)
+        self._retired(box)  # người dùng yêu cầu bỏ thẻ Gemini API khỏi giao diện
 
         # ---- Viết prompt tiếng Anh ----
         self.chatgpt_badge = Pill("", "muted")
@@ -145,7 +150,7 @@ class SettingsPage(Page):
             "/api/content/web-login", {"engine": "chatgpt"},
             ok_message="Đã mở Chrome. Đăng nhập ChatGPT, thấy ô nhắn tin thì đóng hẳn cửa sổ đó."))))
         bl.addStretch(1)
-        grid.addWidget(box, 1, 1)
+        self._retired(box)  # người dùng yêu cầu bỏ thẻ Viết prompt tiếng Anh khỏi giao diện
 
         # ---- Thư mục + hiệu năng ----
         box, bl = section("Thư mục & hiệu năng")
@@ -166,7 +171,7 @@ class SettingsPage(Page):
                                                       ok_message="Đã bật tăng tốc GPU." if on else "Đã tắt GPU: dùng CPU."))
         bl.addWidget(row(label("Dùng GPU để nâng 4K / ghép video khi có", wrap=False), None, self.gpu, stretch_end=False))
         bl.addStretch(1)
-        grid.addWidget(box, 2, 0)
+        grid.addWidget(box, 1, 0)
 
         # ---- Giao diện ----
         self.theme_pill = Pill("", "accent")
@@ -205,7 +210,7 @@ class SettingsPage(Page):
             self.theme_cards[key] = card_
         bl.addLayout(cards)
         bl.addStretch(1)
-        grid.addWidget(box, 2, 1)
+        grid.addWidget(box, 1, 1)
 
         # ---- Cập nhật ----
         self.update_pill = Pill("", "muted")
@@ -219,7 +224,7 @@ class SettingsPage(Page):
         bl.addWidget(self.update_check)
         bl.addWidget(self.update_install)
         bl.addStretch(1)
-        grid.addWidget(box, 3, 0)
+        grid.addWidget(box, 2, 0)
 
         # ---- Hỗ trợ & nhật ký ----
         box, bl = section("Hỗ trợ & nhật ký")
@@ -245,7 +250,7 @@ class SettingsPage(Page):
                          button("Mở hỗ trợ", primary=True, icon="help", slot=self.window.open_support)))
         bl.addWidget(label("Nhật ký chỉ gồm phiên bản, cấu hình máy và lỗi tác vụ; không chứa prompt, cookie, mật khẩu hay OTP.", "small"))
         bl.addStretch(1)
-        grid.addWidget(box, 3, 1)
+        grid.addWidget(box, 2, 1)
         lay.addStretch(1)
         self._veo_mode()
 
