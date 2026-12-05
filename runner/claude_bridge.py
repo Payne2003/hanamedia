@@ -553,9 +553,15 @@ def parse(path):
                 duration = end - start if start is not None and end is not None else None
             scene = item.get("scene")
             codes = item.get("characters") if isinstance(item.get("characters"), list) else []
+            ref = item.get("scene_ref") if isinstance(item.get("scene_ref"), dict) else {}
             scenes.append({"scene": scene if isinstance(scene, int) else index + 1,
                            "duration": round(duration, 1) if duration and duration > 0 else None, "prompt": prompt,
-                           "characters": [c for c in dict.fromkeys(str(x).strip() for x in codes[:20]) if c]})
+                           "characters": [c for c in dict.fromkeys(str(x).strip() for x in codes[:20]) if c],
+                           # Reference Studio: mã cảnh ổn định + prompt / ảnh mở đầu riêng của cảnh (không bắt buộc)
+                           "scene_code": " ".join(str(item.get("scene_code") or "").split())[:40],
+                           "title": " ".join(str(item.get("title") or item.get("name") or "").split())[:200],
+                           "scene_ref": {"prompt": " ".join(str(ref.get("prompt") or "").split())[:5000],
+                                         "image": str(ref.get("image") or "").strip()[:400]}})
     else:
         lines = _prompt_lines(raw)[:MAX_SCENES]
         # Số giây từng dòng: groups_<ten>.json (workflow gộp cảnh thành prompt 8–10 giây) → shots.txt của gói tool,

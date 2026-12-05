@@ -830,6 +830,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"error": str(error)}, 404)
         if path == "/api/projects":
             return self.reply({"projects": self.server.store.characters.projects()})
+        if path == "/api/references/projects":
+            return self.reply({"projects": self.server.store.characters.projects()})
+        reference_match = re.fullmatch(r"/api/references/project/([a-f0-9]{32})", path)
+        if reference_match:
+            try:
+                return self.reply(self.server.store.references.overview(reference_match.group(1)))
+            except ValueError as error:
+                return self.reply({"error": str(error)}, 404)
         project_match = re.fullmatch(r"/api/project/([a-f0-9]{32})", path)
         if project_match:
             try:
@@ -1375,6 +1383,57 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": str(error)[:400]}, 400)
         return self.reply({"error": "Không tìm thấy."}, 404)
 
+    def reference_action(self, action, body):
+        """Reference Studio: tạo / duyệt ảnh Master và ảnh cảnh qua Muse, Auto Mapper. Tác vụ tốn lượt Muse cần xác nhận."""
+        store, engine = self.server.store, self.server.engine
+        refs = store.references
+        project = str(body.get("project_id") or "")
+        try:
+            if action == "start":
+                result = refs.start(project, body.get("options"))
+            elif action in ("pause", "resume"):
+                refs.set_state(project, "paused" if action == "pause" else "running")
+                result = {}
+            elif action == "enabled":
+                refs.set_enabled(project, body.get("enabled") is True)
+                result = {}
+            elif action == "estimate":
+                result = refs.estimate(project)
+            elif action == "map-apply":
+                result = refs.map_apply(project or None)
+            elif action == "generate":
+                refs.generate_one(str(body.get("kind") or ""), str(body.get("target_id") or ""), body.get("confirm") is True)
+                result = {}
+            elif action == "retry":
+                refs.retry(str(body.get("task_id") or ""), body.get("confirm") is True)
+                result = {}
+            elif action == "cancel":
+                refs.cancel(str(body.get("task_id") or ""))
+                result = {}
+            elif action == "fetch":
+                engine.fetch_reference(str(body.get("task_id") or ""))
+                result = {}
+            elif action == "scene-image":
+                origin = body.get("origin") if body.get("origin") in ("upload", "library") else "library"
+                result = {"ref_id": refs.add_scene_ref(str(body.get("scene_id") or ""), str(body.get("token") or ""), origin,
+                                                       approve=body.get("approve") is True)}
+            elif action == "scene-approve":
+                refs.approve_scene_ref(str(body.get("ref_id") or ""))
+                result = {}
+            elif action == "scene-prompt":
+                refs.set_scene_ref_prompt(str(body.get("scene_id") or ""), body.get("prompt") or "")
+                result = {}
+            elif action == "master-approve":
+                store.characters.approve_asset(str(body.get("asset_id") or ""))
+                refs.map_apply()
+                result = {}
+            else:
+                return self.reply({"error": "Không tìm thấy thao tác."}, 404)
+        except NeedsConfirm as question:
+            return self.reply({"ok": False, "confirm": str(question)})
+        engine.changed.set()
+        return self.reply({"ok": True, **(result or {})})
+
     def claude_bridge(self, path, body):  # noqa: C901
         """Workflow Claude (hanamedia-wildlife-workflow): gửi video vào input/, đọc kết quả trong output/ của thư mục chung."""
         from runner import claude_bridge as bridge
@@ -1550,17 +1609,21 @@ class Handler(BaseHTTPRequestHandler):
             if not bridge.inside(folder, file):
                 raise ValueError("File kết quả không nằm trong thư mục output của HanaMedia.")
             data = self.server.skills.review.import_data(file, self.server.skills.review_required())
-            if not data["characters"]:
-                return self.reply({"scene_ids": None, "characters": 0})
             known = store.setting("claude_char_projects", {})
             key = bridge.folder_key(file)
-            record = known.get(key) or {}
-            ids = record.get("scene_ids") or []
-            with store.connect() as db:
-                alive = db.execute(f"SELECT count(*) FROM scenes WHERE id IN ({','.join('?' * len(ids))})", ids).fetchone()[0] if ids else 0
-            if not ids or alive != len(data["scenes"]) or len(ids) != len(data["scenes"]):
-                record = store.characters.import_workflow(data["name"], data["characters"], data["scenes"])
-                known[key] = {"project_id": record["project_id"], "scene_ids": record["scene_ids"], "characters": record["characters"]}
+            # Một dự án cho mỗi kết quả (kể cả không có nhân vật): cảnh khớp theo mã cảnh khi nhập lại bản đã sửa, giữ ảnh cảnh
+            # / Master đã duyệt của cảnh không đổi (Reference Studio).
+            legacy = (known.get(key) or {}).get("project_id")
+            if legacy and re.fullmatch(r"[a-f0-9]{32}", str(legacy)):
+                with store.connect() as db:  # dự án tạo bởi bản trước (chưa có folder_key): nhập tiếp vào chính dự án đó
+                    db.execute("UPDATE projects SET folder_key=? WHERE id=? AND folder_key=''", (key, legacy))
+            record = store.references.sync_workflow(data["name"], data, key, Path(file).parent)
+            if store.setting("reference_auto", False) is True:
+                # Người dùng bật "Tự tạo ảnh tham chiếu khi nhập kịch bản": bắt đầu lượt tạo Master + ảnh cảnh (chỉ ảnh)
+                options = store.setting("reference_options", {})
+                store.references.start(record["project_id"], options if isinstance(options, dict) else {})
+                self.server.engine.changed.set()
+            known[key] = {"project_id": record["project_id"], "scene_ids": record["scene_ids"], "characters": record["characters"]}
             known[key]["file"] = file
             store.save_setting("claude_char_projects", dict(list(known.items())[-40:]))
             # Workflow (Claude / Codex) đã tạo ảnh tham chiếu thì lấy luôn: duyệt làm Master + gắn vào các cảnh
@@ -2268,6 +2331,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(self.server.api_public(engine))
             elif path == "/api/content/web-stop":
                 (self.server.chatgpt_web if body.get("engine") == "chatgpt" else self.server.gemini_web).cancel()
+            elif path.startswith("/api/references/"):
+                return self.reference_action(path[len("/api/references/"):], body)
             elif path == "/api/open-folder":
                 folder = store.setting("output_folder")
                 if not folder or not Path(folder).is_dir():

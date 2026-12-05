@@ -476,15 +476,15 @@ class AgentsPage(Page):
             batch = str(uuid.uuid4()) if again else r.get("batch")
             opts = dict(options, duration=0, folder=r.get("name"))
             scene_ids, chars, note = None, 0, ""
-            if r.get("has_characters"):
-                try:
-                    c = self.api.post("/api/claude/characters", {"path": path})
-                    scene_ids, chars = c.get("scene_ids"), c.get("characters") or 0
-                    imported = ((c.get("images") or {}).get("imported")) or []
-                    if imported:
-                        note = f" Workflow đã tạo ảnh tham chiếu cho {len(imported)} nhân vật ({', '.join(imported)})."
-                except Exception as error:  # noqa: BLE001 - giống bản web: báo lỗi rồi vẫn đưa prompt vào
-                    note = f" Chưa tạo được danh sách nhân vật: {error}"
+            # Mọi kết quả đều thành dự án có Scene ID (Reference Studio cần cả cảnh không có nhân vật).
+            try:
+                c = self.api.post("/api/claude/characters", {"path": path})
+                scene_ids, chars = c.get("scene_ids"), c.get("characters") or 0
+                imported = ((c.get("images") or {}).get("imported")) or []
+                if imported:
+                    note = f" Workflow đã tạo ảnh tham chiếu cho {len(imported)} nhân vật ({', '.join(imported)})."
+            except Exception as error:  # noqa: BLE001 - giống bản web: báo lỗi rồi vẫn đưa prompt vào
+                note = f" Chưa tạo được dự án cảnh / nhân vật: {error}"
             for start in range(0, len(prompts), 200):
                 group = prompts[start:start + 200]
                 self.api.post("/api/jobs", {"prompts": group, "cost": cost, "mode": "text", "batch": batch, "append": start,

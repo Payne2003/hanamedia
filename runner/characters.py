@@ -66,7 +66,7 @@ def migrate(db):
 
 
 CHARACTER_STATUSES = ("draft", "generating", "review", "approved")
-ASSET_ORIGINS = ("flow", "upload", "library")
+ASSET_ORIGINS = ("flow", "upload", "library", "muse")
 TASK_ACTIVE = ("waiting", "running")
 ID = re.compile(r"[a-f0-9]{32}")
 
@@ -333,7 +333,10 @@ class CharacterRegistry:
     # ---------- Đọc dữ liệu ----------
     def referenced_tokens(self, db):
         """Ảnh mà nhân vật đang dùng: không được dọn khi khởi động hoặc khi xóa khỏi thư viện."""
-        return {row["image_token"] for row in db.execute("SELECT image_token FROM character_assets")}
+        tokens = {row["image_token"] for row in db.execute("SELECT image_token FROM character_assets")}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scene_refs'").fetchone():
+            tokens.update(row["image_token"] for row in db.execute("SELECT image_token FROM scene_refs"))  # ảnh cảnh
+        return tokens
 
     def projects(self):
         with self.store.connect() as db:
