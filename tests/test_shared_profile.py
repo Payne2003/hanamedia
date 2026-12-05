@@ -42,7 +42,10 @@ class GateTests(unittest.TestCase):
 
 class SharedAccountServerTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        # addCleanup (không dùng tearDown): dọn thư mục tạm SAU khi máy chủ thử đã đóng (cleanup chạy ngược thứ tự đăng ký),
+        # tránh WinError 32 trên Windows khi file studio.sqlite3 còn đang được giữ.
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.store = Store(self.root / "studio.sqlite3")
 
@@ -56,9 +59,6 @@ class SharedAccountServerTests(unittest.TestCase):
                 Engine.released += 1
                 return not self.flow_busy
         self.engine = Engine()
-
-    def tearDown(self):
-        self.temp.cleanup()
 
     def server(self):
         server = AppServer(0, self.store, self.engine)
