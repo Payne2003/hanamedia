@@ -87,6 +87,22 @@ class KeyVault:
             result[provider]=dict(name=spec['name'],configured=bool(key),source=source if key else 'missing',**self.options(provider))
         return result
 
+    def private_record(self, name):
+        """Bản ghi bí mật riêng của tool (tên bắt đầu bằng '_'), vd mật khẩu proxy; không bao giờ ra GET /api/state."""
+        if not str(name).startswith('_'):raise APIError('Tên bản ghi không hợp lệ.')
+        with self.lock:
+            return self.read().get(name, {})
+
+    def save_private_record(self, name, value):
+        if not str(name).startswith('_'):raise APIError('Tên bản ghi không hợp lệ.')
+        with self.lock:
+            records = self.read()
+            if value:
+                records[name] = value
+            else:
+                records.pop(name, None)
+            private_write(self.path, self.crypt(json.dumps(records).encode()))
+
     def muse_proxy(self):
         with self.lock:
             return self.read().get('_muse_proxy', {})

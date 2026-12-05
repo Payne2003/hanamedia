@@ -14,7 +14,7 @@ import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from runner import content
 from runner.gemini_web import GeminiWebRunner
@@ -284,6 +284,11 @@ class AppServer(ThreadingHTTPServer):
         # Gemini API: khóa lưu mã hóa trong kho khóa của máy (không lưu dạng chữ thường, không trả về giao diện).
         from runner.ai_api import KeyVault
         self.key_vault = KeyVault(self.data_dir)
+        from runner.proxy_profiles import ProxyProfiles
+        self.proxy_profiles = ProxyProfiles(store, self.key_vault)  # Proxy Store › Proxy của tôi (mật khẩu trong KeyVault)
+        from runner.proxy_store_client import ProxyStoreClient
+        self.proxy_store = ProxyStoreClient(store, self.key_vault, self.proxy_profiles,
+                                            lambda: store.setting("license_token") or None)
         self.gemini_web.api_session = lambda: self.api_session("gemini")
         # Chatbot hỗ trợ khách: FAQ trước, rồi Gemini (khóa của chủ tool, giới hạn lượt/ngày), hết lượt → Zalo.
         self.support = SupportChat(store, allowed=lambda: self.license.allows("create_jobs"))
@@ -801,6 +806,12 @@ class Handler(BaseHTTPRequestHandler):
             if manager.issuer_context():
                 data["dashboard"] = manager.dashboard()
             return self.reply(data)
+        if path == "/api/proxies":
+            engine = self.server.engine
+            return self.reply(self.server.proxy_profiles.public(getattr(engine, "muse_proxy_endpoint", ""),
+                                                                getattr(engine, "muse_proxy_revision", "")))
+        if path == "/api/proxy-store" or path.startswith("/api/proxy-store/"):
+            return self.proxy_store_get(path[len("/api/proxy-store"):].strip("/"))
         if path == "/api/library":
             return self.reply({"images": self.server.store.library_images()})
         if path.startswith("/api/media") and self.media_get(path):
@@ -953,6 +964,66 @@ class Handler(BaseHTTPRequestHandler):
             return chosen
         finally:
             self.server.folder_lock.release()
+
+    # ---- Proxy Store: cầu nối tới máy chủ bán hàng (giá / kho / đơn / quyền seller đều do máy chủ đó quyết định) ----
+    ADMIN_GET = {"report": "report", "orders": "orders", "stock": "stock", "audit": "audit"}
+
+    def proxy_store_get(self, action):
+        from runner.proxy_store_client import StoreClientError
+        client = self.server.proxy_store
+        query = parse_qs(urlsplit(self.path).query)
+        try:
+            if action == "":
+                return self.reply(client.public())
+            if action == "catalog":
+                return self.reply(client.catalog())
+            if action == "orders":
+                return self.reply({"orders": client.orders()})
+            if action == "entitlements":
+                return self.reply({"entitlements": client.entitlements()})
+            if action.startswith("admin/") and action[6:] in self.ADMIN_GET:
+                params = {k: v[0] for k, v in query.items() if k in ("status", "q", "sku") and v and v[0]}
+                suffix = ("?" + urlencode(params)) if params else ""
+                return self.reply(client.admin("GET", self.ADMIN_GET[action[6:]] + suffix))
+            return self.reply({"error": "Không có API này."}, 404)
+        except StoreClientError as error:
+            return self.reply({"error": str(error), **error.extra}, error.status)
+
+    def proxy_store_post(self, action, body):
+        from runner.proxy_store_client import StoreClientError
+        client = self.server.proxy_store
+        oid = str(body.get("id") or "")
+        try:
+            if action == "config":
+                return self.reply({"ok": True, **client.configure(body.get("url"))})
+            if action == "login":
+                return self.reply({"ok": True, **client.login()})
+            if action == "order":
+                total = body.get("expected_total_vnd")
+                return self.reply({"ok": True, "order": client.create_order(
+                    body.get("items"), total if type(total) is int else None, str(body.get("idempotency_key") or "") or None,
+                    str(body.get("renew_of") or "") or None)})
+            if action == "pay":
+                return self.reply({"ok": True, "order": client.pay(oid)})
+            if action == "cancel":
+                return self.reply({"ok": True, "order": client.cancel(oid)})
+            if action == "order-status":
+                return self.reply({"ok": True, "order": client.order(oid)})
+            if action == "sync":
+                return self.reply({"ok": True, **client.sync()})
+            if action == "seller-login":
+                return self.reply({"ok": True, **client.seller_login(body.get("admin_token"))})
+            if action == "seller-logout":
+                return self.reply({"ok": True, **client.seller_logout()})
+            admin_post = {"admin/product": "products", "admin/import": "stock/import", "admin/stock-status": "stock/status"}
+            if action in admin_post:
+                return self.reply({"ok": True, **client.admin("POST", admin_post[action], body)})
+            if action in ("admin/retry", "admin/refund") and re.fullmatch(r"[A-Z0-9-]{4,40}", oid):
+                return self.reply({"ok": True, **client.admin("POST", f"orders/{oid}/{action[6:]}",
+                                                               {"reason": str(body.get("reason") or "")})})
+            return self.reply({"error": "Không có thao tác này."}, 404)
+        except StoreClientError as error:
+            return self.reply({"error": str(error), **error.extra}, error.status)
 
     def is_owner(self):
         """Chỉ máy Super Admin (giữ khóa ký gốc) mới dùng nhiều workflow / sửa kỹ năng."""
@@ -1852,6 +1923,27 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.key_vault.save_muse_proxy(record)
                 store.save_setting("muse_proxy", proxy)
                 store.save_setting("muse_proxy_revision", uuid.uuid4().hex)
+            elif path.startswith("/api/proxy-store/"):
+                return self.proxy_store_post(path[len("/api/proxy-store/"):], body)
+            elif path.startswith("/api/proxies/"):
+                from runner.proxy_profiles import ProxyError
+                profiles, action = self.server.proxy_profiles, path[len("/api/proxies/"):]
+                try:
+                    if action == "save":
+                        return self.reply({"ok": True, "id": profiles.save(body)})
+                    if action == "delete":
+                        profiles.delete(str(body.get("id") or ""))
+                    elif action == "check":
+                        return self.reply({"ok": True, **profiles.check(str(body.get("id") or ""))})
+                    elif action == "apply":
+                        busy = bool(getattr(self.server.engine, "threads", None))
+                        return self.reply({"ok": True, **profiles.apply(str(body.get("id") or ""), busy)})
+                    elif action == "system":
+                        return self.reply({"ok": True, **profiles.use_system()})
+                    else:
+                        return self.reply({"error": "Không có thao tác này."}, 404)
+                except ProxyError as error:
+                    return self.reply({"error": str(error)}, 400)
             elif path == "/api/settings/gpu":
                 store.save_setting("gpu_encode", body.get("enabled") is True)
             elif path == "/api/settings/shared-account":
