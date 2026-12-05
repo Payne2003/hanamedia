@@ -38,8 +38,25 @@ def kind_colors(c, kind):
     }.get(kind, (c["muted"], c["panel2"], c["border2"]))
 
 
+def arrow_file(direction, color):
+    """Lưu mũi tên (PNG) vào thư mục tạm để QSS dùng làm image: url(...)."""
+    import os
+    import tempfile
+    from . import icons
+    folder = os.path.join(tempfile.gettempdir(), "hanamedia-qss")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"chevron-{direction}-{color.lstrip('#')}.png")
+    if not os.path.exists(path):
+        icons.pixmap("chevron-" + direction, color, 12, 2.0).save(path, "PNG")
+    return path.replace("\\", "/")
+
+
 def stylesheet(name="dark"):
     c = palette(name)
+    try:
+        down, up = arrow_file("down", c["muted"]), arrow_file("up", c["muted"])
+    except Exception:  # không có QApplication (test thuần) → bỏ ảnh mũi tên
+        down = up = ""
     pills = "\n".join(
         f'QLabel#pill[kind="{k}"] {{ color: {fg}; background: {bg}; border: 1px solid {line}; }}\n'
         f'QFrame#note[kind="{k}"] {{ background: {bg}; border: 1px solid {line}; }}'
@@ -48,6 +65,7 @@ def stylesheet(name="dark"):
 QWidget {{ color: {c['text']}; font-size: 13px; }}
 QMainWindow, QDialog, QMessageBox, QInputDialog, QStackedWidget, QAbstractScrollArea {{ background: {c['bg']}; }}
 QWidget#body, QWidget#pageInner {{ background: {c['bg']}; }}
+QFrame#section QStackedWidget, QFrame#card QStackedWidget {{ background: transparent; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QAbstractItemView {{ background: {c['panel']}; selection-background-color: {c['accent_soft']}; selection-color: {c['text']}; outline: 0; }}
 QMenu, QToolTip {{ background: {c['panel']}; color: {c['text']}; border: 1px solid {c['border2']}; padding: 4px; }}
@@ -59,11 +77,12 @@ QLabel {{ background: transparent; }}
 QFrame#sidebar {{ background: {c['side']}; border-right: 1px solid {c['border']}; }}
 QLabel#brand {{ font-size: 19px; font-weight: 800; letter-spacing: 0.5px; }}
 QLabel#brandSub {{ color: {c['muted']}; font-size: 10px; letter-spacing: 2px; }}
-QLabel#navSection {{ color: {c['muted']}; font-size: 10px; font-weight: 700; letter-spacing: 2px; padding: 14px 10px 4px 10px; }}
+QLabel#navSection {{ color: {c['muted']}; font-size: 10px; font-weight: 700; letter-spacing: 2px; padding: 18px 10px 2px 10px; }}
 QFrame#sidebar QPushButton#nav {{ text-align: left; padding: 12px 14px; border: 1px solid transparent; border-radius: 9px;
     background: transparent; color: {c['text']}; font-size: 14px; font-weight: 600; }}
 QFrame#sidebar QPushButton#nav:hover:!checked {{ background: {c['panel2']}; }}
-QFrame#sidebar QPushButton#nav:checked {{ background: {c['accent_soft']}; border-color: {c['accent_line']}; color: {c['text']}; }}
+QFrame#sidebar QPushButton#nav:checked {{ background: {c['accent_soft']}; border-color: {c['accent_line']}; color: {c['text']};
+    border-left: 3px solid {c['accent']}; padding-left: 12px; }}
 QLabel#navBadge {{ background: {c['accent_soft']}; color: {c['accent_fg']}; border-radius: 8px; padding: 1px 7px; font-size: 11px; font-weight: 700; }}
 QFrame#sideFoot {{ border-top: 1px solid {c['border']}; }}
 QLabel#statusDot {{ color: {c['success']}; font-weight: 600; }}
@@ -160,7 +179,21 @@ QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     selection-background-color: {c['accent']}; selection-color: {c['accent_text']}; }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {c['accent_line']}; }}
 QLineEdit:disabled, QComboBox:disabled, QPlainTextEdit:disabled {{ color: {c['faint']}; }}
-QComboBox::drop-down {{ border: 0; width: 26px; }}
+QComboBox::drop-down {{ border: 0; width: 24px; subcontrol-origin: padding; subcontrol-position: center right; }}
+QComboBox::down-arrow {{ image: url("{down}"); width: 11px; height: 11px; }}
+QAbstractSpinBox {{ padding-right: 24px; }}
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ subcontrol-origin: border; width: 20px; border: 0;
+    border-left: 1px solid {c['border']}; background: transparent; }}
+QAbstractSpinBox::up-button {{ subcontrol-position: top right; border-top-right-radius: 8px; }}
+QAbstractSpinBox::down-button {{ subcontrol-position: bottom right; border-bottom-right-radius: 8px; border-top: 1px solid {c['border']}; }}
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{ background: {c['panel2']}; }}
+QAbstractSpinBox::up-arrow {{ image: url("{up}"); width: 9px; height: 9px; }}
+QAbstractSpinBox::down-arrow {{ image: url("{down}"); width: 9px; height: 9px; }}
+QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::down-arrow:disabled {{ image: none; }}
+QFrame#compose QLineEdit, QFrame#compose QComboBox, QFrame#compose QAbstractSpinBox {{ padding: 5px 9px; font-size: 12px; }}
+QFrame#compose QPlainTextEdit {{ padding: 6px 9px; font-size: 12px; }}
+QFrame#compose QLabel#fieldLabel {{ font-size: 11px; font-weight: 500; }}
+QFrame#compose QAbstractSpinBox {{ padding-right: 24px; }}
 QComboBox QAbstractItemView {{ border: 1px solid {c['border2']}; padding: 4px; }}
 QPlainTextEdit#log {{ font-family: "Cascadia Mono", "Consolas", "DejaVu Sans Mono", monospace; font-size: 12px;
     background: {c['input']}; }}

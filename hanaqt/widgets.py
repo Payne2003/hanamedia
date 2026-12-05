@@ -111,15 +111,61 @@ def page_header(eyebrow, title, subtitle="", actions=()):
     col.addWidget(w.eyebrow)
     col.addWidget(w.title)
     col.addWidget(w.subtitle)
-    w.subtitle.setVisible(bool(subtitle))
     lay.addLayout(col, 1)
+    w.subtitle.setVisible(bool(subtitle))  # sau khi gắn vào w: hiện widget chưa có cha sẽ thành cửa sổ riêng
     w.actions = QHBoxLayout()
     w.actions.setSpacing(8)
     for a in actions:
         w.actions.addWidget(a)
     lay.addLayout(w.actions)
-    lay.setAlignment(w.actions, Qt.AlignTop)
+    lay.setAlignment(w.actions, Qt.AlignVCenter)
     return w
+
+
+class FitStack(QWidget):
+    """Như QStackedWidget nhưng chỉ cao bằng trang đang mở: trang khác bị ẩn nên không tính vào bố cục
+    (QStackedWidget lấy trang cao nhất → tab ngắn bị giãn, chừa khoảng trống lớn)."""
+    currentChanged = Signal(int)
+
+    def __init__(self):
+        super().__init__()
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._pages = []
+        self._index = -1
+
+    def addWidget(self, page):
+        self._pages.append(page)
+        self._lay.addWidget(page)
+        page.setVisible(len(self._pages) == 1)
+        if self._index < 0:
+            self._index = 0
+            self.currentChanged.emit(0)
+        return len(self._pages) - 1
+
+    def count(self):
+        return len(self._pages)
+
+    def widget(self, index):
+        return self._pages[index] if 0 <= index < len(self._pages) else None
+
+    def currentIndex(self):
+        return self._index
+
+    def currentWidget(self):
+        return self.widget(self._index)
+
+    def setCurrentIndex(self, index):
+        if index == self._index or not 0 <= index < len(self._pages):
+            return
+        for i, page in enumerate(self._pages):
+            page.setVisible(i == index)
+        self._index = index
+        self.currentChanged.emit(index)
+
+    def setCurrentWidget(self, page):
+        if page in self._pages:
+            self.setCurrentIndex(self._pages.index(page))
 
 
 class Pill(QLabel):
@@ -137,6 +183,9 @@ class Pill(QLabel):
             self.setProperty("kind", kind)
             self.style().unpolish(self)
             self.style().polish(self)
+        # Chưa có cha mà gọi setVisible(True) thì Qt hiện nó thành cửa sổ riêng (ô trống có nút ─ □ ✕ trên Windows).
+        if text and self.parentWidget() is None:
+            return
         self.setVisible(bool(text))
 
 
@@ -166,8 +215,8 @@ class StatCard(QFrame):
         self.sub = label(sub, "statSub", wrap=False)
         for x in (self.caption, self.value, self.sub):
             col.addWidget(x)
-        self.sub.setVisible(bool(sub))
         lay.addLayout(col, 1)
+        self.sub.setVisible(bool(sub))  # sau khi gắn vào thẻ: hiện widget chưa có cha sẽ thành cửa sổ riêng
 
     def set(self, value, sub=None):
         self.value.setText(str(value))

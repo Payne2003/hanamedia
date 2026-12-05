@@ -120,9 +120,6 @@ class AccountsPage(Page):
     def on_state(self, state):
         super().on_state(state)
         accounts = self.accounts = state.get("accounts") or []
-        badge = self.window.nav_buttons[self.key].badge
-        badge.setText(str(len(accounts)))
-        badge.setVisible(bool(accounts))
         count = lambda f: sum(1 for a in accounts if f(a))
         self.st_total.set(str(len(accounts)))
         self.st_ready.set(str(count(lambda a: a.get("state") == "ready" or (a.get("state") == "new" and a.get("health") == "LIVE"))))

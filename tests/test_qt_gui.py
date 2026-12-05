@@ -26,10 +26,28 @@ SMOKE = textwrap.dedent(r'''
     threading.Thread(target=server.serve_forever, daemon=True).start()
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QEvent, QObject
     from hanaqt.api import ApiClient
     from hanaqt.app import MainWindow
+    client = ApiClient(server.origin)
+    # Bản quyền chế độ Super Admin có bảng tài khoản (khóa ký + tài khoản chỉ tạo trong thư mục tạm, không gọi mạng)
+    client.post("/api/license/init-signing", {"confirm": True})
+    client.post("/api/license/accounts", {"id": None, "name": "Khach test", "email": "k@example.test", "role": "user", "plan": "1y",
+                                          "start": "2026-12-01", "expires": "2027-12-01", "devices": "", "quota": 0, "amount": 0,
+                                          "permissions": []})
     qapp = QApplication(sys.argv)
-    w = MainWindow(ApiClient(server.origin), "HANA MEDIA test", os.path.join(sys.argv[1], "web", "logo.png"))
+
+    class StrayWindows(QObject):
+        """Widget chưa gắn cha mà bị hiện thì Qt mở nó thành cửa sổ riêng (ô trống có ─ □ ✕ trên Windows)."""
+        def eventFilter(self, obj, event):
+            if (event.type() == QEvent.Show and getattr(obj, "isWindow", lambda: False)() and obj is not globals().get("w")
+                    and type(obj).__name__ not in ("QMenu", "QToolTip", "SupportDialog", "QComboBoxPrivateContainer")):
+                print("STRAYWIN", type(obj).__name__, obj.objectName())
+            return False
+    stray = StrayWindows()
+    qapp.installEventFilter(stray)
+    w = None
+    w = MainWindow(client, "HANA MEDIA test", os.path.join(sys.argv[1], "web", "logo.png"))
     w.resize(1500, 950); w.show()
     keys = list(w.pages)
     def step(i=0):
@@ -80,6 +98,38 @@ class QtHelpers(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_QT, "chưa cài PySide6")
+class QtWidgetsLayout(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_fit_stack_is_as_tall_as_the_open_page_only(self):
+        from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+        from hanaqt.widgets import FitStack
+        tall, short = QWidget(), QWidget()
+        tall.setMinimumHeight(500)
+        QVBoxLayout(short).addWidget(QLabel("Chưa mở dự án nào " * 20, wordWrap=True))
+        stack = FitStack()
+        stack.addWidget(tall)
+        stack.addWidget(short)
+        stack.setCurrentIndex(1)
+        stack.resize(900, 10)
+        self.assertLess(stack.sizeHint().height(), 200)
+        self.assertLess(stack.layout().totalHeightForWidth(900), 200)
+        stack.setCurrentIndex(0)
+        self.assertGreaterEqual(stack.minimumSizeHint().height(), 500)
+
+    def test_pill_and_stat_card_never_pop_up_as_windows(self):
+        from hanaqt.widgets import Pill, StatCard
+        pill, card = Pill("Đang hoạt động", "ok"), StatCard("users", "Khách", "3", "Tổng 3 tài khoản")
+        self.assertFalse(pill.isVisible())
+        self.assertFalse(card.sub.isVisible())
+        self.assertFalse(card.sub.isWindow())
+
+
+@unittest.skipUnless(HAS_QT, "chưa cài PySide6")
 class QtPackaging(unittest.TestCase):
     def test_gui_package_name_does_not_clash_with_qt_on_case_insensitive_disks(self):
         # macOS/Windows không phân biệt hoa/thường: gói "qtgui" trùng framework QtGui trong bản .app và không nạp được.
@@ -102,6 +152,7 @@ class QtSmoke(unittest.TestCase):
         text = out.stdout
         self.assertIn("PAGES", text, out.stderr[-3000:])
         self.assertNotIn("UNCAUGHT", text, text[-4000:])
+        self.assertNotIn("STRAYWIN", text, text[-4000:])
         self.assertNotIn("Traceback", out.stderr, out.stderr[-4000:])
         pages = text.split("PAGES", 1)[1].split()[0].split(",")
         for key in ("studio", "agents", "narration", "voice", "media", "accounts", "skills", "license", "settings"):

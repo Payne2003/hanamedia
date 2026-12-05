@@ -10,13 +10,13 @@ from urllib.parse import quote
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QPlainTextEdit, QProgressBar, QSlider, QStackedWidget, QVBoxLayout, QWidget)
+                               QLineEdit, QPlainTextEdit, QProgressBar, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget)
 
 from ..api import run_async
 from .. import icons
 from ..base import Page, scroll_page
 from ..settings_store import prefs
-from ..widgets import (Pill, Segmented, StatCard, Switch, button, confirm, field, hline, label, note, page_header, row,
+from ..widgets import (FitStack, Pill, Segmented, StatCard, Switch, button, confirm, field, hline, label, note, page_header, row,
                        section, stat_row, themed)
 
 try:  # phát âm thanh ngay trong app; máy thiếu QtMultimedia thì mở bằng trình duyệt
@@ -103,7 +103,7 @@ class VoicePage(Page):
         self.tabs = Segmented([("tts", "Tạo giọng nói"), ("project", "Dự án"), ("clone", "Nhân bản giọng")], "tts")
         self.tabs.changed.connect(self._tab)
         ml.addWidget(row(self.tabs))
-        self.stack = QStackedWidget()
+        self.stack = FitStack()
         self.stack.addWidget(self._build_editor())
         self.stack.addWidget(self._build_project())
         self.stack.addWidget(self._build_clone())
