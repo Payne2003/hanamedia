@@ -650,7 +650,7 @@ class LicensePage(Page):
         for k in skill_roles:
             if k in allowed:
                 self.ld_skill.addItem(d["permissions"].get(k, k), k)
-        chosen = next((p for p in current if p in skill_roles), "skill_content" if "skill_content" in skill_roles else None)
+        chosen = next((p for p in current if p in skill_roles), "skill_viewer" if "skill_viewer" in skill_roles else None)
         self.ld_skill.setCurrentIndex(max(0, self.ld_skill.findData(chosen)))
         self._perms(current)
         self._expiry(account)

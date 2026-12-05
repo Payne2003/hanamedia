@@ -153,10 +153,22 @@ class LicenseTests(unittest.TestCase):
     def test_skill_center_role_is_assigned_per_account_in_the_key(self):
         from runner.license import LicenseError, ROLE_DEFAULTS, SKILL_ROLE_PERMISSIONS, clean_record
         from runner.skillcenter.security import role_for
-        # không gán: suy từ role bản quyền như trước (User → Content)
+        # không gán: khách hàng (User) mặc định Chỉ xem
         _, token = self.create(name="Mặc định")
         self.client.activate(token)
+        self.assertEqual(role_for(False, self.client.status()), "viewer")
+        # key khách cũ gắn Content cũng bị ép về Chỉ xem
+        _, token = self.create(name="Khách cũ", permissions=["create_jobs", "upload_media", "skill_content"])
+        self.client.activate(token)
+        self.assertEqual(role_for(False, self.client.status()), "viewer")
+        # nhân viên (Manager) gắn Content thì vẫn là Content; không gán thì suy Manager → Edit
+        _, token = self.create(name="Nhân viên", role="manager", permissions=["create_jobs", "skill_content"])
+        self.client.activate(token)
         self.assertEqual(role_for(False, self.client.status()), "content")
+        _, token = self.create(name="Trưởng nhóm", role="manager", permissions=["create_jobs"])
+        self.client.activate(token)
+        self.assertEqual(role_for(False, self.client.status()), "editor")
+        self.assertEqual(role_for(False, {"state": "not_enforced"}), "viewer")
         # Super Admin gán vai trò Dev cho một User; hạ một Admin xuống Chỉ xem
         _, token = self.create(name="Dev", permissions=["create_jobs", "upload_media", "skill_dev"])
         self.client.activate(token)
