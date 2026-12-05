@@ -867,9 +867,12 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(engine.login_all(2), 6)
                 with self.assertRaises(ValueError):
                     engine.login_all(2)
-                deadline = time.time() + 10
+                # Máy Mac Intel CI chậm: 10 giây không đủ cho 6 lượt đăng nhập giả → chờ tới khi xong (tối đa 60 giây)
+                # và báo rõ nếu vẫn chưa xong, để luồng nền không còn chạy khi tearDown xóa CSDL.
+                deadline = time.time() + 60
                 while engine.login_all_running and time.time() < deadline:
                     time.sleep(0.05)
+                self.assertFalse(engine.login_all_running, "Đăng nhập hàng loạt chưa xong sau 60 giây")
                 states = {a["id"]: a["state"] for a in self.store.snapshot()["accounts"]}
                 self.assertTrue(all(state == "ready" for state in states.values()), states)
                 self.assertEqual(len(FakeBrowser.instances), 6)
