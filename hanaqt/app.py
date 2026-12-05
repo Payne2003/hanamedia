@@ -11,13 +11,13 @@ from .api import ApiClient, run_async
 from .widgets import Pill, Toast, button, set_icon, set_theme, themed
 
 NAV = [("SẢN XUẤT", ["studio", "agents", "narration", "voice"]),
-       ("TÀI NGUYÊN", ["media", "accounts", "skills"]),
+       ("TÀI NGUYÊN", ["media", "accounts", "proxy", "skills"]),
        ("QUẢN TRỊ", ["license", "settings"])]
 NAV_TITLES = {"studio": "Studio Video Queue", "agents": "Không gian Agent", "narration": "Thoại phim", "voice": "AI Voice",
-              "media": "Thư viện Video & Ảnh", "accounts": "Tài khoản Muse", "skills": "AI Skill Center",
+              "media": "Thư viện Video & Ảnh", "accounts": "Tài khoản Muse", "proxy": "Proxy Store", "skills": "AI Skill Center",
               "license": "Bản quyền", "settings": "Cài đặt"}
 NAV_ICONS = {"studio": "grid", "agents": "sparkles", "narration": "film", "voice": "mic", "media": "image",
-             "accounts": "users", "skills": "layers", "license": "key", "settings": "settings"}
+             "accounts": "users", "proxy": "globe", "skills": "layers", "license": "key", "settings": "settings"}
 
 ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin", "manager": "Manager", "user": "User", "viewer": "Viewer"}
 
@@ -32,7 +32,8 @@ def page_classes():
     from .pages.settings import SettingsPage
     from .pages.voice import VoicePage
     from .pages.narration import NarrationPage
-    return [StudioPage, AgentsPage, NarrationPage, VoicePage, MediaPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
+    from .pages.proxy import ProxyPage
+    return [StudioPage, AgentsPage, NarrationPage, VoicePage, MediaPage, AccountsPage, ProxyPage, SkillsPage, LicensePage, SettingsPage]
 
 
 class MainWindow(QMainWindow):

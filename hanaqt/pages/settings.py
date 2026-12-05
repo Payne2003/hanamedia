@@ -95,7 +95,9 @@ class SettingsPage(Page):
         self.proxy_status = label("", "small")
         bl.addWidget(field("Proxy cho Muse", self.proxy))
         bl.addWidget(row(button("Quản lý tài khoản", icon="users", slot=lambda: self.window.show_page("accounts")),
-                         button("Lưu proxy", icon="check", slot=self.save_proxy)))
+                         button("Lưu proxy", icon="check", slot=self.save_proxy),
+                         button("Mở Proxy Store", icon="globe", slot=lambda: self.window.show_page("proxy"),
+                                tip="Quản lý nhiều proxy, kiểm tra kết nối, mua proxy")))
         bl.addWidget(self.proxy_status)
         bl.addStretch(1)
         grid.addWidget(box, 0, 1)
