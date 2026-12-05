@@ -10,8 +10,8 @@ import uuid
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit,
-                               QPlainTextEdit, QProgressBar, QVBoxLayout, QLabel)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QInputDialog, QPlainTextEdit, QProgressBar,
+                               QVBoxLayout)
 
 from ..api import run_async
 from ..base import Page, scroll_page
@@ -21,7 +21,6 @@ from ..widgets import Pill, Segmented, Stepper, button, card, confirm, label, no
 DEFAULT_COMMAND = "Chạy hanamedia-wildlife-workflow"
 NR_SLUG = "thoai-phim"
 VA_DEFAULT = {"speed": 1, "nfe": 32, "gap": .28, "format": "mp3"}
-SLOTS = [("conductor", "Master Agent"), ("analyst", "Agent 1"), ("writer", "Agent 2"), ("studio", "Agent 3")]
 HQ_FLOW = [("tool", "Nhận video"), ("analyst", "Phân tích cảnh"), ("writer", "Viết prompt"), ("conductor", "Xuất file cho tool"),
            ("studio", "Tạo video Muse"), ("done", "Hoàn tất")]
 WF_UI = {
@@ -218,10 +217,7 @@ class AgentsPage(Page):
         self.nr_panel.hide()
         lay.insertWidget(lay.count(), self.nr_panel)
 
-        # ---- cài đặt workflow + Claude / Codex ----
-        self.wf_settings = self._build_wf_settings()
-        self.wf_settings.hide()
-        lay.addWidget(self.wf_settings)
+        # ---- Claude / Codex ----
         lay.addWidget(self._build_claude())
         lay.addStretch(1)
 
@@ -232,53 +228,6 @@ class AgentsPage(Page):
         QTimer.singleShot(1500, self.poll_claude)
 
     # ------------------------------------------------------------------ dựng giao diện
-    def _build_wf_settings(self):
-        frame, l = section("Cài đặt workflow & kỹ năng")
-        f = QFormLayout()
-        self.wf_name = QLineEdit()
-        self.wf_name.setMaxLength(60)
-        self.wf_command = QLineEdit()
-        self.wf_command.setMaxLength(300)
-        self.wf_command.setPlaceholderText("Chạy <tên kỹ năng điều phối>")
-        self.wf_desc = QLineEdit()
-        self.wf_desc.setMaxLength(400)
-        f.addRow("Tên workflow", self.wf_name)
-        f.addRow("Câu lệnh chạy", self.wf_command)
-        f.addRow("Mô tả", self.wf_desc)
-        l.addLayout(f)
-        self.slot_widgets = {}
-        grid = QGridLayout()
-        for r, (slot, text) in enumerate(SLOTS):
-            name, role, skill = QLineEdit(), QLineEdit(), QComboBox()
-            name.setMaxLength(40)
-            name.setPlaceholderText("Tên hiển thị")
-            role.setMaxLength(60)
-            role.setPlaceholderText("Vai trò")
-            grid.addWidget(QLabel(text), r, 0)
-            grid.addWidget(name, r, 1)
-            grid.addWidget(role, r, 2)
-            grid.addWidget(skill, r, 3)
-            self.slot_widgets[slot] = (name, role, skill)
-        l.addLayout(grid)
-        self.wf_save_btn = button("Lưu", primary=True, slot=self.wf_save)
-        self.wf_delete_btn = button("Xóa workflow", danger=True, slot=self.wf_delete)
-        l.addWidget(row(self.wf_save_btn, self.wf_delete_btn))
-        self.wf_skill_count = label("Kỹ năng", "h2")
-        l.addWidget(self.wf_skill_count)
-        self.wf_skills = QVBoxLayout()
-        l.addLayout(self.wf_skills)
-        l.addWidget(label("Nhật ký thay đổi kỹ năng (CHANGELOG)", "fieldLabel"))
-        self.wf_changelog = QPlainTextEdit()
-        self.wf_changelog.setObjectName("log")
-        self.wf_changelog.setReadOnly(True)
-        self.wf_changelog.setMaximumHeight(140)
-        l.addWidget(self.wf_changelog)
-        self.wf_import_btn = button("Nạp kỹ năng (thư mục / zip)", slot=self.wf_import, icon="plus")
-        l.addWidget(row(self.wf_import_btn, button("Mở thư mục", icon="folder", slot=lambda: self.wf_call("/api/workflows/open")),
-                        button("Đồng bộ", icon="refresh", slot=self.wf_sync,
-                               tip="Chép kỹ năng sang Claude Code, Codex và đóng gói zip cho Claude desktop")))
-        return frame
-
     def _build_claude(self):
         frame, l = card()
         self.claude_summary = label("Workflow Claude / Codex", "h2")
@@ -856,7 +805,7 @@ class AgentsPage(Page):
 
     def _apply_owner(self):
         owner = self.wf["owner"]
-        for w in (self.wf_select, self.wf_new, self.wf_panel, self.req_panel, self.wf_settings, self.engine_pill):
+        for w in (self.wf_select, self.wf_new, self.wf_panel, self.req_panel, self.engine_pill):
             w.setVisible(owner)
         if not owner:
             self.wf["slug"] = "wildlife"
@@ -889,38 +838,8 @@ class AgentsPage(Page):
             return
         limited = self.wf["limited"]
         self.wf_title.setText(f"Yêu cầu thay đổi · {w.get('name')}")
-        self.wf_name.setText(w.get("name") or "")
-        self.wf_command.setText(w.get("command") or "")
-        self.wf_desc.setText(w.get("description") or "")
         skills = w.get("skills") or []
         names = [k.get("name") for k in skills]
-        for slot, (name, role, skill) in self.slot_widgets.items():
-            a = (w.get("agents") or {}).get(slot) or {}
-            name.setText(a.get("name") or "")
-            role.setText(a.get("role") or "")
-            skill.clear()
-            skill.addItem("— chưa gắn —", "")
-            for n in names:
-                skill.addItem(n, n)
-            v = a.get("skill") or ""
-            if v and v not in names:
-                skill.addItem(f"{v} (chưa nạp)", v)
-            skill.setCurrentIndex(max(0, skill.findData(v)))
-            for x in (name, role, skill):
-                x.setEnabled(not limited)
-        for x in (self.wf_name, self.wf_command, self.wf_desc):
-            x.setEnabled(not limited)
-        self.wf_skill_count.setText(f"Kỹ năng · {len(skills)} kỹ năng")
-        self._clear(self.wf_skills)
-        if not skills:
-            self.wf_skills.addWidget(label("Chưa nạp kỹ năng nào. Bấm “Nạp kỹ năng” và chọn thư mục có SKILL.md (hoặc file .zip).", "muted"))
-        for k in skills:
-            text = label(f"{k.get('name')} · {k.get('description') or ''} · {int(k.get('chars') or 0):,} ký tự · sửa {fmt_time(k.get('updated'))}"
-                         .replace(",", "."))
-            widgets = [text, None]
-            if not limited:
-                widgets.append(button("Gỡ", slot=lambda _=False, n=k.get("name"): self.remove_skill(n)))
-            self.wf_skills.addWidget(row(*widgets, stretch_end=False))
         target = self.wf_target.currentData()
         self.wf_target.clear()
         self.wf_target.addItem("Kỹ năng nào cũng được (AI tự tìm)", "")
@@ -933,7 +852,6 @@ class AgentsPage(Page):
             self.wf_requests.setText(f"<b>{len(reqs)} yêu cầu chờ xử lý</b>" + "".join(f"<p>{self._req_html(r)}</p>" for r in reqs))
         else:
             self.wf_requests.setText("Chưa có yêu cầu nào. Lần chạy tới, AI sẽ sửa kỹ năng theo các yêu cầu ở đây trước rồi mới chạy.")
-        self.wf_changelog.setPlainText(w.get("changelog") or "(chưa có)")
         eng = self.wf["engines"]
         self.wf_engines.setText(f"Claude Code: {'có' if eng.get('claude') else 'chưa cài'} · Codex: {'có' if eng.get('codex') else 'chưa cài'}")
         self.engine_pill.set(*(("Claude Code · Đã cài", "ok") if eng.get("claude") else ("Codex · Đã cài", "ok") if eng.get("codex")
@@ -941,10 +859,7 @@ class AgentsPage(Page):
         self.run_claude.setEnabled(bool(eng.get("claude")))
         self.run_codex.setEnabled(bool(eng.get("codex")))
         self.wf_apply.setEnabled(bool(eng.get("claude") or eng.get("codex")))
-        self.wf_delete_btn.setVisible(w.get("slug") not in ("wildlife", "thoai-phim") and not limited)
         self.wf_new.setVisible(not limited)
-        self.wf_save_btn.setVisible(not limited)
-        self.wf_import_btn.setVisible(not limited)
         self.wf_panel.setVisible(not (limited and w.get("slug") == "wildlife"))
         self.req_panel.setVisible(self.wf_panel.isVisibleTo(self))
         self.render_wf_status()
@@ -1021,50 +936,6 @@ class AgentsPage(Page):
             self._apply_owner()
             self.toast("Đã tạo workflow. Nạp kỹ năng rồi gắn kỹ năng cho từng agent.")
         self._async(lambda: self.api.post("/api/workflows/save", {"name": name.strip(), "command": "", "agents": {}}), done)
-
-    def wf_save(self):
-        agents = {slot: {"name": n.text(), "role": r.text(), "skill": s.currentData() or ""} for slot, (n, r, s) in self.slot_widgets.items()}
-
-        def done(_r):
-            self.wf_select.set_text(self.wf["slug"], self.wf_name.text())
-            self.render_workflow()
-            self.toast("Đã lưu workflow.")
-        self.wf_call("/api/workflows/save", {"name": self.wf_name.text(), "command": self.wf_command.text(),
-                                             "description": self.wf_desc.text(), "agents": agents}, done)
-
-    def wf_delete(self):
-        if not confirm(self, "Xóa workflow này? (Thư mục được chuyển sang workflows-deleted, không mất hẳn.)"):
-            return
-        slug = self.wf["slug"]
-
-        def done(_r):
-            self.wf["slug"] = "wildlife"
-            self.load_workflows()
-            self.toast("Đã xóa workflow.")
-        self._async(lambda: self.api.post("/api/workflows/delete", {"slug": slug}), done)
-
-    def wf_import(self):
-        def done(r):
-            self.render_workflow()
-            if r.get("imported"):
-                self.toast(f"Đã nạp {len(r['imported'])} kỹ năng: {', '.join(r['imported'])}.")
-
-        def fail(_e):
-            path, ok = QInputDialog.getText(self, "Nạp kỹ năng", "Không mở được hộp chọn thư mục.\n"
-                                            "Dán đường dẫn thư mục kỹ năng (có SKILL.md) hoặc file .zip:")
-            if ok and path.strip():
-                self.wf_call("/api/workflows/import", {"path": path.strip()},
-                             lambda r: (self.render_workflow(), self.toast(f"Đã nạp {len(r.get('imported') or [])} kỹ năng.")))
-        self.wf_call("/api/workflows/import", {}, done, fail)
-
-    def remove_skill(self, name):
-        if confirm(self, f"Gỡ kỹ năng {name} khỏi workflow này?"):
-            self.wf_call("/api/workflows/remove-skill", {"name": name}, lambda _r: self.render_workflow())
-
-    def wf_sync(self):
-        self.wf_call("/api/workflows/sync", {}, lambda r: self.toast(
-            f"Đã đồng bộ: {r['sync'].get('claude')} kỹ năng cho Claude Code, {r['sync'].get('codex')} cho Codex, "
-            f"{r['sync'].get('zip')} file zip cho Claude desktop (thư mục dist của workflow)."))
 
     def add_request(self):
         def done(r):
