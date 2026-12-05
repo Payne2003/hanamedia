@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QCursor, QDesktopServices, QIcon
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHeaderView,
                                QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QPushButton,
-                               QStackedWidget, QToolButton, QVBoxLayout, QWidget)
+                               QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .. import icons
 from ..api import run_async
@@ -93,7 +93,7 @@ PAGE_SIZE = 12
 
 def scene_label(job, index):
     sid = job.get("scene_id")
-    if sid:
+    if sid and not re.fullmatch(r"[a-f0-9]{32}", str(sid)):  # Scene ID nội bộ (hex) không đọc được: dùng số thứ tự
         text = str(sid)
         return text.upper() if text.lower().startswith("scene") else f"SCENE {text}"
     return f"SCENE {index:03d}"
@@ -117,44 +117,135 @@ def _mid(widget, stretch=False):
         h.addStretch(1)
     return holder
 
+class Elided(QLabel):
+    """Một dòng chữ tự cắt "…" theo bề rộng thẻ (không đẩy thẻ rộng ra theo prompt dài)."""
+
+    def __init__(self, kind=None):
+        super().__init__()
+        if kind:
+            self.setObjectName(kind)
+        self.full = ""
+        self.setMinimumWidth(10)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+    def set_full(self, text):
+        self.full = str(text or "")
+        self.setToolTip(self.full if len(self.full) > 30 else "")
+        self._elide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self):
+        self.setText(self.fontMetrics().elidedText(self.full, Qt.ElideRight, max(10, self.width())))
+
+
+def rounded(px, size, radius=6):
+    """Ảnh vuông bo góc (cắt giữa) cho ô ảnh tham chiếu nhỏ."""
+    from PySide6.QtGui import QPainter, QPainterPath, QPixmap
+    src = px.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+    out = QPixmap(size, size)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(0, 0, size, size, radius, radius)
+    p.setClipPath(path)
+    p.drawPixmap((size - src.width()) // 2, (size - src.height()) // 2, src)
+    p.end()
+    return out
+
+
+class RefStrip(QWidget):
+    """Dải ảnh tham chiếu đã gắn của một cảnh: tối đa 4 ảnh nhỏ + "+N"."""
+    SIZE = 24
+
+    def __init__(self, api):
+        super().__init__()
+        self.api = api
+        self.tokens = []
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.thumbs = []
+        for _ in range(4):
+            t = QLabel()
+            t.setObjectName("refThumb")
+            t.setFixedSize(self.SIZE, self.SIZE)
+            t.setAlignment(Qt.AlignCenter)
+            lay.addWidget(t)
+            self.thumbs.append(t)
+        self.more = label("", "small", wrap=False)
+        lay.addWidget(self.more)
+        lay.addStretch(1)
+
+    def show_tokens(self, tokens, count):
+        self.tokens = list(tokens or [])[:4]
+        for i, t in enumerate(self.thumbs):
+            if i < len(self.tokens):
+                token = self.tokens[i]
+                t.clear()
+                t.setText("")
+                t.show()
+                load_pixmap(self.api, f"/api/library/image/{token}",
+                            lambda px, lab=t, tok=token, n=i: (self.tokens[n:n + 1] == [tok]) and lab.setPixmap(rounded(px, self.SIZE)))
+            else:
+                t.hide()
+        extra = max(0, int(count or 0) - len(self.tokens))
+        if not count:
+            self.more.setText("Không có ảnh tham chiếu")
+        else:
+            self.more.setText(f"+{extra}" if extra else f"{count} ảnh")
+        self.setToolTip(f"{count} ảnh tham chiếu đã gắn" if count else "Cảnh này chưa gắn ảnh tham chiếu")
+
+
 class JobCard(QFrame):
-    """Thẻ một cảnh trong lưới hàng đợi."""
+    """Thẻ một cảnh trong lưới hàng đợi: gần vuông, bo góc; ảnh/ trạng thái, cảnh, tiến độ, ảnh tham chiếu đã gắn."""
+    MIN_W, MAX_W = 196, 250
 
     def __init__(self, page):
         super().__init__()
         self.page = page
         self.job = None
         self.setObjectName("jobCard")
-        self.setFixedHeight(224)
-        self.setMinimumWidth(230)
         self.setCursor(Qt.PointingHandCursor)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(1, 1, 1, 1)
         lay.setSpacing(0)
-        self.art = SceneArt(113)
+        self.art = SceneArt(104, radius=13)
         lay.addWidget(self.art)
         self.check = QCheckBox(self.art)
         self.check.move(10, 9)
         self.check.toggled.connect(self._toggled)
         body = QVBoxLayout()
-        body.setContentsMargins(11, 10, 11, 8)
-        body.setSpacing(4)
+        body.setContentsMargins(12, 10, 12, 10)
+        body.setSpacing(5)
         top = QHBoxLayout()
-        self.title = label("", "h3", wrap=False)
+        top.setSpacing(6)
+        self.title = Elided("h3")
         self.pill = Pill("", "muted")
         top.addWidget(self.title, 1)
-        top.addWidget(self.pill)
+        top.addWidget(self.pill, 0, Qt.AlignVCenter)
         body.addLayout(top)
-        self.sub = label("", "small", wrap=False)
+        self.sub = Elided("small")
         body.addWidget(self.sub)
-        body.addStretch(1)
+        prog = QHBoxLayout()
+        prog.setSpacing(8)
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
         self.bar.setTextVisible(False)
-        body.addWidget(self.bar)
+        self.percent = label("", "small", wrap=False)
+        self.percent.setFixedWidth(34)
+        self.percent.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        prog.addWidget(self.bar, 1, Qt.AlignVCenter)
+        prog.addWidget(self.percent)
+        body.addLayout(prog)
+        body.addStretch(1)
         foot = QHBoxLayout()
-        self.spec = label("", "small", wrap=False)
-        foot.addWidget(self.spec, 1)
+        foot.setSpacing(6)
+        self.refs = RefStrip(page.api)
+        foot.addWidget(self.refs, 1)
         self.more = QToolButton()
         self.more.setObjectName("topIcon")
         self.more.setPopupMode(QToolButton.InstantPopup)
@@ -163,6 +254,13 @@ class JobCard(QFrame):
         foot.addWidget(self.more)
         body.addLayout(foot)
         lay.addLayout(body, 1)
+        self.fit(220)
+
+    def fit(self, width):
+        """Thẻ gần vuông: cao ≈ rộng + 10; ảnh chiếm ~45% chiều cao."""
+        width = int(max(self.MIN_W, min(self.MAX_W, width)))
+        self.setFixedSize(width, width + 10)
+        self.art.setFixedHeight(int((width + 10) * 0.44))
 
     def _toggled(self, on):
         if self.job:
@@ -191,38 +289,42 @@ class JobCard(QFrame):
         group = job["_group"]
         done = status == "done"
         aspect = job.get("aspect") or ""
-        duration = "8s" if veo else (f"{job['duration']}s" if job.get("duration") else "")
-        scene = scene_label(job, index) + (f" · {duration}" if duration else "")
+        duration = "8s" if veo else (f"{job['duration']:g}s" if job.get("duration") else "")
+        scene = scene_label(job, index)
         if veo:
             text = VEO_STAGES.get(status, status)
             progress = 100 if done else (50 if group == "running" else 0)
-            title = short_prompt(job.get("prompt"), 40)
-            sub = " · ".join(x for x in (job.get("model"), "Google Flow" if (job.get("provider") or "chrome") == "chrome" else "Google API") if x)
+            sub = short_prompt(job.get("prompt"), 200)
         else:
             text = STATUS.get(status, status)
             progress = job_progress(job)
-            title = job.get("name") or short_prompt(job.get("prompt"), 40)
             if status == "error":
                 sub = job.get("error") or "Dừng khi gặp lỗi"
             elif status == "running":
-                sub = job.get("phase") or short_prompt(job.get("prompt"))
+                sub = job.get("phase") or short_prompt(job.get("prompt"), 200)
+            elif status == "waiting" and str(job.get("phase") or "").startswith("Thiếu ảnh"):
+                sub = job.get("phase")  # bị chặn vì thiếu ảnh nhân vật: nói rõ trên thẻ
             else:
-                sub = short_prompt(job.get("prompt"))
+                sub = short_prompt(job.get("prompt"), 200)
         kind = PILL_KIND.get("uncertain" if status == "uncertain" else group, "muted")
+        caption = " · ".join(x for x in ((job.get("name") or "") if not veo else (job.get("model") or ""), duration, aspect) if x)
         self.art.set("art" if done else "status", seed=job.get("id"), status_icon=SCENE_ICONS.get(group, "clock"),
-                     status_text=text, caption=scene, badge=aspect if done else "", play=done)
-        self.title.setText(title)
+                     status_text=text, caption=caption, badge=aspect if done else "", play=done)
+        self.title.set_full(scene)
         self.title.setToolTip(job.get("prompt") or "")
         self.pill.set(text, kind)
-        self.sub.setText(sub)
-        self.sub.setToolTip(sub)
+        self.sub.set_full(sub)
         self.bar.setValue(progress)
-        self.bar.setProperty("kind", "ok" if done else "")
+        self.percent.setText(f"{progress}%")
+        bar_kind = "ok" if done else "danger" if status == "error" else ""
+        self.bar.setProperty("kind", bar_kind)
         self.bar.style().unpolish(self.bar)
         self.bar.style().polish(self.bar)
-        res = "" if veo else (job.get("resolution") or "")
-        post = post_label(job.get("post_status")) if done and job.get("resolution") and not veo else ""
-        self.spec.setText(" · ".join(x for x in (res, duration, post) if x) or aspect)
+        if veo:
+            self.refs.hide()
+        else:
+            self.refs.show()
+            self.refs.show_tokens(job.get("image_tokens"), job.get("image_count"))
         self.check.blockSignals(True)
         self.check.setChecked(selected)
         self.check.setEnabled(selectable)
@@ -230,8 +332,7 @@ class JobCard(QFrame):
         self._sync_check()
         self.check.blockSignals(False)
         self.page.fill_menu(self.more.menu(), job)
-        name = "download" if done else "more"
-        set_icon(self.more, "download" if name == "download" else "more-h", "muted", size=15)
+        set_icon(self.more, "download" if done else "more-h", "muted", size=15)
 
 
 class StudioPage(Page):
@@ -253,6 +354,7 @@ class StudioPage(Page):
         saved = prefs.get_json("hana-video-settings") or {}
         self.fixed = [c for c in saved.get("fixed") or [] if isinstance(c, dict) and c.get("token")][:10]
         self.prompt_images = {}   # index -> {"prompt": str, "assets": [{token,name}]}
+        self.fixed_over = []      # prompt đang chờ không nhận được ảnh cố định vì vượt 10 ảnh
         self.cards = []
         self.live = set()
 
@@ -324,7 +426,9 @@ class StudioPage(Page):
         frow.addStretch(1)
         frow.addWidget(self.search)
         left.addLayout(frow)
+        self.frow = frow
         srow = QHBoxLayout()
+        self.srow = srow
         self.select_all = QCheckBox("Chọn tất cả")
         self.select_all.clicked.connect(self.toggle_all)
         self.delete_btn = button("Xóa (0)", icon="trash", slot=self.delete_selected)
@@ -350,13 +454,15 @@ class StudioPage(Page):
         self.queue_stack = QStackedWidget()
         grid_host = QWidget()
         self.grid = QGridLayout(grid_host)
-        self.grid.setContentsMargins(0, 0, 4, 0)
-        self.grid.setSpacing(13)
+        self.grid.setContentsMargins(0, 2, 4, 6)
+        self.grid.setHorizontalSpacing(self.GAP)
+        self.grid.setVerticalSpacing(self.GAP)
         self.grid.setAlignment(Qt.AlignTop)
         self.grid_area = scroll(grid_host)
+        self.grid_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.empty = label("Hàng đợi trống. Nhập prompt ở khung Tạo video bên phải.", "muted")
         self.empty.setAlignment(Qt.AlignCenter)
-        self.grid.addWidget(self.empty, 0, 0, 1, 3)
+        self.grid.addWidget(self.empty, 0, 0, 1, 7)
         self.queue_stack.addWidget(self.grid_area)
         self.table = table(["", "#", "Trạng thái", "Tiến độ", "Prompt", "Tài khoản", "Thao tác"], stretch_col=4)
         # Prompt dài: một dòng, cắt "…" (không để mỗi dòng cao vọt và ô trạng thái bị kéo dài theo)
@@ -388,6 +494,8 @@ class StudioPage(Page):
         panel.setObjectName("section")
         panel.setProperty("compose", True)
         panel.setFixedWidth(330)
+        self.compose_panel = panel
+        self.compact = False
         compose = QFrame()
         compose.setObjectName("compose")
         pl = QVBoxLayout(panel)
@@ -631,8 +739,31 @@ class StudioPage(Page):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._responsive()
         if self.view_mode == "grid" and self.state is not None:
             self._layout_cards()
+
+    BUTTON_TEXT = None
+
+    def _responsive(self):
+        """Cửa sổ hẹp: thu gọn đầu hàng đợi để không chồng chữ (nút chỉ còn icon, ô tìm xuống hàng chọn, nhãn lọc ngắn)."""
+        compact = self.width() < 1060
+        if self.BUTTON_TEXT is None:
+            self.BUTTON_TEXT = {b: b.text() for b in (self.copy_btn, self.pause_btn)}
+        if compact == self.compact:
+            return
+        self.compact = compact
+        self.compose_panel.setFixedWidth(300 if compact else 330)
+        for b, text in self.BUTTON_TEXT.items():
+            b.setText("" if compact else text)
+            b.setToolTip(text.strip() if compact else "")
+        self.search.setFixedWidth(130 if compact else 160)
+        (self.frow if compact else self.srow).removeWidget(self.search)
+        if compact:
+            self.srow.insertWidget(self.srow.count() - 2, self.search)
+        else:
+            self.frow.addWidget(self.search)
+        self.render()
 
     # ---- điều khiển ----
     def set_provider(self, provider):
@@ -776,6 +907,7 @@ class StudioPage(Page):
             self.fixed.extend(items)
             self.save_video_settings()
             self.render_fixed()
+            self.apply_fixed_to_queue()
         dlg.picked.connect(chosen)
         dlg.exec()
 
@@ -783,6 +915,33 @@ class StudioPage(Page):
         self.fixed = []
         self.save_video_settings()
         self.render_fixed()
+        self.apply_fixed_to_queue()
+
+    def apply_fixed_to_queue(self):
+        """Ảnh nhân vật cố định vừa đổi: áp cho mọi prompt ĐANG CHỜ (giữ ảnh riêng của prompt; ảnh Master chỉ vào prompt có
+        nhân vật đó). Prompt mới thêm sau cũng nhận qua video_options()["characters"]. Không đổi tỉ lệ / thời lượng."""
+        if self.provider != "muse":
+            return
+        tokens = [c["token"] for c in self.fixed]
+        body = {"options": {"characters": tokens}, "images_only": True}
+
+        def ok(r):
+            self.fixed_over = r.get("over") or []
+            updated = int(r.get("updated") or 0)
+            if self.fixed_over:
+                self.toast(self.over_text(self.fixed_over), True)
+            elif updated:
+                self.toast(f"Đã cập nhật ảnh nhân vật cho {updated} prompt đang chờ.")
+            self.window.refresh()
+        run_async(lambda: self.api.post("/api/jobs/apply-settings", body), ok,
+                  lambda e: self.toast(f"Chưa áp được ảnh nhân vật cho hàng đợi: {e}", True))
+
+    @staticmethod
+    def over_text(over):
+        names = [f"{o.get('folder')} · {o.get('name')}" if o.get("folder") else str(o.get("name")) for o in over]
+        shown = ", ".join(names[:6]) + (f" và {len(names) - 6} prompt khác" if len(names) > 6 else "")
+        return (f"{len(over)} prompt đang chờ sẽ vượt 10 ảnh nếu thêm ảnh nhân vật cố định nên được giữ nguyên: {shown}. "
+                "Mở Prompt Studio để bỏ bớt ảnh riêng rồi chọn lại ảnh cố định.")
 
     def render_assignments(self):
         if not hasattr(self, "image_prompt"):
@@ -864,8 +1023,10 @@ class StudioPage(Page):
             return self.toast("Chế độ Ảnh → video yêu cầu chọn ít nhất một ảnh cho từng prompt "
                               "(hoặc thêm Ảnh nhân vật cố định).", True)
         options = self.video_options()
-        if any(len(set(options["characters"]) | set(imgs)) > 10 for imgs in images):
-            return self.toast("Ảnh nhân vật cố định cộng ảnh riêng của một prompt vượt quá 10 ảnh.", True)
+        over = [str(i + 1) for i, imgs in enumerate(images) if len(set(options["characters"]) | set(imgs)) > 10]
+        if over:
+            return self.toast(f"Prompt {', '.join(over[:20])}: ảnh nhân vật cố định cộng ảnh riêng vượt quá 10 ảnh. "
+                              "Bỏ bớt ảnh riêng của các prompt này hoặc bớt ảnh cố định.", True)
         signature = repr([prompts, cost, mode, images, options])
         # Cùng nội dung → cùng mã batch: backend bỏ qua lần gửi trùng (không tạo job hai lần).
         if not self.pending_batch or self.pending_batch.get("signature") != signature:
@@ -952,7 +1113,7 @@ class StudioPage(Page):
         total = len(jobs) if veo else sum(((self.state or {}).get("totals") or {}).values())
         if not veo:
             counts.update((self.state or {}).get("totals") or {})
-        labels = {"all": "Tất cả", **STATUS}
+        labels = {"all": "Tất cả", **STATUS, **({"running": "Chạy"} if self.compact else {})}
         for key in labels:
             n = total if key == "all" else counts.get(key, 0)
             self.filters.set_text(key, f"{labels[key]}  {n}")
@@ -1014,7 +1175,10 @@ class StudioPage(Page):
         n_shown = len(self.visible[self.page_index * PAGE_SIZE:][:PAGE_SIZE]) if self.view_mode == "grid" else len(self.visible)
         self.shown.setText(f"Hiển thị {n_shown} / {total} tác vụ · tự lưu trên máy")
         self.engine_pill.setToolTip(hint)
-        warn = "" if veo else (self.state.get("assign_hint") or "")
+        over_ids = {j["id"] for j in jobs if j.get("status") == "waiting"}
+        self.fixed_over = [o for o in self.fixed_over if o.get("id") in over_ids]
+        warn = "" if veo else " ".join(x for x in (self.state.get("assign_hint") or "",
+                                                   self.over_text(self.fixed_over) if self.fixed_over else "") if x)
         self.warn_note.text.setText(warn)
         self.warn_note.setVisible(bool(warn))
 
@@ -1035,20 +1199,25 @@ class StudioPage(Page):
         self._shown_count = len(shown)
         self._layout_cards()
 
+    GAP = 14
+
     def _layout_cards(self):
         n = getattr(self, "_shown_count", 0)
-        width = self.grid_area.viewport().width() or 900
-        cols = max(1, min(4, (width + 13) // (262 + 13)))
-        if getattr(self, "_layout_key", None) == (n, cols):
+        width = max(JobCard.MIN_W, (self.grid_area.width() or 900) - 22)  # trừ thanh cuộn dọc + lề phải
+        cols = max(1, min(6, (width + self.GAP) // (JobCard.MIN_W + self.GAP)))
+        card_w = min(JobCard.MAX_W, (width - self.GAP * (cols - 1)) // cols)
+        if getattr(self, "_layout_key", None) == (n, cols, card_w):
             return
-        self._layout_key = (n, cols)
-        for card_w in self.cards:
-            self.grid.removeWidget(card_w)
-        for i, card_w in enumerate(self.cards[:n]):
-            self.grid.addWidget(card_w, i // cols, i % cols)
-            card_w.show()
-        for c in range(4):
-            self.grid.setColumnStretch(c, 1 if c < cols else 0)
+        self._layout_key = (n, cols, card_w)
+        for card_w_ in self.cards:
+            self.grid.removeWidget(card_w_)
+        for i, card_w_ in enumerate(self.cards[:n]):
+            card_w_.fit(card_w)
+            self.grid.addWidget(card_w_, i // cols, i % cols, Qt.AlignLeft | Qt.AlignTop)
+            card_w_.show()
+        for c in range(7):
+            self.grid.setColumnStretch(c, 0)
+        self.grid.setColumnStretch(7, 1)  # dư bề rộng dồn sang phải: khoảng cách giữa thẻ luôn đều
 
     def _fill_table(self, jobs, veo):
         accounts = {a["id"]: f"Tài khoản {i + 1}" for i, a in enumerate((self.state or {}).get("accounts") or [])}
@@ -1071,8 +1240,11 @@ class StudioPage(Page):
                 assigned = j.get("account_id") or j.get("assigned_account_id")
                 account = accounts.get(assigned) or ("TK đã xóa" if assigned and j.get("status") != "waiting" else
                                                      "⚠ Chưa có TK" if self.state.get("assign_hint") else "Chờ tài khoản")
-                spec = " · ".join(x for x in (j.get("aspect"), f"{j['duration']}s" if j.get("duration") else "", j.get("resolution")) if x)
+                refs = f"{j['image_count']} ảnh tham chiếu" if j.get("image_count") else ""
+                spec = " · ".join(x for x in (j.get("aspect"), f"{j['duration']:g}s" if j.get("duration") else "", j.get("resolution"), refs) if x)
                 name = " · ".join(x for x in (j.get("name", ""), spec) if x)
+                if self.compact:
+                    name = " · ".join(x for x in (j.get("name", ""), f"{j['image_count']} ảnh" if j.get("image_count") else "") if x)
             pill_w = Pill(status, PILL_KIND.get(j["_group"], "muted"))
             more = QToolButton()
             more.setObjectName("topIcon")
@@ -1085,12 +1257,19 @@ class StudioPage(Page):
             prompt = " ".join(str(j.get("prompt") or "").split())  # một dòng; bản đầy đủ ở tooltip / Prompt Studio
             rows.append([_mid(box), name, _mid(pill_w), _mid(bar, stretch=True), prompt, account, _mid(more)])
         fill(self.table, rows)
+        self.table.setColumnHidden(5, self.compact)
         for r_, j in enumerate(self.visible):
             item = self.table.item(r_, 4)
             if item:
                 item.setToolTip(str(j.get("prompt") or "")[:4000])
             self.table.setRowHeight(r_, 52)
-        self.table.setColumnWidth(3, 160)
+        head = self.table.horizontalHeader()
+        for col, narrow in ((1, 128), (3, 80)):  # cửa sổ hẹp: cột cố định gọn để cột Prompt còn chỗ
+            head.setSectionResizeMode(col, QHeaderView.Interactive if self.compact else QHeaderView.ResizeToContents)
+            if self.compact:
+                self.table.setColumnWidth(col, narrow)
+        if not self.compact:
+            self.table.setColumnWidth(3, 160)
 
     def fill_menu(self, menu, j):
         menu.clear()
@@ -1194,6 +1373,8 @@ class StudioPage(Page):
 class PromptStudio(QWidget):
     """Prompt Studio: xem / sửa một cảnh (thay jobView của web)."""
 
+    TILE = 104
+
     def __init__(self, page):
         super().__init__()
         self.page = page
@@ -1201,7 +1382,15 @@ class PromptStudio(QWidget):
         self.job = {}
         self.images = []
         self.setObjectName("pageInner")
-        root = QVBoxLayout(self)
+        inner = QWidget()
+        inner.setObjectName("pageInner")
+        inner.setMinimumHeight(860)  # cửa sổ thấp: cuộn trang thay vì ép dẹt các ô nhập
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        area = scroll(inner)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        outer.addWidget(area)
+        root = QVBoxLayout(inner)
         root.setContentsMargins(28, 22, 28, 12)
         root.setSpacing(14)
         self.primary = button("Chạy cảnh", primary=True, icon="play", slot=self.primary_action)
@@ -1282,10 +1471,17 @@ class PromptStudio(QWidget):
         right.addWidget(prev)
         self.lib_btn = button("Chọn từ thư viện", icon="image", slot=self.pick_library)
         refs, rl = section("Ảnh tham chiếu", self.lib_btn)
-        self.ref_grid = QGridLayout()
-        self.ref_grid.setSpacing(14)
-        rl.addLayout(self.ref_grid)
-        rl.addStretch(1)
+        self.refs_title = refs.title
+        ref_host = QWidget()
+        self.ref_grid = QGridLayout(ref_host)
+        self.ref_grid.setContentsMargins(0, 0, 6, 0)
+        self.ref_grid.setSpacing(10)
+        self.ref_grid.setAlignment(Qt.AlignTop)
+        self.ref_area = scroll(ref_host)  # tối đa 10 ảnh: cuộn trong khung, ô ảnh không đè lên nhau
+        self.ref_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.ref_area.setFrameShape(QFrame.NoFrame)
+        self.ref_area.setMinimumHeight(130)
+        rl.addWidget(self.ref_area, 1)
         right.addWidget(refs, 1)
         body.addLayout(right, 38)
         self.foot = label("Mọi thay đổi được lưu cục bộ trên máy.", "small")
@@ -1305,7 +1501,8 @@ class PromptStudio(QWidget):
         status = job.get("status")
         text = STATUS.get(status, status)
         d = job.get("details") or {}
-        index = int(job.get("ordinal") or 0) or 1
+        queued = next((j for j in self.page._jobs() if j.get("id") == job.get("id")), None) if self.page.provider == "muse" else None
+        index = (queued or {}).get("_index") or int(job.get("ordinal") or 0) + 1
         scene = scene_label(job, index)
         self.st_id.set(job.get("name") or scene, job.get("folder") or "")
         sub = ("Đã gửi Muse" if job.get("submitted") else "Chưa gửi Muse") if status != "done" else "Đã tải video"
@@ -1374,10 +1571,10 @@ class PromptStudio(QWidget):
         for n, token in enumerate(self.images):
             tile = QFrame()
             tile.setObjectName("refTile")
-            tile.setFixedHeight(160)
+            tile.setFixedHeight(self.TILE)
             tl = QVBoxLayout(tile)
             tl.setContentsMargins(0, 0, 0, 0)
-            art = SceneArt(160, radius=10, round_bottom=True)
+            art = SceneArt(self.TILE, radius=10, round_bottom=True)
             art.set("art", seed=token, caption=names.get(token, f"Ảnh {n + 1}"))
             load_pixmap(self.api, f"/api/library/image/{token}", art.set_pixmap)
             tl.addWidget(art)
@@ -1390,16 +1587,19 @@ class PromptStudio(QWidget):
                 x.clicked.connect(lambda _=False, t=token: self.remove_image(t))
             tiles.append(tile)
         if self.editable() and len(self.images) < 10:
-            add = QPushButton("+\nThêm ảnh\nTừ thư viện hoặc tệp")
+            add = QPushButton("+\nThêm ảnh")
+            add.setToolTip("Từ thư viện hoặc tệp")
             add.setObjectName("addTile")
-            add.setFixedHeight(160)
+            add.setFixedHeight(self.TILE)
             add.setCursor(Qt.PointingHandCursor)
             add.clicked.connect(self.add_image_menu)
             tiles.append(add)
         if not tiles:
             tiles.append(label("Cảnh này không có ảnh tham chiếu.", "muted"))
+        cols = 3 if len(tiles) > 2 else 2
         for i, w in enumerate(tiles):
-            self.ref_grid.addWidget(w, i // 2, i % 2)
+            self.ref_grid.addWidget(w, i // cols, i % cols)
+        self.refs_title.setText(f"Ảnh tham chiếu · {len(self.images)}/10" if self.images else "Ảnh tham chiếu")
 
     def remove_image(self, token):
         self.images = [t for t in self.images if t != token]

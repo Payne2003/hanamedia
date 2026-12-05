@@ -1911,7 +1911,7 @@ async function applySettingsToQueue(){
   try{
     const r=await api('/api/jobs/apply-settings',{options:{aspect:options.aspect,duration:options.duration,resolution:options.resolution,characters:options.characters},previous});
     appliedSettings=sig;appliedFixed=options.characters;
-    if(r.updated){toast(`Đã cập nhật ${r.updated} prompt đang chờ theo thiết lập mới${r.trimmed?` (${r.trimmed} prompt quá 10 ảnh — giữ 10 ảnh đầu)`:''}.`);refresh();}
+    if(r.updated||r.trimmed){toast(`Đã cập nhật ${r.updated} prompt đang chờ theo thiết lập mới${r.trimmed?`. ${r.trimmed} prompt sẽ vượt 10 ảnh nên giữ nguyên: ${(r.over||[]).slice(0,6).map(o=>o.name).join(', ')} — bỏ bớt ảnh riêng rồi chọn lại`:''}.`,Boolean(r.trimmed));refresh();}
   }catch(error){toast(error.message,true);}
 }
 function loadVideoSettings(){
