@@ -160,7 +160,10 @@ class AgentsPage(Page):
         self.wf_requests.setTextFormat(Qt.RichText)
         self.clear_req_btn = button("Xóa hết yêu cầu", slot=self.clear_requests, icon="trash")
         self.clear_req_btn.setObjectName("ghost")
-        rl.addWidget(row(self.wf_requests, None, self.clear_req_btn, stretch_end=False))
+        req_info = row(self.wf_requests, self.clear_req_btn, stretch_end=False)
+        req_info.layout().setStretchFactor(self.wf_requests, 1)
+        req_info.layout().setAlignment(self.clear_req_btn, Qt.AlignTop)
+        rl.addWidget(req_info)
         lay.addWidget(self.req_panel)
 
         # ---- chạy & nhật ký ----

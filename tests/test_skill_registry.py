@@ -83,6 +83,12 @@ class RegistryTests(unittest.TestCase):
         self.assertIn("Cấm slow motion", (self.home / "workflows" / "thu" / "CHANGELOG.md").read_text(encoding="utf-8"))
         # rollback về bản đầu
         first = [v for v in self.registry.versions("thu/writer") if v["version"] == "1.0.0"][-1]
+        vd = self.registry.version_diff("thu/writer", first["id"])
+        self.assertEqual(vd["version"], "1.0.0")
+        self.assertIn("+", vd["diff"])
+        self.assertIn("cấm slow motion", vd["diff"])
+        with self.assertRaises(RegistryError):
+            self.registry.version_diff("thu/writer", 999999)
         restored = self.registry.rollback("thu/writer", first["id"], "admin")
         self.assertEqual(restored["version"], "1.1.1")
         self.assertNotIn("cấm slow motion", (live / "SKILL.md").read_text(encoding="utf-8"))

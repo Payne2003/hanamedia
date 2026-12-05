@@ -297,6 +297,17 @@ class Registry:
         with self.connect() as db:
             return [dict(r) for r in db.execute("SELECT * FROM versions WHERE skill_id=? ORDER BY id DESC", (skill_id,))]
 
+    def version_diff(self, skill_id, version_id):
+        """Chỉ đọc: unified diff từ một phiên bản đã chụp tới bản đang dùng (không đổi gì)."""
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM versions WHERE id=? AND skill_id=?", (int(version_id), skill_id)).fetchone()
+        if not row:
+            raise RegistryError("Không tìm thấy phiên bản.")
+        source = self.base / row["path"]
+        if not (source / "SKILL.md").is_file():
+            raise RegistryError("Bản chụp phiên bản đã mất.")
+        return {"skill_id": skill_id, "version": row["version"], "diff": diff(source, self.live_folder(skill_id))}
+
     def rollback(self, skill_id, version_id, actor):
         """Khôi phục một phiên bản đã chụp. Bản hiện tại được chụp lại trước; phiên bản mới = tăng patch."""
         with self.connect() as db:
