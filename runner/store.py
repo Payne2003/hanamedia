@@ -1329,8 +1329,21 @@ class Store:
 
     @staticmethod
     def assign_hint(db):
-        """Vì sao prompt đang chờ chưa có tài khoản (hiện trên hàng đợi)."""
+        """Vì sao prompt đang chờ chưa chạy (hiện trên hàng đợi): chưa có tài khoản, hoặc tài khoản được chia không đủ
+        «Credit dự kiến» cho «Credit / video» (bộ chạy bỏ qua tài khoản đó nên không mở Chrome)."""
         if not db.execute("SELECT 1 FROM jobs WHERE status='waiting' AND assigned_account_id IS NULL LIMIT 1").fetchone():
+            if db.execute("SELECT 1 FROM jobs WHERE status='running' LIMIT 1").fetchone():
+                return ""
+            short = db.execute("""SELECT a.email, a.budget, MIN(j.cost) AS cost FROM jobs j JOIN accounts a
+                                  ON a.id=j.assigned_account_id WHERE j.status='waiting' AND a.enabled=1
+                                  GROUP BY a.id HAVING a.budget+0.000001 < MIN(j.cost)""").fetchall()
+            ok = db.execute("""SELECT 1 FROM jobs j JOIN accounts a ON a.id=j.assigned_account_id
+                               WHERE j.status='waiting' AND a.enabled=1 AND a.budget+0.000001 >= j.cost LIMIT 1""").fetchone()
+            if short and not ok:
+                a = short[0]
+                return (f"Tài khoản {a['email']} chỉ còn {a['budget']:g} credit dự kiến, ít hơn Credit / video ({a['cost']:g}) "
+                        "nên bộ chạy không mở Chrome. Tăng «Credit dự kiến» ở Tài khoản Muse"
+                        " (hoặc giảm Credit / video ở Studio › Tùy chọn nâng cao).")
             return ""
         enabled = [dict(r) for r in db.execute("SELECT state,budget,video_blocked FROM accounts WHERE enabled=1")]
         if not enabled:
@@ -1343,7 +1356,10 @@ class Store:
             return "Các tài khoản Muse đều đang tạm dừng / cần đăng nhập lại. Mở Tài khoản Muse → Đăng nhập."
         cheapest = db.execute("SELECT MIN(cost) FROM jobs WHERE status='waiting'").fetchone()[0] or 0
         if all(a["budget"] + 0.000001 < cheapest for a in usable):
-            return "Các tài khoản đã hết số lượt video đã đặt. Tăng số lượt trong Tài khoản Muse."
+            most = max(a["budget"] for a in usable)
+            return (f"Các tài khoản còn tối đa {most:g} credit dự kiến, ít hơn Credit / video ({cheapest:g}) nên bộ chạy "
+                    "không mở Chrome. "
+                    "Tăng «Credit dự kiến» ở Tài khoản Muse (hoặc giảm Credit / video ở Studio › Tùy chọn nâng cao).")
         return ""
 
     SUPPORT_DEFAULT = {"message": "Mời cafe HANA MEDIA", "phone": "0983105651", "qr": None}

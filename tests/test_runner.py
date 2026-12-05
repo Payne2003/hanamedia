@@ -591,11 +591,28 @@ class StoreTests(unittest.TestCase):
         self.store.set_account(account["id"], "ready")
         self.store.configure_account(account["id"], True, 0)
         self.store.plan_waiting()
-        self.assertIn("hết số lượt", self.store.snapshot()["assign_hint"])
+        self.assertIn("ít hơn Credit / video", self.store.snapshot()["assign_hint"])
         self.store.configure_account(account["id"], False, 10)
         self.assertIn("Chưa có tài khoản", self.store.snapshot()["assign_hint"])
         self.store.configure_account(account["id"], True, 10)
         self.store.plan_waiting()
+        self.assertEqual(self.store.snapshot()["assign_hint"], "")
+
+    def test_assign_hint_explains_assigned_prompts_blocked_by_low_budget(self):
+        account = self.account()
+        self.jobs(1)
+        self.store.plan_waiting()
+        self.assertEqual(self.store.snapshot()["assign_hint"], "")
+        with self.store.connect() as db:  # đã chia cho tài khoản, nhưng Credit / video lớn hơn credit dự kiến còn lại
+            db.execute("UPDATE jobs SET cost=150")
+            db.execute("UPDATE accounts SET budget=100")
+        self.assertIsNone(self.store.claim(1))  # bộ chạy không nhận → không mở Chrome
+        hint = self.store.snapshot()["assign_hint"]
+        self.assertIn("100", hint)
+        self.assertIn("150", hint)
+        self.assertIn("Credit dự kiến", hint)
+        with self.store.connect() as db:
+            db.execute("UPDATE accounts SET budget=10000")
         self.assertEqual(self.store.snapshot()["assign_hint"], "")
 
     def test_region_blocked_account_never_gets_prompts_again(self):
