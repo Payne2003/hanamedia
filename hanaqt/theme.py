@@ -111,6 +111,8 @@ QPushButton#chip {{ background: {c['panel']}; color: {c['muted']}; border: 1px s
     padding: 4px 12px; font-size: 12px; font-weight: 600; min-height: 16px; }}
 QPushButton#chip:hover {{ color: {c['text']}; }}
 QPushButton#chip:checked {{ background: {c['accent_soft']}; color: {c['accent_fg']}; border-color: {c['accent_line']}; }}
+QFrame#dropZone {{ background: {c['accent_soft']}; border: 1px dashed {c['accent_line']}; border-radius: 10px; }}
+QFrame#dropZone:hover {{ border-color: {c['accent']}; }}
 QFrame#sceneRow {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 10px; }}
 QFrame#subnav {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}
 QLabel#navCaption {{ color: {c['muted']}; font-size: 10px; font-weight: 800; letter-spacing: 2px; }}

@@ -168,6 +168,69 @@ class FitStack(QWidget):
             self.setCurrentIndex(self._pages.index(page))
 
 
+class DropZone(QFrame):
+    """Ô nét đứt: bấm để chọn thư mục / file ZIP, hoặc kéo thả vào. self.path = đường dẫn đã chọn."""
+    changed = Signal(str)
+
+    def __init__(self, title="Chọn thư mục / ZIP kỹ năng", sub="Kiểm tra cấu trúc và an toàn trước khi nhập staging"):
+        super().__init__()
+        self.setObjectName("dropZone")
+        self.setAcceptDrops(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(112)
+        self.path = ""
+        self.default_sub = sub
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(4)
+        lay.addStretch(1)
+        self.icon = QLabel()
+        self.icon.setAlignment(Qt.AlignCenter)
+        themed(self.icon, lambda c: self.icon.setPixmap(icons.pixmap("folder", c["accent_fg"], 20)))
+        lay.addWidget(self.icon)
+        self.title = label(title, "strong", wrap=False)
+        self.title.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.title)
+        self.sub = label(sub, "small")
+        self.sub.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.sub)
+        lay.addStretch(1)
+
+    def set_path(self, path):
+        self.path = str(path or "")
+        self.sub.setText(self.path or self.default_sub)
+        self.sub.setToolTip(self.path)
+        self.changed.emit(self.path)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            from PySide6.QtGui import QCursor
+            from PySide6.QtWidgets import QFileDialog, QMenu
+            menu = QMenu(self)
+            folder = menu.addAction("Chọn thư mục kỹ năng…")
+            zipped = menu.addAction("Chọn file ZIP…")
+            chosen = menu.exec(QCursor.pos())
+            if chosen is folder:
+                path = QFileDialog.getExistingDirectory(self, "Thư mục kỹ năng")
+            elif chosen is zipped:
+                path = QFileDialog.getOpenFileName(self, "Gói kỹ năng ZIP", "", "ZIP (*.zip)")[0]
+            else:
+                path = ""
+            if path:
+                self.set_path(path)
+        super().mouseReleaseEvent(event)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        urls = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+        if urls:
+            self.set_path(urls[0])
+            event.acceptProposedAction()
+
+
 class Pill(QLabel):
     """Nhãn trạng thái bo tròn: kind ∈ ok / warn / danger / info / accent / muted."""
 
