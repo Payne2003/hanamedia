@@ -351,12 +351,15 @@ class MainWindow(QMainWindow):
         self._set_banner(self.license_banner, (not ok) or l.get("state") == "expiring", f"🔑 {l.get('message') or ''}")
         if not l.get("enforced"):
             return
-        note = l.get("update_note") or ""
+        # Key vừa được tự cập nhật (Super Admin đổi role / quyền): báo và tải lại trang đang mở để quyền mới có hiệu lực ngay.
+        mark = (l.get("updated_at"), l.get("update_note") or "")
         if self._last_note is None:
-            self._last_note = note
-        elif note and note != self._last_note:
-            self._last_note = note
-            self.toast("🔑 " + note)
+            self._last_note = mark
+        elif mark[0] and mark != self._last_note:
+            self._last_note = mark
+            self.toast("🔑 " + (mark[1] or "Đã cập nhật bản quyền."))
+            if self.current is not None:
+                QTimer.singleShot(0, self.current.on_show)
         if l.get("state") in ("missing", "invalid", "wrong_device") and not self._gate_shown:
             self._gate_shown = True
             QTimer.singleShot(0, lambda: self._license_gate(l))

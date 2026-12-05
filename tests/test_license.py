@@ -161,6 +161,12 @@ class LicenseTests(unittest.TestCase):
         _, token = self.create(name="Khách cũ", permissions=["create_jobs", "upload_media", "skill_content"])
         self.client.activate(token)
         self.assertEqual(role_for(False, self.client.status()), "viewer")
+        # key cấp từ bản 1.1.348 trở đi (ô vai trò mặc định Chỉ xem): Super Admin chọn Content cho User → đúng Content
+        from runner.skillcenter.security import EXPLICIT_ROLE_SINCE
+        new_key = {"state": "active", "role": "user", "allowed": ["create_jobs", "skill_content"], "issued": EXPLICIT_ROLE_SINCE + 60}
+        self.assertEqual(role_for(False, new_key), "content")
+        self.assertEqual(role_for(False, {**new_key, "allowed": ["create_jobs"]}), "viewer")
+        self.assertEqual(role_for(False, {**new_key, "issued": EXPLICIT_ROLE_SINCE - 60}), "viewer")
         # nhân viên (Manager) gắn Content thì vẫn là Content; không gán thì suy Manager → Edit
         _, token = self.create(name="Nhân viên", role="manager", permissions=["create_jobs", "skill_content"])
         self.client.activate(token)

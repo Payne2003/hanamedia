@@ -68,7 +68,7 @@ PLAN_NAMES = {"trial": "Dùng thử 2 ngày", "1m": "1 tháng", "1y": "1 năm", 
 PLAN_PRICES = {"trial": 0, "1m": 599_000, "1y": 1_599_000}
 PREFIX = "HANA1"
 REV_PREFIX = "HANAREV1"
-CHECK_INTERVAL = 900  # máy khách tải danh sách thu hồi + key mới (gia hạn / đổi role) mỗi 15 phút và mỗi lần mở app
+CHECK_INTERVAL = 300  # máy khách tải danh sách thu hồi + key mới (gia hạn / đổi role) mỗi 5 phút và mỗi lần mở app
 RETRY_INTERVAL = 600  # đang mất kết nối: thử lại mỗi 10 phút
 GRACE_DAYS = 3  # không kiểm tra được quá số ngày này thì tạm khóa đến khi có mạng
 MACHINE = re.compile(r"^[0-9A-F]{4}(-[0-9A-F]{4}){3}$")
@@ -516,6 +516,7 @@ class LicenseManager:
                 "role": payload.get("role"), "plan": payload.get("plan"), "start": payload.get("start"),
                 "expires": payload.get("expires"), "quota": payload.get("quota", 0), "used": self.used(payload.get("id")),
                 "permissions": payload.get("permissions", []), "issued_by": payload.get("issued_by"),
+                "issued": int(payload.get("issued") or 0),
                 "beacon": bool(payload.get("beacon"))}
         if payload.get("devices") and machine not in payload["devices"]:
             return {**info, "state": "wrong_device", "allowed": [],

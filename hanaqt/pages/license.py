@@ -167,7 +167,8 @@ class LicensePage(Page):
         bl.addWidget(self.new_key_btn)
         self.remove_btn = button("Gỡ key khỏi máy này", danger=True, slot=self.deactivate)
         self.online_text = label("", "small")
-        self.check_btn = button("Kiểm tra thu hồi ngay", icon="refresh", slot=self.check)
+        self.check_btn = button("Kiểm tra & cập nhật key", icon="refresh", slot=self.check)
+        self.check_btn.setToolTip("Tải key mới nhất Super Admin vừa cấp (đổi role, quyền, gia hạn) và kiểm tra thu hồi.")
         bl.addWidget(row(self.remove_btn, self.check_btn))
         bl.addWidget(self.online_text)
         self.issuer_init = button("Dành cho Super Admin: khởi tạo khóa ký trên máy này", slot=self.init_signing)
@@ -718,8 +719,10 @@ class LicensePage(Page):
     def check(self):
         def done(r):
             self.load()
-            if (r.get("check") or {}).get("ok"):
-                self.toast((r.get("status") or {}).get("message") or "")
+            c = r.get("check") or {}
+            if c.get("ok"):
+                self.toast(c.get("updated") or "Đã kiểm tra: chưa có key mới. Nếu Super Admin vừa đổi quyền mà vẫn chưa nhận, "
+                                              "nhờ Super Admin gửi key mới để dán vào «Kích hoạt key mới».")
             else:
                 self.toast("Chưa kiểm tra được: " + str((r.get("check") or {}).get("error")), True)
         self.post("/api/license/check", {}, done=done)
@@ -750,7 +753,7 @@ class LicensePage(Page):
             self.load()
             QTimer.singleShot(400, lambda: self._show_key(r.get("key"), r["account"].get("name"), r.get("short")))
             short = r.get("short") or {}
-            self.toast(("Đã lưu. Máy khách tự nhận thay đổi trong khoảng 15 phút (hoặc khi mở lại app), không cần gửi key mới."
+            self.toast(("Đã lưu. Máy khách tự nhận thay đổi trong khoảng 5 phút (hoặc khi mở lại app), không cần gửi key mới."
                         if short.get("code") else f"Đã lưu và tạo key mới. {short.get('error') or ''} Gửi key mới cho khách.")
                        if old else f"Đã tạo tài khoản {r['account'].get('name')}. Sao chép mã kích hoạt gửi cho khách.")
         self.post("/api/license/accounts", body, done=done)
@@ -776,7 +779,7 @@ class LicensePage(Page):
             QTimer.singleShot(400, lambda: self._show_key(r.get("key"), r["account"].get("name"), r.get("short")))
             short = r.get("short") or {}
             self.toast(f"Đã gia hạn tới {dmy(r['account'].get('expires'))}. " + (
-                "Máy khách tự cập nhật trong khoảng 15 phút (hoặc khi mở lại app)." if short.get("code") else
+                "Máy khách tự cập nhật trong khoảng 5 phút (hoặc khi mở lại app)." if short.get("code") else
                 f"{short.get('error') or ''} Gửi key mới cho khách."))
         self.post("/api/license/renew", {"id": account_id, "plan": plan, "amount": amount}, done=done)
 
@@ -834,4 +837,4 @@ class LicensePage(Page):
     def republish(self):
         self.post("/api/license/beacon", {}, done=lambda r: (self.load(), self.toast(
             f"Đăng được {r.get('published')}/{r.get('count')} key; lỗi: {r['error']}" if r.get("error") else
-            f"Đã đăng {r.get('published')}/{r.get('count')} key. Máy khách tự nhận trong khoảng 15 phút.", bool(r.get("error")))))
+            f"Đã đăng {r.get('published')}/{r.get('count')} key. Máy khách tự nhận trong khoảng 5 phút.", bool(r.get("error")))))
