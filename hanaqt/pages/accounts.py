@@ -170,7 +170,7 @@ class AccountsPage(Page):
         self.email.setPlaceholderText("Một email, hoặc nhiều email cách nhau bởi dấu phẩy / xuống dòng")
         self.budget = QDoubleSpinBox()
         self.budget.setRange(0, 1_000_000)
-        self.budget.setValue(100)
+        self.budget.setValue(10000)  # = DEFAULT_BUDGET của backend (runner/store.py)
         al.addWidget(field("Email hoặc danh sách email", self.email))
         al.addWidget(field("Credit dự kiến (budget)", self.budget))
         add_btn = button("Thêm tài khoản", primary=True, icon="plus", slot=self.add)
