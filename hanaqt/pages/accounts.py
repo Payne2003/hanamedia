@@ -1,7 +1,8 @@
 """Tài khoản Muse (hộp thoại #accounts của bản web).
 
-Bản Qt chỉ quản lý danh sách tài khoản: thêm, bật/tắt, credit, chế độ chat, kiểm tra phiên, bỏ chặn, xóa.
-Các thao tác đăng nhập tự động (đăng nhập hàng loạt, tự lấy OTP từ hộp thư) KHÔNG được đưa vào giao diện Qt.
+Bản Qt quản lý danh sách tài khoản: thêm, bật/tắt, credit, chế độ chat, đăng nhập, kiểm tra phiên, bỏ chặn, xóa.
+Đăng nhập: mở Chrome riêng của tài khoản (có cửa sổ), điền email rồi NGƯỜI DÙNG tự nhập mã OTP trên Muse.
+Không có đăng nhập hàng loạt, không lưu mật khẩu / OTP trong app.
 """
 import time
 
@@ -102,7 +103,9 @@ class AccountDialog(QDialog):
         lay.addWidget(row(field("Chế độ chat", self.chat), field("Số tab", self.threads), stretch_end=False))
         if locked:
             lay.addWidget(note("Tài khoản đang chạy / đăng nhập: chưa sửa được, đợi xong tác vụ.", "warn", "alert"))
-        acts = [button("Kiểm tra phiên", icon="refresh", slot=lambda: (self.page.check(a), self.accept()))]
+        acts = [button("Đăng nhập", primary=True, icon="user", slot=lambda: (self.page.login(a), self.accept())),
+                button("Kiểm tra phiên", icon="refresh", slot=lambda: (self.page.check(a), self.accept()))]
+        acts[0].setEnabled(not locked)
         if a.get("video_blocked"):
             acts.append(button("Bỏ chặn", slot=lambda: (self.page.unblock(a), self.accept())))
         acts.append(button("Xóa", danger=True, icon="trash", slot=lambda: (self.page.delete(a), self.accept())))
@@ -175,8 +178,8 @@ class AccountsPage(Page):
         al.addWidget(add_btn)
         bottom.addWidget(add, 1)
         safe, sl = section("Nhắc nhở an toàn")
-        sl.addWidget(note("Nếu thao tác login hoặc kiểm tra thất bại, mở đúng Chrome phiên tài khoản và đăng nhập thủ công. "
-                          "Không yêu cầu nhập mật khẩu trong app.", "muted", "shield"))
+        sl.addWidget(note("Bấm Đăng nhập để mở Chrome riêng của tài khoản; tool điền email, bạn tự nhập mã OTP trên Muse. "
+                          "App không lưu mật khẩu hay mã OTP.", "muted", "shield"))
         self.kv_check = kv_row("Phiên kiểm tra")
         self.kv_credit = kv_row("Credit sử dụng", label("Chỉ số dự kiến", "kvValue", wrap=False))
         self.kv_data = kv_row("Dữ liệu", label("Lưu cục bộ", "kvValue", wrap=False))
@@ -221,10 +224,15 @@ class AccountsPage(Page):
             pill = Pill("● " + status, kind)
             h = health(a)
             pill.setToolTip(" · ".join(x for x in (HEALTH.get(h, h), ago(a.get("last_checked")), str(a.get("detail") or "")) if x))
-            needs_check = h in ("LOGIN_REQUIRED", "EXPIRED", "UNKNOWN", "NETWORK_ERROR") or a.get("state") in ("new", "attention")
-            if needs_check and a.get("state") not in LOCKED + ("checking",):
+            needs_login = h in ("LOGIN_REQUIRED", "EXPIRED") or a.get("state") in ("new", "attention")
+            needs_check = h in ("UNKNOWN", "NETWORK_ERROR")
+            free = a.get("state") not in LOCKED + ("checking",)
+            if needs_login and free:
+                act = button("Đăng nhập", primary=True, icon="user", slot=lambda _=False, a=a: self.login(a))
+                act.setToolTip("Mở Chrome của tài khoản này, điền email; bạn tự nhập mã OTP trên cửa sổ Muse.")
+            elif needs_check and free:
                 act = button("Kiểm tra", icon="refresh", slot=lambda _=False, a=a: self.check(a))
-                act.setToolTip("Kiểm tra lại phiên Muse. Nếu phiên hết hạn, mở đúng Chrome của tài khoản và đăng nhập thủ công.")
+                act.setToolTip("Kiểm tra lại phiên Muse của tài khoản này.")
             else:
                 act = button("Chi tiết", icon="chevron-right", slot=lambda _=False, a=a: self.open_detail(a))
             act.setProperty("small", True)
@@ -267,6 +275,10 @@ class AccountsPage(Page):
     def save(self, a, enabled, budget, chat, threads, done=None):
         self.post("/api/accounts/update", {"id": a["id"], "enabled": enabled, "budget": budget, "chat_mode": chat, "threads": threads},
                   done=done, ok_message="Đã lưu credit dự kiến, chế độ chat và số tab.")
+
+    def login(self, a):
+        self.post("/api/login", {"id": a["id"]}, ok_message="Đang mở Chrome của tài khoản. Nhập mã OTP trực tiếp trên cửa sổ Muse "
+                                                           "(tool chờ tối đa 5 phút), xong tool tự nhận phiên.")
 
     def check(self, a):
         self.post("/api/accounts/check", {"id": a["id"]}, ok_message=lambda r: (

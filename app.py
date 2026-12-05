@@ -1023,11 +1023,20 @@ class Handler(BaseHTTPRequestHandler):
             status = {}
         return role_for(self.is_owner(), status)
 
+    def skill_grants(self):
+        """Thao tác Skill Center Super Admin cấp riêng cho tài khoản của máy này trong key (vd. cài / đăng nhập engine)."""
+        from runner.skillcenter.security import grants_for
+        try:
+            status = self.server.license.status()
+        except Exception:
+            status = {}
+        return grants_for(self.is_owner(), status)
+
     def skill_action(self, path, body):
         """POST /api/skills/<thao tác>: AI Skill Center. Quyền kiểm ở SkillCenter.handle (phía backend)."""
         action = path[len("/api/skills/"):]
         try:
-            return self.reply(self.server.skills.handle(action, body, self.skill_role()))
+            return self.reply(self.server.skills.handle(action, body, self.skill_role(), self.skill_grants()))
         except PermissionError as error:
             return self.reply({"error": str(error)}, 403)
         except LookupError as error:

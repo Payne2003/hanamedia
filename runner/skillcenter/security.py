@@ -4,12 +4,14 @@ Vai trò Skill Center suy ra từ bản quyền sẵn có của app:
   super_admin  máy Super Admin (giữ khóa ký gốc, Handler.is_owner()) — mọi quyền, kể cả duyệt / phát hành / rollback
   dev          role "admin" trong bản quyền — nhập, sửa bản nháp, kiểm thử, đồng bộ (không duyệt / phát hành)
   editor       role "manager" — như content + chạy workflow
-  content      role "user" — xem, chạy workflow được phép, sửa kịch bản / sườn, báo lỗi video
-  viewer       role "viewer" / chưa kích hoạt — chỉ xem
+  content      chỉ khi key nhân viên (admin / manager) gắn skill_content — xem, chạy workflow, sửa kịch bản / sườn, báo lỗi
+  viewer       khách hàng (role "user" / "viewer"), máy chưa kích hoạt / chưa bật bản quyền — chỉ xem;
+               key khách gắn skill_content cũng thành Chỉ xem, muốn mở thì gắn skill_dev / skill_editor
 Super Admin gán vai trò riêng cho từng tài khoản ở mục Bản quyền (ô «Vai trò AI Skill Center», ghi vào key dưới dạng
 quyền skill_dev / skill_editor / skill_content / skill_viewer) — có thì dùng vai trò đó thay cho bảng suy từ role ở trên.
-Super Admin chỉnh được ma trận (tab Phân quyền), nhưng các quyền "approve", "publish", "rollback", "manage_permissions",
-"install_engine" luôn chỉ dành cho super_admin (không mở rộng được).
+Super Admin chỉnh được ma trận (tab Phân quyền), nhưng các quyền "approve", "publish", "rollback", "resolve_conflict",
+"manage_permissions" luôn chỉ dành cho super_admin (không mở rộng được). "install_engine" (cài / đăng nhập Claude Code,
+Codex) Super Admin cấp tùy ý: tick trong ma trận, hoặc tick quyền "engine_login" cho từng tài khoản ở mục Bản quyền.
 """
 import json
 import re
@@ -37,7 +39,9 @@ ACTIONS = {
     "install_engine": "Cài / đăng nhập Claude Code, Codex",
     "manage_permissions": "Sửa phân quyền",
 }
-OWNER_ONLY = ("approve", "publish", "rollback", "resolve_conflict", "manage_permissions", "install_engine")
+OWNER_ONLY = ("approve", "publish", "rollback", "resolve_conflict", "manage_permissions")
+# Quyền trong key bản quyền → thao tác Skill Center cấp thêm cho đúng tài khoản đó (Super Admin tick ở mục Bản quyền)
+KEY_GRANTS = {"engine_login": "install_engine"}
 DEFAULTS = {
     "super_admin": list(ACTIONS),
     "dev": ["view", "view_logs", "run_workflow", "edit_script", "edit_outline", "report_error", "import_skill",
@@ -46,7 +50,9 @@ DEFAULTS = {
     "content": ["view", "view_logs", "run_workflow", "edit_script", "edit_outline", "report_error"],
     "viewer": ["view"],
 }
-LICENSE_ROLE = {"super_admin": "super_admin", "admin": "dev", "manager": "editor", "user": "content", "viewer": "viewer"}
+LICENSE_ROLE = {"super_admin": "super_admin", "admin": "dev", "manager": "editor", "user": "viewer", "viewer": "viewer"}
+# Role bản quyền của khách hàng: Skill Center mặc định Chỉ xem, chỉ mở khi key gắn Dev / Edit.
+CUSTOMER_ROLES = ("user", "viewer")
 # Quyền trong key bản quyền → vai trò Skill Center (Super Admin chọn cho từng tài khoản ở mục Bản quyền)
 KEY_ROLE = {"skill_dev": "dev", "skill_editor": "editor", "skill_content": "content", "skill_viewer": "viewer"}
 
@@ -119,13 +125,19 @@ class Permissions:
         self.path.write_text(json.dumps(clean, ensure_ascii=False, indent=1), encoding="utf-8")
         return self.matrix()
 
-    def allows(self, role, action):
+    def allows(self, role, action, grants=()):
         if action not in ACTIONS:
             return False
+        if action in grants and action not in OWNER_ONLY:
+            return True
         return action in self.matrix().get(role if role in ROLES else "viewer", [])
 
-    def require(self, role, action):
-        if not self.allows(role, action):
+    def allowed(self, role, grants=()):
+        """Thao tác được phép của vai trò + quyền cấp riêng trong key (giữ thứ tự ACTIONS)."""
+        return [a for a in ACTIONS if self.allows(role, a, grants)]
+
+    def require(self, role, action, grants=()):
+        if not self.allows(role, action, grants):
             raise PermissionError(f"Vai trò «{ROLE_NAMES.get(role, role)}» không có quyền: {ACTIONS.get(action, action)}.")
 
 
@@ -137,11 +149,22 @@ def role_for(is_owner, license_status):
     if status.get("state") not in ("active", "expiring", "owner", "not_enforced"):
         return "viewer"
     if status.get("state") == "not_enforced":
-        return "content"
+        return "viewer"
     role = str(status.get("role") or "")
     if role == "super_admin":
         return "super_admin"
     chosen = [KEY_ROLE[p] for p in status.get("allowed") or [] if p in KEY_ROLE]
+    if role in CUSTOMER_ROLES:
+        # Khách hàng mặc định Chỉ xem (kể cả key cũ gắn Content); Super Admin muốn mở thì chọn Dev / Edit trong key.
+        chosen = [c for c in chosen if c in ("dev", "editor")]
     if chosen:  # vai trò gán riêng cho tài khoản này; lỡ có nhiều thì lấy vai trò ít quyền nhất
         return max(chosen, key=ROLES.index)
     return LICENSE_ROLE.get(role, "viewer")
+
+
+def grants_for(is_owner, license_status):
+    """Thao tác Skill Center cấp riêng cho máy này qua quyền trong key (chỉ khi bản quyền đang hiệu lực)."""
+    status = license_status or {}
+    if is_owner or status.get("state") not in ("active", "expiring"):
+        return ()
+    return tuple(KEY_GRANTS[p] for p in status.get("allowed") or [] if p in KEY_GRANTS)
