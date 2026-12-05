@@ -179,5 +179,36 @@ class QtSmoke(unittest.TestCase):
             self.assertIn(key, pages)
 
 
+class StudioFixedImagesApplyToQueue(unittest.TestCase):
+    """Chọn / bỏ ảnh nhân vật cố định ở Studio: gọi API áp cho prompt đang chờ (chỉ ảnh), báo rõ prompt vượt 10 ảnh."""
+
+    def test_fixed_images_are_applied_to_waiting_prompts_and_overflow_is_named(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from hanaqt.pages import studio as studio_mod
+        calls, toasts, refreshed = [], [], []
+
+        class Api:
+            def post(self, path, body):
+                calls.append((path, body))
+                return {"updated": 2, "over": [{"id": "x", "name": "Prompt 3", "folder": "Phim"}]}
+        page = SimpleNamespace(provider="muse", fixed=[{"token": "a" * 32}, {"token": "b" * 32}], api=Api(),
+                               toast=lambda text, error=False: toasts.append((text, error)),
+                               window=SimpleNamespace(refresh=lambda: refreshed.append(1)),
+                               over_text=studio_mod.StudioPage.over_text)
+        with mock.patch.object(studio_mod, "run_async", lambda work, ok, fail: ok(work())):
+            studio_mod.StudioPage.apply_fixed_to_queue(page)
+        self.assertEqual(calls, [("/api/jobs/apply-settings", {"options": {"characters": ["a" * 32, "b" * 32]},
+                                                                "images_only": True})])
+        self.assertEqual(page.fixed_over[0]["name"], "Prompt 3")
+        self.assertTrue(toasts[0][1] and "Phim · Prompt 3" in toasts[0][0])
+        self.assertEqual(refreshed, [1])
+
+    def test_scene_label_hides_internal_hex_scene_ids(self):
+        from hanaqt.pages.studio import scene_label
+        self.assertEqual(scene_label({"scene_id": "a" * 32}, 7), "SCENE 007")
+        self.assertEqual(scene_label({"scene_id": "SCENE_012"}, 1), "SCENE_012")
+
+
 if __name__ == "__main__":
     unittest.main()

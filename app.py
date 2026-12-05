@@ -1851,7 +1851,7 @@ class Handler(BaseHTTPRequestHandler):
                 engine.changed.set()
                 return self.reply({"ok": True})
             elif path == "/api/jobs/apply-settings":
-                result = store.apply_waiting(body.get("options"), body.get("previous"))
+                result = store.apply_waiting(body.get("options"), body.get("previous"), body.get("images_only") is True)
                 engine.changed.set()
                 return self.reply({"ok": True, **result})
             elif path in ("/api/jobs/characters", "/api/jobs/attach-characters"):

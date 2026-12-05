@@ -105,7 +105,8 @@ QLabel#pageSub {{ color: {c['muted']}; font-size: 13px; }}
 /* ---------- thẻ ---------- */
 QFrame.card, QFrame#card, QFrame#section {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}
 QFrame#stat {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}
-QFrame#jobCard {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}
+QFrame#jobCard {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 14px; }}
+QLabel#refThumb {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 6px; }}
 QFrame#jobCard:hover {{ border-color: {c['accent_line']}; }}
 QPushButton#chip {{ background: {c['panel']}; color: {c['muted']}; border: 1px solid {c['border2']}; border-radius: 13px;
     padding: 4px 12px; font-size: 12px; font-weight: 600; min-height: 16px; }}

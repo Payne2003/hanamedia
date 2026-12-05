@@ -11,7 +11,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from .content import apply_fields, parse_structured
 from .media import SOURCES as MEDIA_SOURCES, MediaLibrary
-from .characters import JOB_COLUMNS, SCHEMA as CHARACTER_SCHEMA, CharacterRegistry, migrate as migrate_characters
+from .characters import (JOB_COLUMNS, MAX_REFERENCE_IMAGES as MAX_IMAGES, SCHEMA as CHARACTER_SCHEMA, CharacterRegistry,
+                         migrate as migrate_characters)
 
 
 def folder_name(value):
@@ -442,16 +443,10 @@ class Store:
                    or not self.image_file(token) for token in group):
                 raise ValueError("Ảnh đầu vào không còn tồn tại hoặc không hợp lệ.")
         options = video_options(options)
-        if options["characters"]:
-            # Ảnh nhân vật cố định: gắn vào MỌI cảnh (trước ảnh riêng của cảnh), không lặp ảnh.
-            images = [list(dict.fromkeys(options["characters"] + group)) for group in images]
-            if any(len(group) > 10 for group in images):
-                raise ValueError("Ảnh nhân vật cố định cộng ảnh riêng của một prompt vượt quá 10 ảnh.")
-            for token in options["characters"]:
-                if not self.image_file(token):
-                    raise ValueError("Ảnh nhân vật cố định không còn trong thư viện.")
-            mode = "image"
-        if mode == "image" and any(not group for group in images):
+        for token in options["characters"]:
+            if not self.image_file(token):
+                raise ValueError("Ảnh nhân vật cố định không còn trong thư viện.")
+        if mode == "image" and not options["characters"] and any(not group for group in images):
             raise ValueError("Chế độ ảnh → video yêu cầu ít nhất một ảnh cho mỗi prompt.")
         sources = sources if isinstance(sources, list) else []
         if len(sources) > len(prompts) or any(not isinstance(item, (str, type(None))) for item in sources):
@@ -468,6 +463,18 @@ class Store:
             existing = {row["id"] for row in db.execute(
                 f"SELECT id FROM scenes WHERE id IN ({','.join('?' * len(wanted))})", wanted)} if wanted else set()
             scene_ids = [item if item in existing else None for item in scene_ids]  # cảnh đã xóa: bỏ liên kết, vẫn thêm prompt
+            # Ảnh nhân vật cố định: gắn trước ảnh riêng của từng prompt, không lặp ảnh. Ảnh Master của một nhân vật chỉ vào
+            # prompt có nhân vật đó (theo liên kết nhân vật–cảnh). Lưu riêng phần ảnh cố định đã thêm để đổi / bỏ về sau.
+            targets = self.fixed_targets(db, options["characters"], [(n, scene_ids[n], "[]") for n in range(len(prompts))])
+            added = [[t for t in targets[n] if t not in images[n]] for n in range(len(prompts))]
+            images = [list(dict.fromkeys(targets[n] + images[n])) for n in range(len(prompts))]
+            over = [n + 1 for n, group in enumerate(images) if len(group) > MAX_IMAGES]
+            if over:
+                raise ValueError(f"Prompt {', '.join(map(str, over[:20]))}{'…' if len(over) > 20 else ''}: ảnh nhân vật cố định "
+                                 f"cộng ảnh riêng vượt quá {MAX_IMAGES} ảnh. Bỏ bớt ảnh riêng của các prompt này hoặc bớt ảnh cố định.")
+            modes = ["image" if group else mode for group in images]
+            if any(m == "image" and not group for m, group in zip(modes, images)):
+                raise ValueError("Chế độ ảnh → video yêu cầu ít nhất một ảnh cho mỗi prompt.")
             account = options["account_id"]
             if account and not db.execute("SELECT 1 FROM accounts WHERE id=?", (account,)).fetchone():
                 raise ValueError("Nick Muse đã chọn không còn trong danh sách.")
@@ -490,7 +497,7 @@ class Store:
                 ]
                 current_images = [[self._image_digest(token) for token in group] for group in images]
                 if ([(r["prompt"], r["cost"], r["generation_mode"]) for r in previous] !=
-                        [(p.strip(), cost, mode) for p in prompts] or previous_images != current_images):
+                        [(p.strip(), cost, modes[n]) for n, p in enumerate(prompts)] or previous_images != current_images):
                     raise ValueError("Mã yêu cầu đã được dùng cho nội dung khác.")
                 if append is not None:  # gửi lại nhóm đã có (vd nhóm cuối không còn prompt mới): chỉ cập nhật cờ ghép
                     db.execute("UPDATE batch_options SET stitch_status=? WHERE batch=? AND stitch_status IN ('','hold')",
@@ -515,10 +522,10 @@ class Store:
             db.executemany("""INSERT INTO jobs(id,prompt,cost,created,updated,batch,ordinal,images,generation_mode,details,
                               scene_id,aspect,duration,resolution,assigned_account_id,assigned_manual,folder,fixed_images)
                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                           [(uuid.uuid4().hex, p.strip(), cost, now, now, batch, start + n, json.dumps(images[n]), mode,
+                           [(uuid.uuid4().hex, p.strip(), cost, now, now, batch, start + n, json.dumps(images[n]), modes[n],
                              json.dumps(details[n], ensure_ascii=False), scene_ids[n], options["aspect"],
                              durations[n], options["resolution"], account, int(bool(account)), options["folder"],
-                             json.dumps(options["characters"]))
+                             json.dumps(added[n]))
                             for n, p in enumerate(prompts)])
             db.execute("INSERT OR IGNORE INTO batch_options(batch,stitch,created) VALUES(?,?,?)",
                        (batch, int(options["stitch"]), now))
@@ -1058,10 +1065,44 @@ class Store:
         self.cleanup_images()
         return self.job_detail(job_id)
 
-    def apply_waiting(self, options, previous=None):
+    def fixed_targets(self, db, fixed, jobs):
+        """Ảnh nhân vật cố định dành cho từng tác vụ. jobs: [(khóa, scene_id, character_ids JSON)].
+        Ảnh thường: vào mọi tác vụ. Ảnh Master đã duyệt của nhân vật X: chỉ vào tác vụ có X (nhân vật chọn riêng cho
+        prompt; không có thì nhân vật của cảnh gốc). Tác vụ không có liên kết nhân vật–cảnh nào (prompt dán tay) nhận như
+        ảnh cố định thường. Trả về {khóa: [token]} giữ thứ tự đã chọn."""
+        jobs = list(jobs)
+        if not fixed:
+            return {key: [] for key, _scene, _chars in jobs}
+        marks = ",".join("?" * len(fixed))
+        masters = {}
+        for row in db.execute(f"""SELECT a.image_token, c.id FROM characters c JOIN character_assets a ON a.id=c.approved_asset_id
+                                  WHERE a.image_token IN ({marks})""", list(fixed)):
+            masters.setdefault(row[0], set()).add(row[1])
+        scene_ids = list({scene for _key, scene, _chars in jobs if scene})
+        known, links = set(), {}
+        if masters and scene_ids:
+            known = {row[0] for row in db.execute(
+                f"SELECT id FROM scenes WHERE id IN ({','.join('?' * len(scene_ids))})", scene_ids)}
+            for row in db.execute(f"SELECT scene_id, character_id FROM scene_characters WHERE scene_id IN "
+                                  f"({','.join('?' * len(scene_ids))})", scene_ids):
+                links.setdefault(row[0], set()).add(row[1])
+        result = {}
+        for key, scene, chars in jobs:
+            try:
+                own = {c for c in json.loads(chars or "[]") if isinstance(c, str)}
+            except (TypeError, ValueError):
+                own = set()
+            mapped = bool(own) or scene in known
+            linked = own or links.get(scene, set())
+            result[key] = [t for t in fixed if t not in masters or not mapped or masters[t] & linked]
+        return result
+
+    def apply_waiting(self, options, previous=None, images_only=False):
         """Áp thiết lập video ở khung bên phải (tỉ lệ, thời lượng, độ phân giải, ảnh nhân vật cố định) cho MỌI prompt
-        đang chờ, chưa gửi Muse — không phải dán lại prompt. previous: ảnh cố định cũ (cho prompt thêm từ bản trước,
-        chưa ghi fixed_images). Trả về số prompt đã cập nhật."""
+        đang chờ, chưa gửi Muse — không phải dán lại prompt. images_only=True: chỉ đổi ảnh nhân vật cố định, giữ tỉ lệ /
+        thời lượng / độ phân giải riêng của từng prompt. Ảnh riêng đã gắn cho prompt luôn được giữ. previous: ảnh cố định
+        cũ (cho prompt thêm từ bản trước, chưa ghi fixed_images). Prompt mà ảnh cố định + ảnh riêng vượt 10 ảnh thì
+        KHÔNG đổi và được liệt kê trong "over" để người dùng xử lý. Trả về {updated, trimmed, over}."""
         options = video_options(options)
         fixed = options["characters"]
         for token in fixed:
@@ -1069,22 +1110,30 @@ class Store:
                 raise ValueError("Ảnh nhân vật cố định không còn trong thư viện.")
         previous = [t for t in (previous if isinstance(previous, list) else [])
                     if isinstance(t, str) and re.fullmatch(r"[a-f0-9]{32}", t)][:10]
-        changed, skipped = 0, 0
+        changed, over = 0, []
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            rows = db.execute("SELECT id,prompt,images,fixed_images,generation_mode,aspect,duration,resolution FROM jobs "
-                              "WHERE status='waiting'").fetchall()
+            rows = db.execute("SELECT id,prompt,ordinal,folder,scene_id,character_ids,images,fixed_images,generation_mode,"
+                              "aspect,duration,resolution FROM jobs WHERE status='waiting' ORDER BY created,rowid").fetchall()
+            targets = self.fixed_targets(db, fixed, [(r["id"], r["scene_id"], r["character_ids"]) for r in rows])
             for row in rows:
                 images = json.loads(row["images"] or "[]")
                 old = set(json.loads(row["fixed_images"] or "[]")) | set(previous)
                 own = [t for t in images if t not in old]
-                merged = list(dict.fromkeys(fixed + own))
-                if len(merged) > 10:
-                    skipped += 1
-                    merged = merged[:10]
+                target = targets[row["id"]]
+                merged = list(dict.fromkeys(target + own))
+                if len(merged) > MAX_IMAGES:
+                    over.append({"id": row["id"], "name": f"Prompt {row['ordinal'] + 1}", "folder": row["folder"] or "",
+                                 "images": len(merged)})
+                    continue
+                added = [t for t in target if t not in own]
                 mode = "image" if merged else "text"
-                duration = prompt_seconds(row["prompt"]) or options["duration"]
-                values = (options["aspect"], duration, options["resolution"], json.dumps(merged), json.dumps(fixed), mode)
+                if images_only:
+                    aspect, duration, resolution = row["aspect"], row["duration"], row["resolution"]
+                else:
+                    aspect, resolution = options["aspect"], options["resolution"]
+                    duration = prompt_seconds(row["prompt"]) or options["duration"]
+                values = (aspect, duration, resolution, json.dumps(merged), json.dumps(added), mode)
                 if values == (row["aspect"], row["duration"], row["resolution"], row["images"], row["fixed_images"],
                               row["generation_mode"]):
                     continue
@@ -1093,7 +1142,7 @@ class Store:
                 changed += 1
         if changed:
             self.cleanup_images()
-        return {"updated": changed, "trimmed": skipped}
+        return {"updated": changed, "trimmed": len(over), "over": over}
 
     def rerun(self, job_id, confirmed=False):
         """Đưa một prompt đã Xong hoặc Lỗi về Chờ để chạy lại. File video cũ vẫn giữ trong thư mục lưu."""
@@ -1307,7 +1356,9 @@ class Store:
             jobs = []
             for row in db.execute("SELECT * FROM jobs ORDER BY created DESC,rowid DESC LIMIT 2000"):
                 job = dict(row)
-                job["image_count"] = len(json.loads(job.pop("images") or "[]"))
+                tokens = json.loads(job.pop("images") or "[]")
+                job["image_count"] = len(tokens)
+                job["image_tokens"] = tokens[:4]  # ảnh tham chiếu đầu tiên cho thẻ hàng đợi (xem đủ ở Prompt Studio)
                 job["name"] = f"Prompt {job['ordinal'] + 1}"
                 jobs.append(job)
             batches = [dict(row) for row in db.execute("""SELECT b.*,

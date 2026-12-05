@@ -1507,3 +1507,103 @@ class DispatchResilienceTests(unittest.TestCase):
         finally:
             engine.shutdown()
             engine.close_browsers()
+
+
+class FixedReferenceImageTests(unittest.TestCase):
+    """Ảnh nhân vật cố định ở Studio: áp cho prompt đang chờ và prompt mới; giữ ảnh riêng; ảnh Master đi theo liên kết
+    nhân vật–cảnh; vượt 10 ảnh thì báo prompt nào; chỉ đụng tác vụ đang chờ; bộ chạy nhận đúng file ảnh."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "test.db")
+        reg = self.store.characters
+        self.png = lambda tag: self.store.add_image(b"\x89PNG\r\n\x1a\n" + tag.encode())["token"]
+        project = reg.create_project("Phim")
+        self.s_a, self.s_b, self.s_none = reg.add_scenes(project, [{"setting": "a"}, {"setting": "b"}, {"setting": "c"}])
+        self.masters = {}
+        for name, scene in (("Anh", self.s_a), ("Binh", self.s_b)):
+            char = reg.add_character(project, name)
+            token = self.png("master-" + name)
+            reg.approve_asset(reg.add_asset(char["id"], token, "upload"))
+            reg.set_scene_characters(scene, [char["id"]])
+            self.masters[name] = token
+        self.plain = self.png("plain")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def rows(self):
+        with self.store.connect() as db:
+            return {r["prompt"]: dict(r) for r in db.execute("SELECT * FROM jobs")}
+
+    def images(self, prompt):
+        return json.loads(self.rows()[prompt]["images"])
+
+    def test_waiting_and_new_prompts_get_fixed_images_by_scene_link_and_runner_receives_files(self):
+        own = self.png("own")
+        fixed = [self.masters["Anh"], self.plain]
+        # Tác vụ CHỜ TỪ TRƯỚC khi chọn ảnh cố định.
+        self.store.enqueue(["Old A", "Old B", "Old pasted"], 1, uuid.uuid4().hex, [[own], [], []],
+                           scene_ids=[self.s_a, self.s_b, None], options={"aspect": "9:16", "duration": 6})
+        result = self.store.apply_waiting({"characters": fixed}, images_only=True)
+        self.assertEqual(result, {"updated": 3, "trimmed": 0, "over": []})
+        self.assertEqual(self.images("Old A"), [self.masters["Anh"], self.plain, own])  # ảnh riêng được giữ
+        self.assertEqual(self.images("Old B"), [self.plain])  # cảnh B không có Anh: không nhận ảnh Master của Anh
+        self.assertEqual(self.images("Old pasted"), fixed)  # prompt dán tay (không liên kết cảnh): nhận như ảnh cố định
+        self.assertEqual({(r["aspect"], r["duration"]) for r in self.rows().values()}, {("9:16", 6)})  # images_only
+        # Tác vụ TẠO SAU khi chọn ảnh cố định.
+        self.store.enqueue(["New B", "New none", "New pasted"], 1, uuid.uuid4().hex,
+                           scene_ids=[self.s_b, self.s_none, None], options={"characters": fixed})
+        self.assertEqual(self.images("New B"), [self.plain])
+        self.assertEqual(self.images("New none"), [self.plain])  # cảnh không có nhân vật: không gắn ảnh Master
+        self.assertEqual(self.images("New pasted"), fixed)
+        self.assertEqual({r["generation_mode"] for r in self.rows().values()}, {"image"})
+        # Chi tiết tác vụ (Prompt Studio) và dữ liệu hàng đợi hiện đúng ảnh.
+        for prompt in ("Old A", "New pasted"):
+            job_id = self.rows()[prompt]["id"]
+            self.assertEqual(self.store.job_detail(job_id)["images"], self.images(prompt))
+        snap = {j["prompt"]: j for j in self.store.snapshot()["jobs"]}
+        self.assertEqual((snap["Old A"]["image_count"], snap["Old A"]["image_tokens"]), (3, self.images("Old A")))
+        # Bộ chạy Muse nhận đúng file ảnh của tác vụ chờ từ trước và tác vụ tạo sau.
+        for n in range(6):  # mỗi tài khoản nhận một tác vụ
+            self.store.add_account(f"a{n}@x.vn", "", 100)
+        self.store.save_setting("project_sequential", False)
+        got = {}
+        while True:
+            pair = self.store.claim(10)
+            if not pair:
+                break
+            got[pair[0]["prompt"]] = pair[0]["images"]
+        for prompt in ("Old A", "New pasted"):
+            self.assertEqual(got[prompt], [str(self.store.image_file(t)[0]) for t in self.images(prompt)])
+
+    def test_changing_or_clearing_fixed_keeps_own_images_and_only_touches_waiting_jobs(self):
+        self.store.enqueue(["Running"], 1, uuid.uuid4().hex, options={"characters": [self.plain]})
+        self.store.add_account("a@x.vn", "", 100)
+        self.assertEqual(self.store.claim(1)[0]["prompt"], "Running")
+        own = self.png("own")
+        self.store.enqueue(["Waiting"], 1, uuid.uuid4().hex, [[own]], options={"characters": [self.plain]})
+        self.assertEqual(self.images("Waiting"), [self.plain, own])
+        other = self.png("other")
+        self.store.apply_waiting({"characters": [other]}, images_only=True)
+        self.assertEqual(self.images("Running"), [self.plain])  # tác vụ đang chạy giữ nguyên
+        self.assertEqual(self.images("Waiting"), [other, own])  # thay ảnh cố định, giữ ảnh riêng
+        self.store.apply_waiting({"characters": []}, images_only=True)
+        self.assertEqual(self.images("Waiting"), [own])
+        self.assertEqual(self.rows()["Waiting"]["generation_mode"], "image")
+        # Ảnh riêng trùng ảnh cố định: bỏ ảnh cố định không làm mất ảnh riêng đó.
+        shared = self.png("shared")
+        self.store.enqueue(["Shared"], 1, uuid.uuid4().hex, [[shared]], options={"characters": [shared]})
+        self.store.apply_waiting({"characters": []}, images_only=True)
+        self.assertEqual(self.images("Shared"), [shared])
+
+    def test_over_ten_images_are_reported_by_prompt_and_left_unchanged(self):
+        own = [self.png(f"own{i}") for i in range(10)]
+        self.store.enqueue(["Full", "Light"], 1, uuid.uuid4().hex, [own, []])
+        result = self.store.apply_waiting({"characters": [self.plain]}, images_only=True)
+        self.assertEqual(result["updated"], 1)
+        self.assertEqual([o["name"] for o in result["over"]], ["Prompt 1"])
+        self.assertEqual(self.images("Full"), own)  # không cắt bớt ảnh im lặng
+        self.assertEqual(self.images("Light"), [self.plain])
+        with self.assertRaisesRegex(ValueError, r"^Prompt 2: ảnh nhân vật cố định"):
+            self.store.enqueue(["Ok", "Too many"], 1, uuid.uuid4().hex, [[], own], options={"characters": [self.plain]})
