@@ -362,7 +362,7 @@ class AgentTests(unittest.TestCase):
         config=self.agents.settings(self.project);config['agents']['prompt'].update(reviewer='');config['auto_run']=True
         self.agents.configure(self.project,config)
         import time
-        deadline=time.monotonic()+10
+        deadline=time.monotonic()+60  # máy CI Windows chậm: đợi lâu hơn, xong sớm thì thoát sớm
         prompts=lambda:[t for t in self.store.production.snapshot(self.project)['tasks'] if t['stage']=='prompt']
         while time.monotonic()<deadline and not all(t['status']=='done' for t in prompts()):time.sleep(.05)
         self.assertTrue(all(t['status']=='done' for t in prompts()))

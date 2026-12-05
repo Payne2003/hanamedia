@@ -227,7 +227,16 @@ class LicensePage(Page):
         cl.addWidget(self.clients_text)
         self.clients_enable = button("Bật theo dõi máy khách", primary=True, slot=self.enable_clients)
         self.clients_republish = button("Đăng lại key cho máy khách", slot=self.republish)
-        cl.addWidget(row(self.clients_enable, self.clients_republish))
+        # đặt cùng lúc một vai trò AI Skill Center cho MỌI khách (User / Viewer) rồi đăng lại key; nhân sự giữ nguyên
+        self.clients_skill = QComboBox()
+        for value, text in (("", "Vai trò Skill Center: giữ nguyên"), ("skill_content", "Mọi khách → Content"),
+                            ("skill_editor", "Mọi khách → Edit"), ("skill_dev", "Mọi khách → Dev"),
+                            ("skill_viewer", "Mọi khách → Chỉ xem")):
+            self.clients_skill.addItem(text, value)
+        self.clients_skill.setToolTip("Áp dụng cho tài khoản role User / Operator và Viewer / Support (chưa khóa). "
+                                      "Manager, Admin giữ vai trò đã chọn riêng.")
+        cl.addWidget(row(self.clients_enable, self.clients_skill, self.clients_republish))
+        self.beacon_timer = QTimer(self, interval=2000, timeout=self._poll_beacon)
         self.clients_table = table(["", "Tài khoản", "Mã máy", "Phiên bản", "HĐH", "Bản quyền", "Video", "Lần cuối"], stretch_col=1)
         self.clients_table.setMinimumHeight(200)
         cl.addWidget(self.clients_table)
@@ -835,6 +844,34 @@ class LicensePage(Page):
             self.republish()
 
     def republish(self):
-        self.post("/api/license/beacon", {}, done=lambda r: (self.load(), self.toast(
-            f"Đăng được {r.get('published')}/{r.get('count')} key; lỗi: {r['error']}" if r.get("error") else
-            f"Đã đăng {r.get('published')}/{r.get('count')} key. Máy khách tự nhận trong khoảng 5 phút.", bool(r.get("error")))))
+        skill = self.clients_skill.currentData() or None
+        if skill and not confirm(self, f"Đặt «{self.clients_skill.currentText().split('→')[-1].strip()}» ở AI Skill Center cho MỌI "
+                                       "khách (User / Viewer) rồi đăng lại key? Nhân sự (Manager, Admin) giữ nguyên."):
+            return
+        # chạy nền: mỗi key đăng lên GitHub mất vài giây, nhiều tài khoản sẽ quá thời gian chờ nếu đợi một lần
+        self.post("/api/license/beacon", {"background": True, "skill_role": skill}, refresh=False,
+                  done=lambda r: self._show_beacon((r or {}).get("job") or {}))
+
+    def _show_beacon(self, job):
+        if job.get("running"):
+            total = job.get("total") or 0
+            self.clients_republish.setEnabled(False)
+            self.clients_enable.setEnabled(False)
+            self.clients_republish.setText(f"Đang đăng {job.get('done', 0)}/{total} key…" if total else "Đang cấp lại key…")
+            if not self.beacon_timer.isActive():
+                self.beacon_timer.start()
+            return
+        self.beacon_timer.stop()
+        self.clients_republish.setEnabled(True)
+        self.clients_enable.setEnabled(True)
+        self.clients_republish.setText("Đăng lại key cho máy khách")
+        if job.get("finished"):
+            changed = f" Đã đổi vai trò Skill Center cho {job['changed']} khách." if job.get("changed") else ""
+            self.toast(f"Đăng được {job.get('published')}/{job.get('count')} key; lỗi: {job['error']}" if job.get("error") else
+                       f"Đã đăng {job.get('published')}/{job.get('count')} key.{changed} Máy khách tự nhận trong khoảng 5 phút.",
+                       bool(job.get("error")))
+            self.load()
+
+    def _poll_beacon(self):
+        run_async(lambda: self.api.post("/api/license/beacon-status", {}),
+                  lambda r: self._show_beacon((r or {}).get("job") or {}), lambda e: None)

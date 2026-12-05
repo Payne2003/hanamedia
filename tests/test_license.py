@@ -487,6 +487,35 @@ class RevocationTests(unittest.TestCase):
             self.customer.clients()  # máy khách không xem được bảng
         self.assertNotIn("private", json.dumps(self.root_m.dashboard()))  # khóa riêng không ra giao diện
 
+    def test_republish_can_set_content_role_for_every_customer_in_background(self):
+        import time as _t
+        self.root_m.set_publisher_token(TOKEN)
+        cust, _ = self.give(self.root_m, self.customer)  # khách role User
+        staff, _ = self.root_m.save_account({"name": "Nhân sự", "role": "manager", "plan": "1y", "start": "2026-01-01",
+                                             "permissions": ["create_jobs", "skill_editor"]})
+        viewer, _ = self.root_m.save_account({"name": "Xem", "role": "viewer", "plan": "1y", "start": "2026-01-01",
+                                              "permissions": ["skill_dev"]})
+        with self.assertRaises(LicenseError):
+            self.root_m.start_beacon(skill_role="super_admin")
+        with self.assertRaises(LicenseError):
+            self.customer.start_beacon(skill_role="skill_content")  # chỉ máy Super Admin
+        self.clock.advance(60)
+        job = self.root_m.start_beacon(skill_role="skill_content")
+        self.assertTrue(job["running"])
+        deadline = _t.time() + 30
+        while self.root_m.beacon_job()["running"] and _t.time() < deadline:
+            _t.sleep(.05)
+        job = self.root_m.beacon_job()
+        self.assertFalse(job["running"])
+        self.assertEqual((job["count"], job["published"], job["changed"], job["done"], job["error"]), (3, 3, 2, 3, ""))
+        perms = {a["id"]: a["permissions"] for a in self.root_m.dashboard()["accounts"]}
+        self.assertIn("skill_content", perms[cust["id"]])
+        self.assertEqual([p for p in perms[viewer["id"]] if p.startswith("skill_")], ["skill_content"])
+        self.assertIn("skill_editor", perms[staff["id"]])  # nhân sự giữ nguyên
+        self.assertNotIn("skill_content", perms[staff["id"]])
+        self.customer.check_revocations()  # máy khách tự nhận key mới có vai trò Content
+        self.assertIn("skill_content", self.customer.status()["permissions"])
+
     def test_github_conflict_409_is_retried(self):
         self.root_m.sleep = lambda seconds: None
         self.root_m.set_publisher_token(TOKEN)
