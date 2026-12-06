@@ -5,6 +5,7 @@ Mỗi câu hỏi chỉ gửi khi người dùng bấm Gửi; không tự gửi l
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLineEdit, QScrollArea, QToolButton, QVBoxLayout, QWidget
 
+from runner.paths import DISPLAY_NAME
 from . import icons
 from .api import run_async
 from .widgets import Pill, button, colors, label, note
@@ -18,7 +19,7 @@ class SupportDialog(QDialog):
         self.window = window
         self.history = []
         self.busy = False
-        self.setWindowTitle("Hỗ trợ HanaMedia")
+        self.setWindowTitle(f"Hỗ trợ {DISPLAY_NAME}")
         self.setModal(True)
         self.resize(520, 640)
         self.setObjectName("supportDialog")
@@ -29,7 +30,7 @@ class SupportDialog(QDialog):
         col = QVBoxLayout()
         col.setSpacing(3)
         col.addWidget(label("SUPPORT CENTER", "eyebrow", wrap=False))
-        col.addWidget(label("Hỗ trợ HanaMedia", "pageTitle", wrap=False))
+        col.addWidget(label(f"Hỗ trợ {DISPLAY_NAME}", "pageTitle", wrap=False))
         self.quota = label("", "pageSub")
         col.addWidget(self.quota)
         head.addLayout(col, 1)
@@ -81,7 +82,7 @@ class SupportDialog(QDialog):
         foot.addWidget(button("Hỗ trợ trực tiếp", primary=True, icon="message", slot=self.zalo))
         lay.addLayout(foot)
         self._quota(((window.state or {}).get("content") or {}).get("support"))
-        self.add("bot", "Xin chào! Mình là trợ lý HANA MEDIA. Bạn đang gặp khó khăn ở bước tạo video, tài khoản Muse hay cài đặt?")
+        self.add("bot", f"Xin chào! Mình là trợ lý {DISPLAY_NAME}. Bạn đang gặp khó khăn ở bước tạo video, tài khoản Muse hay cài đặt?")
         QTimer.singleShot(50, self.input.setFocus)
 
     def _quota(self, info):
@@ -100,7 +101,7 @@ class SupportDialog(QDialog):
         bl.setContentsMargins(14, 11, 14, 11)
         bl.setSpacing(4)
         if who != "user":
-            bl.addWidget(label("HanaMedia Assistant" + (f" · {tag}" if tag else ""), "strong", wrap=False))
+            bl.addWidget(label(f"{DISPLAY_NAME} Assistant" + (f" · {tag}" if tag else ""), "strong", wrap=False))
         body = label(text)
         body.setTextInteractionFlags(Qt.TextSelectableByMouse)
         bl.addWidget(body)

@@ -6,6 +6,8 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMainWindow, QMessageBox, QPushButton, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
+from runner.paths import DISPLAY_NAME
+
 from . import icons, theme
 from .api import ApiClient, run_async
 from .widgets import Pill, Toast, button, set_icon, set_theme, themed
@@ -38,7 +40,7 @@ def page_classes():
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, api, title="HANA MEDIA", icon=None):
+    def __init__(self, api, title=DISPLAY_NAME, icon=None):
         super().__init__()
         self.api = api
         self.state = None
@@ -142,7 +144,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(logo)
         col = QVBoxLayout()
         col.setSpacing(0)
-        name = QLabel("HANA MEDIA")
+        name = QLabel(DISPLAY_NAME)
         name.setObjectName("brand")
         sub = QLabel("AI VIDEO STUDIO")
         sub.setObjectName("brandSub")
@@ -194,7 +196,7 @@ class MainWindow(QMainWindow):
         user.addWidget(self.avatar)
         col = QVBoxLayout()
         col.setSpacing(0)
-        self.user_name = QLabel("HANA MEDIA")
+        self.user_name = QLabel(DISPLAY_NAME)
         self.user_name.setObjectName("userName")
         self.role_label = QLabel()
         self.role_label.setObjectName("small")
@@ -214,7 +216,7 @@ class MainWindow(QMainWindow):
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(28, 0, 20, 0)
         lay.setSpacing(10)
-        crumb = QLabel("HanaMedia")
+        crumb = QLabel(DISPLAY_NAME)
         crumb.setObjectName("crumb")
         arrow = QLabel()
         themed(arrow, lambda c: arrow.setPixmap(icons.pixmap("chevron-right", c["muted"], 14)))
@@ -364,7 +366,7 @@ class MainWindow(QMainWindow):
         self.role_label.setText(f"{ROLE_NAMES.get(l.get('role'), l.get('role') or '')}"
                                 f"{' · đến ' + '/'.join(reversed(expires.split('-'))) if expires else ''}" if show_role else "")
         self.role_label.setVisible(bool(show_role))
-        name = (l.get("name") or "").strip() or "HANA MEDIA"
+        name = (l.get("name") or "").strip() or DISPLAY_NAME
         self.user_name.setText(name)
         self.avatar.setText("".join(p[0] for p in name.split()[:2]).upper() or "HM")
         ok = l.get("state") in ("not_enforced", "owner", "active")
@@ -388,7 +390,7 @@ class MainWindow(QMainWindow):
         """Máy chưa kích hoạt / key sai: hiện mã máy và ô nhập mã kích hoạt (như #licenseGate)."""
         machine = l.get("request_code") or l.get("machine") or "…"
         phone = (self.state or {}).get("support", {}).get("phone")
-        head = "Chào mừng đến HANA MEDIA" if l.get("state") == "missing" else "Cần kích hoạt lại"
+        head = f"Chào mừng đến {DISPLAY_NAME}" if l.get("state") == "missing" else "Cần kích hoạt lại"
         reason = ("Máy này chưa được kích hoạt." if l.get("state") == "missing" else (l.get("message") or ""))
         QApplication.clipboard().setText(machine)
         key, ok = QInputDialog.getText(
@@ -421,7 +423,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         running = sum((self.state or {}).get("totals", {}).get(k, 0) for k in ("running",))
-        text = "Tắt HANA MEDIA?" + (" Tác vụ đang chạy sẽ dừng; tác vụ đã gửi cần kiểm tra lại trên Muse." if running else "")
+        text = f"Tắt {DISPLAY_NAME}?" + (" Tác vụ đang chạy sẽ dừng; tác vụ đã gửi cần kiểm tra lại trên Muse." if running else "")
         if QMessageBox.question(self, "Tắt", text) != QMessageBox.Yes:
             event.ignore()
             return
@@ -429,10 +431,11 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
-def run(origin, title="HANA MEDIA", icon=None, argv=None):
+def run(origin, title=DISPLAY_NAME, icon=None, argv=None):
     """Mở cửa sổ Qt nối vào backend đang chạy tại origin. Trả mã thoát khi đóng cửa sổ."""
     app = QApplication.instance() or QApplication(argv or sys.argv)
-    app.setApplicationName("HANA MEDIA")
+    app.setApplicationName("HANA MEDIA")  # khóa lưu cài đặt Qt: giữ nguyên tên cũ
+    app.setApplicationDisplayName(DISPLAY_NAME)
     app.setOrganizationName("HANA MEDIA")
     window = MainWindow(ApiClient(origin), title, icon)
     window.show()

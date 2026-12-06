@@ -214,7 +214,7 @@ class LicenseTests(unittest.TestCase):
         from cryptography.hazmat.primitives import serialization
         other = Ed25519PrivateKey.generate().private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
                                                            serialization.NoEncryption())
-        with self.assertRaisesRegex(LicenseError, "không do HANA MEDIA"):
+        with self.assertRaisesRegex(LicenseError, "không do Reelix"):
             self.client.activate(sign(other, {**payload, "kid": "000000000000"}))
         for broken in ("", "hello", "HANA1.abc", good[:-10] + "AAAAAAAAAA"):
             with self.assertRaises(LicenseError):

@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QRadioButton, QSpinBox, QVBoxLayout)
 
+from runner.paths import DISPLAY_NAME
 from .. import icons
 from ..api import run_async
 from ..base import Page, scroll_page
@@ -187,7 +188,7 @@ class SettingsPage(Page):
         cards = QHBoxLayout()
         cards.setSpacing(12)
         self.theme_cards = {}
-        for key, name, bg, fg in (("dark", "HanaMedia dark", "#151a2b", "#f2f3fa"), ("light", "HanaMedia light", "#ffffff", "#20243a")):
+        for key, name, bg, fg in (("dark", f"{DISPLAY_NAME} dark", "#151a2b", "#f2f3fa"), ("light", f"{DISPLAY_NAME} light", "#ffffff", "#20243a")):
             card_ = QFrame()
             card_.setObjectName("themeCard")
             card_.setStyleSheet(f"QFrame#themeCard {{ background: {bg}; }}")
@@ -217,7 +218,7 @@ class SettingsPage(Page):
         # ---- Cập nhật ----
         self.update_pill = Pill("", "muted")
         box, bl = section("Cập nhật ứng dụng")
-        bl.addWidget(row(label("HanaMedia Desktop", "strong", wrap=False), None, self.update_pill, stretch_end=False))
+        bl.addWidget(row(label(f"{DISPLAY_NAME} Desktop", "strong", wrap=False), None, self.update_pill, stretch_end=False))
         self.update_summary = label("", "muted")
         bl.addWidget(self.update_summary)
         bl.addWidget(note("Dữ liệu, tài khoản và bản quyền vẫn được giữ nguyên khi cập nhật.", "ok", "shield"))

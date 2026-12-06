@@ -1428,7 +1428,7 @@ class Store:
             return "Các tài khoản đã hết số lượt video đã đặt. Tăng số lượt trong Tài khoản Muse."
         return ""
 
-    SUPPORT_DEFAULT = {"message": "Mời cafe HANA MEDIA", "phone": "0983105651", "qr": None}
+    SUPPORT_DEFAULT = {"message": "Mời cafe Reelix", "phone": "0983105651", "qr": None}
 
     def support_bar(self):
         """Thanh hỗ trợ trên cùng: lời nhắn, số điện thoại hỗ trợ và ảnh QR (người dùng tự tải lên; trống = chưa có)."""

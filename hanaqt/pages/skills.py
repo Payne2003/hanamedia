@@ -1517,7 +1517,7 @@ class SkillsPage(Page):
         self.form_dialog("Viết kịch bản theo sườn", [("Chủ đề / câu chuyện mới", topic), ("Nhân vật", chars), ("Thời lượng (giây)", dur),
                                                      ("Ngôn ngữ", lang), ("Engine", eng), ("Ghi chú thêm", note_w), ("", chat)],
                          "Giao Agent viết", write,
-                         "HanaMedia gọi Claude Code / Codex trên máy bạn với sườn + kỹ năng story-outline-writer. Kết quả dừng ở Duyệt kịch bản.")
+                         "Reelix gọi Claude Code / Codex trên máy bạn với sườn + kỹ năng story-outline-writer. Kết quả dừng ở Duyệt kịch bản.")
 
     def _outline_delete(self, slug):
         if confirm(self, "Xóa sườn này? (chuyển vào outlines/_deleted, khôi phục tay được)"):

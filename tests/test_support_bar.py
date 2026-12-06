@@ -22,12 +22,12 @@ class SupportBarTests(unittest.TestCase):
         shutil.rmtree(self.root, ignore_errors=True)
 
     def test_defaults_save_and_missing_qr(self):
-        self.assertEqual(self.store.support_bar(), {"message": "Mời cafe HANA MEDIA", "phone": "0983105651", "qr": None})
+        self.assertEqual(self.store.support_bar(), {"message": "Mời cafe Reelix", "phone": "0983105651", "qr": None})
         token = self.store.add_image(PNG)["token"]
         saved = self.store.save_support_bar("  Ủng hộ   HANA  ", "0983 105 651", token)
         self.assertEqual(saved, {"message": "Ủng hộ HANA", "phone": "0983 105 651", "qr": token})
         self.assertEqual(Store(self.root / "t.db").support_bar()["qr"], token)  # còn sau khi khởi động lại
-        self.assertEqual(self.store.save_support_bar("", "0983105651", None)["message"], "Mời cafe HANA MEDIA")
+        self.assertEqual(self.store.save_support_bar("", "0983105651", None)["message"], "Mời cafe Reelix")
         for phone in ("", "abc", "12", "0983105651<script>"):
             with self.assertRaises(ValueError):
                 self.store.save_support_bar("x", phone, None)

@@ -1,4 +1,4 @@
-"""Chatbot hỗ trợ khách hàng trong HANA MEDIA.
+"""Chatbot hỗ trợ khách hàng trong Reelix.
 
 Thứ tự trả lời (đúng sơ đồ: FAQ ưu tiên → Quota Manager → Gemini hoặc Zalo):
 1. FAQ & Knowledge Base có sẵn trong app: khớp câu hỏi thường gặp thì trả lời ngay, không tốn lượt, không gọi API.
@@ -74,11 +74,11 @@ FAQ = (
      "Gemini trên web hay đổi giao diện. Dùng Gemini API key (Cài đặt → thẻ Gemini Pro) để không phụ thuộc giao diện."),
 )
 
-KNOWLEDGE = """Bạn là trợ lý hỗ trợ khách hàng của phần mềm HANA MEDIA (Windows/Mac). Trả lời bằng tiếng Việt, ngắn gọn, \
-từng bước, dùng đúng tên nút trong app. Chỉ trả lời về HANA MEDIA. Không bịa tính năng. Không hỏi hay nhận mật khẩu, \
+KNOWLEDGE = """Bạn là trợ lý hỗ trợ khách hàng của phần mềm Reelix (Windows/Mac). Trả lời bằng tiếng Việt, ngắn gọn, \
+từng bước, dùng đúng tên nút trong app. Chỉ trả lời về Reelix. Không bịa tính năng. Không hỏi hay nhận mật khẩu, \
 mã OTP, API key của khách. Nếu không chắc hoặc cần xử lý tài khoản/bản quyền/thanh toán, nói khách liên hệ Zalo {zalo}.
 
-KIẾN THỨC VỀ HANA MEDIA:
+KIẾN THỨC VỀ Reelix (tên cũ: HANA MEDIA, khách có thể vẫn gọi tên cũ):
 - Mục đích: từ video gốc (link YouTube hoặc file) tạo hàng loạt video mới trên Muse. Quy trình: Content Studio → cắt \
 cảnh FFmpeg → Gemini phân tích cảnh → viết prompt tiếng Anh → kiểm duyệt & khóa → Studio chạy hàng loạt trên nhiều tài \
 khoản Muse → video tải về thư mục kết quả.
@@ -166,7 +166,7 @@ class SupportChat:
         if len(message) > MAX_MESSAGE:
             raise ValueError(f"Câu hỏi tối đa {MAX_MESSAGE} ký tự.")
         if GREETING.match(plain(message)):  # chào / cảm ơn: trả lời ngay, không gọi AI
-            text = ("Không có gì ạ! Bạn cần hỏi thêm gì về HANA MEDIA cứ nhắn nhé." if plain(message).startswith(("cam on", "thank"))
+            text = ("Không có gì ạ! Bạn cần hỏi thêm gì về Reelix cứ nhắn nhé." if plain(message).startswith(("cam on", "thank"))
                     else "Chào bạn! Bạn đang cần giúp phần nào: cài đặt API key, viết content, tài khoản Muse hay tạo video "
                          "hàng loạt? Cứ mô tả vấn đề, mình hướng dẫn ngay.")
             return {"answer": text, "source": "faq", **self.status()}

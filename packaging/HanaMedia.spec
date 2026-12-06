@@ -44,8 +44,8 @@ if mac:
         bundle_identifier="media.hana.studio",
         version=version,
         info_plist={
-            "CFBundleDisplayName": "HANA MEDIA",
-            "CFBundleName": "HANA MEDIA",
+            "CFBundleDisplayName": "Reelix",
+            "CFBundleName": "Reelix",
             "CFBundleShortVersionString": version,
             "CFBundleVersion": version,
             "LSMinimumSystemVersion": "12.0",
