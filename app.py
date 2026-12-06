@@ -1170,6 +1170,27 @@ class Handler(BaseHTTPRequestHandler):
             from runner.skillcenter.security import redact
             return self.reply({"error": redact(str(error))[:800]}, 400)
 
+    def outline_run(self, body):
+        """Workflow «Kịch bản theo sườn»: viết kịch bản mới bám sườn đã chọn trong thư viện (không cần gửi video).
+        Chạy xong tự kiểm theo sườn và mở bản chờ Duyệt kịch bản."""
+        from runner.skillcenter.outlines import OutlineError
+        from runner.story_skills import SLUG
+        from runner.workflows import WorkflowError
+        outlines = self.server.skills.outlines
+        try:
+            project, task = outlines.plan(str(body.get("outline") or ""), self.skill_role(), str(body.get("topic") or ""),
+                                          str(body.get("characters") or ""), body.get("duration"),
+                                          str(body.get("language") or "vi"), str(body.get("note") or ""),
+                                          str(body.get("engine") or ""))
+        except OutlineError as error:
+            raise WorkflowError(str(error)) from None
+
+        def after(_code):
+            outlines.collect(project)
+        status = self.server.workflows.run(SLUG, body.get("engine"), "run", task=task, after=after,
+                                           label=f"Kịch bản «{project}» theo sườn")
+        return {"status": status, "project": project}
+
     def workflow_action(self, path, body):
         from runner.workflows import WorkflowError
         flows = self.server.workflows
@@ -1180,10 +1201,10 @@ class Handler(BaseHTTPRequestHandler):
             # mọi máy khách đều có; Thoại phim, Universal theo quyền Super Admin tick), không tạo / sửa / xóa workflow
             allowed = {"/api/workflows/list", "/api/workflows/status", "/api/workflows/run", "/api/workflows/stop",
                        "/api/workflows/prompt", "/api/workflows/request", "/api/workflows/clear-requests",
-                       "/api/workflows/sync", "/api/workflows/open"}
+                       "/api/workflows/sync", "/api/workflows/open", "/api/workflows/outlines", "/api/workflows/outline-run"}
             ok_slugs = ["wildlife", "kich-ban"] + [x for x, feature in (("thoai-phim", "narration"), ("universal", "universal"))
                                                    if self.can(feature)]
-            if path not in allowed or (path != "/api/workflows/list" and slug not in ok_slugs):
+            if path not in allowed or (path not in ("/api/workflows/list", "/api/workflows/outlines") and slug not in ok_slugs):
                 return self.reply({"error": "Tài khoản này không có quyền dùng phần này."}, 403)
         try:
             if path == "/api/workflows/list":
@@ -1231,7 +1252,16 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/workflows/clear-requests":
                 flows.clear_requests(slug)
                 return self.reply({"requests": []})
+            if path == "/api/workflows/outlines":
+                # sườn trong thư viện (AI Skill Center › Sườn kịch bản) để chọn khi chạy «Kịch bản theo sườn»
+                return self.reply({"outlines": self.server.skills.outlines.list()})
+            if path == "/api/workflows/outline-run":
+                return self.reply(self.outline_run(body))
             if path == "/api/workflows/run":
+                from runner.story_skills import SLUG as OUTLINE_SLUG
+                if slug == OUTLINE_SLUG and (body.get("mode") or "run") == "run":
+                    raise WorkflowError("Kịch bản theo sườn không dùng video: chọn sườn trong thư viện, nhập chủ đề rồi bấm "
+                                        "«Viết kịch bản theo sườn».")
                 return self.reply({"status": flows.run(slug, body.get("engine"), body.get("mode") or "run")})
             if path == "/api/workflows/stop":
                 return self.reply({"status": flows.stop(slug)})

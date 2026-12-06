@@ -57,5 +57,40 @@ class CustomerWorkflowAccess(unittest.TestCase):
         slugs = {w["slug"] for w in self.post("/api/workflows/list", {})[1]["workflows"]}
         self.assertEqual(slugs, {"wildlife", "kich-ban", "thoai-phim"})
 
+    def test_outline_workflow_runs_from_library_not_video(self):
+        outlines = self.server.skills.outlines
+        outlines.save({"name": "Hành trình trở về", "duration": 120,
+                       "acts": [{"name": "Mở đầu", "ratio": 30}, {"name": "Kết", "ratio": 70}]}, "test")
+        status, data = self.post("/api/workflows/outlines", {})
+        self.assertEqual((status, [o["name"] for o in data["outlines"]]), (200, ["Hành trình trở về"]))
+        slug = data["outlines"][0]["slug"]
+        # chạy thường (lấy video ở input/) bị chặn cho workflow này
+        status, data = self.post("/api/workflows/run", {"slug": "kich-ban", "engine": "codex", "mode": "run"})
+        self.assertEqual(status, 400)
+        self.assertIn("không dùng video", data["error"])
+        self.assertEqual(self.post("/api/workflows/outline-run", {"slug": "kich-ban", "engine": "codex", "outline": slug,
+                                                                  "topic": ""})[0], 400)
+        calls = []
+        self.server.workflows.run = lambda *a, **k: calls.append((a, k)) or {"running": True}
+        status, data = self.post("/api/workflows/outline-run", {"slug": "kich-ban", "engine": "codex", "outline": slug,
+                                                                "topic": "Chú hổ con lạc mẹ", "duration": 90})
+        self.assertEqual(status, 200, data)
+        (args, kwargs), = calls
+        self.assertEqual(args[:3], ("kich-ban", "codex", "run"))
+        task = "\n".join(kwargs["task"])
+        self.assertIn(f"outlines/{slug}/outline.json", task)
+        self.assertIn("Chú hổ con lạc mẹ", task)
+        self.assertIn("90 giây", task)
+        self.assertTrue(callable(kwargs["after"]))
+
+    def test_prompt_with_task_skips_video_input(self):
+        flows = self.server.workflows
+        prompt = flows.prompt("kich-ban", "run", ["- Sườn: outlines/a/outline.json"])
+        self.assertIn("KHÔNG cần video", prompt)
+        self.assertIn("outlines/a/outline.json", prompt)
+        self.assertNotIn("Chỉ làm dự án đang có trong input/", prompt)
+        self.assertIn("Chỉ làm dự án đang có trong input/", flows.prompt("wildlife", "run"))
+
+
 if __name__ == "__main__":
     unittest.main()
