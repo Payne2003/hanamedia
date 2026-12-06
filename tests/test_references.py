@@ -192,6 +192,34 @@ class PlanAndGenerateTests(Base):
             self.refs.set_state(self.project, "paused")
 
 
+class AccountChoiceTests(Base):
+    def test_only_chosen_accounts_generate_images(self):
+        chosen = f"{2:032x}"
+        self.assertEqual(self.refs.set_accounts([chosen]), [chosen])
+        self.refs.start(self.project)
+        task, account = self.store.claim_reference(5)
+        self.assertEqual(account["id"], chosen)
+        # Tài khoản đã chọn đang bận: không lấy tài khoản khác, tác vụ chờ.
+        self.refs._planned = 0
+        self.assertIsNone(self.store.claim_reference(5))
+        self.refs.release_account(chosen)
+        self.assertEqual(self.store.claim_reference(5)[1]["id"], chosen)
+
+    def test_empty_choice_means_all_and_bad_ids_rejected(self):
+        self.refs.set_accounts([])
+        self.refs.start(self.project)
+        used = {self.store.claim_reference(5)[1]["id"] for _ in range(3)}
+        self.assertEqual(len(used), 3)
+        for bad in (["x"], [f"{9:032x}"], "abc"):
+            with self.assertRaises(ValueError):
+                self.refs.set_accounts(bad)
+
+    def test_deleted_account_in_saved_choice_is_ignored(self):
+        self.store.save_setting("reference_accounts", [f"{9:032x}"])
+        with self.store.connect() as db:
+            self.assertEqual(self.refs.chosen_accounts(db), [])
+
+
 class MapperAndGuardTests(Base):
     def ready_project(self):
         self.refs.start(self.project)
@@ -463,6 +491,12 @@ class ReferenceHTTPTests(Base):
         status, data = self.request("POST", "/api/references/generate", {"kind": "character", "target_id": char})
         self.assertEqual((status, data["ok"]), (200, False))
         self.assertIn("tốn một lượt", data["confirm"])
+
+    def test_choose_accounts_via_api(self):
+        status, data = self.request("POST", "/api/references/accounts", {"ids": [f"{1:032x}"]})
+        self.assertEqual((status, data["accounts"]), (200, [f"{1:032x}"]))
+        status, data = self.request("GET", "/api/references/projects")
+        self.assertEqual((len(data["accounts"]), data["chosen_accounts"]), (3, [f"{1:032x}"]))
 
     def test_mutation_requires_runner_key(self):
         status, _ = self.request("POST", "/api/references/start", {"project_id": self.project}, key=False)

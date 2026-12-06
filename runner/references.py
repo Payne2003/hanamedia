@@ -458,6 +458,28 @@ class ReferenceStudio:
         return dict(row) if row else {"project_id": project_id, "state": "idle", "auto_approve": 0, "max_tasks": 200,
                                       "created_tasks": 0, "aspect": "16:9"}
 
+    def chosen_accounts(self, db=None):
+        """Tài khoản Muse người dùng chọn để tạo ảnh tham chiếu (rỗng = mọi tài khoản đang bật). Bỏ id không còn tồn tại."""
+        ids = self.store.setting("reference_accounts", [])
+        if not isinstance(ids, list):
+            return []
+        ids = [i for i in ids if isinstance(i, str) and re.fullmatch(r"[a-f0-9]{32}", i)]
+        if ids and db is not None:
+            known = {r[0] for r in db.execute(f"SELECT id FROM accounts WHERE id IN ({','.join('?' * len(ids))})", ids)}
+            ids = [i for i in ids if i in known]
+        return ids
+
+    def set_accounts(self, ids):
+        if not isinstance(ids, list) or any(not isinstance(i, str) or not re.fullmatch(r"[a-f0-9]{32}", i) for i in ids):
+            raise ValueError("Danh sách tài khoản không hợp lệ.")
+        ids = list(dict.fromkeys(ids))
+        with self.store.connect() as db:
+            known = {r[0] for r in db.execute("SELECT id FROM accounts")}
+        if any(i not in known for i in ids):
+            raise ValueError("Có tài khoản không còn trong danh sách. Làm mới rồi chọn lại.")
+        self.store.save_setting("reference_accounts", ids)
+        return ids
+
     @staticmethod
     def check_options(options):
         """(max_tasks, aspect, auto_approve) từ tùy chọn người dùng; sai thì ValueError."""
@@ -614,8 +636,10 @@ class ReferenceStudio:
                         db.execute("UPDATE reference_tasks SET status='error',error=?,updated=? WHERE id=?",
                                    ("Ảnh Master đầu vào đã mất khỏi thư viện. Chưa gửi Muse.", time.time(), task["id"]))
                         continue
-                account = db.execute("""SELECT * FROM accounts WHERE enabled=1 AND video_blocked=0 AND state IN ('new','ready')
-                                        ORDER BY last_used, rowid LIMIT 1""").fetchone()
+                chosen = self.chosen_accounts(db)
+                account = db.execute(f"""SELECT * FROM accounts WHERE enabled=1 AND video_blocked=0 AND state IN ('new','ready')
+                                         {"AND id IN (%s)" % ",".join("?" * len(chosen)) if chosen else ""}
+                                         ORDER BY last_used, rowid LIMIT 1""", chosen).fetchone()
                 if not account:
                     return None
                 now = time.time()

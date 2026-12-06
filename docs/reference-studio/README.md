@@ -17,6 +17,7 @@ Mục tiêu: đưa kịch bản vào HanaMedia, bật **Tự động tạo & gá
    - Nếu muốn, bật *Tự duyệt ảnh vừa tạo*.
    - Bật công tắc **Tự động tạo & gán**. App hỏi xác nhận kèm số ảnh dự kiến, vì mỗi ảnh tốn một lượt Muse.
    - Muốn kịch bản nhập sau này tự chạy luôn thì bật *Tự bật cho kịch bản nhập sau này*.
+   - Ở khối **Tài khoản tạo ảnh**, tắt *Dùng mọi tài khoản đang bật* rồi tick các tài khoản Muse muốn dùng để tạo ảnh. Ảnh chỉ được tạo bằng những tài khoản này; nếu chúng đang bận, tác vụ ảnh sẽ chờ chứ không lấy tài khoản khác.
 4. Ở tab **Nhân vật**, xem và **Duyệt** ảnh Master.
    - Ảnh cảnh có nhân vật chỉ được tạo sau khi Master của nhân vật đó đã duyệt.
    - Nếu bật tự duyệt thì bước này tự chạy.
@@ -68,6 +69,7 @@ Kiểm thử chỉ dùng ảnh PNG tạo tại chỗ và trình duyệt giả, *
 | Ảnh workflow nằm trong thư mục kết quả được nhập; đường dẫn `../` bị từ chối | PASS | `test_workflow_scene_image…` |
 | Dọn ảnh không xóa ảnh cảnh | PASS | `test_scene_reference_images_survive_cleanup` |
 | Bộ chạy ảnh (trình duyệt giả): lưu ảnh và trả tài khoản; lỗi sau khi gửi thành *chưa rõ*; lỗi trước khi gửi thì chờ chạy lại | PASS (giả lập) | `EngineWorkerTests` |
+| Chỉ tạo ảnh bằng tài khoản đã chọn; không chọn = mọi tài khoản; id lạ bị từ chối | PASS | `AccountChoiceTests`, `test_choose_accounts_via_api` |
 | API: thiếu khóa phiên trả 403; tạo thêm phải xác nhận | PASS | `ReferenceHTTPTests` |
 | Giao diện 4 tab ở 1600×1000, 1366×768, 960×640, sáng và tối | PASS | Ảnh trong `screenshots/` (dữ liệu mẫu), smoke Qt |
 | Bộ chọn ảnh kết quả và file chẩn đoán (chạy trên Chromium với trang mẫu kiểu Muse): chỉ lấy ảnh lớn trong lượt trả lời của đúng prompt; file chẩn đoán không còn chữ | PASS (trang mẫu, không phải Muse thật) | Chạy tay bằng Playwright |

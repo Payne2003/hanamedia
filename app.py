@@ -831,12 +831,15 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 return self.reply({"error": str(error)}, 404)
         if path == "/api/projects":
-            store = self.server.store
-            return self.reply({"projects": store.characters.projects(), "auto": store.setting("reference_auto", False) is True,
-                               "options": store.setting("reference_options", {}), "threads": store.setting("reference_threads", 1)})
+            return self.reply({"projects": self.server.store.characters.projects()})
         if path == "/api/references/projects":
             store = self.server.store
+            with store.connect() as db:
+                accounts = [dict(r) for r in db.execute(
+                    "SELECT id,email,enabled,state,video_blocked FROM accounts ORDER BY rowid")]
+                chosen = store.references.chosen_accounts(db)
             return self.reply({"projects": store.characters.projects(), "auto": store.setting("reference_auto", False) is True,
+                               "accounts": accounts, "chosen_accounts": chosen,
                                "options": store.setting("reference_options", {}), "threads": store.setting("reference_threads", 1)})
         reference_match = re.fullmatch(r"/api/references/project/([a-f0-9]{32})", path)
         if reference_match:
@@ -1405,6 +1408,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = {}
             elif action == "estimate":
                 result = refs.estimate(project)
+            elif action == "accounts":
+                result = {"accounts": refs.set_accounts(body.get("ids"))}
             elif action == "auto":
                 # "Tự động tạo & gán" cho kịch bản nhập sau này: kiểm tra tùy chọn trước khi lưu.
                 options = body.get("options") if isinstance(body.get("options"), dict) else {}

@@ -6,7 +6,7 @@ Bốn tab: Tổng quan · Nhân vật · Ảnh từng cảnh · Gán vào Prompt
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QMenu, QSizePolicy,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QMenu, QSizePolicy,
                                QSpinBox, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from ..api import run_async
@@ -238,6 +238,20 @@ class ReferencesPage(Page):
         bl.addWidget(note("Mỗi ảnh tạo qua Muse tốn một lượt. Tác vụ đã gửi mà chưa rõ kết quả sẽ <b>không</b> tự gửi lại: "
                           "mở cuộc trò chuyện Muse để xem, rồi bấm Lấy lại kết quả hoặc Tạo lại.", "warn", "alert"))
         v.addWidget(box)
+        acc, al = section("Tài khoản tạo ảnh", subtitle="Chọn tài khoản Muse dùng để tạo ảnh Master và ảnh cảnh. Không chọn "
+                          "tài khoản nào = dùng mọi tài khoản đang bật. Tài khoản đang tạo ảnh sẽ không nhận video cùng lúc.")
+        self.acc_all = Switch("Dùng mọi tài khoản đang bật")
+        self.acc_all.clicked.connect(self.save_accounts)
+        al.addWidget(self.acc_all)
+        self.acc_box = QWidget()
+        self.acc_grid = QGridLayout(self.acc_box)
+        self.acc_grid.setContentsMargins(0, 0, 0, 0)
+        self.acc_grid.setHorizontalSpacing(18)
+        self.acc_checks = {}
+        al.addWidget(self.acc_box)
+        self.acc_info = label("", "muted")
+        al.addWidget(self.acc_info)
+        v.addWidget(acc)
         tasks, tl = section("Tác vụ tạo ảnh", subtitle="Mới nhất trước. Master luôn được tạo trước ảnh cảnh dùng nhân vật đó.")
         self.tasks = table(["Loại", "Đối tượng", "Trạng thái", "Tiến độ", "Ghi chú", ""], stretch_col=4)
         self.tasks.setMinimumHeight(240)
@@ -285,6 +299,7 @@ class ReferencesPage(Page):
             self.auto = bool(data.get("auto"))
             options = data.get("options") or {}
             self.auto_new.setChecked(self.auto)
+            self.show_accounts(data.get("accounts") or [], data.get("chosen_accounts") or [])
             if options.get("aspect") in ASPECTS:
                 self.aspect.setCurrentText(options["aspect"])
             if isinstance(options.get("max_tasks"), int):
@@ -506,6 +521,45 @@ class ReferencesPage(Page):
                 self.act("start", options=self.options())
         else:
             self.act("pause")
+
+    def show_accounts(self, accounts, chosen):
+        for box in self.acc_checks.values():
+            box.deleteLater()
+        self.acc_checks = {}
+        for i, a in enumerate(accounts):
+            off = not a["enabled"] or a.get("video_blocked")
+            box = QCheckBox(a["email"] + (" (đang tắt)" if off else ""))
+            box.setChecked(a["id"] in chosen)
+            box.toggled.connect(self.save_accounts)
+            self.acc_checks[a["id"]] = box
+            self.acc_grid.addWidget(box, i // 3, i % 3)
+        self.acc_all.setChecked(not chosen)
+        self.acc_box.setVisible(bool(chosen))
+        self._acc_info(chosen, accounts)
+
+    def _acc_info(self, chosen, accounts=None):
+        if not self.acc_checks:
+            self.acc_info.setText("Chưa có tài khoản Muse. Thêm ở trang Tài khoản Muse.")
+        elif not chosen:
+            self.acc_info.setText("Đang dùng mọi tài khoản đang bật.")
+        else:
+            self.acc_info.setText(f"Chỉ tạo ảnh bằng {len(chosen)} tài khoản đã chọn.")
+
+    def save_accounts(self, *_):
+        if self.acc_all.isChecked():
+            ids = []
+        else:
+            ids = [i for i, b in self.acc_checks.items() if b.isChecked()]
+            if not ids and self.acc_checks:
+                # Vừa tắt "mọi tài khoản": chọn sẵn tài khoản đầu tiên để người dùng bỏ / thêm tiếp.
+                first = next(iter(self.acc_checks.values()))
+                first.blockSignals(True)
+                first.setChecked(True)
+                first.blockSignals(False)
+                ids = [next(iter(self.acc_checks))]
+        self.acc_box.setVisible(not self.acc_all.isChecked())
+        self._acc_info(ids)
+        self.call(lambda: self.api.post("/api/references/accounts", {"ids": ids}), refresh=False)
 
     def toggle_auto_new(self):
         on = self.auto_new.isChecked()
