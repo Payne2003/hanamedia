@@ -616,6 +616,21 @@ class ReferenceHTTPTests(Base):
         self.assertEqual((status, data["ok"]), (200, False))
         self.assertIn("tốn một lượt", data["confirm"])
 
+    def test_customer_without_reference_feature_is_refused(self):
+        allows = self.server.license.allows
+        self.server.license.allows = lambda p: p != "reference_studio" and allows(p)
+        self.server.license.issuer_context = lambda: None  # không phải máy Super Admin
+        for method, path, body in (("GET", "/api/references/projects", None),
+                                   ("GET", f"/api/references/project/{self.project}", None),
+                                   ("POST", "/api/references/start", {"project_id": self.project})):
+            status, data = self.request(method, path, body)
+            self.assertEqual(status, 403, path)
+            self.assertIn("Reference Studio", data["error"])
+        self.assertFalse(self.request("POST", "/api/features", {})[1]["reference_studio"])
+        self.assertEqual(self.refs.overview(self.project)["run"]["state"], "idle")  # không bắt đầu lượt tạo ảnh nào
+        self.server.license.allows = allows
+        self.assertEqual(self.request("GET", "/api/references/projects")[0], 200)
+
     def test_choose_accounts_via_api(self):
         status, data = self.request("POST", "/api/references/accounts", {"ids": [f"{1:032x}"]})
         self.assertEqual((status, data["accounts"]), (200, [f"{1:032x}"]))
