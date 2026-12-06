@@ -500,7 +500,7 @@ class StudioPage(Page):
         panel = QFrame()
         panel.setObjectName("section")
         panel.setProperty("compose", True)
-        panel.setFixedWidth(330)
+        panel.setFixedWidth(self.COMPOSE_WIDE)
         self.compose_panel = panel
         self.compact = False
         compose = QFrame()
@@ -600,7 +600,7 @@ class StudioPage(Page):
         ft.addWidget(fic)
         fcol = QVBoxLayout()
         fcol.setSpacing(0)
-        self.fixed_name = label("", "h3")
+        self.fixed_name = Elided("h3")  # tên file ảnh dài không dấu cách: cắt "…", không đẩy khung Tạo video rộng ra
         self.fixed_sub = label("", "small")
         fcol.addWidget(self.fixed_name)
         fcol.addWidget(self.fixed_sub)
@@ -751,6 +751,7 @@ class StudioPage(Page):
             self._layout_cards()
 
     BUTTON_TEXT = None
+    COMPOSE_WIDE, COMPOSE_COMPACT = 390, 350  # khung Tạo video: đủ rộng cho 2 cột (Tỉ lệ / Thời lượng…) thao tác thoải mái
 
     def _responsive(self):
         """Cửa sổ hẹp: thu gọn đầu hàng đợi để không chồng chữ (nút chỉ còn icon, ô tìm xuống hàng chọn, nhãn lọc ngắn)."""
@@ -760,7 +761,7 @@ class StudioPage(Page):
         if compact == self.compact:
             return
         self.compact = compact
-        self.compose_panel.setFixedWidth(300 if compact else 330)
+        self.compose_panel.setFixedWidth(self.COMPOSE_COMPACT if compact else self.COMPOSE_WIDE)
         for b, text in self.BUTTON_TEXT.items():
             b.setText("" if compact else text)
             b.setToolTip(text.strip() if compact else "")
@@ -900,7 +901,7 @@ class StudioPage(Page):
     # ---- ảnh nhân vật cố định / ảnh từng prompt ----
     def render_fixed(self):
         n = len(self.fixed)
-        self.fixed_name.setText(self.fixed[0].get("name") or "Ảnh nhân vật" if n else "Chưa có ảnh nhân vật")
+        self.fixed_name.set_full(self.fixed[0].get("name") or "Ảnh nhân vật" if n else "Chưa có ảnh nhân vật")
         self.fixed_sub.setText(f"{n} ảnh đính kèm" if n else "Bấm + Nhân vật để chọn từ thư viện")
         self.fixed_tile.setToolTip("\n".join(c.get("name") or "" for c in self.fixed))
         self.fixed_clear.setVisible(bool(n))

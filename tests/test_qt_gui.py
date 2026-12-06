@@ -125,6 +125,19 @@ class QtWidgetsLayout(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_long_file_name_never_widens_compose_panel(self):
+        """Tên ảnh nhân vật dài không dấu cách: cắt "…" thay vì đẩy khung Tạo video rộng ra (các ô bên phải bị mất)."""
+        from hanaqt.pages.studio import Elided, StudioPage
+        name = Elided("h3")
+        name.set_full("Tiger_standing_on_rocky_ledge_6d1a90b8c3e44f2a9b.png")
+        from PySide6.QtWidgets import QSizePolicy
+        self.assertEqual(name.sizePolicy().horizontalPolicy(), QSizePolicy.Ignored)  # layout không lấy bề rộng chữ làm tối thiểu
+        name.resize(120, 20)
+        name.show()
+        self.app.processEvents()
+        self.assertTrue(name.text().endswith("…"))
+        self.assertGreaterEqual(StudioPage.COMPOSE_COMPACT, 340)
+
     def test_window_fits_small_or_scaled_screens(self):
         """Màn hình 1366×768 / phóng to 150% (1280×680): cửa sổ nằm gọn trong màn hình, không tràn mất mép."""
         from PySide6.QtCore import QRect
