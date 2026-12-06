@@ -192,6 +192,130 @@ class PlanAndGenerateTests(Base):
             self.refs.set_state(self.project, "paused")
 
 
+class FakeQCApi:
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.calls = []
+
+    def complete(self, provider, prompt, files=(), model=""):
+        self.calls.append((provider, prompt, [Path(f).read_bytes()[:3] for f in files]))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return {"answer": answer, "model": "fake-vision"}
+
+
+PASS = json.dumps({"verdict": "pass", "score": 92, "panels_found": 4, "issues": [], "summary": "Sạch.", "fix_prompt": ""})
+FAIL = json.dumps({"verdict": "warn", "score": 88, "panels_found": 4, "summary": "Con non có 5 chân.",
+                   "issues": [{"severity": "critical", "category": "anatomy", "panel": 3, "description": "Con non 5 chân",
+                               "fix": "đúng 4 chân"}], "fix_prompt": "each goat has exactly four legs"})
+
+
+class PromptAndQCTests(Base):
+    def test_master_is_multi_angle_sheet_and_scene_is_action_grid(self):
+        from runner.references import character_prompt, scene_prompt
+        with self.store.connect() as db:
+            char = db.execute("SELECT * FROM characters WHERE project_id=? ORDER BY created LIMIT 1", (self.project,)).fetchone()
+            scene = dict(db.execute("SELECT * FROM scenes WHERE id=?", (self.made["scene_ids"][1],)).fetchone())
+        sheet = character_prompt(char)
+        for words in ("ONE single image", "front", "three-quarter", "side profile", "back view", "SAME individual"):
+            self.assertIn(words, sheet)
+        grid = scene_prompt(scene, [{"code": "A", "name": "Báo mẹ"}])
+        self.assertIn("2x2 grid of 4 panels", grid)
+        self.assertIn("consecutive key moments", grid)
+        self.assertIn("attached image 1 = A", grid)
+        scene["duration"] = 4
+        self.assertIn("2 panels side by side", scene_prompt(scene, []))
+
+    def test_report_is_normalised_critical_means_fail(self):
+        from runner.reference_qc import parse_report
+        report = parse_report("```json\n" + FAIL + "\n```", 75)
+        self.assertEqual((report["verdict"], report["issues"][0]["panel"]), ("fail", 3))
+        self.assertEqual(parse_report(json.dumps({"verdict": "pass", "score": 60}), 75)["verdict"], "warn")
+        with self.assertRaises(ValueError):
+            parse_report("không có json", 75)
+
+    def run_qc(self, answers, auto=True):
+        from runner.reference_qc import save_settings
+        save_settings(self.store, {"enabled": True, "provider": "gemini"})
+        self.refs.qc._api = api = FakeQCApi(answers)
+        self.refs.start(self.project, {"auto_approve": auto})
+        task, account = self.store.claim_reference(1)
+        self.refs.submitting(task["id"])
+        token = self.refs.complete(task["id"], png())
+        self.refs.release_account(account["id"])
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT status FROM reference_tasks WHERE id=?", (task["id"],)).fetchone()[0], "candidate")
+        job = self.refs.qc.claim()
+        self.assertEqual(job["image_token"], token)
+        report = self.refs.qc.run_one(job)
+        with self.store.connect() as db:
+            status = db.execute("SELECT status FROM reference_tasks WHERE id=?", (task["id"],)).fetchone()[0]
+            qc = self.refs.qc.latest(db)[token]
+        return task, report, status, qc, api
+
+    def test_auto_approve_waits_for_qc_pass(self):
+        task, report, status, qc, api = self.run_qc([PASS])
+        self.assertEqual((report["verdict"], status, qc["status"]), ("pass", "approved", "done"))
+        self.assertEqual(api.calls[0][0], "gemini")
+        self.assertEqual(api.calls[0][2][0], b"\xff\xd8\xff")  # gửi JPEG cho API
+        view = self.refs.overview(self.project)
+        self.assertEqual(sum(1 for c in view["characters"] if c["master_token"]), 1)
+
+    def test_qc_fail_keeps_candidate_and_never_regenerates_by_itself(self):
+        with self.store.connect() as db:
+            before = db.execute("SELECT count(*) FROM reference_tasks").fetchone()[0]
+        task, report, status, qc, _ = self.run_qc([FAIL])
+        self.assertEqual((report["verdict"], status), ("fail", "candidate"))
+        self.assertEqual(qc["issues"][0]["category"], "anatomy")
+        self.refs._planned = 0
+        self.refs.plan(self.project)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reference_tasks WHERE kind=? AND target_id=?",
+                                        (task["kind"], task["target_id"])).fetchone()[0], 1)
+            self.assertGreaterEqual(db.execute("SELECT count(*) FROM reference_tasks").fetchone()[0], before)
+        # Người dùng bấm "Tạo lại theo gợi ý QC": cần xác nhận, prompt mới có câu sửa lỗi.
+        with self.assertRaises(NeedsConfirm):
+            self.refs.generate_one(task["kind"], task["target_id"], fix=qc["fix_prompt"])
+        self.refs.generate_one(task["kind"], task["target_id"], True, fix=qc["fix_prompt"])
+        with self.store.connect() as db:
+            prompt = db.execute("SELECT prompt FROM reference_tasks WHERE target_id=? AND status='waiting'",
+                                (task["target_id"],)).fetchone()[0]
+        self.assertIn("exactly four legs", prompt)
+
+    def test_api_error_is_recorded_not_retried_and_restart_marks_running_as_error(self):
+        from runner.ai_api import APIError
+        _, report, status, qc, api = self.run_qc([APIError("Chưa cấu hình khóa Gemini.")])
+        self.assertIsNone(report)
+        self.assertEqual((qc["status"], status), ("error", "candidate"))
+        self.assertIsNone(self.refs.qc.claim())
+        self.assertEqual(len(api.calls), 1)
+        token = qc["image_token"]
+        self.refs.qc.request(qc["kind"], qc["target_id"], token)
+        self.assertEqual(self.refs.qc.claim()["image_token"], token)
+        self.refs.recover()
+        with self.store.connect() as db:
+            self.assertEqual(self.refs.qc.latest(db)[token]["status"], "error")
+        with self.assertRaises(ValueError):
+            self.refs.qc.request("scene", qc["target_id"], "0" * 32)
+
+    def test_qc_disabled_keeps_old_auto_approve(self):
+        self.refs.start(self.project, {"auto_approve": True})
+        task, account = self.store.claim_reference(1)
+        self.refs.submitting(task["id"])
+        self.refs.complete(task["id"], png())
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT status FROM reference_tasks WHERE id=?", (task["id"],)).fetchone()[0], "approved")
+            self.assertEqual(db.execute("SELECT count(*) FROM reference_qc").fetchone()[0], 0)
+
+    def test_separate_panels_are_composed_into_one_image(self):
+        from runner.media import image_info
+        from runner.reference_qc import compose_grid
+        data = compose_grid([png(200, 120) for _ in range(4)])
+        info = image_info(data)
+        self.assertEqual((info[2], info[3]), (400, 240))
+
+
 class AccountChoiceTests(Base):
     def test_only_chosen_accounts_generate_images(self):
         chosen = f"{2:032x}"
@@ -497,6 +621,13 @@ class ReferenceHTTPTests(Base):
         self.assertEqual((status, data["accounts"]), (200, [f"{1:032x}"]))
         status, data = self.request("GET", "/api/references/projects")
         self.assertEqual((len(data["accounts"]), data["chosen_accounts"]), (3, [f"{1:032x}"]))
+
+    def test_qc_settings_validated(self):
+        status, data = self.request("POST", "/api/references/qc-settings", {"settings": {"enabled": True, "provider": "claude",
+                                                                                         "min_score": 80}})
+        self.assertEqual((status, data["qc_settings"]), (200, {"enabled": True, "provider": "claude", "min_score": 80}))
+        status, data = self.request("POST", "/api/references/qc-settings", {"settings": {"provider": "grok"}})
+        self.assertEqual(status, 400)
 
     def test_mutation_requires_runner_key(self):
         status, _ = self.request("POST", "/api/references/start", {"project_id": self.project}, key=False)

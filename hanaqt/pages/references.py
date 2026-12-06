@@ -3,10 +3,11 @@
 Bốn tab: Tổng quan · Nhân vật · Ảnh từng cảnh · Gán vào Prompt. Mọi dữ liệu lấy từ /api/references/*; thao tác tốn lượt Muse
 (tạo lại, thử lại tác vụ đã gửi) luôn hỏi xác nhận trước khi gửi.
 """
+import html
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QMenu, QSizePolicy,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QMenu, QMessageBox, QSizePolicy,
                                QSpinBox, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from ..api import run_async
@@ -53,6 +54,8 @@ class RefCard(QFrame):
         top.addWidget(self.title, 1)
         top.addWidget(self.pill, 0, Qt.AlignVCenter)
         body.addLayout(top)
+        self.qc = Pill("", "muted")
+        body.addWidget(self.qc)
         self.sub = label("", "small")
         self.sub.setMaximumHeight(52)
         self.sub.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -66,8 +69,10 @@ class RefCard(QFrame):
         self.setMinimumWidth(200)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
-    def show(self, title, state, sub, token, caption="", actions=()):
+    def show(self, title, state, sub, token, caption="", actions=(), qc=("", "muted")):
         text, kind = state
+        self.qc.set(*qc)
+        self.qc.setVisible(bool(qc[0]))
         self.title.setText(title)
         self.title.setToolTip(title)
         self.pill.set(text, kind)
@@ -252,6 +257,33 @@ class ReferencesPage(Page):
         self.acc_info = label("", "muted")
         al.addWidget(self.acc_info)
         v.addWidget(acc)
+        qc, ql = section("Agent QC ảnh", subtitle="AI có thị giác soi từng ảnh mới như một QC chuyên nghiệp: giải phẫu (thừa/thiếu "
+                         "chân, đầu, đuôi), nhân vật có giống Master, đủ khung hành động, liên tục bối cảnh, chữ / logo / lỗi AI, "
+                         "phong cách. Bật cùng Tự duyệt thì chỉ ảnh QC đạt mới được duyệt.")
+        self.qc_on = Switch("Tự QC mọi ảnh mới")
+        self.qc_on.clicked.connect(self.save_qc)
+        self.qc_provider = QComboBox()
+        for key, name in (("gemini", "Gemini"), ("chatgpt", "ChatGPT"), ("claude", "Claude")):
+            self.qc_provider.addItem(name, key)
+        self.qc_provider.activated.connect(lambda _i: self.save_qc())
+        self.qc_score = QSpinBox()
+        self.qc_score.setRange(0, 100)
+        self.qc_score.setValue(75)
+        self.qc_score.editingFinished.connect(self.save_qc)
+        qrow = QWidget()
+        qr = QHBoxLayout(qrow)
+        qr.setContentsMargins(0, 0, 0, 0)
+        qr.setSpacing(10)
+        qr.addWidget(self.qc_on)
+        for caption, w in (("AI chấm", self.qc_provider), ("Điểm đạt", self.qc_score)):
+            qr.addWidget(label(caption, "fieldLabel", wrap=False))
+            qr.addWidget(w)
+        qr.addStretch(1)
+        ql.addWidget(qrow)
+        ql.addWidget(note("Dùng khóa API đã lưu ở Cài đặt › Kết nối AI (tốn một ít token API mỗi ảnh, không tốn lượt Muse). "
+                          "QC không tự tạo lại ảnh: ảnh không đạt có nút <b>Tạo lại theo gợi ý QC</b> (hỏi xác nhận). "
+                          "AI có thể chấm sai — bạn vẫn là người duyệt cuối.", "info", "help"))
+        v.addWidget(qc)
         tasks, tl = section("Tác vụ tạo ảnh", subtitle="Mới nhất trước. Master luôn được tạo trước ảnh cảnh dùng nhân vật đó.")
         self.tasks = table(["Loại", "Đối tượng", "Trạng thái", "Tiến độ", "Ghi chú", ""], stretch_col=4)
         self.tasks.setMinimumHeight(240)
@@ -377,6 +409,15 @@ class ReferencesPage(Page):
             self.run_state.setText("Đang tạm dừng" if run else "Chưa bật cho dự án này")
         self.estimate.setText(f"Cần tạo khoảng {est.get('total', 0)} ảnh: {est.get('masters', 0)} Master + "
                               f"{est.get('scenes', 0)} ảnh cảnh (ảnh đã duyệt và còn đúng sẽ không tạo lại).")
+        qcs = d.get("qc_settings") or {}
+        if not self.qc_score.hasFocus():
+            self._qc_loading = True
+            self.qc_on.setChecked(qcs.get("enabled") is True)
+            index = self.qc_provider.findData(qcs.get("provider"))
+            if index >= 0:
+                self.qc_provider.setCurrentIndex(index)
+            self.qc_score.setValue(int(qcs.get("min_score", 75)))
+            self._qc_loading = False
         self._render_tasks(d)
         self._render_characters(d)
         self._render_scenes(d)
@@ -407,6 +448,49 @@ class ReferencesPage(Page):
                          (t.get("phase") or "") if t["status"] == "running" else "", cell])
         fill(self.tasks, rows)
 
+    def _qc(self, d, kind, target_id, token):
+        """(nhãn QC, [thao tác QC], pill trạng thái thay thế hoặc None) cho ảnh token."""
+        report = (d.get("qc") or {}).get(token) if token else None
+        actions = []
+        if token:
+            actions.append(("Kiểm tra QC", lambda _=False: self.act("qc", kind=kind, target_id=target_id, token=token), False))
+        if not report:
+            return ("", "muted"), actions, None
+        if report["status"] in ("pending", "running"):
+            return ("Agent QC đang kiểm tra…", "info"), actions, None
+        if report["status"] == "error":
+            return ("QC lỗi: " + (report.get("error") or "")[:60], "warn"), actions, None
+        actions.insert(0, ("Báo cáo QC", lambda _=False, r=report: self.show_qc(r), False))
+        if report.get("fix_prompt") and report["verdict"] != "pass":
+            actions.append(("Tạo lại theo gợi ý QC", lambda _=False, f=report["fix_prompt"]: self.act(
+                "generate", kind=kind, target_id=target_id, fix=f), False))
+        issues = report.get("issues") or []
+        serious = sum(1 for i in issues if i["severity"] in ("critical", "major"))
+        if report["verdict"] == "pass":
+            return (f"QC đạt · {report['score']}/100", "ok"), actions, None
+        if report["verdict"] == "warn":
+            return (f"QC cảnh báo · {report['score']}/100 · {serious} lỗi cần xem", "warn"), actions, None
+        return (f"QC không đạt · {report['score']}/100 · {serious} lỗi", "danger"), actions, ("QC không đạt", "danger")
+
+    def show_qc(self, report):
+        names = {"critical": "Nghiêm trọng", "major": "Lớn", "minor": "Nhỏ"}
+        rows = "".join(
+            f"<li><b>{names.get(i['severity'], i['severity'])}</b> · {i['category']}"
+            + (f" · khung {i['panel']}" if i.get("panel") else "") + f": {html.escape(i['description'])}"
+            + (f"<br><i>Sửa: {html.escape(i['fix'])}</i>" if i.get("fix") else "") + "</li>"
+            for i in report.get("issues") or [])
+        verdict = {"pass": "ĐẠT", "warn": "CẢNH BÁO", "fail": "KHÔNG ĐẠT"}.get(report["verdict"], report["verdict"])
+        text = (f"<h3>{verdict} · {report['score']}/100</h3><p>{html.escape(report.get('summary') or '')}</p>"
+                + (f"<ul>{rows}</ul>" if rows else "<p>Không phát hiện lỗi.</p>")
+                + (f"<p><b>Gợi ý thêm vào prompt:</b> {html.escape(report['fix_prompt'])}</p>" if report.get("fix_prompt") else "")
+                + f"<p style='color:gray'>AI: {html.escape(report.get('provider') or '')} {html.escape(report.get('model') or '')}. "
+                "QC do AI chấm, có thể sai — bạn là người duyệt cuối cùng.</p>")
+        box = QMessageBox(self)
+        box.setWindowTitle("Báo cáo Agent QC")
+        box.setTextFormat(Qt.RichText)
+        box.setText(text)
+        box.exec()
+
     def _render_characters(self, d):
         items = []
         for c in d["characters"]:
@@ -426,10 +510,13 @@ class ReferencesPage(Page):
             if newer:
                 actions.append(("Duyệt", lambda _=False, a=newer[-1]["id"]: self.act("master-approve", asset_id=a), True))
             actions.append(("Tạo lại", lambda _=False, i=c["id"]: self.act("generate", kind="character", target_id=i), False))
+            qc, qc_actions, override = self._qc(d, "character", c["id"], token)
+            if override and token != c["master_token"]:
+                state = override
             sub = (c.get("description") or c.get("prompt") or "")[:160]
-            items.append({"title": f"{c['code']} · {c['name']}", "state": state, "token": token,
+            items.append({"title": f"{c['code']} · {c['name']}", "state": state, "token": token, "qc": qc,
                           "sub": f"Xuất hiện trong {c['scenes_count']} cảnh. {sub}",
-                          "caption": "Master" if c["master_token"] else "", "actions": actions})
+                          "caption": "Master" if c["master_token"] else "", "actions": actions + qc_actions})
         self.char_info.setText(f"{len(items)} nhân vật. Mỗi nhân vật chỉ cần MỘT ảnh Master đã duyệt; mọi cảnh có nhân vật "
                                "đó dùng chung ảnh này để giữ đúng ngoại hình." if items else
                                "Kịch bản không có nhân vật cố định: chỉ cần ảnh từng cảnh.")
@@ -458,9 +545,11 @@ class ReferencesPage(Page):
             actions.append(("Sửa mô tả", lambda _=False, sc=s: self.edit_scene_prompt(sc), False))
             names = ", ".join(chars.get(i, "?") for i in s.get("character_ids") or []) or "Không có nhân vật"
             prompt = s.get("ref_prompt") or s.get("prompt") or ""
+            qc, qc_actions, override = self._qc(d, "scene", s["id"], token)
+            pill = override if override and state != "approved" else SCENE_STATES.get(state, (state, "muted"))
             items.append({"title": s["code"] + (f" · {s['title']}" if s.get("title") else ""),
-                          "state": SCENE_STATES.get(state, (state, "muted")), "token": token,
-                          "sub": f"{names}. {prompt[:150]}", "caption": names if token else "", "actions": actions})
+                          "state": pill, "token": token, "qc": qc,
+                          "sub": f"{names}. {prompt[:150]}", "caption": names if token else "", "actions": actions + qc_actions})
         self.scene_info.setText(f"{len(d['scenes'])} cảnh · {todo} cần xử lý")
         self.scene_grid.set_items(items)
 
@@ -544,6 +633,12 @@ class ReferencesPage(Page):
             self.acc_info.setText("Đang dùng mọi tài khoản đang bật.")
         else:
             self.acc_info.setText(f"Chỉ tạo ảnh bằng {len(chosen)} tài khoản đã chọn.")
+
+    def save_qc(self, *_):
+        if getattr(self, "_qc_loading", False):
+            return
+        body = {"enabled": self.qc_on.isChecked(), "provider": self.qc_provider.currentData(), "min_score": self.qc_score.value()}
+        self.call(lambda: self.api.post("/api/references/qc-settings", {"settings": body}), refresh=False)
 
     def save_accounts(self, *_):
         if self.acc_all.isChecked():
