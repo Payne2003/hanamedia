@@ -848,7 +848,8 @@ class Handler(BaseHTTPRequestHandler):
                 chosen = store.references.chosen_accounts(db)
             return self.reply({"projects": store.characters.projects(), "auto": store.setting("reference_auto", False) is True,
                                "accounts": accounts, "chosen_accounts": chosen,
-                               "options": store.setting("reference_options", {}), "threads": store.setting("reference_threads", 1)})
+                               "options": store.setting("reference_options", {}), "threads": store.setting("reference_threads", 1),
+                               "queue": store.references.queue()})
         reference_match = re.fullmatch(r"/api/references/project/([a-f0-9]{32})", path)
         if reference_match:
             try:
@@ -1461,6 +1462,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if action == "start":
                 result = refs.start(project, body.get("options"))
+            elif action == "queue-start":
+                # chọn nhiều dự án: chạy lần lượt từng dự án theo thứ tự đã chọn
+                result = {"queue": refs.start_queue(body.get("project_ids"), body.get("options"))}
+            elif action == "queue-cancel":
+                result = {"cancelled": refs.cancel_queue(), "queue": refs.queue()}
             elif action in ("pause", "resume"):
                 refs.set_state(project, "paused" if action == "pause" else "running")
                 result = {}

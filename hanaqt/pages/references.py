@@ -247,6 +247,22 @@ class ReferencesPage(Page):
         bl.addWidget(note("Mỗi ảnh tạo qua Muse tốn một lượt. Tác vụ đã gửi mà chưa rõ kết quả sẽ <b>không</b> tự gửi lại: "
                           "mở cuộc trò chuyện Muse để xem, rồi bấm Lấy lại kết quả hoặc Tạo lại.", "warn", "alert"))
         v.addWidget(box)
+        multi, ml = section("Chạy nhiều dự án lần lượt", subtitle="Tick các dự án cần tạo ảnh. App tạo xong ảnh của dự án này mới "
+                            "sang dự án kế tiếp, theo đúng thứ tự trong danh sách. Dùng tỉ lệ ảnh và số ảnh tối đa ở trên.")
+        self.q_box = QWidget()
+        self.q_grid = QGridLayout(self.q_box)
+        self.q_grid.setContentsMargins(0, 0, 0, 0)
+        self.q_grid.setHorizontalSpacing(14)
+        self.q_grid.setVerticalSpacing(8)
+        self.q_grid.setColumnStretch(0, 1)
+        self.q_checks, self.q_rows, self.q_sig = {}, [], None
+        ml.addWidget(self.q_box)
+        self.q_info = label("", "muted")
+        ml.addWidget(self.q_info)
+        self.q_start = button("Chạy lần lượt các dự án đã chọn", primary=True, icon="play", slot=self.queue_start)
+        self.q_cancel = button("Bỏ các dự án đang chờ lượt", icon="x", slot=self.queue_cancel)
+        ml.addWidget(row(self.q_start, self.q_cancel))
+        v.addWidget(multi)
         acc, al = section("Tài khoản tạo ảnh", subtitle="Chọn tài khoản Muse dùng để tạo ảnh Master và ảnh cảnh. Không chọn "
                           "tài khoản nào = dùng mọi tài khoản đang bật. Tài khoản đang tạo ảnh sẽ không nhận video cùng lúc.")
         self.acc_all = Switch("Dùng mọi tài khoản đang bật")
@@ -336,6 +352,7 @@ class ReferencesPage(Page):
     def load_projects(self):
         def done(data):
             self.projects = data.get("projects") or []
+            self.render_queue(data.get("queue") or [])
             self.auto = bool(data.get("auto"))
             options = data.get("options") or {}
             self.auto_new.setChecked(self.auto)
@@ -378,6 +395,7 @@ class ReferencesPage(Page):
             if pid == self.project_id:
                 self.data = data
                 self.render()
+            self.load_queue()
 
         def failed(error):
             self._loading = False
@@ -413,6 +431,8 @@ class ReferencesPage(Page):
         if running:
             self.run_state.setText(f"Đang tự tạo & gán · {k['tasks_active']} tác vụ đang chờ/chạy"
                                    + (f" · {k['tasks_attention']} cần xem" if k["tasks_attention"] else ""))
+        elif run.get("state") == "queued":
+            self.run_state.setText("Đang chờ lượt trong hàng chờ nhiều dự án")
         else:
             self.run_state.setText("Đang tạm dừng" if run else "Chưa bật cho dự án này")
         self.estimate.setText(f"Cần tạo khoảng {est.get('total', 0)} ảnh: {est.get('masters', 0)} Master + "
@@ -618,6 +638,102 @@ class ReferencesPage(Page):
                 self.act("start", options=self.options())
         else:
             self.act("pause")
+
+    # ---------- hàng chờ nhiều dự án ----------
+    QUEUE_PILLS = {"running": "ok", "queued": "info", "review": "accent", "paused": "warn", "done": "muted"}
+
+    def load_queue(self):
+        if getattr(self, "_q_loading", False):
+            return
+        self._q_loading = True
+
+        def done(data):
+            self._q_loading = False
+            self.projects = data.get("projects") or self.projects
+            self.render_queue(data.get("queue") or [])
+
+        def failed(_error):
+            self._q_loading = False
+        run_async(lambda: self.api.get("/api/references/projects"), done, failed)
+
+    def render_queue(self, queue):
+        """Danh sách dự án có ô tick: dự án trong hàng chờ đứng đầu (đúng thứ tự chạy), sau đó các dự án còn lại."""
+        self.queue_items = queue
+        by_id = {q["project_id"]: q for q in queue}
+        order = [q["project_id"] for q in queue] + [p["id"] for p in self.projects if p["id"] not in by_id]
+        names = {p["id"]: p for p in self.projects}
+        sig = tuple(order)
+        if sig != self.q_sig:  # dựng lại hàng khi danh sách đổi; giữ ô đã tick
+            ticked = {pid for pid, box in self.q_checks.items() if box.isChecked()}
+            for w in self.q_rows:
+                w.deleteLater()
+            self.q_checks, self.q_rows, self.q_pills, self.q_texts = {}, [], {}, {}
+            for i, pid in enumerate(order):
+                p = names.get(pid) or {}
+                q = by_id.get(pid) or {}
+                box = QCheckBox(f"{p.get('name') or q.get('name') or pid} · {p.get('scenes', 0)} cảnh")
+                box.setChecked(pid in ticked)
+                box.toggled.connect(lambda *_: self._queue_info())
+                pill, text = Pill(), label("", "muted", wrap=False)
+                for col, w in enumerate((box, pill, text)):
+                    self.q_grid.addWidget(w, i, col)
+                    self.q_rows.append(w)
+                self.q_checks[pid], self.q_pills[pid], self.q_texts[pid] = box, pill, text
+            self.q_sig = sig
+        for pid in order:
+            q = by_id.get(pid)
+            pill, text = self.q_pills[pid], self.q_texts[pid]
+            if q:
+                pill.set(q["text"], self.QUEUE_PILLS.get(q["status"], "muted"))
+                text.setText(f"{q['done']}/{q['total']} ảnh" if q["total"] else "")
+                pill.setVisible(True)
+            else:
+                pill.setVisible(False)
+                text.setText("")
+        self.q_cancel.setVisible(any(q["status"] == "queued" for q in queue))
+        self._queue_info()
+
+    def _queue_info(self):
+        chosen = [pid for pid, box in self.q_checks.items() if box.isChecked()]
+        self.q_start.setEnabled(bool(chosen))
+        running = next((q for q in getattr(self, "queue_items", []) if q["status"] == "running"), None)
+        parts = []
+        if running:
+            parts.append(f"Đang chạy: {running['name']}")
+        waiting = sum(q["status"] == "queued" for q in getattr(self, "queue_items", []))
+        if waiting:
+            parts.append(f"{waiting} dự án chờ lượt")
+        parts.append(f"Đã chọn {len(chosen)} dự án" if chosen else "Chưa chọn dự án nào")
+        self.q_info.setText(" · ".join(parts))
+
+    def queue_start(self):
+        chosen = [pid for pid, box in self.q_checks.items() if box.isChecked()]
+        if not chosen:
+            return
+        names = {p["id"]: p["name"] for p in self.projects}
+        listing = "\n".join(f"{i}. {names.get(pid, pid)}" for i, pid in enumerate(chosen, 1))
+        text = (f"Chạy lần lượt {len(chosen)} dự án theo thứ tự:\n\n{listing}\n\nMỗi dự án tạo tối đa {self.max_tasks.value()} ảnh "
+                f"(tỉ lệ {self.aspect.currentText()}) qua Muse, mỗi ảnh tốn một lượt. Xong dự án này mới sang dự án kế.")
+        if not confirm(self, text, "Chạy nhiều dự án lần lượt"):
+            return
+
+        def done(result):
+            for box in self.q_checks.values():
+                box.setChecked(False)
+            self.render_queue((result or {}).get("queue") or [])
+            self.toast(f"Đã xếp {len(chosen)} dự án vào hàng chờ")
+            self.load()
+        self.call(lambda: self.api.post("/api/references/queue-start",
+                                        {"project_ids": chosen, "options": self.options()}), done, refresh=False)
+
+    def queue_cancel(self):
+        if not confirm(self, "Bỏ các dự án đang chờ lượt? Dự án đang chạy vẫn chạy tiếp.", "Hàng chờ nhiều dự án"):
+            return
+
+        def done(result):
+            self.render_queue((result or {}).get("queue") or [])
+            self.load()
+        self.call(lambda: self.api.post("/api/references/queue-cancel", {}), done, refresh=False)
 
     def show_accounts(self, accounts, chosen):
         for box in self.acc_checks.values():
