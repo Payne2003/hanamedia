@@ -601,6 +601,8 @@ class Handler(BaseHTTPRequestHandler):
             return "upload_media"
         if path in self.MEDIA_PATHS:
             return "upload_media"
+        if method == "POST" and path.startswith("/api/muse-training/"):
+            return "create_jobs"  # gửi tin nhắn huấn luyện lên Muse bằng tài khoản của máy này
         if method == "POST" and path.startswith("/api/references/"):
             return "create_jobs"  # tạo ảnh qua Muse (tốn lượt), duyệt / gán ảnh vào prompt
         if path in self.JOB_PATHS or path.startswith("/api/content/") and path not in (
@@ -834,6 +836,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"error": str(error)}, 404)
         if path == "/api/projects":
             return self.reply({"projects": self.server.store.characters.projects()})
+        if path == "/api/muse-training":
+            return self.reply(self.server.store.training.overview())
         if path.startswith("/api/references/") and not self.can("reference_studio"):
             return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
@@ -1050,6 +1054,25 @@ class Handler(BaseHTTPRequestHandler):
         """Chỉ máy Super Admin (giữ khóa ký gốc) mới dùng nhiều workflow / sửa kỹ năng."""
         context = self.server.license.issuer_context()
         return bool(context) and context["mode"] == "root"
+
+    def training_action(self, action, body):
+        """Huấn luyện Muse: start (gửi một tin nhắn cho mọi / các tài khoản đã chọn), retry (lượt lỗi chưa gửi), cancel."""
+        training = self.server.store.training
+        try:
+            if action == "start":
+                ids = body.get("account_ids")
+                result = training.start(body.get("text"), ids if ids is not None else None)
+            elif action == "retry":
+                training.retry(str(body.get("run_id") or ""))
+                result = {"ok": True}
+            elif action == "cancel":
+                result = {"cancelled": training.cancel()}
+            else:
+                return self.reply({"error": "Không có thao tác này."}, 404)
+        except ValueError as error:
+            return self.reply({"error": str(error)}, 400)
+        self.server.engine.changed.set()
+        return self.reply({**result, **training.overview()})
 
     REFERENCE_DENIED = "Tài khoản chưa được cấp chức năng Reference Studio (tạo ảnh). Liên hệ Super Admin để được bật."
 
@@ -2367,6 +2390,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(self.server.api_public(engine))
             elif path == "/api/content/web-stop":
                 (self.server.chatgpt_web if body.get("engine") == "chatgpt" else self.server.gemini_web).cancel()
+            elif path.startswith("/api/muse-training/"):
+                return self.training_action(path[len("/api/muse-training/"):], body)
             elif path.startswith("/api/references/"):
                 if not self.can("reference_studio"):
                     return self.reply({"error": self.REFERENCE_DENIED}, 403)
