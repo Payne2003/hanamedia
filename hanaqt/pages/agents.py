@@ -860,8 +860,9 @@ class AgentsPage(Page):
         self.run_codex.setEnabled(bool(eng.get("codex")))
         self.wf_apply.setEnabled(bool(eng.get("claude") or eng.get("codex")))
         self.wf_new.setVisible(not limited)
-        self.wf_panel.setVisible(not (limited and w.get("slug") == "wildlife"))
-        self.req_panel.setVisible(self.wf_panel.isVisibleTo(self))
+        # máy khách cũng có Yêu cầu thay đổi + Chạy & nhật ký cho mọi workflow được phép (kể cả Động vật hoang dã)
+        self.wf_panel.show()
+        self.req_panel.show()
         self.render_wf_status()
 
     @staticmethod

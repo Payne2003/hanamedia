@@ -125,6 +125,19 @@ class QtWidgetsLayout(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_window_fits_small_or_scaled_screens(self):
+        """Màn hình 1366×768 / phóng to 150% (1280×680): cửa sổ nằm gọn trong màn hình, không tràn mất mép."""
+        from PySide6.QtCore import QRect
+        from PySide6.QtWidgets import QMainWindow
+        from hanaqt.app import fit_to_screen
+        for area in (QRect(0, 0, 1280, 680), QRect(1920, 0, 1366, 728), QRect(0, 0, 900, 560), QRect(0, 0, 2560, 1400)):
+            window = QMainWindow()
+            fit_to_screen(window, area)
+            frame = window.geometry()
+            self.assertTrue(area.contains(frame), (area, frame))
+            self.assertLessEqual(window.width(), 1600)
+        self.assertEqual((window.width(), window.height()), (1600, 1000))  # màn hình lớn: giữ cỡ mặc định
+
     def test_fit_stack_is_as_tall_as_the_open_page_only(self):
         from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
         from hanaqt.widgets import FitStack
