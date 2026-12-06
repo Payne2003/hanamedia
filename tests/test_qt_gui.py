@@ -148,6 +148,36 @@ class QtWidgetsLayout(unittest.TestCase):
         self.assertFalse(card.sub.isVisible())
         self.assertFalse(card.sub.isWindow())
 
+    def test_reference_cards_never_pop_up_as_windows(self):
+        from PySide6.QtCore import QEvent, QObject
+        from hanaqt.pages.references import CardGrid
+
+        shown = []
+
+        class Spy(QObject):
+            def eventFilter(self, obj, event):
+                if event.type() == QEvent.Show and type(obj).__name__ == "RefCard" and obj.isWindow():
+                    shown.append(obj)
+                return False
+
+        class FakePage:
+            api = None
+        spy = Spy()
+        self.app.installEventFilter(spy)
+        try:
+            grid = CardGrid(FakePage())
+            grid.show()
+            item = dict(title="A", state=("Chờ tạo", "muted"), sub="", token=None, actions=(("Tạo", lambda: None, True),))
+            grid.set_items([item, dict(item, title="B")])
+            self.app.processEvents()
+        finally:
+            self.app.removeEventFilter(spy)
+            grid.close()
+        self.assertEqual(len(grid.cards), 2)
+        self.assertEqual(shown, [], "thẻ ảnh bật thành cửa sổ trống riêng")
+        for card in grid.cards:
+            self.assertIs(card.parentWidget(), grid)
+
 
 @unittest.skipUnless(HAS_QT, "chưa cài PySide6")
 class QtPackaging(unittest.TestCase):

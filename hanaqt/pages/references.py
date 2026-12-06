@@ -121,7 +121,11 @@ class CardGrid(QWidget):
     def set_items(self, items):
         """items: list dict(title, state, sub, token, caption, actions)."""
         while len(self.cards) < len(items):
-            self.cards.append(RefCard(self.page))
+            card = RefCard(self.page)
+            # Gắn cha TRƯỚC khi show(): thẻ chưa có cha mà show() sẽ bật thành một cửa sổ trống riêng.
+            card.setParent(self)
+            card.hide()
+            self.cards.append(card)
         for card, item in zip(self.cards, items):
             card.show(**item)
         for card in self.cards[len(items):]:
