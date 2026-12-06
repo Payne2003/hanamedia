@@ -254,6 +254,70 @@ class PromptAndQCTests(Base):
             qc = self.refs.qc.latest(db)[token]
         return task, report, status, qc, api
 
+    def test_default_qc_uses_cli_and_old_api_choice_migrates(self):
+        from runner.reference_qc import settings
+        self.assertEqual(settings(self.store)["provider"], "cli")
+        self.store.save_setting("reference_qc", {"enabled": True, "provider": "chatgpt", "min_score": 75})  # lưu từ bản cũ
+        self.assertEqual(settings(self.store)["provider"], "cli")
+        calls = []
+
+        def fake_cli(engine, question, folder, images, skill):
+            calls.append((engine, images, Path(folder, images[0]).read_bytes()[:3], skill))
+            return {"answer": PASS, "model": "Codex CLI"}
+        self.refs.qc.cli_run = fake_cli
+        self.refs.start(self.project, {"auto_approve": True})
+        task, account = self.store.claim_reference(1)
+        self.refs.submitting(task["id"])
+        token = self.refs.complete(task["id"], png())
+        self.refs.release_account(account["id"])
+        report = self.refs.qc.run_one(self.refs.qc.claim())
+        self.assertEqual(report["verdict"], "pass")
+        engine, images, head, skill = calls[0]
+        self.assertEqual((engine, images[0], head), ("cli", "1.jpg", b"\xff\xd8\xff"))
+        self.assertIn("name: reference-image-qc", skill)
+        with self.store.connect() as db:
+            self.assertEqual(self.refs.qc.latest(db)[token]["status"], "done")
+
+    def test_cli_runner_commands_and_errors(self):
+        import subprocess
+        from runner import qc_cli
+        folder = Path(self.tmp.name if hasattr(self, "tmp") else tempfile.mkdtemp())
+        seen = {}
+
+        def codex_ok(args, **kw):
+            seen["codex"] = (args, kw["input"], kw["cwd"])
+            Path(kw["cwd"], "answer.txt").write_text(PASS, encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        out = qc_cli.run("cli", "Q", folder, ["1.jpg", "2.jpg"], "SKILL", finder=lambda n: "/bin/codex" if n == "codex" else None,
+                         runner=codex_ok, env={})
+        args, prompt, cwd = seen["codex"]
+        self.assertEqual(out["answer"], PASS)
+        self.assertEqual(args[:2], ["/bin/codex", "exec"])
+        self.assertIn("read-only", args)
+        self.assertEqual(args[args.index("--image") + 1], "1.jpg,2.jpg")
+        self.assertEqual(args[-1], "-")
+        self.assertIn("SKILL.md", prompt)
+        self.assertEqual(Path(cwd, "SKILL.md").read_text(encoding="utf-8"), "SKILL")
+
+        def claude_ok(args, **kw):
+            seen["claude"] = args
+            return subprocess.CompletedProcess(args, 0, json.dumps({"type": "result", "is_error": False, "result": PASS}), "")
+        out = qc_cli.run("claude", "Q", folder, ["1.jpg"], "S", finder=lambda n: "/bin/claude", runner=claude_ok, env={})
+        self.assertEqual(out["answer"], PASS)
+        self.assertEqual(seen["claude"][seen["claude"].index("--allowedTools") + 1], "Read")
+
+        def fails(args, **kw):
+            return subprocess.CompletedProcess(args, 1, "", "Error: not logged in")
+        with self.assertRaisesRegex(ValueError, "đăng nhập"):
+            qc_cli.run("codex", "Q", folder, ["1.jpg"], "S", finder=lambda n: "/bin/codex", runner=fails, env={})
+        with self.assertRaisesRegex(ValueError, "chưa cài"):
+            qc_cli.run("cli", "Q", folder, ["1.jpg"], "S", finder=lambda n: None, runner=fails, env={})
+
+        def slow(args, **kw):
+            raise subprocess.TimeoutExpired(args, 1)
+        with self.assertRaisesRegex(ValueError, "quá"):
+            qc_cli.run("claude", "Q", folder, ["1.jpg"], "S", finder=lambda n: "/bin/claude", runner=slow, env={})
+
     def test_auto_approve_waits_for_qc_pass(self):
         task, report, status, qc, api = self.run_qc([PASS])
         self.assertEqual((report["verdict"], status, qc["status"]), ("pass", "approved", "done"))

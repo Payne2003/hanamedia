@@ -18,6 +18,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .qc_cli import run as run_cli, skill_text
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS reference_qc (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL, kind TEXT NOT NULL, target_id TEXT NOT NULL,
@@ -30,10 +32,13 @@ CREATE INDEX IF NOT EXISTS reference_qc_token ON reference_qc(image_token);
 CREATE INDEX IF NOT EXISTS reference_qc_status ON reference_qc(status);
 """
 
-PROVIDERS = ("gemini", "chatgpt", "claude")
+CLI_PROVIDERS = ("cli", "claude_cli", "codex_cli")  # Claude Code / Codex trên máy: đăng nhập của CLI, không cần khóa API
+API_PROVIDERS = ("gemini", "chatgpt", "claude")
+PROVIDERS = CLI_PROVIDERS + API_PROVIDERS
+SETTINGS_REV = 2  # bản 2: mặc định QC bằng CLI trên máy (bản trước mặc định khóa API, hay báo "chưa cấu hình khóa")
 SEVERITIES = ("critical", "major", "minor")
 CATEGORIES = ("anatomy", "identity", "count", "continuity", "composition", "artifact", "text", "style", "prompt", "other")
-DEFAULTS = {"enabled": False, "provider": "gemini", "min_score": 75}
+DEFAULTS = {"enabled": False, "provider": "cli", "min_score": 75}
 MAX_SIDE = 1536
 
 QC_ROLE = """Bạn là Agent QC ảnh tham chiếu chuyên nghiệp cho phim tài liệu động vật kiểu BBC Earth / Nat Geo.
@@ -70,8 +75,8 @@ def settings(store):
     out = dict(DEFAULTS)
     if value.get("enabled") is True:
         out["enabled"] = True
-    if value.get("provider") in PROVIDERS:
-        out["provider"] = value["provider"]
+    if value.get("provider") in PROVIDERS and value.get("rev") == SETTINGS_REV:
+        out["provider"] = value["provider"]  # lựa chọn lưu từ bản cũ (khóa API) → chuyển sang CLI trên máy
     if isinstance(value.get("min_score"), int) and not isinstance(value.get("min_score"), bool) and 0 <= value["min_score"] <= 100:
         out["min_score"] = value["min_score"]
     return out
@@ -85,14 +90,14 @@ def save_settings(store, body):
         current["enabled"] = body["enabled"] is True
     if "provider" in body:
         if body["provider"] not in PROVIDERS:
-            raise ValueError("AI QC phải là Gemini, ChatGPT hoặc Claude.")
+            raise ValueError("AI QC phải là Claude Code / Codex trên máy, Gemini, ChatGPT hoặc Claude.")
         current["provider"] = body["provider"]
     if "min_score" in body:
         score = body["min_score"]
         if not isinstance(score, int) or isinstance(score, bool) or not 0 <= score <= 100:
             raise ValueError("Điểm đạt phải từ 0 đến 100.")
         current["min_score"] = score
-    store.save_setting("reference_qc", current)
+    store.save_setting("reference_qc", {**current, "rev": SETTINGS_REV})
     return current
 
 
@@ -231,9 +236,10 @@ def compose_grid(images, max_side=2048):
 class ReferenceQC:
     """Hàng đợi QC (bảng reference_qc) + chạy một lượt QC. Store.references.qc."""
 
-    def __init__(self, store, api=None):
+    def __init__(self, store, api=None, cli=None):
         self.store = store
         self._api = api
+        self.cli_run = cli or run_cli
 
     @property
     def api(self):
@@ -353,7 +359,11 @@ class ReferenceQC:
                     target.write_bytes(to_jpeg(Path(path).read_bytes()))
                     files.append(str(target))
                 question = build_prompt(job["kind"], name, prompt, char_names, panels)
-                answer = self.api.complete(config["provider"], question, files)
+                if config["provider"] in CLI_PROVIDERS:
+                    answer = self.cli_run(config["provider"].replace("_cli", ""), question, folder,
+                                          [Path(f).name for f in files], skill_text(QC_ROLE, CHECKLIST, OUTPUT))
+                else:
+                    answer = self.api.complete(config["provider"], question, files)
             report = parse_report(answer["answer"], config["min_score"])
         except Exception as error:  # API / ảnh / JSON lỗi: ghi lỗi, KHÔNG tự gọi lại
             with self.store.connect() as db:
