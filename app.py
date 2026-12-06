@@ -1408,6 +1408,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = {}
             elif action == "estimate":
                 result = refs.estimate(project)
+            elif action == "qc-settings":
+                from runner.reference_qc import save_settings
+                result = {"qc_settings": save_settings(store, body.get("settings"))}
+            elif action == "qc":
+                result = {"qc_id": refs.qc.request(str(body.get("kind") or ""), str(body.get("target_id") or ""),
+                                                   str(body.get("token") or ""))}
             elif action == "accounts":
                 result = {"accounts": refs.set_accounts(body.get("ids"))}
             elif action == "auto":
@@ -1421,7 +1427,8 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "map-apply":
                 result = refs.map_apply(project or None)
             elif action == "generate":
-                refs.generate_one(str(body.get("kind") or ""), str(body.get("target_id") or ""), body.get("confirm") is True)
+                refs.generate_one(str(body.get("kind") or ""), str(body.get("target_id") or ""), body.get("confirm") is True,
+                                  str(body.get("fix") or ""))
                 result = {}
             elif action == "retry":
                 refs.retry(str(body.get("task_id") or ""), body.get("confirm") is True)

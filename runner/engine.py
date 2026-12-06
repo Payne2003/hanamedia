@@ -98,6 +98,25 @@ class Engine:
         self.health = HealthMonitor(self)
         self.supervisor = threading.Thread(target=self.supervise, daemon=True)
         self.supervisor.start()
+        self.qc_wake = threading.Event()
+        self.qc_thread = threading.Thread(target=self.qc_worker, daemon=True)
+        self.qc_thread.start()
+
+    # ---- Agent QC ảnh tham chiếu (Reference Studio) ------------------------------------------------------------------
+    def qc_worker(self):
+        """Lần lượt QC ảnh Master / ảnh cảnh mới (gọi API AI người dùng chọn). Lỗi được ghi vào báo cáo QC, không gọi lại."""
+        while not self.closing:
+            job = None
+            try:
+                job = self.store.references.qc.claim()
+                if job:
+                    self.store.references.qc.run_one(job)
+                    self.changed.set()
+            except Exception:
+                pass
+            if not job:
+                self.qc_wake.wait(3)
+                self.qc_wake.clear()
 
     # ---- hậu kỳ --------------------------------------------------------------------------------------------------
     def post_worker(self):
@@ -651,6 +670,7 @@ class Engine:
                 data, _ = browser.generate_image(task["prompt"], lambda: refs.submitting(task["id"]),
                                                  images=task.get("input_files") or [], aspect=task.get("aspect") or "16:9")
             refs.complete(task["id"], data, f"{task['kind']}-{task['id'][:8]}.png")
+            self.qc_wake.set()
             refs.release_account(account["id"])
         except Exception as error:
             known = isinstance(error, MuseFailure)
@@ -1035,6 +1055,11 @@ class Engine:
             self.closing, self.enabled = True, False
             self.changed.set()
             threads = list(self.threads)
+        if getattr(self, "qc_wake", None):
+            self.qc_wake.set()
+        qc_thread = getattr(self, "qc_thread", None)
+        if qc_thread and qc_thread is not threading.current_thread():
+            qc_thread.join(5)
         # Đợi vòng điều phối dừng hẳn (nó có thể đang chia prompt trong CSDL) trước khi đóng / xóa dữ liệu.
         supervisor = getattr(self, "supervisor", None)
         if supervisor and supervisor is not threading.current_thread():

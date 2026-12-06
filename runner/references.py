@@ -22,6 +22,8 @@ import uuid
 
 from .characters import MAX_REFERENCE_IMAGES, character_code, check_id, text
 
+from .reference_qc import SCHEMA as QC_SCHEMA, ReferenceQC  # noqa: E402
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scene_refs (
     id TEXT PRIMARY KEY, scene_id TEXT NOT NULL REFERENCES scenes(id) ON DELETE CASCADE,
@@ -44,6 +46,7 @@ CREATE TABLE IF NOT EXISTS reference_runs (
     max_tasks INTEGER NOT NULL DEFAULT 200, created_tasks INTEGER NOT NULL DEFAULT 0,
     aspect TEXT NOT NULL DEFAULT '16:9', created REAL NOT NULL, updated REAL NOT NULL);
 """
+SCHEMA += QC_SCHEMA
 SCENE_COLUMNS = {
     "code": "TEXT NOT NULL DEFAULT ''",          # SCENE_001 (mã đọc được, ổn định qua sửa / đổi thứ tự)
     "match_key": "TEXT NOT NULL DEFAULT ''",     # khóa so khớp khi nhập lại: mã cảnh, không có thì băm nội dung prompt
@@ -97,29 +100,50 @@ def loads(value, default=None):
     return default if result is None else result
 
 
+SHEET = ("ONE single image laid out as a clean character turnaround reference sheet of ONE individual: full-body front "
+         "view, three-quarter view, side profile and back view side by side, plus one close-up portrait of the head. Every "
+         "view shows the SAME individual with identical colours, markings, proportions, age and size. Plain light-grey "
+         "background, even soft studio lighting, photorealistic wildlife photography, sharp focus, no text, no labels, no "
+         "numbers, no logo, no watermark.")
+
+
 def character_prompt(row):
-    if text(row["image_prompt"]):
-        return text(row["image_prompt"])
-    return (f"Full-body reference photo of {row['name']}: {text(row['description']) or row['name']}. "
-            "Single subject, front view, standing still, plain neutral background, even studio lighting, "
-            "photorealistic, no text, no logo.")
+    """Prompt ảnh Master: MỘT ảnh sheet nhiều góc (trước, 3/4, nghiêng, sau, cận mặt) của cùng một cá thể."""
+    subject = text(row["image_prompt"]) or f"{row['name']}: {text(row['description']) or row['name']}"
+    return f"{SHEET} Subject: {subject}"
+
+
+def panel_count(scene):
+    """Số khung hành động trong ảnh cảnh: cảnh ngắn (≤ 4 giây) 2 khung, còn lại 4 khung (lưới 2×2)."""
+    try:
+        duration = float(scene["duration"] or 0)
+    except (TypeError, ValueError, IndexError, KeyError):
+        duration = 0
+    return 2 if 0 < duration <= 4 else 4
 
 
 def scene_prompt(scene, characters):
-    """Prompt ảnh MỞ ĐẦU của cảnh. Có ref_prompt từ workflow thì dùng; không thì dựng từ prompt video của cảnh."""
-    base = text(scene["ref_prompt"]) or ("Opening frame of this scene as one still image: " + text(scene["prompt"], 3000))
+    """Prompt ảnh tham chiếu cảnh: MỘT ảnh ghép các khung hành động liên tiếp của cảnh (bảng phân cảnh), như ảnh mẫu Muse."""
+    panels = panel_count(scene)
+    layout = "2 panels side by side" if panels == 2 else "a 2x2 grid of 4 panels"
+    action = text(scene["ref_prompt"]) or text(scene["prompt"], 3000)
+    base = (f"ONE single image laid out as {layout}, read left to right, top to bottom. Split the action of this scene into "
+            f"{panels} consecutive key moments in time order, one moment per panel, from how the scene starts to how it "
+            "ends. Every panel uses the same location, the same lighting and time of day, and a consistent medium-wide "
+            "camera angle, so the panels read as one continuous shot. Scene: " + action)
     if characters:
-        names = "; ".join(f"image {n} = {c['code']} ({c['name']})" for n, c in enumerate(characters, 1))
-        base += (" Keep every character identical to its attached reference image (" + names + "): same species, "
-                 "body size, colours and markings. Show exactly these characters, no extra animals or people.")
+        names = "; ".join(f"attached image {n} = {c['code']} ({c['name']})" for n, c in enumerate(characters, 1))
+        base += (" Keep every character identical to its attached reference sheet (" + names + "): same species, body "
+                 "size, age, colours and markings in every panel. Show exactly these characters, no extra animals or people.")
     else:
-        base += " No characters or animals in this image unless the scene text requires them; environment only."
-    return base + " Photorealistic, no text, no watermark."
+        base += " Environment only: no characters or animals unless the scene text requires them."
+    return base + " Photorealistic wildlife documentary still, natural colours, sharp, no text, no numbers, no watermark."
 
 
 class ReferenceStudio:
     def __init__(self, store):
         self.store = store
+        self.qc = ReferenceQC(store)
 
     # ================= Đọc =================
     def scene_characters(self, db, scene_id):
@@ -685,28 +709,34 @@ class ReferenceStudio:
         item, _ = self.store.media.add_image(data, filename, source="generated", category="reference")
         token = item["id"]
         registry = self.store.characters
+        qc = self.qc.settings()["enabled"]
+        # Bật Agent QC: không duyệt ngay; QC đạt mới tự duyệt (dự án bật tự duyệt). QC lỗi → giữ làm ứng viên.
+        approve_now = auto and not qc
         if task["kind"] == "character":
-            asset = registry.add_asset(task["target_id"], token, "muse", task["prompt"])
+            ref = registry.add_asset(task["target_id"], token, "muse", task["prompt"])
             status = "candidate"
-            if auto:
+            if approve_now:
                 try:
-                    registry.approve_asset(asset)
+                    registry.approve_asset(ref)
                     status = "approved"
                 except ValueError:
                     pass
         else:
             ref = self.add_scene_ref(task["target_id"], token, "muse", task["prompt"], task_id=task_id)
             status = "candidate"
-            if auto:
+            if approve_now:
                 try:
                     self.approve_scene_ref(ref)
                     status = "approved"
                 except ValueError:
                     pass
+        if qc:
+            self.qc.enqueue(task["project_id"], task["kind"], task["target_id"], token, ref, auto_approve=bool(auto))
         with self.store.connect() as db:
             db.execute("""UPDATE reference_tasks SET status=CASE WHEN status='approved' THEN 'approved' ELSE ? END,
                           phase=?,progress=100,result_token=?,error='',updated=? WHERE id=?""",
-                       (status, "Đã duyệt" if status == "approved" else "Chờ duyệt", token, time.time(), task_id))
+                       (status, "Đã duyệt" if status == "approved" else ("Chờ Agent QC" if qc else "Chờ duyệt"), token,
+                        time.time(), task_id))
         if status == "approved":
             self.map_apply()
         return token
@@ -766,6 +796,7 @@ class ReferenceStudio:
             db.execute("""UPDATE reference_tasks SET status='uncertain',phase='Tool tắt sau khi đã gửi Muse',
                           error='Tool bị tắt sau khi đã gửi prompt ảnh lên Muse. Mở cuộc trò chuyện để lấy ảnh; không tự gửi lại.',
                           updated=? WHERE status='running' AND submitted=1""", (now,))
+        self.qc.recover()
 
     def retry(self, task_id, confirmed=False):
         """Chạy lại tác vụ lỗi / chưa rõ. Đã gửi Muse (có thể đã tốn lượt) thì bắt buộc confirmed=True."""
@@ -791,7 +822,7 @@ class ReferenceStudio:
                           (time.time(), task_id)).rowcount != 1:
                 raise ValueError("Chỉ hủy được tác vụ đang chờ (chưa gửi Muse).")
 
-    def generate_one(self, kind, target_id, confirmed=False):
+    def generate_one(self, kind, target_id, confirmed=False, fix=""):
         """Tạo lại riêng một Master / ảnh cảnh (nút Tạo lại). Tạo yêu cầu mới, cần xác nhận vì tốn lượt Muse."""
         check_id(target_id, "Mục")
         if kind not in ("character", "scene"):
@@ -822,6 +853,9 @@ class ReferenceStudio:
             if db.execute("""SELECT 1 FROM reference_tasks WHERE kind=? AND target_id=? AND status IN ('waiting','running')""",
                           (kind, target_id)).fetchone():
                 raise ValueError("Mục này đang có tác vụ tạo ảnh chờ / đang chạy.")
+            fix = " ".join(str(fix or "").split())[:800]
+            if fix:  # "Tạo lại theo gợi ý QC": thêm câu sửa lỗi của Agent QC vào prompt
+                prompt += " Fix these problems found in the previous attempt: " + fix
             db.execute("""INSERT INTO reference_tasks(id,project_id,kind,target_id,prompt,inputs,fingerprint,request_key,created,updated)
                           VALUES(?,?,?,?,?,?,?,?,?,?)""",
                        (new_id(), project, kind, target_id, prompt, json.dumps(inputs), fingerprint,
@@ -883,7 +917,11 @@ class ReferenceStudio:
         preview = self.map_preview(project_id)
         jobs = [j for row in preview for j in row["jobs"]]
         waiting = [j for j in jobs if j["status"] == "waiting"]
-        return {"project": {k: project[k] for k in ("id", "name", "created", "updated")},
+        tokens = {a["image_token"] for c in characters for a in c["assets"]} | {r["image_token"] for s in scenes for r in s["refs"]}
+        with self.store.connect() as db:
+            qc = self.qc.latest(db, tokens)
+        return {"qc": qc, "qc_settings": self.qc.settings(),
+                "project": {k: project[k] for k in ("id", "name", "created", "updated")},
                 "refs_enabled": bool(proj["refs_enabled"]), "run": run, "characters": characters, "scenes": scenes,
                 "tasks": tasks, "mapping": preview, "estimate": self.estimate(project_id),
                 "kpi": {"scenes": len(scenes),

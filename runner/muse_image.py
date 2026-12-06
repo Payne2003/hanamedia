@@ -13,8 +13,9 @@ import time
 
 from .muse import DOWNLOAD_LABELS, MENU_LABELS, MuseBrowser, MuseFailure, needs_answer, prompt_marker, reply_problem
 
-IMAGE_PREFIX = ("Tạo đúng MỘT ảnh tĩnh (hình ảnh, KHÔNG phải video), tỉ lệ khung {aspect}. Nếu có ảnh đính kèm, đó là "
-                "ảnh tham chiếu nhân vật: giữ nguyên ngoại hình từng nhân vật. Không hỏi lại. Mô tả ảnh: ")
+IMAGE_PREFIX = ("Tạo đúng MỘT ảnh tĩnh (hình ảnh, KHÔNG phải video), tỉ lệ khung {aspect}. Nếu mô tả yêu cầu nhiều khung "
+                "hoặc nhiều góc, ghép TẤT CẢ trong cùng một ảnh duy nhất (không tách thành nhiều ảnh). Nếu có ảnh đính kèm, "
+                "đó là ảnh tham chiếu nhân vật: giữ nguyên ngoại hình từng nhân vật. Không hỏi lại. Mô tả ảnh: ")
 IMAGE_REPLY_TAG = "Đồng ý, hãy tạo ảnh tĩnh ngay"
 IMAGE_REPLY = IMAGE_REPLY_TAG + " theo đúng mô tả ở trên (một ảnh, không phải video). Phần chưa rõ bạn tự chọn, không hỏi lại."
 MIN_SIDE = 120  # ảnh hiển thị nhỏ hơn thế là ảnh đại diện / biểu tượng / ảnh đính kèm thu nhỏ
@@ -107,6 +108,19 @@ def result_images(browser, marker):
         return {}
 
 
+def read_all(browser, fresh, files_before):
+    """Một ảnh: đọc thẳng. Muse tách bảng hành động / sheet nhân vật thành nhiều ảnh rời: đọc từng ảnh (tối đa 6) rồi ghép
+    lại thành MỘT ảnh lưới theo thứ tự trên trang (không ghép được thì lấy ảnh đầu)."""
+    if len(fresh) == 1:
+        return read_image(browser, fresh[0]["src"], files_before)
+    from .reference_qc import compose_grid
+    parts = []
+    for n, item in enumerate(fresh[:6]):
+        before = files_before if n == 0 else set(browser.downloads.iterdir())
+        parts.append(read_image(browser, item["src"], before))
+    return compose_grid(parts) or parts[0]
+
+
 def read_image(browser, src, files_before):
     """Bytes của ảnh trên trang. Đọc trực tiếp (cùng phiên đăng nhập); bị chặn thì bấm Tải xuống ở menu của ảnh và chờ file
     ảnh mới trong thư mục tải của tác vụ."""
@@ -177,7 +191,7 @@ def collect_image(browser, marker, before, timeout=600):
             stable = stable + 1 if signature == previous else 0
             previous = signature
             if stable >= 2 and not working:  # ảnh đứng yên ~6 giây và Muse đã viết xong
-                return read_image(browser, fresh[0]["src"], files_before), len(fresh)
+                return read_all(browser, fresh, files_before), len(fresh)
         elif state.get("videos") and not working:
             raise MuseFailure("Muse trả VIDEO thay vì ảnh cho yêu cầu này (đã tốn lượt). Không gửi lại; xem cuộc trò chuyện Muse.")
         reply = browser.reply_text(marker)

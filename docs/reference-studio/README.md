@@ -30,6 +30,37 @@ Mục tiêu: đưa kịch bản vào HanaMedia, bật **Tự động tạo & gá
    - Mỗi prompt có trạng thái *Sẵn sàng* hoặc *Chặn: lý do*.
 7. Bấm **Chạy** ở Studio như bình thường. Prompt chưa đủ ảnh hiện nhãn **Chờ ảnh** cùng lý do, ví dụ "Chờ ảnh cảnh" hoặc "Chờ Master: A". Bộ chạy bỏ qua các prompt này cho đến khi đủ ảnh.
 
+### Prompt tạo ảnh
+
+- **Ảnh Master nhân vật** là **một tấm turnaround sheet**: chính diện toàn thân, góc 3/4, góc nghiêng, sau lưng và một ảnh cận mặt. Tất cả nằm trong cùng một ảnh, cùng một người, cùng trang phục, nền trơn.
+- **Ảnh cảnh** là **một tấm storyboard**. Hành động của cảnh được chia thành các khoảnh khắc liên tiếp, đọc từ trái sang phải, trên xuống dưới:
+  - Cảnh ≤ 4 giây: 2 khung.
+  - Cảnh dài hơn: lưới 2×2 (4 khung).
+  - Nhân vật giữ y hệt ảnh Master gửi kèm.
+- Nếu Muse vẫn trả về nhiều ảnh rời, app tự ghép tối đa 6 ảnh thành một tấm lưới.
+
+### Agent QC ảnh
+
+Ở tab **Tổng quan**, khối **Agent QC ảnh**:
+
+1. Bật QC.
+2. Chọn AI dùng để kiểm tra (Gemini / ChatGPT / Claude). App dùng khóa ở *Cài đặt › Khóa AI*.
+3. Đặt điểm tối thiểu (mặc định 75).
+
+Mỗi ảnh vừa tạo được gửi cho Agent QC kèm prompt tạo ảnh và ảnh Master. Agent chấm theo checklist:
+
+- giải phẫu (tay, ngón, mặt, khớp)
+- đồng nhất nhân vật với Master
+- đủ số khung / đủ góc, đúng thứ tự hành động
+- bố cục, ánh sáng, chữ / watermark lạ, khớp mô tả cảnh
+
+Kết quả là **Đạt / Cảnh báo / Không đạt** kèm điểm, danh sách lỗi (mức độ, vị trí) và gợi ý sửa.
+
+- Có lỗi *nghiêm trọng* thì luôn là Không đạt. Có lỗi *lớn* thì tối đa là Cảnh báo.
+- Khi bật *Tự duyệt*, ảnh **chỉ được tự duyệt khi QC Đạt**. Ảnh Cảnh báo / Không đạt chờ bạn xem.
+- Trên thẻ ảnh có thể chọn **Báo cáo QC**, **Kiểm tra QC** (chạy lại) và **Tạo lại theo gợi ý QC**. Thao tác tạo lại tốn một lượt Muse nên app hỏi xác nhận.
+- Lỗi gọi AI (hết hạn mức, sai khóa) không tự chạy lại và không tự tạo ảnh mới.
+
 ### Khi tác vụ báo "Chưa rõ kết quả"
 
 Trường hợp này là tác vụ đã gửi sang Muse nhưng app không lấy được ảnh về, chẳng hạn do mất mạng hoặc tắt máy giữa chừng. App **không tự gửi lại** vì sẽ tốn thêm lượt. Cách xử lý:
@@ -47,6 +78,7 @@ Trường hợp này là tác vụ đã gửi sang Muse nhưng app không lấy 
 | Luồng tạo ảnh (Master trước, ảnh cảnh sau) chạy song song với bộ chạy video | `runner/engine.py` |
 | Gửi yêu cầu tạo ảnh lên Muse và tải ảnh (bytes thật, kiểm tra định dạng) | `runner/muse_image.py` |
 | API `/api/references/*` (quyền `create_jobs`, cần xác nhận khi tốn lượt) | `app.py` |
+| Agent QC ảnh (hàng đợi, chấm điểm, tự duyệt khi đạt) | `runner/reference_qc.py` |
 | Giao diện 4 tab | `hanaqt/pages/references.py` |
 | Nhãn Chờ ảnh / Đủ ảnh trên thẻ Studio | `hanaqt/pages/studio.py` |
 | Menu trái cuộn được khi cửa sổ thấp | `hanaqt/app.py` |
@@ -70,6 +102,9 @@ Kiểm thử chỉ dùng ảnh PNG tạo tại chỗ và trình duyệt giả, *
 | Dọn ảnh không xóa ảnh cảnh | PASS | `test_scene_reference_images_survive_cleanup` |
 | Bộ chạy ảnh (trình duyệt giả): lưu ảnh và trả tài khoản; lỗi sau khi gửi thành *chưa rõ*; lỗi trước khi gửi thì chờ chạy lại | PASS (giả lập) | `EngineWorkerTests` |
 | Chỉ tạo ảnh bằng tài khoản đã chọn; không chọn = mọi tài khoản; id lạ bị từ chối | PASS | `AccountChoiceTests`, `test_choose_accounts_via_api` |
+| Prompt Master là turnaround sheet nhiều góc; prompt cảnh là storyboard 2 hoặc 4 khung theo độ dài cảnh | PASS | `PromptAndQCTests` |
+| Agent QC: đọc báo cáo JSON, lỗi nghiêm trọng thì Không đạt; tự duyệt chỉ khi Đạt; Không đạt thì giữ ảnh, tạo lại theo gợi ý phải xác nhận; lỗi AI không tự chạy lại; khởi động lại không gửi lại | PASS (AI giả lập) | `PromptAndQCTests`, `test_qc_settings_validated` |
+| **Agent QC với AI thật** (Gemini / ChatGPT / Claude) | **Chưa kiểm chứng** | Môi trường phát triển không có khóa AI. |
 | API: thiếu khóa phiên trả 403; tạo thêm phải xác nhận | PASS | `ReferenceHTTPTests` |
 | Giao diện 4 tab ở 1600×1000, 1366×768, 960×640, sáng và tối | PASS | Ảnh trong `screenshots/` (dữ liệu mẫu), smoke Qt |
 | Bộ chọn ảnh kết quả và file chẩn đoán (chạy trên Chromium với trang mẫu kiểu Muse): chỉ lấy ảnh lớn trong lượt trả lời của đúng prompt; file chẩn đoán không còn chữ | PASS (trang mẫu, không phải Muse thật) | Chạy tay bằng Playwright |
