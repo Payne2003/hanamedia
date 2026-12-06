@@ -1081,8 +1081,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.is_owner() or self.server.license.allows(feature)
 
     def can_workflow(self, slug):
-        return (slug == "wildlife" or self.is_owner() or (slug == "thoai-phim" and self.can("narration"))
-                or (slug == "universal" and self.can("universal")) or (slug == "kich-ban" and self.can("story_outline")))
+        return (slug in ("wildlife", "kich-ban") or self.is_owner() or (slug == "thoai-phim" and self.can("narration"))
+                or (slug == "universal" and self.can("universal")))
 
     def features(self):
         owner = self.is_owner()
@@ -1090,7 +1090,6 @@ class Handler(BaseHTTPRequestHandler):
                 "narration": owner or self.server.license.allows("narration"),
                 "universal": owner or self.server.license.allows("universal"),
                 "reference_studio": owner or self.server.license.allows("reference_studio"),
-                "story_outline": owner or self.server.license.allows("story_outline"),
                 "veo_short": False}  # Short Veo hàng loạt đã bỏ
 
     def short_action(self, path, body):
@@ -1177,13 +1176,13 @@ class Handler(BaseHTTPRequestHandler):
         slug = str(body.get("slug") or "")
         limited = not self.is_owner()
         if limited:
-            # máy khách: chạy / theo dõi / gửi yêu cầu thay đổi cho workflow được phép (Động vật hoang dã luôn có; Thoại phim,
-            # Universal, Kịch bản theo sườn theo quyền Super Admin tick), không tạo / sửa / xóa workflow
+            # máy khách: chạy / theo dõi / gửi yêu cầu thay đổi cho workflow được phép (Động vật hoang dã, Kịch bản theo sườn
+            # mọi máy khách đều có; Thoại phim, Universal theo quyền Super Admin tick), không tạo / sửa / xóa workflow
             allowed = {"/api/workflows/list", "/api/workflows/status", "/api/workflows/run", "/api/workflows/stop",
                        "/api/workflows/prompt", "/api/workflows/request", "/api/workflows/clear-requests",
                        "/api/workflows/sync", "/api/workflows/open"}
-            ok_slugs = ["wildlife"] + [x for x, feature in (("thoai-phim", "narration"), ("universal", "universal"),
-                                                            ("kich-ban", "story_outline")) if self.can(feature)]
+            ok_slugs = ["wildlife", "kich-ban"] + [x for x, feature in (("thoai-phim", "narration"), ("universal", "universal"))
+                                                   if self.can(feature)]
             if path not in allowed or (path != "/api/workflows/list" and slug not in ok_slugs):
                 return self.reply({"error": "Tài khoản này không có quyền dùng phần này."}, 403)
         try:

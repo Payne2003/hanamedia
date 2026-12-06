@@ -37,16 +37,15 @@ ROLES = ("super_admin", "admin", "manager", "user", "viewer")
 ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin / Reseller", "manager": "Manager / Team Lead",
               "user": "User / Operator", "viewer": "Viewer / Support"}
 PERMISSIONS = ("create_users", "renew", "manage_roles", "view_revenue", "manage_quota", "view_audit", "create_jobs",
-               "upload_media", "ai_voice", "narration", "universal", "reference_studio", "story_outline", "engine_login",
+               "upload_media", "ai_voice", "narration", "universal", "reference_studio", "engine_login",
                "skill_dev", "skill_editor", "skill_content", "skill_viewer")
-FEATURES = ("ai_voice", "narration", "universal", "reference_studio", "story_outline")  # chức năng riêng: chỉ tài khoản được Super Admin tick mới dùng
+FEATURES = ("ai_voice", "narration", "universal", "reference_studio")  # chức năng riêng: chỉ tài khoản được Super Admin tick mới dùng
 PERMISSION_NAMES = {"create_users": "Tạo tài khoản con", "renew": "Gia hạn tài khoản", "manage_roles": "Quản lý role",
                     "view_revenue": "Xem doanh thu", "manage_quota": "Quản lý quota", "view_audit": "Xem audit logs",
                     "create_jobs": "Tạo job", "upload_media": "Tải media",
                     "ai_voice": "AI Voice (nhân bản giọng, đọc văn bản)", "narration": "Thoại phim (viết thoại + ghép giọng)",
                     "universal": "Universal (phân tích hàng loạt video, chạy lần lượt theo dự án)",
                     "reference_studio": "Reference Studio (tạo ảnh Master, ảnh cảnh qua Muse, Agent QC ảnh)",
-                    "story_outline": "Kịch bản theo sườn (tách sườn theo hồi, viết kịch bản mới theo sườn)",
                     "engine_login": "Cài / đăng nhập Claude Code, Codex (AI Skill Center)",
                     "skill_dev": "AI Skill Center: Dev", "skill_editor": "AI Skill Center: Edit",
                     "skill_content": "AI Skill Center: Content", "skill_viewer": "AI Skill Center: Chỉ xem"}
