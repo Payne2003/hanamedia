@@ -39,6 +39,28 @@ def page_classes():
     return [StudioPage, AgentsPage, ReferencesPage, NarrationPage, VoicePage, MediaPage, AccountsPage, ProxyPage, SkillsPage, LicensePage, SettingsPage]
 
 
+PREFERRED = (1600, 1000)
+MINIMUM = (940, 600)
+
+
+def fit_to_screen(window, area=None):
+    """Cửa sổ vừa màn hình đang dùng (màn hình nhỏ / phóng to 125–150% không bị tràn, mất mép), đặt giữa màn hình."""
+    if area is None:
+        screen = window.screen() or QApplication.primaryScreen()
+        area = screen.availableGeometry() if screen else None
+    if area is None or area.width() <= 0 or area.height() <= 0:
+        window.setMinimumSize(*MINIMUM)
+        window.resize(*PREFERRED)
+        return
+    window.setMinimumSize(min(MINIMUM[0], area.width()), min(MINIMUM[1], area.height()))
+    # chừa khung tiêu đề / viền cửa sổ để không lọt ra ngoài màn hình
+    width = min(PREFERRED[0], area.width() - 16)
+    height = min(PREFERRED[1], area.height() - 48)
+    window.resize(max(width, window.minimumWidth()), max(height, window.minimumHeight()))
+    window.move(area.x() + max(0, (area.width() - window.width()) // 2),
+                area.y() + max(0, (area.height() - window.height() - 32) // 2))
+
+
 class MainWindow(QMainWindow):
     def __init__(self, api, title=DISPLAY_NAME, icon=None):
         super().__init__()
@@ -52,8 +74,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(title)
         if icon:
             self.setWindowIcon(QIcon(icon))
-        self.resize(1600, 1000)
-        self.setMinimumSize(940, 600)
+        fit_to_screen(self)
 
         root = QWidget()
         lay = QHBoxLayout(root)
@@ -438,5 +459,6 @@ def run(origin, title=DISPLAY_NAME, icon=None, argv=None):
     app.setApplicationDisplayName(DISPLAY_NAME)
     app.setOrganizationName("HANA MEDIA")
     window = MainWindow(ApiClient(origin), title, icon)
+    fit_to_screen(window)
     window.show()
     return app.exec()

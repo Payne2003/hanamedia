@@ -467,7 +467,9 @@ class StudioPage(Page):
         self.grid_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.empty = label("Hàng đợi trống. Nhập prompt ở khung Tạo video bên phải.", "muted")
         self.empty.setAlignment(Qt.AlignCenter)
-        self.grid.addWidget(self.empty, 0, 0, 1, 7)
+        self.empty.setContentsMargins(0, 36, 0, 0)
+        # trải hết 8 cột (kể cả cột 7 co giãn) → chữ nằm giữa khung hàng đợi, không dồn sang trái thành cột hẹp
+        self.grid.addWidget(self.empty, 0, 0, 1, 8)
         self.queue_stack.addWidget(self.grid_area)
         self.table = table(["", "#", "Trạng thái", "Tiến độ", "Prompt", "Tài khoản", "Thao tác"], stretch_col=4)
         # Prompt dài: một dòng, cắt "…" (không để mỗi dòng cao vọt và ô trạng thái bị kéo dài theo)
