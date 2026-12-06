@@ -12,6 +12,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
                                QLineEdit, QPlainTextEdit, QProgressBar, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget)
 
+from runner.paths import DISPLAY_NAME
 from ..api import run_async
 from .. import icons
 from ..base import Page, scroll_page
@@ -83,7 +84,7 @@ class VoicePage(Page):
 
         lay = scroll_page(self)
         self.engine_toggle = button("Cài Engine", icon="settings", slot=self.toggle_engine)
-        lay.addWidget(page_header("Audio workspace", "HanaMedia AI Voice",
+        lay.addWidget(page_header("Audio workspace", f"{DISPLAY_NAME} AI Voice",
                                   "Tạo giọng nói tự nhiên và quản lý dự án lời dẫn ngay trên máy.",
                                   [button("Quản lý giọng", icon="users", slot=lambda: self.show_pane("clone")), self.engine_toggle]))
         self.st_engine = StatCard("zap", "Engine", "—", "F5-TTS · Local")

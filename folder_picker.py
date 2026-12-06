@@ -21,7 +21,7 @@ def main(output=None, video=False, plugin=False, multi=False):
                                             filetypes=[("Video", "*.mp4 *.mov *.mkv *.webm *.m4v *.avi"), ("Tất cả", "*.*")])
     else:
         folder = filedialog.askdirectory(title="Chọn thư mục plugin (có plugin.json / skills)" if plugin
-                                         else "Chọn thư mục lưu video HANA MEDIA", mustexist=True)
+                                         else "Chọn thư mục lưu video Reelix", mustexist=True)
     root.destroy()
     if output:  # bản cài đặt chạy không có cửa sổ dòng lệnh: trả kết quả qua file
         Path(output).write_text(folder or "", encoding="utf-8")

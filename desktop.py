@@ -15,8 +15,10 @@ import threading
 import webbrowser
 from pathlib import Path
 
+from runner.paths import DISPLAY_NAME
 
-def message(text, title="HANA MEDIA", question=False):
+
+def message(text, title=DISPLAY_NAME, question=False):
     """Hộp thông báo của Windows (bản .exe không có cửa sổ dòng lệnh để in lỗi)."""
     if sys.platform == "darwin":  # macOS: hộp thoại của hệ thống qua AppleScript
         try:
@@ -116,7 +118,7 @@ def main():
         message("Không mở được bộ chạy. Kiểm tra quyền ghi thư mục dữ liệu:\n" + str(data_root()))
         return 1
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    title = f"HANA MEDIA {APP_VERSION}"
+    title = f"{DISPLAY_NAME} {APP_VERSION}"
     try:
         if "--server-only" in sys.argv:
             webbrowser.open(server.origin)
@@ -149,7 +151,7 @@ def main():
             webview.create_window(title, server.origin, width=1360, height=900, min_size=(960, 640),
                                   confirm_close=True, text_select=True)
             webview.start(localization={
-                "global.quitConfirmation": "Tắt HANA MEDIA? Tác vụ đang chạy sẽ dừng; tác vụ đã gửi cần kiểm tra lại trên Muse.",
+                "global.quitConfirmation": f"Tắt {DISPLAY_NAME}? Tác vụ đang chạy sẽ dừng; tác vụ đã gửi cần kiểm tra lại trên Muse.",
                 "global.ok": "Tắt", "global.cancel": "Không"})
     except KeyboardInterrupt:
         pass

@@ -268,7 +268,7 @@ def verify(token, trusted, depth=0):
                 public = raw
                 break
     if not public:
-        raise LicenseError("Key không do HANA MEDIA cấp (khóa ký không được tin cậy).")
+        raise LicenseError("Key không do Reelix cấp (khóa ký không được tin cậy).")
     try:
         Ed25519PublicKey.from_public_bytes(public).verify(signature, f"{PREFIX}.{parts[1]}".encode())
     except InvalidSignature:
@@ -607,7 +607,7 @@ class LicenseManager:
 
     def activate(self, token):
         if not self.enforced():
-            raise LicenseError("App này chưa gắn khóa công khai HANA MEDIA nên chưa cần kích hoạt.")
+            raise LicenseError("App này chưa gắn khóa công khai Reelix nên chưa cần kích hoạt.")
         short = normalize_short(token)
         if short:
             token = self.fetch_short(short)

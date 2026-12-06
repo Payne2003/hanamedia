@@ -2024,7 +2024,7 @@ function renderLicenseGate(){
   if(!need){if($('licenseGate').open)$('licenseGate').close();return;}
   $('gateMachine').textContent=l.request_code||l.machine||'…';
   const phone=state?.support?.phone;$('gateContact').textContent=phone?`qua Zalo / SĐT ${phone}`:'qua Zalo / Messenger';
-  $('gateTitle').textContent=l.state==='missing'?'Chào mừng đến HANA MEDIA':'Cần kích hoạt lại';
+  $('gateTitle').textContent=l.state==='missing'?'Chào mừng đến Reelix':'Cần kích hoạt lại';
   $('gateReason').innerHTML=l.state==='missing'?'Máy này chưa được kích hoạt. Gửi <b>mã máy</b> bên dưới cho người bán để nhận mã kích hoạt.':esc(l.message)+' Gửi <b>mã máy</b> bên dưới cho người bán.';
   if(!gateShown){gateShown=true;try{$('licenseGate').showModal();}catch{}}
 }
@@ -2087,7 +2087,7 @@ $('updateDialogLater').onclick=()=>$('updateDialog').close();
 $('updateDialogNow').onclick=()=>{$('updateDialog').close();action(async()=>{await api('/api/update/install',{});toast('Đang tải bản cập nhật…');});};
 function renderAssignHint(){if(!state)return;$('assignHint').hidden=studioProvider!=='muse'||!state.assign_hint;$('assignHintText').textContent=state.assign_hint?`⚠ Prompt đang chờ chưa được chia tài khoản: ${state.assign_hint}`:'';}
 setInterval(renderAssignHint,1500);
-async function installUpdate(){if(state.update.manual){action(async()=>{await api('/api/update/install',{});toast(`Đã mở trang tải bản ${state.update.latest}. Tải file HanaMedia-…-mac.dmg, mở ra và kéo HANA MEDIA vào Applications (thay bản cũ). Dữ liệu giữ nguyên.`);});return;}
+async function installUpdate(){if(state.update.manual){action(async()=>{await api('/api/update/install',{});toast(`Đã mở trang tải bản ${state.update.latest}. Tải file HanaMedia-…-mac.dmg, mở ra và kéo Reelix vào Applications (thay bản cũ). Dữ liệu giữ nguyên.`);});return;}
   if(!confirm(`Cập nhật lên bản ${state.update.latest}?\n\nApp sẽ tải bộ cài, tự tắt, cài đè rồi tự mở lại (khoảng 1–2 phút). Tài khoản, hàng đợi, video và bản quyền giữ nguyên.`))return;
   action(async()=>{await api('/api/update/install',{});toast('Đang tải bản cập nhật…');});}
 $('updateBannerButton').onclick=installUpdate;$('updateInstall').onclick=installUpdate;
@@ -2216,7 +2216,7 @@ function updateExpiryPreview(account){if(account){$('ldExpires').value=account.e
   $('ldExpires').value=addMonthsJs(start,{'1m':1,'1y':12,'3y':36}[licensePlan]);}
 function showKey(key,name,short){$('ldKey').value=key;$('ldKeyName').textContent=name?`Key gửi khách: ${name}`:'Key gửi khách';$('ldKeyBox').hidden=false;
   const code=short?.code||'';$('ldShort').textContent=code;$('ldShortBox').hidden=!code;$('ldLongKey').open=!code;
-  $('ldShortNote').textContent=code?'Khách mở HANA MEDIA → Bản quyền → nhập mã này → Kích hoạt (máy cần có mạng). Mã giữ nguyên khi gia hạn.':(short?.error||'');}
+  $('ldShortNote').textContent=code?'Khách mở Reelix → Bản quyền → nhập mã này → Kích hoạt (máy cần có mạng). Mã giữ nguyên khi gia hạn.':(short?.error||'');}
 $('ldRole').onchange=()=>{const keep=$('ldSkillRole').value;renderPerms(licenseData.defaults[$('ldRole').value]);renderSkillRole(keep?[keep]:[]);};
 $('ldPlans').onchange=e=>{licensePlan=e.target.value;updateExpiryPreview(null);if(!$('ldAmountWrap').hidden)$('ldAmount').value=licenseData?.prices?.[licensePlan]??0;};
 $('ldStart').onchange=()=>updateExpiryPreview(null);
@@ -2346,7 +2346,7 @@ function supportQuota(info){
 }
 function supportOpen(){
   $('supportPanel').hidden=false;$('supportFab').classList.add('open');supportQuota(state?.content?.support);
-  if(!supportChat.greeted){supportChat.greeted=true;supportAdd('bot','Xin chào! Mình là trợ lý HANA MEDIA. Bạn cần giúp gì về tool? Có thể chọn câu hỏi nhanh bên dưới.');}
+  if(!supportChat.greeted){supportChat.greeted=true;supportAdd('bot','Xin chào! Mình là trợ lý Reelix. Bạn cần giúp gì về tool? Có thể chọn câu hỏi nhanh bên dưới.');}
   setTimeout(()=>$('supportInput').focus(),50);
 }
 async function supportSend(text){

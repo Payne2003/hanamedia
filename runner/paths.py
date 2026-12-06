@@ -10,7 +10,8 @@ import shutil
 import sys
 from pathlib import Path
 
-APP_NAME = "HanaMedia"
+APP_NAME = "HanaMedia"  # tên thư mục dữ liệu / bản cài: giữ nguyên để máy khách cập nhật không mất dữ liệu
+DISPLAY_NAME = "Reelix"  # tên hiển thị của app (cửa sổ, menu, bộ cài)
 SOURCE_ROOT = Path(__file__).resolve().parent.parent
 
 

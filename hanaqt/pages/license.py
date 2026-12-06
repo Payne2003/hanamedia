@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPlainTextEdit, QRadioButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
+from runner.paths import DISPLAY_NAME
 from .. import icons
 from ..api import run_async
 from ..base import Page, scroll_page
@@ -710,7 +711,7 @@ class LicensePage(Page):
         self.long_key.setPlainText(key or "")
         code = (short or {}).get("code") or ""
         self.short.setText(code)
-        self.short_note.setText("Khách mở HANA MEDIA → Bản quyền → nhập mã này → Kích hoạt (máy cần có mạng). Mã giữ nguyên khi gia hạn."
+        self.short_note.setText(f"Khách mở {DISPLAY_NAME} → Bản quyền → nhập mã này → Kích hoạt (máy cần có mạng). Mã giữ nguyên khi gia hạn."
                                 if code else (short or {}).get("error") or "")
         self.key_box.show()
 

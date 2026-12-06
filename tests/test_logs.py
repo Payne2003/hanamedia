@@ -27,7 +27,7 @@ class LogReportTests(unittest.TestCase):
         (logs / "runner.log").write_text("\n".join(f"dòng {i}" for i in range(500)) + "\n\t(No symbol) [0x7ff]\n",
                                          encoding="utf-8")
         text = self.server.log_report(lines=300)["text"]
-        self.assertIn("HANA MEDIA", text)
+        self.assertIn("Reelix", text)
         self.assertIn("luồng", text)
         self.assertIn("dòng 499", text)
         self.assertNotIn("dòng 100\n", text)  # chỉ phần cuối

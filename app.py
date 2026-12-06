@@ -384,7 +384,7 @@ class AppServer(ThreadingHTTPServer):
             kept = [line for line in text.splitlines() if not line.strip().startswith("(No symbol)")]
             return "\n".join(kept[-count:]).strip() or "(trống)"
         hw = getattr(self.engine, "hardware", {}) or {}
-        head = (f"HANA MEDIA {APP_VERSION} · Hệ điều hành: {'Windows' if os.name == 'nt' else 'macOS' if sys.platform == 'darwin' else sys.platform} · RAM {hw.get('ram_gb')} GB · "
+        head = (f"Reelix {APP_VERSION} · Hệ điều hành: {'Windows' if os.name == 'nt' else 'macOS' if sys.platform == 'darwin' else sys.platform} · RAM {hw.get('ram_gb')} GB · "
                 f"CPU {hw.get('cores')} nhân · tối đa {getattr(self.engine, 'max_parallel', '?')} luồng")
         text = (f"{head}\n\n===== runner.log (lỗi tác vụ) =====\n{tail('runner.log', lines)}"
                 f"\n\n===== update.log (cập nhật) =====\n{tail('update.log', 40)}")
@@ -691,7 +691,7 @@ class Handler(BaseHTTPRequestHandler):
     def invalid_message(self):
         """Yêu cầu bị từ chối vì sai địa chỉ / sai khóa phiên (tool vừa khởi động lại, hoặc đang mở nhầm cổng của tool khác)."""
         return (f"Yêu cầu không hợp lệ. Mở tool tại địa chỉ {self.server.origin} "
-                "(đóng các cửa sổ HANA MEDIA cũ, tải lại trang hoặc mở lại app).")
+                "(đóng các cửa sổ Reelix cũ, tải lại trang hoặc mở lại app).")
 
     def allowed(self, mutate=False):
         if self.headers.get("Host") != urlsplit(self.server.origin).netloc:
@@ -2397,7 +2397,7 @@ def start_runner(port=8765):
     try:
         instance = InstanceLock(DATA / "runner.lock")
     except OSError:
-        raise RuntimeError("HANA MEDIA đã mở ở cửa sổ khác. Không mở hai bộ chạy với cùng thư mục dữ liệu.") from None
+        raise RuntimeError("Reelix đã mở ở cửa sổ khác. Không mở hai bộ chạy với cùng thư mục dữ liệu.") from None
     try:
         store = Store(DATA / "studio.sqlite3")
         engine = Engine(store, DATA)
@@ -2457,7 +2457,7 @@ def main():
     except OSError:
         print("Không mở được bộ chạy. Có thể tool đã mở; kiểm tra http://127.0.0.1:8765")
         return 1
-    print(f"HANA MEDIA {APP_VERSION}: " + server.origin)
+    print(f"Reelix {APP_VERSION}: " + server.origin)
     print("Dữ liệu: " + str(DATA))
     print("Giữ cửa sổ này mở khi đang tạo video. Ctrl+C: dừng nhận thêm và đợi tác vụ đang chạy.")
     if not args.no_open:
