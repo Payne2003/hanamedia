@@ -337,10 +337,19 @@ class Engine:
             self.awake.set(working)
             try:
                 with self.lock:
-                    pair = (self.store.claim(self.limit) if self.enabled and self.license_ok()
-                            and time.monotonic() >= self.network_pause else None)
-                    if pair:
-                        self.launch(self.work, *pair, self.headless, self.store.setting("output_folder"), self.automatic)
+                    pair = None
+                    if self.license_ok() and time.monotonic() >= self.network_pause:
+                        # Ảnh tham chiếu (Reference Studio) trước video: prompt video của dự án đó còn chờ ảnh. Chỉ tạo ảnh
+                        # khi người dùng đã bấm "Tự động tạo & gán" (lượt chạy của dự án), không phụ thuộc nút Chạy video.
+                        reference = self.store.claim_reference(self.reference_limit())
+                        if reference:
+                            self.launch(self.work_reference, *reference, self.headless)
+                            pair = reference
+                    if not pair:
+                        pair = (self.store.claim(self.limit) if self.enabled and self.license_ok()
+                                and time.monotonic() >= self.network_pause else None)
+                        if pair:
+                            self.launch(self.work, *pair, self.headless, self.store.setting("output_folder"), self.automatic)
             except Exception as error:
                 # Một lỗi tạm thời (CSDL bận, đọc giấy phép lỗi...) từng làm chết hẳn luồng điều phối: app vẫn báo
                 # "đang chạy" nhưng không bao giờ mở Chrome nữa. Ghi log rồi thử lại sau 2 giây.
@@ -613,6 +622,75 @@ class Engine:
                 self.store.plan_waiting()
         finally:
             self.release_tab(browser)
+
+    # ---- ảnh tham chiếu qua Muse (Reference Studio) -------------------------------------------------------------
+    def reference_limit(self):
+        value = self.store.setting("reference_threads", 1)
+        return value if isinstance(value, int) and 1 <= value <= self.max_parallel else 1
+
+    def reference_session(self, task, account, headless):
+        target = self.data / "reference-downloads" / task["id"]
+        target.mkdir(parents=True, exist_ok=True)
+        browser = self.session({"id": task["id"]}, account, headless, target)
+        browser.phase = lambda value, task_id=task["id"]: self.store.references.phase(task_id, value)
+        browser.set_download_directory(target)
+        browser.url_seen = lambda url, task_id=task["id"]: self.store.references.phase(task_id, "Muse đang tạo ảnh", url=url)
+        return browser, target
+
+    def work_reference(self, task, account, headless, fetch=False):
+        """Tạo (hoặc lấy lại, fetch=True) một ảnh Master / ảnh cảnh bằng tài khoản Muse đã nhận. Đã gửi lên Muse mà lỗi thì
+        KHÔNG tự gửi lại: tác vụ thành lỗi / chưa rõ để người dùng kiểm tra."""
+        from . import muse_image  # noqa: F401  (gắn generate_image / fetch_existing_image vào MuseBrowser)
+        refs = self.store.references
+        browser = target = None
+        try:
+            browser, target = self.reference_session(task, account, headless)
+            if fetch:
+                data, _ = browser.fetch_existing_image(task["source_url"], task["prompt"], task.get("aspect") or "16:9")
+            else:
+                data, _ = browser.generate_image(task["prompt"], lambda: refs.submitting(task["id"]),
+                                                 images=task.get("input_files") or [], aspect=task.get("aspect") or "16:9")
+            refs.complete(task["id"], data, f"{task['kind']}-{task['id'][:8]}.png")
+            refs.release_account(account["id"])
+        except Exception as error:
+            known = isinstance(error, MuseFailure)
+            if known:
+                self.log_failure({"id": task["id"]}, account, error)
+                message = str(error)
+            else:
+                message = (f"Lỗi Chrome/trang Muse khi tạo ảnh ({self.log_error({'id': task['id']}, account, error)}). "
+                           "Chi tiết trong data/logs/runner.log; không tự gửi lại.")
+            unsent = known and getattr(error, "unsent", False)
+            uncertain = fetch or not known or getattr(error, "pending", False)
+            refs.fail(task["id"], message, unsent=unsent, uncertain=uncertain)
+            state = error.state if known else "ready"
+            alive = bool(browser) and self.alive(browser)
+            ready = False
+            if alive:
+                try:
+                    ready = browser.session_ready()
+                except Exception:
+                    ready = False
+            if browser and not ready:
+                self.drop_browser(account["id"], browser)
+                browser = None
+                if alive:
+                    state = "attention"
+            if known and getattr(error, "kind", "") == "quota":
+                self.store.mark_limited(account["id"], getattr(error, "until", 0), message)
+            else:
+                refs.release_account(account["id"], state, message[:300] if state != "ready" else "")
+        finally:
+            self.release_tab(browser)
+            if target is not None:
+                import shutil
+                shutil.rmtree(target, ignore_errors=True)
+            self.changed.set()
+
+    def fetch_reference(self, task_id):
+        """Nút "Lấy ảnh" của tác vụ chưa rõ kết quả: mở lại cuộc trò chuyện Muse và lấy ảnh đã tạo (không gửi gì mới)."""
+        claimed = self.store.references.claim_fetch(task_id)
+        self.launch(self.work_reference, *claimed, self.headless, True)
 
     def download_dir(self, job, folder=None):
         """Chrome tải video THẲNG vào thư mục lưu người dùng đã chọn (không tạo thư mục con). Chưa chọn thư mục lưu thì

@@ -307,6 +307,11 @@ class JobCard(QFrame):
             else:
                 sub = short_prompt(job.get("prompt"), 200)
         kind = PILL_KIND.get("uncertain" if status == "uncertain" else group, "muted")
+        if not veo and status == "waiting" and job.get("ref_state") == "blocked":
+            # Reference Studio: prompt chờ ảnh cảnh / Master (chưa giao cho Muse) — nói rõ đang chờ gì.
+            text, kind, sub = "Chờ ảnh", "warn", job.get("ref_note") or "Chờ ảnh tham chiếu"
+        elif not veo and status == "waiting" and job.get("ref_state") == "ready":
+            sub = f"Đủ ảnh {job.get('image_count') or 0}/10 · " + sub
         caption = " · ".join(x for x in ((job.get("name") or "") if not veo else (job.get("model") or ""), duration, aspect) if x)
         self.art.set("art" if done else "status", seed=job.get("id"), status_icon=SCENE_ICONS.get(group, "clock"),
                      status_text=text, caption=caption, badge=aspect if done else "", play=done)

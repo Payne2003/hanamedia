@@ -11,6 +11,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from .content import apply_fields, parse_structured
 from .media import SOURCES as MEDIA_SOURCES, MediaLibrary
+from .references import (JOB_REF_COLUMNS, REF_PHASE, SCHEMA as REFERENCE_SCHEMA, ReferenceStudio,
+                         migrate as migrate_references)
 from .characters import (JOB_COLUMNS, MAX_REFERENCE_IMAGES as MAX_IMAGES, SCHEMA as CHARACTER_SCHEMA, CharacterRegistry,
                          migrate as migrate_characters)
 
@@ -157,6 +159,8 @@ class Store:
             """)
             db.executescript(CHARACTER_SCHEMA)  # dự án, cảnh, nhân vật, ảnh Master, hàng đợi ảnh nhân vật
             migrate_characters(db)
+            db.executescript(REFERENCE_SCHEMA)  # ảnh cảnh, tác vụ tạo ảnh tham chiếu, lượt chạy Reference Studio
+            migrate_references(db)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
             migrations = {
                 "images": "TEXT NOT NULL DEFAULT '[]'",
@@ -180,6 +184,7 @@ class Store:
                 # Thư mục dự án (tên người dùng đặt) bên trong thư mục lưu; trống = lưu thẳng vào thư mục lưu.
                 "folder": "TEXT NOT NULL DEFAULT ''",
                 **JOB_COLUMNS,  # scene_id, images_origin (Character Master)
+                **JOB_REF_COLUMNS,  # ref_images, ref_state, ref_note (Reference Studio)
             }
             for name, declaration in migrations.items():
                 if name not in columns:
@@ -204,6 +209,7 @@ class Store:
                 batch TEXT PRIMARY KEY, stitch INTEGER NOT NULL DEFAULT 0, stitch_status TEXT NOT NULL DEFAULT '',
                 stitch_output TEXT, stitch_error TEXT NOT NULL DEFAULT '', created REAL NOT NULL)""")
         self.characters = CharacterRegistry(self)
+        self.references = ReferenceStudio(self)
         from .production import ProductionBoard
         self.production = ProductionBoard(self)
         self.media = MediaLibrary(self)
@@ -235,6 +241,7 @@ class Store:
             db.execute("UPDATE accounts SET health=CASE WHEN health_before!='' THEN health_before ELSE 'UNKNOWN' END,"
                        "health_before='' WHERE health='CHECKING'")
         self.characters.recover_image_tasks()
+        self.references.recover()
         self.recover_lost_videos()
 
     def recover_lost_videos(self):
@@ -483,21 +490,25 @@ class Store:
                 if not isinstance(append, int) or isinstance(append, bool) or not 0 <= append <= 10000:
                     raise ValueError("Vị trí nhóm prompt không hợp lệ.")
                 start = append
-                previous = db.execute("SELECT prompt,cost,images,generation_mode FROM jobs WHERE batch=? AND ordinal>=? "
+                previous = db.execute("SELECT prompt,cost,images,generation_mode,ref_images FROM jobs WHERE batch=? AND ordinal>=? "
                                       "AND ordinal<? ORDER BY ordinal", (batch, start, start + len(prompts))).fetchall()
                 if previous and len(previous) != len(prompts):
                     raise ValueError("Nhóm prompt này đã được đưa vào một phần.")
             else:
-                previous = db.execute("SELECT prompt,cost,images,generation_mode FROM jobs WHERE batch=? ORDER BY ordinal",
+                previous = db.execute("SELECT prompt,cost,images,generation_mode,ref_images FROM jobs WHERE batch=? ORDER BY ordinal",
                                       (batch,)).fetchall()
             if previous:
+                # Ảnh Auto Mapper (Reference Studio) gắn sau khi nhập không làm lệch so sánh khi gửi lại cùng nhóm.
+                mapped = [set(json.loads(row["ref_images"] or "[]")) for row in previous]
                 previous_images = [
-                    [self._image_digest(token) for token in json.loads(row["images"] or "[]")]
-                    for row in previous
+                    [self._image_digest(token) for token in json.loads(row["images"] or "[]") if token not in mapped[n]]
+                    for n, row in enumerate(previous)
                 ]
-                current_images = [[self._image_digest(token) for token in group] for group in images]
-                if ([(r["prompt"], r["cost"], r["generation_mode"]) for r in previous] !=
-                        [(p.strip(), cost, modes[n]) for n, p in enumerate(prompts)] or previous_images != current_images):
+                current_images = [[self._image_digest(token) for token in group if token not in mapped[n]]
+                                  if n < len(mapped) else [] for n, group in enumerate(images)]
+                if ([(r["prompt"], r["cost"], "image" if mapped[n] else r["generation_mode"]) for n, r in enumerate(previous)] !=
+                        [(p.strip(), cost, "image" if mapped[n] else modes[n]) for n, p in enumerate(prompts)]
+                        or previous_images != current_images):
                     raise ValueError("Mã yêu cầu đã được dùng cho nội dung khác.")
                 if append is not None:  # gửi lại nhóm đã có (vd nhóm cuối không còn prompt mới): chỉ cập nhật cờ ghép
                     db.execute("UPDATE batch_options SET stitch_status=? WHERE batch=? AND stitch_status IN ('','hold')",
@@ -527,11 +538,16 @@ class Store:
                              durations[n], options["resolution"], account, int(bool(account)), options["folder"],
                              json.dumps(added[n]))
                             for n, p in enumerate(prompts)])
+            mapped = any(scene_ids) and db.execute(
+                f"""SELECT 1 FROM scenes s JOIN projects p ON p.id=s.project_id WHERE p.refs_enabled=1
+                    AND s.id IN ({','.join('?' * len(set(filter(None, scene_ids))))})""", list(set(filter(None, scene_ids)))).fetchone()
             db.execute("INSERT OR IGNORE INTO batch_options(batch,stitch,created) VALUES(?,?,?)",
                        (batch, int(options["stitch"]), now))
             if append is not None:  # còn nhóm sau: giữ, chưa tự ghép; nhóm cuối: cho ghép như thường
                 db.execute("UPDATE batch_options SET stitch_status=? WHERE batch=? AND stitch_status IN ('','hold')",
                            ("hold" if more else "", batch))
+        if mapped:  # prompt thuộc dự án bật Reference Studio: gắn ngay ảnh cảnh + Master đã duyệt
+            self.references.map_apply()
         self.plan_waiting()
 
     def reprompt(self, batch, ordinal, prompt):
@@ -809,6 +825,16 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             # limit = số Chrome (tài khoản) chạy cùng lúc. Tài khoản đang chạy còn luồng trống thì mở thêm TAB (không thêm
             # Chrome): chỉ khi mọi tác vụ đang chạy của nó đã gửi prompt xong (gửi lần lượt, không chen nhau lúc đăng nhập).
+            # Reference Studio: prompt của dự án bật ảnh tham chiếu chỉ chạy khi jobs.images đã có đủ ảnh cảnh + Master
+            # (kiểm tra NGAY trong giao dịch nhận việc: Auto Mapper / người sửa ảnh không chen được vào giữa).
+            references = self.references.blocked(db)
+            if references:
+                blocked = {**blocked, **references}
+            stale = [(job_id,) for (job_id,) in db.execute(
+                "SELECT id FROM jobs WHERE status='waiting' AND phase LIKE ?", (REF_PHASE + "%",)) if job_id not in references]
+            db.executemany("UPDATE jobs SET phase='Đợi tài khoản' WHERE id=?", stale)
+            db.executemany("UPDATE jobs SET phase=? WHERE id=? AND status='waiting' AND phase!=?",
+                           [(REF_PHASE + reason, job_id, REF_PHASE + reason) for job_id, reason in references.items()])
             room = int(db.execute("SELECT count(*) FROM accounts WHERE state IN ('busy','authenticating','reviewing')")
                        .fetchone()[0] < limit)
             pick = """SELECT j.id AS job_id, a.id AS account_id FROM jobs j JOIN accounts a
@@ -851,6 +877,11 @@ class Store:
             job["account_id"] = account["id"]
             job["progress"] = 3
             return job, account
+
+    def claim_reference(self, limit=1):
+        """Tác vụ tạo ảnh tham chiếu (Master / ảnh cảnh) + tài khoản Muse rảnh, hoặc None."""
+        self.release_limits()
+        return self.references.claim(limit)
 
     def plan_waiting(self, fresh=None):
         """Balance unassigned prompts across eligible accounts and retain each assignment.

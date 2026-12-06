@@ -880,7 +880,7 @@ async function claudeImport(path,sig,auto=false,again=false){
     const options={...videoOptions(),duration:0,aspect:$('vAspect').value,folder:r.name},cost=Number($('cost').value)||1;  // dự án = tên bài của workflow
     // Workflow Universal có danh sách nhân vật: tạo nhân vật + cảnh trong Character Master để biết cảnh cần ảnh tham chiếu nào
     let sceneIds=null,charCount=0;
-    if(r.has_characters){try{const c=await api('/api/claude/characters',{path});sceneIds=c.scene_ids;charCount=c.characters||0;if(c.images?.imported?.length)toast(`Workflow đã tạo ảnh tham chiếu: tool đã gắn ảnh cho ${c.images.imported.length} nhân vật (${c.images.imported.join(', ')}).`);}catch(error){toast(`Chưa tạo được danh sách nhân vật: ${error.message}`,true);}}
+    {try{const c=await api('/api/claude/characters',{path});sceneIds=c.scene_ids;charCount=c.characters||0;if(c.images?.imported?.length)toast(`Workflow đã tạo ảnh tham chiếu: tool đã gắn ảnh cho ${c.images.imported.length} nhân vật (${c.images.imported.join(', ')}).`);}catch(error){toast(`Chưa tạo được danh sách nhân vật: ${error.message}`,true);}}
     for(let start=0;start<prompts.length;start+=200){
       const group=prompts.slice(start,start+200);
       await api('/api/jobs',{prompts:group,cost,mode:'text',batch,append:start,more:start+200<prompts.length,

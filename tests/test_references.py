@@ -1,0 +1,509 @@
+"""Reference Studio: Master một lần cho mỗi nhân vật, ảnh mở đầu riêng cho từng cảnh, Auto Mapper và chặn chạy.
+
+Mọi kiểm thử dùng ảnh PNG tạo tại chỗ và trình duyệt giả: KHÔNG gọi Muse thật, không tốn lượt tạo ảnh / video.
+"""
+import http.client
+import json
+import shutil
+import struct
+import tempfile
+import threading
+import unittest
+import zlib
+from pathlib import Path
+from unittest.mock import patch
+
+from runner.characters import NeedsConfirm
+from runner.engine import Engine
+from runner.muse import MuseFailure
+from runner.store import Store
+
+COUNTER = [0]
+
+
+def png(width=256, height=256):
+    COUNTER[0] += 1
+    seed = COUNTER[0]
+    raw = b"".join(b"\x00" + bytes(((x * 7 + y + seed) % 256) for x in range(width)) * 3 for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+# Kịch bản 12 cảnh / 3 nhân vật: cảnh 1, 6, 12 không có nhân vật; cảnh 2 và 9 có hai nhân vật.
+CAST = {2: ["A", "B"], 3: ["A"], 4: ["B"], 5: ["C"], 7: ["A"], 8: ["C"], 9: ["A", "B"], 10: ["B"], 11: ["C"]}
+
+
+def script(order=None, changed=None):
+    scenes = [{"scene_code": f"SCENE_{n:03d}", "prompt": f"SCENE {n:03d} | Duration 8 seconds | shot {n}",
+               "characters": CAST.get(n, []), "scene_ref": {"prompt": f"opening frame {n}"}} for n in range(1, 13)]
+    if changed:
+        for n, prompt in changed.items():
+            scenes[n - 1]["scene_ref"] = {"prompt": prompt}
+    if order:
+        scenes = [scenes[n - 1] for n in order]
+    return {"characters": [{"code": "A", "name": "Báo mẹ", "description": "adult female leopard"},
+                           {"code": "B", "name": "Báo con", "description": "leopard cub"},
+                           {"code": "C", "name": "Linh dương", "description": "gazelle"}],
+            "scenes": scenes}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.store = Store(self.root / "queue.db")
+        self.refs = self.store.references
+        with self.store.connect() as db:
+            for n in range(3):
+                db.execute("INSERT INTO accounts(id,email,mailbox,budget,state) VALUES(?,?,?,?, 'ready')",
+                           (f"{n:032x}", f"acc{n}@example.com", "m", 1000))
+        self.made = self.refs.sync_workflow("Phim thử", script(), "dtest0000000000000000")
+        self.project = self.made["project_id"]
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def enqueue(self, batch="b" * 20, images=None):
+        prompts = [f"prompt {n}" for n in range(1, 13)]
+        self.store.enqueue(prompts, 1, batch, images=images, scene_ids=self.made["scene_ids"])
+        with self.store.connect() as db:
+            return {r["scene_id"]: r["id"] for r in db.execute("SELECT id,scene_id FROM jobs WHERE batch=?", (batch,))}
+
+    def drain(self, approve=True):
+        """Chạy mọi tác vụ đang chờ bằng 'Muse giả' (ảnh PNG thật), duyệt ứng viên nếu approve. Trả về danh sách tác vụ."""
+        done = []
+        while True:
+            self.refs._planned = 0
+            claimed = self.store.claim_reference(5)
+            if not claimed:
+                break
+            task, account = claimed
+            self.refs.submitting(task["id"])
+            self.refs.complete(task["id"], png())
+            self.refs.release_account(account["id"])
+            done.append(task)
+        if approve:
+            self.approve_all()
+        return done
+
+    def approve_all(self):
+        view = self.refs.overview(self.project)
+        for char in view["characters"]:
+            if not char["master_token"] and char["assets"]:
+                self.store.characters.approve_asset(char["assets"][-1]["id"])
+        for scene in view["scenes"]:
+            candidates = [r for r in scene["refs"] if r["status"] == "candidate"]
+            if scene["ref_state"] != "approved" and candidates:
+                try:
+                    self.refs.approve_scene_ref(candidates[-1]["id"])
+                except ValueError:
+                    pass
+
+    def job(self, job_id):
+        with self.store.connect() as db:
+            return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+
+
+class PlanAndGenerateTests(Base):
+    def test_one_master_per_character_and_one_scene_image_per_scene_with_correct_inputs(self):
+        self.refs.start(self.project)
+        first = self.drain(approve=False)
+        kinds = [t["kind"] for t in first]
+        # Lượt đầu: đúng 3 Master + 3 ảnh cảnh KHÔNG có nhân vật; cảnh có nhân vật chờ Master đã duyệt.
+        self.assertEqual(kinds.count("character"), 3)
+        self.assertEqual(kinds.count("scene"), 3)
+        self.assertTrue(all(t["input_files"] == [] for t in first))
+        self.approve_all()
+        second = self.drain(approve=False)
+        self.assertEqual([t["kind"] for t in second], ["scene"] * 9)
+        view = self.refs.overview(self.project)
+        masters = {c["code"]: c["master_token"] for c in view["characters"]}
+        by_scene = {s["id"]: s for s in view["scenes"]}
+        for task in second:
+            scene = by_scene[task["target_id"]]
+            wanted = [masters[code] for code in CAST[int(scene["code"][-3:])]]
+            with self.store.connect() as db:
+                inputs = db.execute("SELECT inputs FROM reference_tasks WHERE id=?", (task["id"],)).fetchone()[0]
+            self.assertEqual(json.loads(inputs), wanted)
+            self.assertEqual([Path(f).stem for f in task["input_files"]], wanted)
+        self.approve_all()
+        # Không tạo thêm: đủ 3 Master + 12 ảnh cảnh; lập kế hoạch lại không sinh tác vụ mới.
+        self.assertEqual(self.refs.plan(self.project), {"characters": 0, "scenes": 0, "waiting_masters": 0})
+        view = self.refs.overview(self.project)
+        self.assertEqual((view["kpi"]["masters_ready"], view["kpi"]["scene_refs_ready"]), (3, 12))
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reference_tasks").fetchone()[0], 15)
+
+    def test_invalid_or_tiny_download_is_rejected_and_task_not_marked_done(self):
+        self.refs.start(self.project)
+        task, account = self.store.claim_reference(1)
+        self.refs.submitting(task["id"])
+        for bad in (b"", b"<svg></svg>", b"\x89PNG\r\n\x1a\nbroken", png(40, 40)):
+            with self.assertRaises(ValueError):
+                self.refs.complete(task["id"], bad)
+        with self.store.connect() as db:
+            row = db.execute("SELECT status,result_token FROM reference_tasks WHERE id=?", (task["id"],)).fetchone()
+        self.assertEqual((row["status"], row["result_token"]), ("running", None))
+
+    def test_restart_recovers_unsent_and_never_resends_submitted(self):
+        self.refs.start(self.project)
+        unsent, _ = self.store.claim_reference(5)
+        sent, _ = self.store.claim_reference(5)
+        self.refs.submitting(sent["id"])
+        Store(self.root / "queue.db").recover()
+        with self.store.connect() as db:
+            states = {r["id"]: r["status"] for r in db.execute("SELECT id,status FROM reference_tasks")}
+        self.assertEqual((states[unsent["id"]], states[sent["id"]]), ("waiting", "uncertain"))
+        with self.assertRaises(NeedsConfirm):
+            self.refs.retry(sent["id"])
+        self.refs.retry(sent["id"], confirmed=True)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT status,submitted FROM reference_tasks WHERE id=?", (sent["id"],)).fetchone()[:],
+                             ("waiting", 0))
+            # Lập kế hoạch nhiều lần không tạo tác vụ trùng cho cùng nhân vật / cảnh.
+            before = db.execute("SELECT count(*) FROM reference_tasks").fetchone()[0]
+        for _ in range(3):
+            self.refs.plan(self.project)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reference_tasks").fetchone()[0], before)
+
+    def test_failure_before_submit_requeues_and_after_submit_is_uncertain(self):
+        self.refs.start(self.project)
+        task, account = self.store.claim_reference(1)
+        self.refs.fail(task["id"], "Chrome lỗi trước khi gửi", unsent=True)
+        self.refs.release_account(account["id"])
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT status FROM reference_tasks WHERE id=?", (task["id"],)).fetchone()[0], "waiting")
+        task, account = self.store.claim_reference(1)
+        self.refs.submitting(task["id"])
+        self.refs.fail(task["id"], "Muse chưa trả ảnh", uncertain=True)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT status FROM reference_tasks WHERE id=?", (task["id"],)).fetchone()[0], "uncertain")
+        # Tác vụ chưa rõ không bị nhận lại tự động.
+        self.refs.release_account(account["id"])
+        while True:
+            claimed = self.store.claim_reference(5)
+            if not claimed:
+                break
+            self.assertNotEqual(claimed[0]["id"], task["id"])
+            self.refs.fail(claimed[0]["id"], "x", unsent=True)
+            self.refs.set_state(self.project, "paused")
+
+
+class AccountChoiceTests(Base):
+    def test_only_chosen_accounts_generate_images(self):
+        chosen = f"{2:032x}"
+        self.assertEqual(self.refs.set_accounts([chosen]), [chosen])
+        self.refs.start(self.project)
+        task, account = self.store.claim_reference(5)
+        self.assertEqual(account["id"], chosen)
+        # Tài khoản đã chọn đang bận: không lấy tài khoản khác, tác vụ chờ.
+        self.refs._planned = 0
+        self.assertIsNone(self.store.claim_reference(5))
+        self.refs.release_account(chosen)
+        self.assertEqual(self.store.claim_reference(5)[1]["id"], chosen)
+
+    def test_empty_choice_means_all_and_bad_ids_rejected(self):
+        self.refs.set_accounts([])
+        self.refs.start(self.project)
+        used = {self.store.claim_reference(5)[1]["id"] for _ in range(3)}
+        self.assertEqual(len(used), 3)
+        for bad in (["x"], [f"{9:032x}"], "abc"):
+            with self.assertRaises(ValueError):
+                self.refs.set_accounts(bad)
+
+    def test_deleted_account_in_saved_choice_is_ignored(self):
+        self.store.save_setting("reference_accounts", [f"{9:032x}"])
+        with self.store.connect() as db:
+            self.assertEqual(self.refs.chosen_accounts(db), [])
+
+
+class MapperAndGuardTests(Base):
+    def ready_project(self):
+        self.refs.start(self.project)
+        self.drain()
+        self.drain()
+
+    def test_jobs_blocked_until_real_attachments_then_mapped_in_right_order(self):
+        jobs = self.enqueue()
+        self.refs.set_enabled(self.project, True)
+        self.assertIsNone(self.store.claim(3))  # chưa có ảnh: không giao cho Muse
+        with self.store.connect() as db:
+            self.assertEqual(len(self.refs.blocked(db)), 12)
+        self.ready_project()
+        view = self.refs.overview(self.project)
+        masters = {c["code"]: c["master_token"] for c in view["characters"]}
+        scenes = {s["id"]: s for s in view["scenes"]}
+        for scene_id, job_id in jobs.items():
+            job = self.job(job_id)
+            scene = scenes[scene_id]
+            wanted = [scene["approved_ref"]["image_token"]] + [masters[c] for c in CAST.get(int(scene["code"][-3:]), [])]
+            self.assertEqual(json.loads(job["images"]), wanted)
+            self.assertEqual((job["generation_mode"], job["ref_state"]), ("image", "ready"))
+        claimed = self.store.claim(1)
+        self.assertIsNotNone(claimed)
+        job, _ = claimed
+        self.assertEqual([Path(p).stem for p in job["images"]], json.loads(self.job(job["id"])["images"]))
+
+    def test_candidate_only_or_stale_master_blocks_even_while_runner_claims(self):
+        jobs = self.enqueue()
+        self.refs.start(self.project)
+        self.drain(approve=False)  # chỉ có ứng viên, chưa duyệt
+        self.assertIsNone(self.store.claim(3))
+        self.ready_project()
+        scene2 = self.made["scene_ids"][1]
+        self.assertEqual(self.job(jobs[scene2])["ref_state"], "ready")
+        # Thay Master của A: ảnh cảnh có A thành cũ, prompt bị chặn lại (không đụng prompt đã chạy).
+        a = [c for c in self.refs.overview(self.project)["characters"] if c["code"] == "A"][0]
+        asset = self.store.characters.add_asset(a["id"], self.store.add_image(png())["token"], "upload")
+        self.store.characters.approve_asset(asset)
+        with self.store.connect() as db:
+            blocked = self.refs.blocked(db)
+        self.assertIn(jobs[scene2], blocked)
+        self.assertIn("Ảnh cảnh cũ", blocked[jobs[scene2]])
+        self.assertNotIn(jobs[self.made["scene_ids"][0]], blocked)  # cảnh không có A vẫn chạy được
+        while True:
+            claimed = self.store.claim(1)
+            if not claimed:
+                break
+            self.assertNotIn(claimed[0]["scene_id"], {self.made["scene_ids"][n - 1] for n in (2, 3, 7, 9)})
+            self.store.finish(claimed[0]["id"], error="giả lập")
+
+    def test_manual_images_kept_dedup_and_over_limit_blocked_with_name(self):
+        own = [self.store.add_image(png())["token"] for _ in range(9)]
+        images = [[] for _ in range(12)]
+        images[0] = own[:2]           # cảnh không nhân vật: 1 ảnh cảnh + 2 ảnh riêng
+        images[1] = own               # cảnh A+B: 3 bắt buộc + 9 riêng = 12 > 10
+        jobs = self.enqueue(images=images)
+        self.ready_project()
+        first = self.job(jobs[self.made["scene_ids"][0]])
+        self.assertEqual(json.loads(first["images"])[1:], own[:2])
+        self.assertEqual(first["ref_state"], "ready")
+        second = self.job(jobs[self.made["scene_ids"][1]])
+        self.assertEqual(second["ref_state"], "blocked")
+        self.assertEqual(json.loads(second["images"]), own)  # không cắt ảnh nào
+        result = self.refs.map_apply(self.project)
+        self.assertEqual(len(result["blocked"]), 1)
+        self.assertTrue(result["blocked"][0]["name"].endswith("Prompt 2"))
+        self.assertIn("vượt 10", result["blocked"][0]["reason"])
+
+    def test_running_job_is_never_rewritten(self):
+        jobs = self.enqueue()
+        self.refs.set_enabled(self.project, False)
+        job, _ = self.store.claim(1)
+        before = self.job(job["id"])["images"]
+        self.refs.set_enabled(self.project, True)
+        self.ready_project()
+        self.assertEqual(self.job(job["id"])["images"], before)
+        self.assertEqual(self.job(job["id"])["status"], "running")
+        self.assertTrue(jobs)
+
+    def test_replaying_same_import_group_after_mapping_does_not_duplicate_or_fail(self):
+        self.enqueue()
+        self.ready_project()
+        self.enqueue()
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 12)
+
+    def test_race_mapper_and_claim_never_hand_out_unready_job(self):
+        jobs = self.enqueue()
+        self.ready_project()
+        scene = self.made["scene_ids"][0]
+        # Ảnh cảnh bị thay bằng ứng viên mới được duyệt giữa chừng: prompt (chưa gắn lại) phải bị chặn trong cùng giao dịch.
+        ref = self.refs.add_scene_ref(scene, self.store.add_image(png())["token"], "upload")
+        with self.store.connect() as db:
+            db.execute("UPDATE scene_refs SET status='candidate' WHERE scene_id=?", (scene,))
+            db.execute("UPDATE scene_refs SET status='approved' WHERE id=?", (ref,))
+        errors, handed = [], []
+
+        def claimer():
+            try:
+                for _ in range(20):
+                    claimed = self.store.claim(3)
+                    if claimed:
+                        handed.append(claimed[0])
+            except Exception as error:  # noqa: BLE001
+                errors.append(error)
+        threads = [threading.Thread(target=claimer) for _ in range(3)] + [threading.Thread(target=self.refs.map_apply)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        with self.store.connect() as db:
+            token = self.refs.approved_ref(db, scene)["image_token"]
+        for job in handed:
+            if job["id"] == jobs[scene]:
+                self.assertIn(token, [Path(p).stem for p in job["images"]])
+
+    def test_disabled_project_keeps_old_queue_behaviour(self):
+        self.enqueue()
+        self.assertIsNotNone(self.store.claim(1))
+
+
+class ScriptSyncTests(Base):
+    def test_reorder_and_edit_keep_ids_and_only_changed_scene_goes_stale(self):
+        self.refs.start(self.project)
+        self.drain()
+        self.drain()
+        order = [3, 1, 2] + list(range(4, 13))
+        again = self.refs.sync_workflow("Phim thử", script(order=order, changed={5: "new opening frame 5"}),
+                                        "dtest0000000000000000")
+        self.assertEqual(again["project_id"], self.project)
+        self.assertEqual(again["scene_ids"], [self.made["scene_ids"][n - 1] for n in order])
+        states = {s["code"]: s["ref_state"] for s in self.refs.overview(self.project)["scenes"]}
+        self.assertEqual(states.pop("SCENE_005"), "stale")
+        self.assertEqual(set(states.values()), {"approved"})
+        # Cùng số cảnh nhưng cảnh 12 bị thay bằng cảnh khác mã: cảnh cũ bị gỡ, cảnh mới chưa có ảnh.
+        data = script()
+        data["scenes"][11] = {"scene_code": "SCENE_099", "prompt": "brand new", "characters": []}
+        third = self.refs.sync_workflow("Phim thử", data, "dtest0000000000000000")
+        self.assertNotIn(self.made["scene_ids"][11], third["scene_ids"])
+        view = {s["code"]: s["ref_state"] for s in self.refs.overview(self.project)["scenes"]}
+        self.assertEqual(view["SCENE_099"], "missing")
+        self.assertNotIn("SCENE_012", view)
+
+    def test_other_project_with_same_codes_is_separate(self):
+        other = self.refs.sync_workflow("Phim khác", script(), "dother000000000000000")
+        self.assertNotEqual(other["project_id"], self.project)
+        self.assertFalse(set(other["scene_ids"]) & set(self.made["scene_ids"]))
+
+    def test_workflow_scene_image_inside_folder_is_imported_and_traversal_rejected(self):
+        folder = self.root / "out"
+        (folder / "anh-tham-chieu").mkdir(parents=True)
+        (folder / "anh-tham-chieu" / "SCENE_001.png").write_bytes(png())
+        (self.root / "secret.png").write_bytes(png())
+        data = script()
+        data["scenes"][0]["scene_ref"] = {"prompt": "opening frame 1", "image": "anh-tham-chieu/SCENE_001.png"}
+        data["scenes"][5]["scene_ref"] = {"prompt": "opening frame 6", "image": "../secret.png"}
+        result = self.refs.sync_workflow("Phim thử", data, "dtest0000000000000000", folder)
+        self.assertEqual(result["scene_images"], 1)
+        states = {s["code"]: s["ref_state"] for s in self.refs.overview(self.project)["scenes"]}
+        self.assertEqual((states["SCENE_001"], states["SCENE_006"]), ("approved", "missing"))
+
+    def test_scene_reference_images_survive_cleanup(self):
+        self.refs.start(self.project)
+        self.drain()
+        token = self.refs.overview(self.project)["scenes"][0]["approved_ref"]["image_token"]
+        self.store.cleanup_images()
+        self.assertTrue(self.store.image_file(token))
+        with self.store.connect() as db:
+            self.assertIn(token, self.store.media.referenced(db))
+
+
+class EngineWorkerTests(Base):
+    def make_browser(self, behaviour):
+        class FakeBrowser:
+            def __init__(self, profile, downloads, headless, phase, **kwargs):
+                self.downloads = Path(downloads)
+                self.driver = type("Driver", (), {"current_url": "https://muse.ai/chat/1", "window_handles": ["main"]})()
+                self.calls = []
+
+            def login(self, account):
+                pass
+
+            def session_ready(self):
+                return True
+
+            def set_download_directory(self, downloads):
+                self.downloads = Path(downloads)
+
+            def generate_image(self, prompt, before_submit, images=None, aspect="16:9"):
+                self.calls.append((prompt, list(images or [])))
+                return behaviour(before_submit)
+
+            def close(self):
+                pass
+        return FakeBrowser
+
+    def run_one(self, behaviour):
+        # Luồng điều phối nền của Engine không được tự nhận tác vụ ảnh (kể cả ngay lúc khởi tạo): test tự nhận rồi gọi
+        # work_reference trên luồng chính.
+        self.store.claim_reference = lambda limit=1: None
+        engine = Engine(self.store, self.root / "engine-data")
+        try:
+            self.refs.start(self.project)
+            with patch("runner.engine.MuseBrowser", self.make_browser(behaviour)):
+                task, account = self.refs.claim(1)
+                engine.work_reference(task, account, False)
+            with self.store.connect() as db:
+                return (dict(db.execute("SELECT * FROM reference_tasks WHERE id=?", (task["id"],)).fetchone()),
+                        dict(db.execute("SELECT state FROM accounts WHERE id=?", (account["id"],)).fetchone()))
+        finally:
+            engine.shutdown()
+
+    def test_worker_saves_real_image_and_frees_account(self):
+        def ok(before_submit):
+            before_submit()
+            return png(), 1
+        task, account = self.run_one(ok)
+        self.assertEqual((task["status"], task["submitted"], account["state"]), ("candidate", 1, "ready"))
+        self.assertTrue(self.store.image_file(task["result_token"]))
+
+    def test_worker_error_after_submit_is_uncertain_and_not_resent(self):
+        def pending(before_submit):
+            before_submit()
+            raise MuseFailure("Chưa thấy ảnh", pending=True)
+        task, account = self.run_one(pending)
+        self.assertEqual((task["status"], account["state"]), ("uncertain", "ready"))
+
+    def test_worker_error_before_submit_requeues(self):
+        def unsent(before_submit):
+            raise MuseFailure("Ô nhập đổi, chưa gửi", unsent=True)
+        task, account = self.run_one(unsent)
+        self.assertEqual((task["status"], task["submitted"]), ("waiting", 0))
+
+
+class ReferenceHTTPTests(Base):
+    def setUp(self):
+        super().setUp()
+        from app import AppServer
+        engine = type("Idle", (), {"snapshot": lambda self: {}, "changed": threading.Event()})()
+        self.server = AppServer(0, self.store, engine)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        super().tearDown()
+
+    def request(self, method, path, body=None, key=True):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        headers = {"Origin": self.server.origin, "Content-Type": "application/json"}
+        if key:
+            headers["X-Runner-Key"] = self.server.secret
+        connection.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers)
+        response = connection.getresponse()
+        data = json.loads(response.read() or b"{}")
+        connection.close()
+        return response.status, data
+
+    def test_overview_start_and_confirm_required_for_extra_generation(self):
+        status, data = self.request("GET", f"/api/references/project/{self.project}")
+        self.assertEqual((status, data["kpi"]["scenes"], data["estimate"]["total"]), (200, 12, 15))
+        status, data = self.request("POST", "/api/references/start", {"project_id": self.project})
+        self.assertEqual((status, data["characters"], data["scenes"]), (200, 3, 3))
+        char = self.refs.overview(self.project)["characters"][0]["id"]
+        status, data = self.request("POST", "/api/references/generate", {"kind": "character", "target_id": char})
+        self.assertEqual((status, data["ok"]), (200, False))
+        self.assertIn("tốn một lượt", data["confirm"])
+
+    def test_choose_accounts_via_api(self):
+        status, data = self.request("POST", "/api/references/accounts", {"ids": [f"{1:032x}"]})
+        self.assertEqual((status, data["accounts"]), (200, [f"{1:032x}"]))
+        status, data = self.request("GET", "/api/references/projects")
+        self.assertEqual((len(data["accounts"]), data["chosen_accounts"]), (3, [f"{1:032x}"]))
+
+    def test_mutation_requires_runner_key(self):
+        status, _ = self.request("POST", "/api/references/start", {"project_id": self.project}, key=False)
+        self.assertEqual(status, 403)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reference_tasks").fetchone()[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
