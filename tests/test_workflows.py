@@ -154,7 +154,7 @@ class WorkflowTests(unittest.TestCase):
                 if not self.flows.running("a"):
                     break
                 time.sleep(.05)
-            time.sleep(.2)
+            time.sleep(.8)  # _finish đợi luồng đọc nhật ký ghi nốt (.3s) rồi mới chép kỹ năng
         status = self.flows.status("a")
         self.assertEqual(status["code"], 0)
         self.assertIn("xong", status["log"])
@@ -176,11 +176,32 @@ class StreamTests(unittest.TestCase):
         self.assertIn("model opus", stream_line('{"type":"system","subtype":"init","model":"opus"}'))
         self.assertEqual(stream_line('{"type":"assistant","message":{"content":[{"type":"text","text":"Đang xem video"},'
                                      '{"type":"tool_use","name":"Skill","input":{"skill":"phan-tich"}}]}}'),
-                         "Đang xem video\n  → Skill: phan-tich")
+                         "💬 Đang xem video\n  • Dùng kỹ năng «phan-tich»")
         self.assertIn("✕", stream_line('{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"denied"}]}}'))
         self.assertIsNone(stream_line('{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'))
-        self.assertIn("✓ XONG: Đã ghi 4 file", stream_line('{"type":"result","subtype":"success","result":"Đã ghi 4 file"}'))
+        self.assertIn("✓ HOÀN TẤT: Đã ghi 4 file", stream_line('{"type":"result","subtype":"success","result":"Đã ghi 4 file"}'))
         self.assertEqual(stream_line("Invalid API key · Please run /login"), "Invalid API key · Please run /login")
+        bash = stream_line('{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash",'
+                           '"input":{"command":"ffmpeg -i input/ho.mp4 -vf fps=1 out/%03d.jpg"}}]}}')
+        self.assertEqual(bash, "  • Xử lý video / âm thanh «ho.mp4»")  # không hiện dòng lệnh
+
+    def test_codex_json_events_are_readable(self):
+        from runner.workflows import codex_line, describe_command
+        self.assertEqual(codex_line('{"type":"thread.started","thread_id":"x"}'), "▶ Codex bắt đầu làm việc")
+        started = codex_line(json.dumps({"type": "item.started", "item": {"type": "command_execution", "command":
+                             "powershell -Command \"$b.Save((Join-Path $d 'review-1.jpg'));$g.Dispose()\"", "status": "in_progress"}}))
+        self.assertTrue(started.startswith("  • ") and "Save" not in started and "Dispose" not in started, started)
+        self.assertIsNone(codex_line(json.dumps({"type": "item.completed", "item": {"type": "command_execution", "exit_code": 0}})))
+        self.assertIn("lỗi", codex_line(json.dumps({"type": "item.completed", "item": {"type": "command_execution", "exit_code": 1}})))
+        self.assertEqual(codex_line(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Đã phân tích 12 cảnh."}})),
+                         "💬 Đã phân tích 12 cảnh.")
+        self.assertIn("prompts.json", codex_line(json.dumps({"type": "item.completed", "item": {
+            "type": "file_change", "changes": [{"path": "C:/HanaMedia/output/a/prompts.json", "kind": "add"}]}})))
+        self.assertIn("HOÀN TẤT", codex_line('{"type":"turn.completed","usage":{}}'))
+        self.assertIn("DỪNG VÌ LỖI: hết hạn mức", codex_line('{"type":"turn.failed","error":{"message":"hết hạn mức"}}'))
+        self.assertIn("Đọc / tìm file", describe_command(["bash", "-lc", "cat workflows/wildlife/skills/a/SKILL.md"]))
+        self.assertIn("Python", describe_command("python tools/cut.py"))
+        self.assertIsNone(codex_line('{"type":"turn.started"}'))
 
 
 if __name__ == "__main__":

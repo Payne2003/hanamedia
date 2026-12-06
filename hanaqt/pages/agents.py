@@ -10,8 +10,8 @@ import uuid
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QInputDialog, QPlainTextEdit, QProgressBar,
-                               QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QInputDialog, QLineEdit, QPlainTextEdit,
+                               QProgressBar, QSpinBox, QVBoxLayout)
 
 from ..api import run_async
 from ..base import Page, scroll_page
@@ -20,6 +20,7 @@ from ..widgets import Pill, Segmented, Stepper, button, card, confirm, label, no
 
 DEFAULT_COMMAND = "Chạy hanamedia-wildlife-workflow"
 NR_SLUG = "thoai-phim"
+OUTLINE_SLUG = "kich-ban"  # «Kịch bản theo sườn»: chạy theo sườn trong thư viện, không gửi video
 VA_DEFAULT = {"speed": 1, "nfe": 32, "gap": .28, "format": "mp3"}
 HQ_FLOW = [("tool", "Nhận video"), ("analyst", "Phân tích cảnh"), ("writer", "Viết prompt"), ("conductor", "Xuất file cho tool"),
            ("studio", "Tạo video Muse"), ("done", "Hoàn tất")]
@@ -33,6 +34,20 @@ WF_UI = {
                    "intro": "Phòng thu: Master Agent điều phối Phân tích cảnh → Biên kịch thoại → Kiểm duyệt, rồi chuyển bài thoại "
                             "sang AI Voice và ghép vào video."},
 }
+WF_UI[OUTLINE_SLUG] = {"order": ["tool", "analyst", "writer", "conductor", "studio"], "item": "kịch bản",
+                       "flow": [("tool", "Nhận sườn + chủ đề"), ("analyst", "Đọc sườn theo hồi"), ("writer", "Viết kịch bản theo sườn"),
+                                ("conductor", "Kiểm theo sườn"), ("studio", "Chờ duyệt kịch bản"), ("done", "Hoàn tất")],
+                       "intro": "Chọn một sườn trong thư viện, nhập chủ đề mới: Agent viết kịch bản bám đúng từng hồi của sườn, "
+                                "tự kiểm rồi chờ bạn duyệt trước khi vào Studio."}
+
+
+def duration_text(seconds):
+    seconds = max(0, int(seconds or 0))
+    m, s = divmod(seconds, 60)
+    h, m = divmod(m, 60)
+    return f"{h} giờ {m} phút" if h else f"{m} phút {s:02d} giây" if m else f"{s} giây"
+
+
 STAGE_MARK = {"done": "✓", "active": "●", "error": "✕", "waiting": "○"}
 
 
@@ -51,6 +66,10 @@ def fmt_time(t, with_date=True):
         return time.strftime("%d/%m/%y %H:%M" if with_date else "%H:%M:%S", time.localtime(float(t)))
     except (TypeError, ValueError):
         return ""
+
+
+def clean_line(text):
+    return " ".join(str(text or "").split())[:200]
 
 
 def copy_text(text):
@@ -138,6 +157,49 @@ class AgentsPage(Page):
         pl.addWidget(self.ap_steps)
         lay.addWidget(prog)
 
+        # ---- kịch bản theo sườn: chọn sườn trong thư viện (không gửi video) ----
+        self.ol_refresh = button("Tải lại", icon="refresh", slot=self.load_outlines)
+        self.ol_refresh.setObjectName("ghost")
+        self.ol_panel, ol = section("Viết kịch bản theo sườn", self.ol_refresh,
+                                    button("Mở thư viện sườn", icon="chevron-right", slot=self.open_outline_library))
+        ol.addWidget(label("Không cần gửi video. Chọn sườn đã có trong thư viện, nhập chủ đề mới rồi bấm Viết kịch bản: "
+                           "Agent viết kịch bản bám đúng từng hồi của sườn, tự kiểm theo sườn rồi chờ bạn duyệt.", "small"))
+        self.ol_pick = QComboBox()
+        self.ol_pick.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.ol_pick.setMinimumContentsLength(20)
+        self.ol_pick.currentIndexChanged.connect(self._outline_picked)
+        ol.addWidget(label("Sườn trong thư viện", "fieldLabel", wrap=False))
+        ol.addWidget(self.ol_pick)
+        self.ol_info = label("", "small")
+        ol.addWidget(self.ol_info)
+        ol.addWidget(label("Chủ đề / ý tưởng câu chuyện mới", "fieldLabel", wrap=False))
+        self.ol_topic = QPlainTextEdit()
+        self.ol_topic.setPlaceholderText("Ví dụ: Chú hổ con lạc mẹ giữa mùa lũ, học cách tự săn mồi và tìm về đàn.")
+        self.ol_topic.setFixedHeight(64)
+        ol.addWidget(self.ol_topic)
+        self.ol_chars = QLineEdit()
+        self.ol_chars.setPlaceholderText("Để trống = Agent tự đặt nhân vật phù hợp chủ đề")
+        self.ol_seconds = QSpinBox()
+        self.ol_seconds.setRange(10, 7200)
+        self.ol_seconds.setSingleStep(10)
+        self.ol_seconds.setSuffix(" giây")
+        self.ol_seconds.setValue(120)
+        chars_col, secs_col = QVBoxLayout(), QVBoxLayout()
+        chars_col.addWidget(label("Nhân vật (tùy chọn)", "fieldLabel", wrap=False))
+        chars_col.addWidget(self.ol_chars)
+        secs_col.addWidget(label("Thời lượng mục tiêu", "fieldLabel", wrap=False))
+        secs_col.addWidget(self.ol_seconds)
+        pair = QHBoxLayout()
+        pair.addLayout(chars_col, 3)
+        pair.addLayout(secs_col, 1)
+        ol.addLayout(pair)
+        self.ol_claude = button("Viết kịch bản bằng Claude Code", primary=True, icon="play", slot=lambda: self.outline_run("claude"))
+        self.ol_codex = button("Viết kịch bản bằng Codex", icon="play", slot=lambda: self.outline_run("codex"))
+        ol.addWidget(row(self.ol_claude, self.ol_codex))
+        self.outlines = []
+        self.ol_panel.hide()
+        lay.addWidget(self.ol_panel)
+
         # ---- yêu cầu thay đổi (máy được quyền workflow) ----
         self.wf_target = QComboBox()
         self.wf_target.setToolTip("Kỹ năng cần sửa")
@@ -170,11 +232,24 @@ class AgentsPage(Page):
         copy_log = button("Sao chép", icon="copy", slot=lambda: (copy_text(self.wf_log.toPlainText()), self.toast("Đã chép nhật ký.")))
         self.wf_stop = button("Dừng", icon="pause", slot=self.wf_stop_run)
         self.wf_panel, wl = section("Chạy & nhật ký", self.run_pill, copy_log, self.wf_stop)
+        # tóm tắt dễ hiểu: đang ở bước nào, bao nhiêu %, đang làm gì, chạy bao lâu
+        self.wf_state = label("", "h3")
+        self.wf_state.setTextFormat(Qt.RichText)
+        wl.addWidget(self.wf_state)
+        self.wf_bar = QProgressBar()
+        self.wf_bar.setRange(0, 100)
+        self.wf_bar.setTextVisible(False)
+        self.wf_bar.setFixedHeight(8)
+        wl.addWidget(self.wf_bar)
+        self.wf_doing = label("", "small")
+        wl.addWidget(self.wf_doing)
+        wl.addWidget(label("Nhật ký chi tiết (Agent đang làm gì, từng bước)", "fieldLabel", wrap=False))
         self.wf_log = QPlainTextEdit()
         self.wf_log.setObjectName("log")
         self.wf_log.setReadOnly(True)
-        self.wf_log.setPlaceholderText("Nhật ký lần chạy hiện ở đây.")
-        self.wf_log.setFixedHeight(104)
+        self.wf_log.setPlaceholderText("Bấm Chạy: từng việc Agent làm hiện ở đây bằng chữ dễ hiểu "
+                                       "(💬 Agent nói · • đang làm · ✕ lỗi · ✓ hoàn tất).")
+        self.wf_log.setMinimumHeight(300)
         wl.addWidget(self.wf_log)
         self.wf_engines = label("", "small", wrap=False)
         self.run_claude = button("Chạy bằng Claude Code", primary=True, icon="play", slot=lambda: self.wf_run("claude", "run"))
@@ -642,6 +717,12 @@ class AgentsPage(Page):
                 st = "active"
             steps.append((text, st if st in ("done", "active", "error") else "waiting"))
         self.ap_steps.set_steps(steps)
+        index = next((i for i, x in enumerate(ui["flow"]) if x[0] == active), None)
+        self.step_info = {"index": index + 1 if index is not None else 0, "total": len(ui["flow"]),
+                          "name": step[1] if step else "", "pct": pct, "failed": failed, "item": (focus or {}).get("name") or "",
+                          "note": (focus or {}).get("video") or "", "done": active == "done"}
+        if self.wf["owner"]:
+            self.render_wf_status()
         w = self.current_wf() if self.wf["owner"] else None
         eng = (self.wf["status"] or {}).get("engine")
         self.ap_sub.setText(" · ".join(x for x in ((w or {}).get("name") or "", "Claude Code" if eng == "claude" else "Codex" if eng == "codex" else "") if x)
@@ -810,6 +891,7 @@ class AgentsPage(Page):
         if not owner:
             self.wf["slug"] = "wildlife"
             self.nr_panel.hide()
+            self._outline_mode()
             return
         if not any(w.get("slug") == self.wf["slug"] for w in self.wf["list"]):
             self.wf["slug"] = "wildlife"
@@ -820,6 +902,18 @@ class AgentsPage(Page):
                 b.setToolTip(WF_UI.get(w.get("slug"), {}).get("intro") or w.get("description") or "")
         self.render_workflow()
         self.nr_panel.setVisible(self.wf["slug"] == NR_SLUG and "narration" in self.window.pages)
+        self._outline_mode()
+
+    def _outline_mode(self):
+        """Kịch bản theo sườn: hiện khung chọn sườn, ẩn «Gửi video» (workflow này không dùng video)."""
+        on = self.wf["owner"] and self.wf["slug"] == OUTLINE_SLUG
+        self.ol_panel.setVisible(on)
+        self.send_btn.setVisible(not on)
+        self.run_claude.setText("Viết kịch bản bằng Claude Code" if on else "Chạy bằng Claude Code")
+        self.run_codex.setText("Viết kịch bản bằng Codex" if on else "Chạy bằng Codex")
+        if on:
+            self.load_outlines()
+        self.render_agents()  # các bước ở thẻ «Dự án đang xử lý» theo đúng workflow đang chọn
 
     def select_workflow(self, slug):
         if not slug or slug == self.wf["slug"]:
@@ -831,6 +925,7 @@ class AgentsPage(Page):
         self.render_workflow()
         self.poll_agents()
         self.nr_panel.setVisible(slug == NR_SLUG and "narration" in self.window.pages)
+        self._outline_mode()
 
     def render_workflow(self):
         w = self.current_wf()
@@ -870,8 +965,47 @@ class AgentsPage(Page):
         lines = esc(text).split("\n")
         return "<br>".join(f"<b>{line[3:]}</b>" if line.startswith("## ") else line for line in lines)
 
+    def wf_summary(self, st):
+        """Một dòng trạng thái + một dòng «đang làm gì» bằng chữ dễ hiểu (không cần đọc nhật ký)."""
+        info = getattr(self, "step_info", None) or {}
+        running = bool(st.get("running"))
+        progress = st.get("progress") if isinstance(st.get("progress"), dict) else {}
+        pct = info.get("pct") or 0
+        try:
+            pct = max(pct, int(float(progress.get("percent") or 0)))
+        except (TypeError, ValueError):
+            pass
+        elapsed = time.time() - float(st.get("started") or time.time()) if running else 0
+        if running:
+            state = ("<span style='color:#a78bfa'>● Đang chạy</span>")
+            step = (f" · Bước {info['index']}/{info['total']}: <b>{esc(info['name'])}</b>" if info.get("index") and info.get("name")
+                    else " · Agent đang đọc hướng dẫn và chuẩn bị")
+            head = f"{state}{step} · {pct}% · đã chạy {duration_text(elapsed)}"
+        elif st.get("engine"):
+            ok = st.get("code") == 0
+            state = "<span style='color:#34d399'>✓ Đã xong</span>" if ok else "<span style='color:#f87171'>✕ Dừng vì lỗi</span>"
+            head = state + (" · 100%" if ok else f" · dừng ở {pct}% (mã {st.get('code')}) — xem dòng ✕ trong nhật ký bên dưới")
+        else:
+            head = "○ Chưa chạy"
+        doing = clean_line(progress.get("note") or info.get("note") or "")
+        item = clean_line(progress.get("item") or info.get("item") or "")
+        label_text = clean_line(st.get("label") or "")
+        parts = [f"Việc: {label_text or item}" if (label_text or item) else "",
+                 f"Đang làm: {doing}" if doing and running else ""]
+        last = next((ln.strip() for ln in reversed((st.get("log") or "").splitlines())
+                     if ln.strip().startswith(("💬", "•", "✕", "✓", "▶"))), "")
+        if running and last:
+            parts.append(f"Vừa rồi: {last[:160]}")
+        return head, pct if running or not st.get("engine") or st.get("code") != 0 else 100, " · ".join(p for p in parts if p)
+
     def render_wf_status(self):
         st = self.wf["status"] or {}
+        head, pct, doing = self.wf_summary(st)
+        self.wf_state.setText(head)
+        self.wf_bar.setValue(pct)
+        self.wf_bar.setVisible(bool(st.get("engine")))
+        self.wf_doing.setText(doing)
+        self.wf_doing.setVisible(bool(doing))
         self.wf_stop.setVisible(bool(st.get("running")))
         self.run_pill.set(*(("Đang chạy", "accent") if st.get("running") else
                             ("Thành công", "ok") if st.get("engine") and st.get("code") == 0 else
@@ -960,12 +1094,71 @@ class AgentsPage(Page):
         self.wf_call("/api/workflows/clear-requests", {}, done)
 
     def wf_run(self, engine, mode):
+        if mode == "run" and self.wf["slug"] == OUTLINE_SLUG:
+            return self.outline_run(engine)
+
         def done(r):
             self.wf["status"] = r.get("status") or {}
             self.render_wf_status()
             self.toast("Đang để AI sửa kỹ năng theo yêu cầu…" if mode == "apply" else
                        "Đã bắt đầu chạy workflow. Theo dõi thanh tiến độ và nhật ký.")
         self.wf_call("/api/workflows/run", {"engine": engine, "mode": mode}, done)
+
+    # ------------------------------------------------------------------ kịch bản theo sườn
+    def load_outlines(self):
+        def ok(r):
+            self.outlines = r.get("outlines") or []
+            keep = self.ol_pick.currentData() or prefs.get("hq-outline", "")
+            self.ol_pick.blockSignals(True)
+            self.ol_pick.clear()
+            for o in self.outlines:
+                acts = f" · {o.get('acts')} hồi" if o.get("acts") else ""
+                self.ol_pick.addItem(f"{o.get('name') or o.get('slug')}{acts}" + (f" · {o['genre']}" if o.get("genre") else ""),
+                                     o.get("slug"))
+            self.ol_pick.setCurrentIndex(max(0, self.ol_pick.findData(keep)))
+            self.ol_pick.blockSignals(False)
+            self._outline_picked()
+        self._async(lambda: self.api.post("/api/workflows/outlines", {}), ok, lambda e: self.ol_info.setText(str(e)))
+
+    def _outline_picked(self, *_):
+        has = bool(self.outlines)
+        for w in (self.ol_pick, self.ol_topic, self.ol_chars, self.ol_seconds, self.ol_claude, self.ol_codex):
+            w.setEnabled(has)
+        eng = self.wf["engines"]
+        self.ol_claude.setEnabled(has and bool(eng.get("claude")))
+        self.ol_codex.setEnabled(has and bool(eng.get("codex")))
+        if not has:
+            self.ol_info.setText("Thư viện chưa có sườn nào. Bấm «Mở thư viện sườn» (AI Skill Center › Sườn kịch bản) để học sườn "
+                                 "từ một câu chuyện / video rồi lưu vào thư viện.")
+            return
+        o = next((x for x in self.outlines if x.get("slug") == self.ol_pick.currentData()), {})
+        prefs.set("hq-outline", o.get("slug") or "")
+        bits = [f"{o.get('acts')} hồi" if o.get("acts") else "", o.get("genre") or "",
+                f"học từ «{o['source']}»" if o.get("source") else "", f"bản v{o.get('version')}" if o.get("version") else ""]
+        self.ol_info.setText(" · ".join(b for b in bits if b))
+
+    def open_outline_library(self):
+        skills = self.window.pages.get("skills")
+        self.window.show_page("skills")
+        if skills is not None and hasattr(skills, "_tab_clicked"):
+            skills._tab_clicked("outlines")
+
+    def outline_run(self, engine):
+        slug = self.ol_pick.currentData()
+        topic = self.ol_topic.toPlainText().strip()
+        if not slug:
+            return self.toast("Chọn một sườn trong thư viện trước.", True)
+        if not topic:
+            self.ol_topic.setFocus()
+            return self.toast("Nhập chủ đề / ý tưởng câu chuyện mới.", True)
+
+        def done(r):
+            self.wf["status"] = r.get("status") or {}
+            self.render_wf_status()
+            self.toast(f"Đã bắt đầu viết kịch bản «{r.get('project')}». Theo dõi tiến độ ở khung Chạy & nhật ký.")
+        self.wf_call("/api/workflows/outline-run", {"engine": engine, "outline": slug, "topic": topic[:2000],
+                                                    "characters": self.ol_chars.text().strip()[:2000],
+                                                    "duration": self.ol_seconds.value()}, done)
 
     def wf_stop_run(self):
         def done(r):

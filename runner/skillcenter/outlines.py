@@ -319,9 +319,9 @@ class Outlines:
             name, n = f"{base}-{n}", n + 1
         return name
 
-    def write(self, slug, engine, actor, topic, characters="", duration=None, language="vi", note="", chat=False):
-        if not self.runner:
-            raise OutlineError("Chưa có bộ chạy engine.")
+    def plan(self, slug, actor, topic, characters="", duration=None, language="vi", note="", engine=""):
+        """Chuẩn bị một lần viết kịch bản theo sườn: tên dự án + các dòng lệnh cho Agent (dùng chung cho Skill Center và
+        workflow «Kịch bản theo sườn» ở Không gian Agent). Ghi _runs/<dự án>.json để «Lấy kết quả» / Duyệt kịch bản."""
         outline = self.get(slug)
         topic = _t(topic, 2000)
         if not topic:
@@ -346,6 +346,12 @@ class Outlines:
         runs = self.root / "_runs"
         runs.mkdir(parents=True, exist_ok=True)
         (runs / f"{project}.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        return project, lines
+
+    def write(self, slug, engine, actor, topic, characters="", duration=None, language="vi", note="", chat=False):
+        if not self.runner:
+            raise OutlineError("Chưa có bộ chạy engine.")
+        project, lines = self.plan(slug, actor, topic, characters, duration, language, note, engine)
 
         def finish(info):
             result = self.collect(project)

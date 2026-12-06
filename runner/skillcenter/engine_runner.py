@@ -50,7 +50,7 @@ class EngineRunner:
             return args + (["--model", model] if model else [])
         if chat:
             return [exe, "-s", "workspace-write", "-a", "on-request", "-C", str(self.home)] + (["-m", model] if model else [])
-        return [exe, "exec", "-s", "workspace-write", "--skip-git-repo-check", "-C", str(self.home)] + \
+        return [exe, "exec", "--json", "-s", "workspace-write", "--skip-git-repo-check", "-C", str(self.home)] + \
             (["-m", model] if model else []) + ["-"]
 
     def start(self, kind, engine, prompt, label="", on_finish=None, chat=False, meta=None):
@@ -76,13 +76,12 @@ class EngineRunner:
         log.flush()
         args = self.command(engine, exe)
         stdin_prompt = prompt
-        from ..workflows import pump_stream, run_env
-        stream = engine == "claude"
-        if stream:
+        from ..workflows import codex_line, pump_stream, run_env, stream_line
+        if engine == "claude":
             args += ["--output-format", "stream-json", "--verbose"]
         try:
             process = subprocess.Popen(args, cwd=str(self.home), stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE if stream else log, stderr=subprocess.STDOUT,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), text=True,
                                        encoding="utf-8", errors="replace", env=run_env())
         except OSError as error:  # không chạy được CLI: đóng log (Windows khóa file đang mở) và ghi việc là lỗi
@@ -99,8 +98,9 @@ class EngineRunner:
             pass
         with self.lock:
             self.tasks[task_id] = {"process": process, "info": info}
-        if stream:
-            threading.Thread(target=pump_stream, args=(process.stdout, log), daemon=True).start()
+        # nhật ký dễ đọc cho cả hai engine (Codex --json / Claude stream-json → chữ tiếng Việt, không hiện dòng lệnh)
+        threading.Thread(target=pump_stream, args=(process.stdout, log, stream_line if engine == "claude" else codex_line),
+                         daemon=True).start()
         threading.Thread(target=self._finish, args=(folder, info, process, log, on_finish), daemon=True).start()
         return dict(info)
 

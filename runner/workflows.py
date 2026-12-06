@@ -66,6 +66,46 @@ def _short(value, limit=160):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def _name(path):
+    return Path(str(path or "")).name or str(path or "")
+
+
+def describe_command(command):
+    """Dòng lệnh shell → mô tả tiếng Việt dễ hiểu (người dùng không cần đọc lệnh)."""
+    text = " ".join(command) if isinstance(command, list) else str(command or "")
+    low = text.lower()
+    files = re.findall(r"[\w\-. ]+\.(?:json|md|txt|mp4|mov|jpg|jpeg|png|wav|mp3|py|srt)", text, re.I)
+    target = f" «{_short(files[0].strip(), 60)}»" if files else ""
+    if "ffmpeg" in low or "ffprobe" in low:
+        return "Xử lý video / âm thanh" + target
+    if re.search(r"\bpython(3|w)?(\.exe)?\b|\.py\b", low):
+        return "Chạy công cụ Python" + target
+    if any(k in low for k in ("set-content", "out-file", "add-content", "new-item", "copy-item", "move-item", "apply_patch",
+                              "writealltext", " > ", ">>", "mkdir", "cp ", "mv ")):
+        return "Ghi / sắp xếp file" + target
+    if any(k in low for k in ("system.drawing", "bitmap", ".save(", "magick", "pillow", "pil ")):
+        return "Tạo / cắt ảnh để xem kỹ cảnh" + target
+    if any(k in low for k in ("get-content", "cat ", "type ", "head ", "tail ", "select-string", "rg ", "grep ", "findstr",
+                              "get-childitem", "ls ", "dir ", "find ", "test-path", "sed -n")):
+        return "Đọc / tìm file" + target
+    return "Chạy lệnh hệ thống" + target
+
+
+TOOL_NAMES = {"Read": "Đọc file", "Write": "Ghi file", "Edit": "Sửa file", "MultiEdit": "Sửa file", "Glob": "Tìm file",
+              "Grep": "Tìm trong file", "LS": "Xem thư mục", "Skill": "Dùng kỹ năng", "TodoWrite": "Cập nhật danh sách việc",
+              "WebFetch": "Đọc trang web", "WebSearch": "Tìm trên mạng", "Task": "Giao việc cho agent phụ"}
+
+
+def describe_tool(name, data):
+    data = data if isinstance(data, dict) else {}
+    if name == "Bash":
+        return describe_command(data.get("command"))
+    label = TOOL_NAMES.get(name, f"Dùng công cụ {name}")
+    detail = data.get("skill") or _name(data.get("file_path") or data.get("path") or "") or data.get("pattern") \
+        or data.get("description") or ""
+    return label + (f" «{_short(detail, 60)}»" if detail else "")
+
+
 def stream_line(line):
     """Một dòng stream-json của Claude Code → dòng nhật ký dễ đọc (None = bỏ qua)."""
     line = line.strip()
@@ -79,17 +119,14 @@ def stream_line(line):
         return None
     kind = event.get("type")
     if kind == "system" and event.get("subtype") == "init":
-        return f"▶ Claude Code bắt đầu · model {event.get('model', '?')}"
+        return f"▶ Claude Code bắt đầu làm việc · model {event.get('model', '?')}"
     if kind == "assistant":
         out = []
         for part in (event.get("message") or {}).get("content") or []:
             if part.get("type") == "text" and part.get("text", "").strip():
-                out.append(_short(part["text"], 600))
+                out.append("💬 " + _short(part["text"], 600))
             elif part.get("type") == "tool_use":
-                data = part.get("input") or {}
-                detail = data.get("command") or data.get("file_path") or data.get("skill") or data.get("pattern") \
-                    or data.get("path") or data.get("description") or ""
-                out.append(f"  → {part.get('name')}: {_short(detail)}")
+                out.append("  • " + describe_tool(part.get("name"), part.get("input")))
         return "\n".join(out) or None
     if kind == "user":
         for part in (event.get("message") or {}).get("content") or []:
@@ -97,17 +134,79 @@ def stream_line(line):
                 content = part.get("content")
                 if isinstance(content, list):
                     content = " ".join(str(c.get("text", "")) for c in content if isinstance(c, dict))
-                return f"  ✕ {_short(content, 300)}"
+                return f"    ✕ Bước này lỗi: {_short(content, 200)}"
         return None
     if kind == "result":
-        head = "✕ LỖI" if event.get("is_error") else "✓ XONG"
+        head = "✕ DỪNG VÌ LỖI" if event.get("is_error") else "✓ HOÀN TẤT"
         return f"\n{head}: {_short(event.get('result') or event.get('subtype'), 1500)}"
     return None
 
 
-def pump_stream(stdout, log):
+def codex_line(line):
+    """Một sự kiện JSON của `codex exec --json` → dòng nhật ký dễ đọc (None = bỏ qua). Hỗ trợ cả dạng cũ {"msg": …}."""
+    line = line.strip()
+    if not line:
+        return None
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return line if not line.startswith(("{", "[")) else None
+    if not isinstance(event, dict):
+        return None
+    kind = event.get("type")
+    item = event.get("item") if isinstance(event.get("item"), dict) else {}
+    itype = item.get("type") or item.get("item_type")
+    if kind == "thread.started":
+        return "▶ Codex bắt đầu làm việc"
+    if kind == "item.started" and itype == "command_execution":
+        return "  • " + describe_command(item.get("command"))
+    if kind == "item.completed":
+        if itype in ("agent_message", "assistant_message"):
+            text = item.get("text") or ""
+            return "💬 " + _short(text, 600) if text.strip() else None
+        if itype == "command_execution":
+            code = item.get("exit_code")
+            return f"    ✕ Lệnh này lỗi (mã {code}), Codex sẽ thử cách khác" if code not in (0, None) else None
+        if itype == "file_change":
+            changes = item.get("changes") or []
+            names = ", ".join(_name(c.get("path")) for c in changes if isinstance(c, dict))[:200]
+            return f"  • Ghi / sửa file «{names}»" if names else "  • Ghi / sửa file"
+        if itype == "todo_list":
+            items = item.get("items") or []
+            done = sum(1 for i in items if isinstance(i, dict) and i.get("completed"))
+            return f"  • Kế hoạch: xong {done}/{len(items)} việc" if items else None
+        if itype == "web_search":
+            return "  • Tìm trên mạng"
+        if itype == "error":
+            return f"    ✕ {_short(item.get('message'), 300)}"
+        return None
+    if kind == "turn.completed":
+        return "\n✓ HOÀN TẤT lượt làm việc."
+    if kind in ("turn.failed", "error"):
+        error = event.get("error") if isinstance(event.get("error"), dict) else {}
+        return f"\n✕ DỪNG VÌ LỖI: {_short(error.get('message') or event.get('message'), 600)}"
+    msg = event.get("msg") if isinstance(event.get("msg"), dict) else None  # bản Codex cũ
+    if msg:
+        mtype = msg.get("type")
+        if mtype == "agent_message":
+            return "💬 " + _short(msg.get("message"), 600)
+        if mtype == "exec_command_begin":
+            return "  • " + describe_command(msg.get("command"))
+        if mtype == "exec_command_end" and msg.get("exit_code") not in (0, None):
+            return f"    ✕ Lệnh này lỗi (mã {msg.get('exit_code')}), Codex sẽ thử cách khác"
+        if mtype == "patch_apply_begin":
+            return "  • Ghi / sửa file"
+        if mtype == "task_complete":
+            return "\n✓ HOÀN TẤT lượt làm việc."
+        if mtype == "error":
+            return f"\n✕ DỪNG VÌ LỖI: {_short(msg.get('message'), 600)}"
+    return None
+
+
+def pump_stream(stdout, log, parse=None):
+    parse = parse or stream_line
     for line in stdout:
-        text = stream_line(line)
+        text = parse(line)
         if text is None:
             continue
         try:
@@ -460,7 +559,9 @@ class Workflows:
         from .agent_cli import find
         return {"claude": bool(find("claude")), "codex": bool(find("codex"))}
 
-    def prompt(self, slug, mode):
+    def prompt(self, slug, mode, task=None):
+        """task: các dòng việc cụ thể của lần chạy này (vd «Kịch bản theo sườn»: sườn đã chọn trong thư viện + chủ đề) —
+        thay cho bước «lấy video ở input/» (workflow không cần video)."""
         data = self.load(slug)
         rel = f"workflows/{slug}"
         roles = "; ".join(f"{SLOT_NAMES[s]} = {a['skill'] or '—'} ({a['role'] or a['name']})" for s, a in data["agents"].items())
@@ -487,11 +588,13 @@ class Workflows:
         if mode == "apply":
             lines.append("BƯỚC 2 — CHỈ sửa kỹ năng theo yêu cầu, KHÔNG chạy workflow. Trả lời ngắn gọn đã sửa những gì.")
         else:
+            source = ["- VIỆC CỦA LẦN CHẠY NÀY (KHÔNG cần video, KHÔNG đọc input/):", *[f"  {t}" for t in task]] if task else [
+                "- Video / dữ liệu vào: thư mục input/ ; kết quả: output/ (theo quy ước trong kỹ năng). Chỉ làm dự án đang "
+                "có trong input/, KHÔNG đọc input-done/ hay kết quả của dự án cũ trong output/."]
             lines += [
                 f"BƯỚC 2 — CHẠY WORKFLOW: {data['command'] or 'chạy kỹ năng điều phối của workflow này'}.",
                 f"- Dùng các kỹ năng trong {rel}/skills/ (đọc SKILL.md của kỹ năng tương ứng khi cần gọi nó).",
-                "- Video / dữ liệu vào: thư mục input/ ; kết quả: output/ (theo quy ước trong kỹ năng). Chỉ làm dự án đang "
-                "có trong input/, KHÔNG đọc input-done/ hay kết quả của dự án cũ trong output/.",
+                *source,
                 "- Trong file JSON kết quả cho tool, thêm trường \"character\": tên nhân vật chính (tiếng Việt) để tool đặt "
                 "tên thư mục kết quả theo nhân vật.",
                 f"- Trong lúc chạy, ghi tiến độ vào output/_status/{slug}.json dạng "
@@ -566,7 +669,8 @@ class Workflows:
         run = self.runs.get(slug)
         return bool(run and run["process"].poll() is None)
 
-    def run(self, slug, engine, mode="run"):
+    def run(self, slug, engine, mode="run", task=None, after=None, label=""):
+        """task: việc cụ thể của lần chạy (xem prompt); after(code): gọi khi chạy xong (vd kiểm kịch bản theo sườn)."""
         if engine not in ("claude", "codex"):
             raise WorkflowError("Chọn Claude Code hoặc Codex.")
         if mode not in ("run", "apply"):
@@ -583,7 +687,7 @@ class Workflows:
             self.sync(slug)
             (self.home / "input").mkdir(parents=True, exist_ok=True)
             (self.home / "output" / "_status").mkdir(parents=True, exist_ok=True)
-            prompt = self.prompt(slug, mode)
+            prompt = self.prompt(slug, mode, task)
             model = model_for(engine, self.home)
             if engine == "claude":
                 # chỉ đọc / ghi file, gọi kỹ năng, chạy python / ffmpeg và vài lệnh xem thư mục — không toàn quyền shell
@@ -594,7 +698,8 @@ class Workflows:
                     args += ["--model", model]
             else:
                 # bản Codex mới bỏ --full-auto: chạy không hỏi, chỉ ghi được trong thư mục HanaMedia
-                args = [exe, "exec", "-s", "workspace-write", "--skip-git-repo-check", "-C", str(self.home)]
+                # --json: từng sự kiện một dòng → app dịch ra tiếng Việt dễ hiểu (không hiện dòng lệnh khó đọc)
+                args = [exe, "exec", "--json", "-s", "workspace-write", "--skip-git-repo-check", "-C", str(self.home)]
                 if model:
                     args += ["-m", model]
                 args.append("-")
@@ -602,12 +707,12 @@ class Workflows:
             runs.mkdir(exist_ok=True)
             log_path = runs / f"{time.strftime('%Y%m%d-%H%M%S')}-{engine}-{mode}.log"
             log = open(log_path, "w", encoding="utf-8", errors="replace")
-            log.write(f"# {engine} · {'chỉ sửa kỹ năng' if mode == 'apply' else 'chạy workflow'} · {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+            log.write(f"# {'Claude Code' if engine == 'claude' else 'Codex'} · {'chỉ sửa kỹ năng' if mode == 'apply' else 'chạy workflow'}"
+                      f" · bắt đầu {time.strftime('%H:%M:%S %d/%m/%Y')}\n\n")
             log.flush()
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            stream = engine == "claude"
             process = subprocess.Popen(args, cwd=str(self.home), stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE if stream else log, stderr=subprocess.STDOUT,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        creationflags=flags, text=True, encoding="utf-8", errors="replace", env=run_env())
             try:
                 process.stdin.write(prompt)
@@ -615,13 +720,13 @@ class Workflows:
             except OSError:
                 pass
             self.runs[slug] = {"process": process, "log": log_path, "engine": engine, "mode": mode,
-                               "started": time.time(), "handle": log}
-            if stream:
-                threading.Thread(target=pump_stream, args=(process.stdout, log), daemon=True).start()
-            threading.Thread(target=self._finish, args=(slug, process, log, mode), daemon=True).start()
+                               "started": time.time(), "handle": log, "label": clean(label, 200)}
+            threading.Thread(target=pump_stream, args=(process.stdout, log, stream_line if engine == "claude" else codex_line),
+                             daemon=True).start()
+            threading.Thread(target=self._finish, args=(slug, process, log, mode, after), daemon=True).start()
         return self.status(slug)
 
-    def _finish(self, slug, process, log, mode):
+    def _finish(self, slug, process, log, mode, after=None):
         process.wait()
         if process.stdout is not None:
             time.sleep(.3)  # để luồng đọc stream-json ghi nốt dòng cuối
@@ -634,6 +739,11 @@ class Workflows:
             self.sync(slug)  # AI vừa sửa kỹ năng gốc → chép lại cho Claude Code / Codex / zip
         except (OSError, WorkflowError):
             pass
+        if after:
+            try:
+                after(process.returncode)
+            except Exception:  # noqa: BLE001 — bước kiểm sau khi chạy không được làm hỏng luồng nền
+                pass
 
     def stop(self, slug):
         run = self.runs.get(slug)
@@ -645,7 +755,7 @@ class Workflows:
         run = self.runs.get(slug)
         info = {"running": False, "engine": "", "mode": "", "log": "", "code": None, "started": None}
         if run:
-            info.update(running=run["process"].poll() is None, engine=run["engine"], mode=run["mode"],
+            info.update(running=run["process"].poll() is None, engine=run["engine"], mode=run["mode"], label=run.get("label", ""),
                         code=run["process"].poll(), started=run["started"], log=self.read_tail(run["log"], 6000))
         status_file = self.home / "output" / "_status" / f"{slug}.json"
         try:
