@@ -365,6 +365,11 @@ class Engine:
                         if reference:
                             self.launch(self.work_reference, *reference, self.headless)
                             pair = reference
+                        else:
+                            training = self.store.training.claim()  # Huấn luyện Muse: tin nhắn chữ, khi tài khoản rảnh
+                            if training:
+                                self.launch(self.work_training, *training, self.headless)
+                                pair = training
                     if not pair:
                         pair = (self.store.claim(self.limit) if self.enabled and self.license_ok()
                                 and time.monotonic() >= self.network_pause else None)
@@ -701,6 +706,45 @@ class Engine:
                 self.store.mark_limited(account["id"], getattr(error, "until", 0), message)
             else:
                 refs.release_account(account["id"], state, message[:300] if state != "ready" else "")
+        finally:
+            self.release_tab(browser)
+            if target is not None:
+                import shutil
+                shutil.rmtree(target, ignore_errors=True)
+            self.changed.set()
+
+    def work_training(self, run, account, headless):
+        """Gửi tin nhắn huấn luyện cho một tài khoản Muse và lưu câu trả lời. Đã gửi mà lỗi → chưa rõ, không gửi lại."""
+        from . import muse_training  # noqa: F401  (gắn send_training vào MuseBrowser)
+        training = self.store.training
+        browser = target = None
+        try:
+            target = self.data / "training-downloads" / run["id"]
+            target.mkdir(parents=True, exist_ok=True)
+            browser = self.session({"id": run["id"]}, account, headless, target)
+            browser.phase = lambda value: None
+            browser.url_seen = lambda url, run_id=run["id"]: training.url(run_id, url)
+            reply = browser.send_training(run["text"], lambda: training.submitting(run["id"]))
+            training.complete(run["id"], reply)
+            training.release_account(account["id"])
+        except Exception as error:
+            known = isinstance(error, MuseFailure)
+            message = str(error) if known else (f"Lỗi Chrome/trang Muse khi huấn luyện ({self.log_error({'id': run['id']}, account, error)}).")
+            training.fail(run["id"], message)
+            state = error.state if known else "ready"
+            alive = bool(browser) and self.alive(browser)
+            ready = False
+            if alive:
+                try:
+                    ready = browser.session_ready()
+                except Exception:
+                    ready = False
+            if browser and not ready:
+                self.drop_browser(account["id"], browser)
+                browser = None
+                if alive:
+                    state = "attention"
+            training.release_account(account["id"], state, message[:300] if state != "ready" else "")
         finally:
             self.release_tab(browser)
             if target is not None:

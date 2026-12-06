@@ -6,10 +6,12 @@ Không có đăng nhập hàng loạt, không lưu mật khẩu / OTP trong app.
 """
 import time
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QDialog, QDoubleSpinBox, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLineEdit,
+                               QPlainTextEdit, QVBoxLayout, QWidget)
 
 from .. import icons
+from ..api import run_async
 from ..base import Page, scroll_page
 from ..widgets import (Pill, StatCard, Switch, button, colors, confirm, field, fill, kv_row, label, note, page_header, row, section,
                        stat_row, switch_row, table)
@@ -128,6 +130,101 @@ def _cell(widget):
     return holder
 
 
+class TrainingDialog(QDialog):
+    """Huấn luyện Muse: nhập một tin nhắn (kiến thức, quy tắc, danh sách công cụ…), chọn tài khoản, app gửi lần lượt cho từng
+    tài khoản khi rảnh và lưu câu trả lời của Muse."""
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page = page
+        self.setWindowTitle("Huấn luyện Muse")
+        self.resize(820, 680)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+        lay.addWidget(label("Huấn luyện Muse", "h2"))
+        lay.addWidget(note("Nội dung được gửi thành <b>một tin nhắn</b> vào Muse của từng tài khoản đã chọn, lần lượt khi tài khoản "
+                           "rảnh (không chen vào video / ảnh đang tạo). Muse chỉ ghi nhớ lâu dài nếu tài khoản bật bộ nhớ / "
+                           "cá nhân hóa của Muse. Đã gửi mà lỗi thì <b>không tự gửi lại</b>.", "info", "help"))
+        self.text = QPlainTextEdit()
+        self.text.setPlaceholderText("Dán nội dung huấn luyện, ví dụ quy tắc viết prompt, kiến thức, danh sách công cụ…")
+        self.text.setMinimumHeight(180)
+        lay.addWidget(field("Nội dung huấn luyện", self.text))
+        self.count = label("", "muted")
+        self.text.textChanged.connect(self._count)
+        lay.addWidget(self.count)
+        accs = QWidget()
+        grid = QGridLayout(accs)
+        grid.setContentsMargins(0, 0, 0, 0)
+        self.boxes = {}
+        for i, a in enumerate(page.accounts):
+            box = QCheckBox(a.get("email") or a["id"])
+            box.setChecked(bool(a.get("enabled")))
+            box.setEnabled(bool(a.get("enabled")))
+            grid.addWidget(box, i // 3, i % 3)
+            self.boxes[a["id"]] = box
+        lay.addWidget(label("Gửi cho tài khoản", "fieldLabel"))
+        lay.addWidget(accs if self.boxes else label("Chưa có tài khoản Muse.", "muted"))
+        self.send = button("Gửi cho tài khoản đã chọn", primary=True, icon="sparkles", slot=self.start)
+        lay.addWidget(row(self.send, button("Hủy lượt đang chờ", slot=self.cancel), None, stretch_end=False))
+        self.runs = table(["TÀI KHOẢN", "TRẠNG THÁI", "MUSE TRẢ LỜI / LỖI", ""], stretch_col=2)
+        self.runs.setMinimumHeight(180)
+        self.runs.setColumnWidth(0, 200)
+        self.runs.setColumnWidth(1, 130)
+        lay.addWidget(label("Lần huấn luyện gần nhất", "fieldLabel"))
+        lay.addWidget(self.runs, 1)
+        lay.addWidget(row(None, button("Đóng", slot=self.accept), stretch_end=False))
+        self.max_text = 20000
+        self.timer = QTimer(self, interval=3000, timeout=self.load)
+        self.timer.start()
+        self._count()
+        self.load()
+
+    def _count(self):
+        n = len(self.text.toPlainText().strip())
+        self.count.setText(f"{n:,} / {self.max_text:,} ký tự".replace(",", "."))
+
+    def load(self):
+        run_async(lambda: self.page.api.get("/api/muse-training"), self.show_runs, lambda _e: None)
+
+    def show_runs(self, data):
+        self.max_text = (data or {}).get("max_text") or self.max_text
+        trainings = (data or {}).get("trainings") or []
+        runs = trainings[0]["runs"] if trainings else []
+        kinds = {"done": "ok", "waiting": "muted", "running": "accent", "error": "danger", "uncertain": "warn", "cancelled": "muted"}
+        rows = []
+        for r in runs:
+            act = (button("Gửi lại", slot=lambda _=False, rid=r["id"]: self.retry(rid)) if r["status"] == "error" else "")
+            rows.append([r["email"], Pill(r["status_name"], kinds.get(r["status"], "muted")),
+                         " ".join(str(r.get("reply") or r.get("error") or "").split())[:300], act])
+        fill(self.runs, rows)
+
+    def start(self):
+        ids = [i for i, b in self.boxes.items() if b.isChecked()]
+        text = self.text.toPlainText().strip()
+        if not text:
+            self.page.toast("Nhập nội dung huấn luyện trước.", True)
+            return
+        if not ids:
+            self.page.toast("Chọn ít nhất một tài khoản.", True)
+            return
+        if not confirm(self, f"Gửi nội dung này ({len(text):,} ký tự) cho {len(ids)} tài khoản Muse?".replace(",", ".")):
+            return
+        self.page.call(lambda: self.page.api.post("/api/muse-training/start", {"text": text, "account_ids": ids}),
+                       done=self.show_runs, ok_message=lambda r: f"Đã xếp hàng huấn luyện {r.get('accounts')} tài khoản.")
+
+    def retry(self, run_id):
+        self.page.call(lambda: self.page.api.post("/api/muse-training/retry", {"run_id": run_id}), done=self.show_runs,
+                       ok_message="Đã xếp hàng gửi lại.")
+
+    def cancel(self):
+        self.page.call(lambda: self.page.api.post("/api/muse-training/cancel", {}), done=self.show_runs,
+                       ok_message=lambda r: f"Đã hủy {r.get('cancelled', 0)} lượt đang chờ.")
+
+    def done(self, result):
+        self.timer.stop()
+        super().done(result)
+
+
 class AccountsPage(Page):
     key = "accounts"
     title = "Tài khoản Muse"
@@ -151,7 +248,8 @@ class AccountsPage(Page):
         self.search.addAction(icons.icon("search", colors()["muted"]), QLineEdit.LeadingPosition)
         self.search.textChanged.connect(lambda _t: (setattr(self, "_sig", None), self.render()))
         self.search.setFixedWidth(160)
-        lay.addWidget(row(self.search, button("Kiểm tra tất cả", icon="refresh", slot=self.check_all), None, stretch_end=False))
+        lay.addWidget(row(self.search, button("Kiểm tra tất cả", icon="refresh", slot=self.check_all),
+                          button("Huấn luyện Muse", primary=True, icon="sparkles", slot=self.open_training), None, stretch_end=False))
 
         self.table = table(["EMAIL", "TRẠNG THÁI", "CREDIT DỰ KIẾN", "CHẾ ĐỘ CHAT", "TAB", "THAO TÁC"], stretch_col=0)
         self.table.setAlternatingRowColors(False)
@@ -284,6 +382,9 @@ class AccountsPage(Page):
         self.post("/api/accounts/check", {"id": a["id"]}, ok_message=lambda r: (
             "Đang kiểm tra phiên Muse của tài khoản này." if r.get("queued") else
             "Tài khoản đang chạy: không kiểm tra để khỏi chen vào tác vụ." if r.get("busy") else "Tài khoản đã có trong hàng kiểm tra."))
+
+    def open_training(self):
+        TrainingDialog(self).exec()
 
     def check_all(self):
         self.post("/api/accounts/check-all", {}, ok_message=lambda r: (

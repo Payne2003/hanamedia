@@ -161,6 +161,8 @@ class Store:
             migrate_characters(db)
             db.executescript(REFERENCE_SCHEMA)  # ảnh cảnh, tác vụ tạo ảnh tham chiếu, lượt chạy Reference Studio
             migrate_references(db)
+            from .muse_training import SCHEMA as TRAINING_SCHEMA
+            db.executescript(TRAINING_SCHEMA)  # Huấn luyện Muse: một tin nhắn gửi lần lượt cho từng tài khoản
             columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
             migrations = {
                 "images": "TEXT NOT NULL DEFAULT '[]'",
@@ -210,6 +212,8 @@ class Store:
                 stitch_output TEXT, stitch_error TEXT NOT NULL DEFAULT '', created REAL NOT NULL)""")
         self.characters = CharacterRegistry(self)
         self.references = ReferenceStudio(self)
+        from .muse_training import MuseTraining
+        self.training = MuseTraining(self)
         from .production import ProductionBoard
         self.production = ProductionBoard(self)
         self.media = MediaLibrary(self)
@@ -242,6 +246,7 @@ class Store:
                        "health_before='' WHERE health='CHECKING'")
         self.characters.recover_image_tasks()
         self.references.recover()
+        self.training.recover()
         self.recover_lost_videos()
 
     def recover_lost_videos(self):
