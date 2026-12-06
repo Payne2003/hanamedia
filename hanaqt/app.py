@@ -351,6 +351,9 @@ class MainWindow(QMainWindow):
     def _got_features(self, features):
         self.features = features or {}
         self.nav_buttons["voice"].setVisible(bool(self.features.get("ai_voice")))
+        self.nav_buttons["references"].setVisible(bool(self.features.get("reference_studio")))
+        if not self.features.get("reference_studio") and self.stack.currentWidget() is self.pages.get("references"):
+            self.show_page("studio")
         for page in self.pages.values():
             if hasattr(page, "on_features"):
                 page.on_features(self.features)

@@ -146,6 +146,11 @@ class LicenseTests(unittest.TestCase):
         self.client.activate(token)
         self.assertTrue(self.client.allows("universal"))
         self.assertFalse(self.client.allows("ai_voice"))
+        self.assertFalse(self.client.allows("reference_studio"))  # tạo ảnh: chỉ khách được tick
+        _, token = self.create(name="Khách tạo ảnh", permissions=["create_jobs", "upload_media", "reference_studio"])
+        self.client.activate(token)
+        self.assertTrue(self.client.allows("reference_studio"))
+        self.assertFalse(self.client.allows("universal"))
         from runner.license import LicenseError, clean_record
         with self.assertRaises(LicenseError):
             clean_record({"name": "x", "role": "user", "permissions": ["bay-bong"]})

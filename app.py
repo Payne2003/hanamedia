@@ -275,6 +275,8 @@ class AppServer(ThreadingHTTPServer):
         self.license = licensing.LicenseManager(store, self.data_dir)
         try:  # hết hạn trong lúc đang chạy: bộ chạy ngừng nhận tác vụ mới (tác vụ đang chạy vẫn làm xong)
             engine.license_ok = lambda: self.license.allows("create_jobs")
+            # Tạo ảnh (Reference Studio) là chức năng riêng: chỉ máy Super Admin / tài khoản được tick mới chạy nền.
+            engine.reference_ok = lambda: self.license.allows("reference_studio")
         except AttributeError:
             pass
         from runner.updater import Updater
@@ -832,6 +834,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"error": str(error)}, 404)
         if path == "/api/projects":
             return self.reply({"projects": self.server.store.characters.projects()})
+        if path.startswith("/api/references/") and not self.can("reference_studio"):
+            return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
             store = self.server.store
             with store.connect() as db:
@@ -1047,6 +1051,8 @@ class Handler(BaseHTTPRequestHandler):
         context = self.server.license.issuer_context()
         return bool(context) and context["mode"] == "root"
 
+    REFERENCE_DENIED = "Tài khoản chưa được cấp chức năng Reference Studio (tạo ảnh). Liên hệ Super Admin để được bật."
+
     def can(self, feature):
         """Chức năng riêng (AI Voice, Thoại phim): máy Super Admin, hoặc tài khoản được tick quyền đó trong bản quyền."""
         return self.is_owner() or self.server.license.allows(feature)
@@ -1060,6 +1066,7 @@ class Handler(BaseHTTPRequestHandler):
         return {"owner": owner, "ai_voice": owner or self.server.license.allows("ai_voice"),
                 "narration": owner or self.server.license.allows("narration"),
                 "universal": owner or self.server.license.allows("universal"),
+                "reference_studio": owner or self.server.license.allows("reference_studio"),
                 "veo_short": False}  # Short Veo hàng loạt đã bỏ
 
     def short_action(self, path, body):
@@ -1644,7 +1651,7 @@ class Handler(BaseHTTPRequestHandler):
                 with store.connect() as db:  # dự án tạo bởi bản trước (chưa có folder_key): nhập tiếp vào chính dự án đó
                     db.execute("UPDATE projects SET folder_key=? WHERE id=? AND folder_key=''", (key, legacy))
             record = store.references.sync_workflow(data["name"], data, key, Path(file).parent)
-            if store.setting("reference_auto", False) is True:
+            if store.setting("reference_auto", False) is True and self.can("reference_studio"):
                 # Người dùng bật "Tự tạo ảnh tham chiếu khi nhập kịch bản": bắt đầu lượt tạo Master + ảnh cảnh (chỉ ảnh)
                 options = store.setting("reference_options", {})
                 try:
@@ -2361,6 +2368,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/content/web-stop":
                 (self.server.chatgpt_web if body.get("engine") == "chatgpt" else self.server.gemini_web).cancel()
             elif path.startswith("/api/references/"):
+                if not self.can("reference_studio"):
+                    return self.reply({"error": self.REFERENCE_DENIED}, 403)
                 return self.reference_action(path[len("/api/references/"):], body)
             elif path == "/api/open-folder":
                 folder = store.setting("output_folder")

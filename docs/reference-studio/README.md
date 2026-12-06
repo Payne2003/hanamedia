@@ -7,6 +7,17 @@ Mục tiêu: đưa kịch bản vào HanaMedia, bật **Tự động tạo & gá
 3. Gắn các ảnh này vào prompt video của từng cảnh và chuyển prompt sang chế độ **Ảnh → Video**.
 4. **Không gửi** prompt nào đi khi còn thiếu ảnh, ảnh đã cũ hoặc có quá 10 ảnh.
 
+## Cấp chức năng cho khách
+
+Reference Studio (tạo ảnh Master, ảnh cảnh, Agent QC) là **chức năng riêng**, giống AI Voice, Thoại phim và Universal:
+
+- Máy Super Admin luôn dùng được.
+- Khách chỉ thấy mục **Reference Studio** khi Super Admin tick quyền **Reference Studio** cho tài khoản bản quyền của họ: trang **Bản quyền › tài khoản › Quyền**, rồi gia hạn hoặc đăng lại key. Máy khách tự nhận key mới.
+- Khách chưa được cấp thì:
+  - menu bị ẩn và API `/api/references/*` trả 403;
+  - bộ chạy nền không tạo ảnh, không chạy QC;
+  - nhập kịch bản không tự bật tạo ảnh.
+
 ## Cách dùng
 
 1. Nhập kết quả workflow kịch bản ở **Không gian Agent** như trước. Mỗi kết quả là một dự án.
@@ -105,6 +116,7 @@ Kiểm thử chỉ dùng ảnh PNG tạo tại chỗ và trình duyệt giả, *
 | Prompt Master là turnaround sheet nhiều góc; prompt cảnh là storyboard 2 hoặc 4 khung theo độ dài cảnh | PASS | `PromptAndQCTests` |
 | Agent QC: đọc báo cáo JSON, lỗi nghiêm trọng thì Không đạt; tự duyệt chỉ khi Đạt; Không đạt thì giữ ảnh, tạo lại theo gợi ý phải xác nhận; lỗi AI không tự chạy lại; khởi động lại không gửi lại | PASS (AI giả lập) | `PromptAndQCTests`, `test_qc_settings_validated` |
 | **Agent QC với AI thật** (Gemini / ChatGPT / Claude) | **Chưa kiểm chứng** | Môi trường phát triển không có khóa AI. |
+| Khách không có quyền Reference Studio: API trả 403, không bắt đầu lượt tạo ảnh, `/api/features` báo tắt; khách được tick thì dùng được | PASS | `test_customer_without_reference_feature_is_refused`, `test_feature_permissions_ai_voice_and_narration` |
 | API: thiếu khóa phiên trả 403; tạo thêm phải xác nhận | PASS | `ReferenceHTTPTests` |
 | Giao diện 4 tab ở 1600×1000, 1366×768, 960×640, sáng và tối | PASS | Ảnh trong `screenshots/` (dữ liệu mẫu), smoke Qt |
 | Bộ chọn ảnh kết quả và file chẩn đoán (chạy trên Chromium với trang mẫu kiểu Muse): chỉ lấy ảnh lớn trong lượt trả lời của đúng prompt; file chẩn đoán không còn chữ | PASS (trang mẫu, không phải Muse thật) | Chạy tay bằng Playwright |

@@ -80,6 +80,7 @@ class Engine:
         self.flow_closed = threading.Event()
         self.gate = None  # SharedProfile khi bật "Tài khoản chung"
         self.license_ok = lambda: True  # AppServer thay bằng kiểm tra bản quyền
+        self.reference_ok = lambda: True  # AppServer: chỉ tài khoản có chức năng Reference Studio mới tạo ảnh / QC
         self.flow_busy = False
         self.flow_status = ("Sẵn sàng mở Flow · hồ sơ Chrome riêng của tool" if (self.flow_profile.parent / "Local State").exists()
                             else "Chưa đăng nhập Google Flow: vào Cài đặt → Google Flow → Đăng nhập")
@@ -108,7 +109,7 @@ class Engine:
         while not self.closing:
             job = None
             try:
-                job = self.store.references.qc.claim()
+                job = self.store.references.qc.claim() if self.reference_ok() else None
                 if job:
                     self.store.references.qc.run_one(job)
                     self.changed.set()
@@ -360,7 +361,7 @@ class Engine:
                     if self.license_ok() and time.monotonic() >= self.network_pause:
                         # Ảnh tham chiếu (Reference Studio) trước video: prompt video của dự án đó còn chờ ảnh. Chỉ tạo ảnh
                         # khi người dùng đã bấm "Tự động tạo & gán" (lượt chạy của dự án), không phụ thuộc nút Chạy video.
-                        reference = self.store.claim_reference(self.reference_limit())
+                        reference = self.store.claim_reference(self.reference_limit()) if self.reference_ok() else None
                         if reference:
                             self.launch(self.work_reference, *reference, self.headless)
                             pair = reference
