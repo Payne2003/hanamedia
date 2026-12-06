@@ -192,6 +192,67 @@ class PlanAndGenerateTests(Base):
             self.refs.set_state(self.project, "paused")
 
 
+class MultiProjectQueueTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.second = self.refs.sync_workflow("Phim hai", script(), "dtest1111111111111111")["project_id"]
+
+    def states(self):
+        with self.store.connect() as db:
+            return {r["project_id"]: (r["state"], r["queue_active"]) for r in db.execute("SELECT * FROM reference_runs")}
+
+    def tick(self):
+        self.refs._queued = 0  # bỏ giới hạn 5 giây giữa các lần chuyển lượt
+
+    def test_projects_run_one_after_another_in_chosen_order(self):
+        queue = self.refs.start_queue([self.second, self.project], {"aspect": "9:16"})
+        self.assertEqual([q["project_id"] for q in queue], [self.second, self.project])
+        self.assertEqual([q["status"] for q in queue], ["running", "queued"])
+        self.assertEqual(queue[1]["text"], "Chờ lượt #1")
+        # Chỉ tác vụ của dự án đầu được nhận; dự án sau chưa có tác vụ nào.
+        while True:
+            self.tick()
+            claimed = self.store.claim_reference(5)
+            if not claimed or claimed[0]["project_id"] != self.second:
+                break
+            task, account = claimed
+            self.assertEqual(task["project_id"], self.second)
+            self.refs.submitting(task["id"])
+            self.refs.complete(task["id"], png())
+            self.refs.release_account(account["id"])
+            # Master đã duyệt → thêm ảnh cảnh của dự án đầu; vẫn chưa sang dự án sau
+            view = self.refs.overview(self.second)
+            for char in view["characters"]:
+                if not char["master_token"] and char["assets"]:
+                    self.store.characters.approve_asset(char["assets"][-1]["id"])
+        # Dự án đầu hết ảnh cần tạo → tự sang dự án kế
+        self.assertEqual(claimed[0]["project_id"], self.project)
+        states = self.states()
+        self.assertEqual(states[self.project], ("running", 1))
+        self.assertEqual(states[self.second][1], 0)
+        queue = self.refs.queue()
+        self.assertEqual(queue[0]["status"], "review")  # ảnh cảnh của dự án đầu đang chờ duyệt
+        self.assertIn("chờ duyệt", queue[0]["text"])
+        self.assertEqual(queue[1]["status"], "running")
+
+    def test_paused_head_holds_the_queue_and_cancel_drops_waiting_projects(self):
+        self.refs.start_queue([self.project, self.second])
+        self.refs.set_state(self.project, "paused")
+        self.tick()
+        self.assertIsNone(self.store.claim_reference(5))
+        self.assertEqual(self.states()[self.second], ("queued", 0))
+        self.assertEqual([q["status"] for q in self.refs.queue()], ["paused", "queued"])
+        self.assertEqual(self.refs.cancel_queue(), 1)
+        self.assertEqual(self.states()[self.second], ("paused", 0))
+        self.assertEqual([q["project_id"] for q in self.refs.queue()], [self.project])
+
+    def test_bad_input_is_refused(self):
+        for bad in ([], None, ["x" * 32], [self.project, "f" * 32]):
+            with self.assertRaises(ValueError):
+                self.refs.start_queue(bad)
+        self.assertEqual(self.refs.queue(), [])
+
+
 class FakeQCApi:
     def __init__(self, answers):
         self.answers = list(answers)
@@ -694,6 +755,17 @@ class ReferenceHTTPTests(Base):
         self.assertEqual(self.refs.overview(self.project)["run"]["state"], "idle")  # không bắt đầu lượt tạo ảnh nào
         self.server.license.allows = allows
         self.assertEqual(self.request("GET", "/api/references/projects")[0], 200)
+
+    def test_queue_via_api(self):
+        second = self.refs.sync_workflow("Phim hai", script(), "dtest1111111111111111")["project_id"]
+        status, data = self.request("POST", "/api/references/queue-start",
+                                    {"project_ids": [self.project, second], "options": {"max_tasks": 50}})
+        self.assertEqual((status, [q["status"] for q in data["queue"]]), (200, ["running", "queued"]))
+        status, data = self.request("GET", "/api/references/projects")
+        self.assertEqual([q["project_id"] for q in data["queue"]], [self.project, second])
+        status, data = self.request("POST", "/api/references/queue-cancel", {})
+        self.assertEqual((status, data["cancelled"]), (200, 1))
+        self.assertEqual(self.request("POST", "/api/references/queue-start", {"project_ids": []})[0], 400)
 
     def test_choose_accounts_via_api(self):
         status, data = self.request("POST", "/api/references/accounts", {"ids": [f"{1:032x}"]})

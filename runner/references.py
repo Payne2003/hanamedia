@@ -55,6 +55,10 @@ SCENE_COLUMNS = {
     "ref_prompt": "TEXT NOT NULL DEFAULT ''",    # prompt ẢNH mở đầu (khác prompt video)
     "removed": "INTEGER NOT NULL DEFAULT 0",     # cảnh đã bị bỏ khỏi bản kịch bản mới (giữ để không mất liên kết job)
 }
+RUN_COLUMNS = {
+    "queue_pos": "REAL",                          # thứ tự trong hàng chờ nhiều dự án (NULL = không xếp hàng)
+    "queue_active": "INTEGER NOT NULL DEFAULT 0", # 1 = dự án đang tới lượt của hàng chờ
+}
 PROJECT_COLUMNS = {
     "refs_enabled": "INTEGER NOT NULL DEFAULT 0",
     "folder_key": "TEXT NOT NULL DEFAULT ''",
@@ -72,7 +76,7 @@ ASPECTS = ("16:9", "9:16", "1:1", "4:3", "3:4")
 
 
 def migrate(db):
-    for table, columns in (("scenes", SCENE_COLUMNS), ("projects", PROJECT_COLUMNS)):
+    for table, columns in (("scenes", SCENE_COLUMNS), ("projects", PROJECT_COLUMNS), ("reference_runs", RUN_COLUMNS)):
         have = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
         for name, declaration in columns.items():
             if name not in have:
@@ -534,6 +538,98 @@ class ReferenceStudio:
         self.map_apply(project_id)
         return planned
 
+    # ---------- hàng chờ nhiều dự án: chạy lần lượt từng dự án ----------
+    def start_queue(self, project_ids, options=None):
+        """Xếp các dự án đã chọn vào hàng chờ theo đúng thứ tự: dự án đầu chạy ngay, dự án sau chờ lượt; dự án đang chạy hết
+        ảnh cần tạo thì tự sang dự án kế tiếp (ảnh chờ duyệt của dự án trước vẫn tiếp tục khi bạn duyệt)."""
+        if not isinstance(project_ids, list) or not project_ids:
+            raise ValueError("Chọn ít nhất một dự án.")
+        ids = list(dict.fromkeys(project_ids))
+        for pid in ids:
+            check_id(pid, "Dự án")
+        max_tasks, aspect, auto = self.check_options(options)
+        now = time.time()
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            known = {r[0] for r in db.execute(f"SELECT id FROM projects WHERE id IN ({','.join('?' * len(ids))})", ids)}
+            if len(known) != len(ids):
+                raise ValueError("Có dự án không còn tồn tại. Làm mới rồi chọn lại.")
+            last = db.execute("SELECT max(queue_pos) FROM reference_runs WHERE queue_pos IS NOT NULL").fetchone()[0] or 0
+            for i, pid in enumerate(ids):
+                db.execute("UPDATE projects SET refs_enabled=1,updated=? WHERE id=?", (now, pid))
+                db.execute("""INSERT INTO reference_runs(project_id,state,auto_approve,max_tasks,created_tasks,aspect,created,updated,
+                              queue_pos,queue_active) VALUES(?, 'queued', ?, ?, 0, ?, ?, ?, ?, 0) ON CONFLICT(project_id) DO UPDATE
+                              SET state='queued',auto_approve=excluded.auto_approve,max_tasks=excluded.max_tasks,created_tasks=0,
+                              aspect=excluded.aspect,updated=excluded.updated,queue_pos=excluded.queue_pos,queue_active=0""",
+                           (pid, auto, max_tasks, aspect, now, now, max(last, now) + i + 1))
+        self.advance_queue()
+        return self.queue()
+
+    def cancel_queue(self):
+        """Bỏ các dự án đang chờ lượt (dự án đang chạy vẫn chạy tiếp; tạm dừng riêng ở dự án đó nếu muốn)."""
+        with self.store.connect() as db:
+            n = db.execute("""UPDATE reference_runs SET state='paused',queue_pos=NULL,queue_active=0,updated=?
+                              WHERE state='queued'""", (time.time(),)).rowcount
+        return n
+
+    def advance_queue(self):
+        """Dự án đang tới lượt đã hết ảnh chờ / đang tạo → xong lượt; chưa có dự án tới lượt → mở dự án chờ đầu tiên."""
+        with self.store.connect() as db:
+            head = db.execute("SELECT * FROM reference_runs WHERE queue_active=1 ORDER BY queue_pos LIMIT 1").fetchone()
+        if head:
+            if head["state"] != "running":
+                return  # dự án đang tới lượt bị tạm dừng: cả hàng chờ dừng theo
+            try:
+                self.plan(head["project_id"])
+            except ValueError:
+                pass
+            with self.store.connect() as db:
+                active = db.execute("""SELECT count(*) FROM reference_tasks WHERE project_id=? AND status IN ('waiting','running')""",
+                                    (head["project_id"],)).fetchone()[0]
+                if active:
+                    return
+                db.execute("UPDATE reference_runs SET queue_active=0,updated=? WHERE project_id=?", (time.time(), head["project_id"]))
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            nxt = db.execute("SELECT project_id FROM reference_runs WHERE state='queued' ORDER BY queue_pos LIMIT 1").fetchone()
+            if not nxt:
+                return
+            db.execute("UPDATE reference_runs SET state='running',queue_active=1,updated=? WHERE project_id=?",
+                       (time.time(), nxt["project_id"]))
+        self.plan(nxt["project_id"])
+        self.map_apply(nxt["project_id"])
+
+    def queue(self):
+        """Các dự án trong hàng chờ, theo thứ tự, kèm trạng thái dễ hiểu và số ảnh."""
+        with self.store.connect() as db:
+            rows = db.execute("""SELECT r.*, p.name FROM reference_runs r JOIN projects p ON p.id=r.project_id
+                                 WHERE r.queue_pos IS NOT NULL ORDER BY r.queue_pos""").fetchall()
+            out, waiting_no = [], 0
+            for r in rows:
+                counts = {k: 0 for k in TASK_STATUSES}
+                for c in db.execute("SELECT status,count(*) n FROM reference_tasks WHERE project_id=? GROUP BY status",
+                                    (r["project_id"],)):
+                    counts[c["status"]] = c["n"]
+                busy = counts["waiting"] + counts["running"]
+                if r["state"] == "queued":
+                    waiting_no += 1
+                    status, text = "queued", f"Chờ lượt #{waiting_no}"
+                elif r["state"] == "paused":
+                    status, text = "paused", "Tạm dừng"
+                elif r["queue_active"]:
+                    status, text = "running", f"Đang tạo ảnh · còn {busy} ảnh"
+                elif counts["candidate"] or counts["uncertain"] or counts["error"]:
+                    status, text = "review", "Xong lượt · " + " · ".join(x for x in (
+                        f"{counts['candidate']} ảnh chờ duyệt" if counts["candidate"] else "",
+                        f"{counts['error'] + counts['uncertain']} ảnh cần xem" if counts["error"] or counts["uncertain"] else "") if x)
+                else:
+                    status, text = "done", "Xong"
+                done = counts["approved"] + counts["candidate"]
+                total = done + busy + counts["error"] + counts["uncertain"]
+                out.append({"project_id": r["project_id"], "name": r["name"], "status": status, "text": text,
+                            "done": done, "total": total, "counts": counts})
+        return out
+
     def set_state(self, project_id, state):
         check_id(project_id, "Dự án")
         if state not in ("running", "paused"):
@@ -630,6 +726,12 @@ class ReferenceStudio:
     def claim(self, limit=1):
         """Nhận MỘT tác vụ ảnh đang chờ của dự án đang chạy + một tài khoản Muse rảnh (đánh dấu bận trong cùng giao dịch).
         Tác vụ ảnh cảnh: kiểm tra lại Master đầu vào còn đúng; đổi rồi thì hủy tác vụ (lập lại kế hoạch)."""
+        if time.monotonic() - getattr(self, "_queued", 0) >= 5:  # hàng chờ nhiều dự án: chuyển lượt (tối đa 5 giây / lần)
+            self._queued = time.monotonic()
+            try:
+                self.advance_queue()
+            except ValueError:
+                pass
         with self.store.connect() as db:
             if not db.execute("SELECT 1 FROM reference_runs WHERE state='running'").fetchone():
                 return None
