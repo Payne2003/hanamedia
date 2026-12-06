@@ -55,7 +55,9 @@ Reference Studio (tạo ảnh Master, ảnh cảnh, Agent QC) là **chức năng
 Ở tab **Tổng quan**, khối **Agent QC ảnh**:
 
 1. Bật QC.
-2. Chọn AI dùng để kiểm tra (Gemini / ChatGPT / Claude). App dùng khóa ở *Cài đặt › Khóa AI*.
+2. Chọn AI dùng để kiểm tra:
+   - Mặc định: **Claude Code / Codex đã cài và đăng nhập trên máy**. App giao cho CLI kỹ năng `reference-image-qc` (SKILL.md) và các ảnh; CLI chỉ được đọc, không sửa gì. Không cần khóa API. Cài và đăng nhập ở *Không gian Agent › Kiểm tra máy*.
+   - Hoặc Gemini / ChatGPT / Claude qua khóa API ở *Cài đặt › Kết nối AI*.
 3. Đặt điểm tối thiểu (mặc định 75).
 
 Mỗi ảnh vừa tạo được gửi cho Agent QC kèm prompt tạo ảnh và ảnh Master. Agent chấm theo checklist:
@@ -115,6 +117,7 @@ Kiểm thử chỉ dùng ảnh PNG tạo tại chỗ và trình duyệt giả, *
 | Chỉ tạo ảnh bằng tài khoản đã chọn; không chọn = mọi tài khoản; id lạ bị từ chối | PASS | `AccountChoiceTests`, `test_choose_accounts_via_api` |
 | Prompt Master là turnaround sheet nhiều góc; prompt cảnh là storyboard 2 hoặc 4 khung theo độ dài cảnh | PASS | `PromptAndQCTests` |
 | Agent QC: đọc báo cáo JSON, lỗi nghiêm trọng thì Không đạt; tự duyệt chỉ khi Đạt; Không đạt thì giữ ảnh, tạo lại theo gợi ý phải xác nhận; lỗi AI không tự chạy lại; khởi động lại không gửi lại | PASS (AI giả lập) | `PromptAndQCTests`, `test_qc_settings_validated` |
+| Agent QC bằng CLI: lệnh Codex (chỉ đọc, gửi ảnh, đọc câu trả lời cuối) và Claude Code (chỉ công cụ Read); CLI chưa cài, chưa đăng nhập hoặc quá giờ báo lỗi rõ, không tự chạy lại; cấu hình cũ chuyển sang CLI | PASS (CLI giả lập) | `test_cli_runner_commands_and_errors`, `test_default_qc_uses_cli…` |
 | **Agent QC với AI thật** (Gemini / ChatGPT / Claude) | **Chưa kiểm chứng** | Môi trường phát triển không có khóa AI. |
 | Khách không có quyền Reference Studio: API trả 403, không bắt đầu lượt tạo ảnh, `/api/features` báo tắt; khách được tick thì dùng được | PASS | `test_customer_without_reference_feature_is_refused`, `test_feature_permissions_ai_voice_and_narration` |
 | API: thiếu khóa phiên trả 403; tạo thêm phải xác nhận | PASS | `ReferenceHTTPTests` |

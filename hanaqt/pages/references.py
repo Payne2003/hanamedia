@@ -267,7 +267,9 @@ class ReferencesPage(Page):
         self.qc_on = Switch("Tự QC mọi ảnh mới")
         self.qc_on.clicked.connect(self.save_qc)
         self.qc_provider = QComboBox()
-        for key, name in (("gemini", "Gemini"), ("chatgpt", "ChatGPT"), ("claude", "Claude")):
+        for key, name in (("cli", "Claude Code / Codex trên máy (tự chọn)"), ("claude_cli", "Claude Code trên máy"),
+                          ("codex_cli", "Codex trên máy"), ("gemini", "Gemini (khóa API)"), ("chatgpt", "ChatGPT (khóa API)"),
+                          ("claude", "Claude (khóa API)")):
             self.qc_provider.addItem(name, key)
         self.qc_provider.activated.connect(lambda _i: self.save_qc())
         self.qc_score = QSpinBox()
@@ -284,7 +286,9 @@ class ReferencesPage(Page):
             qr.addWidget(w)
         qr.addStretch(1)
         ql.addWidget(qrow)
-        ql.addWidget(note("Dùng khóa API đã lưu ở Cài đặt › Kết nối AI (tốn một ít token API mỗi ảnh, không tốn lượt Muse). "
+        ql.addWidget(note("Mặc định QC bằng <b>Claude Code / Codex đã cài và đăng nhập trên máy</b> (kỹ năng kiểm duyệt ảnh "
+                          "reference-image-qc, không cần khóa API; cài / đăng nhập ở Không gian Agent › Kiểm tra máy). "
+                          "Chọn Gemini / ChatGPT / Claude (khóa API) thì dùng khóa ở Cài đặt › Kết nối AI. Không tốn lượt Muse. "
                           "QC không tự tạo lại ảnh: ảnh không đạt có nút <b>Tạo lại theo gợi ý QC</b> (hỏi xác nhận). "
                           "AI có thể chấm sai — bạn vẫn là người duyệt cuối.", "info", "help"))
         v.addWidget(qc)
