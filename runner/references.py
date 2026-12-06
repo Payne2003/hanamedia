@@ -55,6 +55,10 @@ SCENE_COLUMNS = {
     "ref_prompt": "TEXT NOT NULL DEFAULT ''",    # prompt ẢNH mở đầu (khác prompt video)
     "removed": "INTEGER NOT NULL DEFAULT 0",     # cảnh đã bị bỏ khỏi bản kịch bản mới (giữ để không mất liên kết job)
 }
+TASK_COLUMNS = {
+    "engine": "TEXT NOT NULL DEFAULT 'muse'",     # công cụ đã tạo / đang tạo ảnh: muse | veo (Google Flow / Google API)
+}
+ENGINES = {"muse": "Muse", "veo": "Veo 3 (Google)"}
 RUN_COLUMNS = {
     "queue_pos": "REAL",                          # thứ tự trong hàng chờ nhiều dự án (NULL = không xếp hàng)
     "queue_active": "INTEGER NOT NULL DEFAULT 0", # 1 = dự án đang tới lượt của hàng chờ
@@ -76,7 +80,8 @@ ASPECTS = ("16:9", "9:16", "1:1", "4:3", "3:4")
 
 
 def migrate(db):
-    for table, columns in (("scenes", SCENE_COLUMNS), ("projects", PROJECT_COLUMNS), ("reference_runs", RUN_COLUMNS)):
+    for table, columns in (("scenes", SCENE_COLUMNS), ("projects", PROJECT_COLUMNS), ("reference_runs", RUN_COLUMNS),
+                           ("reference_tasks", TASK_COLUMNS)):
         have = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
         for name, declaration in columns.items():
             if name not in have:
@@ -723,10 +728,21 @@ class ReferenceStudio:
         return {"masters": masters, "scenes": scenes, "total": masters + scenes}
 
     # ---------- bộ chạy (Store.claim_reference / Engine.work_reference) ----------
-    def claim(self, limit=1):
-        """Nhận MỘT tác vụ ảnh đang chờ của dự án đang chạy + một tài khoản Muse rảnh (đánh dấu bận trong cùng giao dịch).
-        Tác vụ ảnh cảnh: kiểm tra lại Master đầu vào còn đúng; đổi rồi thì hủy tác vụ (lập lại kế hoạch)."""
-        if time.monotonic() - getattr(self, "_queued", 0) >= 5:  # hàng chờ nhiều dự án: chuyển lượt (tối đa 5 giây / lần)
+    def engine(self):
+        """Công cụ tạo ảnh đang chọn cho Reference Studio: muse (mặc định) hoặc veo."""
+        value = self.store.setting("reference_engine", "muse")
+        return value if value in ENGINES else "muse"
+
+    def set_engine(self, value):
+        if value not in ENGINES:
+            raise ValueError("Công cụ tạo ảnh không hợp lệ.")
+        self.store.save_setting("reference_engine", value)
+        return value
+
+    def _housekeeping(self):
+        """Chuyển lượt hàng chờ nhiều dự án + lập kế hoạch dự án đang chạy (mỗi việc tối đa 5 giây / lần vì bộ chạy hỏi
+        mỗi giây). Trả về False khi không có dự án nào đang chạy."""
+        if time.monotonic() - getattr(self, "_queued", 0) >= 5:
             self._queued = time.monotonic()
             try:
                 self.advance_queue()
@@ -734,14 +750,31 @@ class ReferenceStudio:
                 pass
         with self.store.connect() as db:
             if not db.execute("SELECT 1 FROM reference_runs WHERE state='running'").fetchone():
-                return None
-        if time.monotonic() - getattr(self, "_planned", 0) >= 5:  # lập kế hoạch tối đa 5 giây / lần (claim chạy mỗi giây)
+                return False
+        if time.monotonic() - getattr(self, "_planned", 0) >= 5:
             self._planned = time.monotonic()
             for row in self._running_projects():
                 try:
                     self.plan(row)
                 except ValueError:
                     pass
+        return True
+
+    def has_waiting(self):
+        """Còn tác vụ ảnh chờ của dự án đang chạy."""
+        if not self._housekeeping():
+            return False
+        with self.store.connect() as db:
+            return bool(db.execute("""SELECT 1 FROM reference_tasks t JOIN reference_runs r ON r.project_id=t.project_id
+                                      WHERE t.status='waiting' AND r.state='running' LIMIT 1""").fetchone())
+
+    def claim(self, limit=1, engine=None):
+        """Nhận MỘT tác vụ ảnh đang chờ của dự án đang chạy + một tài khoản Muse rảnh (đánh dấu bận trong cùng giao dịch).
+        engine="veo": tạo bằng Veo 3 (Google), không cần tài khoản Muse — trả về (task, None).
+        Tác vụ ảnh cảnh: kiểm tra lại Master đầu vào còn đúng; đổi rồi thì hủy tác vụ (lập lại kế hoạch)."""
+        engine = engine or self.engine()
+        if not self._housekeeping():
+            return None
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             busy = db.execute("SELECT count(*) FROM reference_tasks WHERE status='running'").fetchone()[0]
@@ -762,6 +795,15 @@ class ReferenceStudio:
                         db.execute("UPDATE reference_tasks SET status='error',error=?,updated=? WHERE id=?",
                                    ("Ảnh Master đầu vào đã mất khỏi thư viện. Chưa gửi Muse.", time.time(), task["id"]))
                         continue
+                if engine == "veo":
+                    now = time.time()
+                    db.execute("""UPDATE reference_tasks SET status='running',phase='Chuẩn bị Veo 3',progress=5,attempts=attempts+1,
+                                  account_id=NULL,engine='veo',error='',updated=? WHERE id=? AND status='waiting'""", (now, task["id"]))
+                    task = dict(task)
+                    task["engine"] = "veo"
+                    task["input_files"] = [str(self.store.image_file(t)[0]) for t in loads(task["inputs"], [])]
+                    task["aspect"] = self.run(db, task["project_id"])["aspect"]
+                    return task, None
                 chosen = self.chosen_accounts(db)
                 account = db.execute(f"""SELECT * FROM accounts WHERE enabled=1 AND video_blocked=0 AND state IN ('new','ready')
                                          {"AND id IN (%s)" % ",".join("?" * len(chosen)) if chosen else ""}
@@ -770,7 +812,8 @@ class ReferenceStudio:
                     return None
                 now = time.time()
                 db.execute("""UPDATE reference_tasks SET status='running',phase='Mở Muse',progress=5,attempts=attempts+1,
-                              account_id=?,error='',updated=? WHERE id=? AND status='waiting'""", (account["id"], now, task["id"]))
+                              account_id=?,engine='muse',error='',updated=? WHERE id=? AND status='waiting'""",
+                           (account["id"], now, task["id"]))
                 db.execute("UPDATE accounts SET state='busy',detail='Đang tạo ảnh tham chiếu',last_used=? WHERE id=?",
                            (now, account["id"]))
                 task = dict(task)
@@ -789,11 +832,16 @@ class ReferenceStudio:
                           source_url=CASE WHEN ? IS NULL THEN source_url ELSE ? END,updated=? WHERE id=?""",
                        (text(phase, 300), progress or 0, url, url, time.time(), task_id))
 
-    def submitting(self, task_id):
-        """Ghi TRƯỚC khi bấm gửi trên Muse: từ đây tác vụ không được tự gửi lại."""
+    def submitting(self, task_id, where="Muse"):
+        """Ghi TRƯỚC khi bấm gửi (Muse / Veo 3): từ đây tác vụ không được tự gửi lại."""
         with self.store.connect() as db:
-            db.execute("UPDATE reference_tasks SET submitted=1,phase='Đã gửi Muse, chờ ảnh',progress=40,updated=? WHERE id=?",
-                       (time.time(), task_id))
+            db.execute("UPDATE reference_tasks SET submitted=1,phase=?,progress=40,updated=? WHERE id=?",
+                       (f"Đã gửi {where}, chờ ảnh", time.time(), task_id))
+
+    def unsubmit(self, task_id):
+        """Bấm gửi nhưng trang báo rõ là CHƯA gửi (vd nút Tạo bị vô hiệu): được phép chạy lại tự động."""
+        with self.store.connect() as db:
+            db.execute("UPDATE reference_tasks SET submitted=0,updated=? WHERE id=? AND status='running'", (time.time(), task_id))
 
     def complete(self, task_id, data, filename="muse-image.png"):
         """Ảnh tải về từ Muse: kiểm tra là ảnh thật, lưu vào Thư viện, tạo ứng viên (Master hoặc ảnh cảnh). Tự duyệt nếu
@@ -802,7 +850,7 @@ class ReferenceStudio:
         from .media import image_info
         info = image_info(data) if isinstance(data, bytes) else None
         if not info or min(info[2] or 0, info[3] or 0) < 128:
-            raise ValueError("Muse trả về file không phải ảnh hợp lệ (hoặc ảnh quá nhỏ).")
+            raise ValueError("Ảnh tải về không hợp lệ (hoặc quá nhỏ).")
         with self.store.connect() as db:
             task = db.execute("SELECT * FROM reference_tasks WHERE id=?", (task_id,)).fetchone()
             if not task or task["status"] not in ("running", "uncertain"):
@@ -912,8 +960,9 @@ class ReferenceStudio:
                 raise ValueError("Chỉ chạy lại tác vụ lỗi, chưa rõ kết quả hoặc đã hủy.")
             if task["submitted"] and not confirmed:
                 from .characters import NeedsConfirm
-                raise NeedsConfirm("Tác vụ này đã gửi lên Muse (có thể đã tạo ảnh và tốn lượt). Kiểm tra cuộc trò chuyện Muse "
-                                   "trước. Vẫn tạo lại?")
+                where = "Veo 3 (Google)" if task["engine"] == "veo" else "Muse"
+                raise NeedsConfirm(f"Tác vụ này đã gửi lên {where} (có thể đã tạo ảnh và tốn lượt). Kiểm tra "
+                                   f"{'dự án Google Flow' if task['engine'] == 'veo' else 'cuộc trò chuyện Muse'} trước. Vẫn tạo lại?")
             db.execute("""UPDATE reference_tasks SET status='waiting',submitted=0,phase='Chờ chạy lại',progress=0,error='',
                           account_id=NULL,updated=? WHERE id=?""", (time.time(), task_id))
 
@@ -975,7 +1024,7 @@ class ReferenceStudio:
             proj = db.execute("SELECT refs_enabled,folder_key FROM projects WHERE id=?", (project_id,)).fetchone()
             run = self.run(db, project_id)
             tasks = [dict(r) for r in db.execute(
-                """SELECT id,kind,target_id,status,phase,progress,attempts,submitted,error,result_token,source_url,created,updated
+                """SELECT id,kind,target_id,status,phase,progress,attempts,submitted,error,result_token,source_url,engine,created,updated
                    FROM reference_tasks WHERE project_id=? ORDER BY created DESC LIMIT 300""", (project_id,))]
             refs = {}
             for r in db.execute("""SELECT r.* FROM scene_refs r JOIN scenes s ON s.id=r.scene_id WHERE s.project_id=?

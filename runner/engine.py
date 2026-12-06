@@ -81,6 +81,8 @@ class Engine:
         self.gate = None  # SharedProfile khi bật "Tài khoản chung"
         self.license_ok = lambda: True  # AppServer thay bằng kiểm tra bản quyền
         self.reference_ok = lambda: True  # AppServer: chỉ tài khoản có chức năng Reference Studio mới tạo ảnh / QC
+        self.google_key = lambda: ""  # AppServer: khóa Google API (Veo 3) để tạo ảnh tham chiếu bằng Google API
+        self.ref_flow_pause = 0.0  # Flow cần đăng nhập / CAPTCHA / hết tín dụng: tạm không mở lại Chrome tới lúc này
         self.flow_busy = False
         self.flow_status = ("Sẵn sàng mở Flow · hồ sơ Chrome riêng của tool" if (self.flow_profile.parent / "Local State").exists()
                             else "Chưa đăng nhập Google Flow: vào Cài đặt → Google Flow → Đăng nhập")
@@ -356,24 +358,27 @@ class Engine:
                     pass
             self.awake.set(working)
             try:
-                with self.lock:
-                    pair = None
-                    if self.license_ok() and time.monotonic() >= self.network_pause:
-                        # Ảnh tham chiếu (Reference Studio) trước video: prompt video của dự án đó còn chờ ảnh. Chỉ tạo ảnh
-                        # khi người dùng đã bấm "Tự động tạo & gán" (lượt chạy của dự án), không phụ thuộc nút Chạy video.
-                        reference = self.store.claim_reference(self.reference_limit()) if self.reference_ok() else None
-                        if reference:
-                            self.launch(self.work_reference, *reference, self.headless)
-                            pair = reference
-                        else:
-                            training = self.store.training.claim()  # Huấn luyện Muse: tin nhắn chữ, khi tài khoản rảnh
-                            if training:
-                                self.launch(self.work_training, *training, self.headless)
-                                pair = training
+                # Nhận việc (truy vấn CSDL, lập kế hoạch ảnh) NGOÀI khóa của bộ chạy: giao diện hỏi trạng thái (snapshot) cần
+                # khóa này mỗi giây; giữ khóa lúc lập kế hoạch nhiều dự án làm cả app bị giật. Chỉ luồng này nhận việc.
+                pair = None
+                if self.license_ok() and time.monotonic() >= self.network_pause:
+                    # Ảnh tham chiếu (Reference Studio) trước video: prompt video của dự án đó còn chờ ảnh. Chỉ tạo ảnh
+                    # khi người dùng đã bấm "Tự động tạo & gán" (lượt chạy của dự án), không phụ thuộc nút Chạy video.
+                    if self.reference_ok():
+                        pair = self.claim_reference_work()
                     if not pair:
-                        pair = (self.store.claim(self.limit) if self.enabled and self.license_ok()
-                                and time.monotonic() >= self.network_pause else None)
-                        if pair:
+                        training = self.store.training.claim()  # Huấn luyện Muse: tin nhắn chữ, khi tài khoản rảnh
+                        if training:
+                            with self.lock:
+                                self.launch(self.work_training, *training, self.headless)
+                            pair = training
+                if not pair:
+                    with self.lock:
+                        enabled, limit = self.enabled, self.limit
+                    pair = (self.store.claim(limit) if enabled and self.license_ok()
+                            and time.monotonic() >= self.network_pause else None)
+                    if pair:
+                        with self.lock:
                             self.launch(self.work, *pair, self.headless, self.store.setting("output_folder"), self.automatic)
             except Exception as error:
                 # Một lỗi tạm thời (CSDL bận, đọc giấy phép lỗi...) từng làm chết hẳn luồng điều phối: app vẫn báo
@@ -652,6 +657,79 @@ class Engine:
     def reference_limit(self):
         value = self.store.setting("reference_threads", 1)
         return value if isinstance(value, int) and 1 <= value <= self.max_parallel else 1
+
+    def claim_reference_work(self):
+        """Nhận và chạy một việc tạo ảnh tham chiếu theo công cụ đang chọn ở Reference Studio: Muse (tài khoản Muse rảnh)
+        hoặc Veo 3 — Google API (luồng riêng) hay Google Flow trong Chrome (luồng Flow, chạy lần lượt trong một cửa sổ)."""
+        refs = self.store.references
+        engine = refs.engine()
+        if engine == "muse":
+            reference = self.store.claim_reference(self.reference_limit())
+            if reference:
+                with self.lock:
+                    self.launch(self.work_reference, *reference, self.headless)
+            return reference
+        if self.store.setting("veo_method", "chrome") == "api":
+            claimed = refs.claim(self.reference_limit(), "veo")
+            if claimed:
+                with self.lock:
+                    self.launch(self.work_reference_api, claimed[0])
+            return claimed
+        if self.flow_busy or self.closing or time.monotonic() < self.ref_flow_pause or not refs.has_waiting():
+            return None
+        try:
+            self.queue_flow(self.reference_flow_run)
+        except ValueError:
+            return None
+        return None
+
+    def work_reference_api(self, task):
+        """Một ảnh tham chiếu bằng Google API (Nano Banana), gửi kèm ảnh Master. Không rõ kết quả thì không tự gửi lại."""
+        from . import reference_veo
+        refs = self.store.references
+        try:
+            key = self.google_key()
+            if not key:
+                raise reference_veo.Rejected("Chưa có Google API key. Lưu khóa ở Cài đặt › Veo 3 & Google Flow.")
+            refs.phase(task["id"], "Gửi Google API", 20)
+            refs.submitting(task["id"], "Veo 3 (Google API)")
+            data = reference_veo.generate_api(key, task["prompt"], task.get("input_files") or [], task.get("aspect") or "16:9",
+                                              self.store.setting("reference_veo_model", "nano-banana"))
+            refs.complete(task["id"], data, f"{task['kind']}-{task['id'][:8]}.png")
+            self.qc_wake.set()
+        except reference_veo.Unknown as error:
+            refs.fail(task["id"], str(error), uncertain=True)
+        except Exception as error:  # Google trả lời rõ là không tạo / ảnh hỏng: lỗi, bấm Tạo lại được
+            refs.fail(task["id"], str(error)[:500] or "Google API lỗi.")
+        finally:
+            self.changed.set()
+
+    def reference_flow_run(self, cancel=False):
+        """Chạy trên luồng Flow: tạo lần lượt các ảnh tham chiếu đang chờ bằng Google Flow (một cửa sổ Chrome)."""
+        if cancel:
+            return
+        from .reference_veo import Blocked, FlowImages
+        refs = self.store.references
+        self.flow_status = "Veo 3 (Google Flow) đang tạo ảnh tham chiếu"
+
+        def claim():
+            if self.closing or refs.engine() != "veo" or not self.reference_ok() or not self.license_ok():
+                return None
+            return refs.claim(1, "veo")
+        runner = FlowImages(refs, claim, lambda folder: FlowImageSession(self.flow_profile, folder, FLOW_URL),
+                            status=lambda text: setattr(self, "flow_status", text), stop=lambda: self.closing,
+                            wake=self.qc_wake.set)
+        try:
+            runner.run()
+            self.flow_status = "Veo 3 (Google Flow): đã xong các ảnh đang chờ"
+        except Blocked as error:
+            self.ref_flow_pause = time.monotonic() + 300
+            self.flow_status = f"{error} (tạm dừng tạo ảnh bằng Flow 5 phút)"
+        except Exception as error:
+            self.ref_flow_pause = time.monotonic() + 60
+            self.flow_status = f"Lỗi Google Flow khi tạo ảnh: {error}"[:400]
+        finally:
+            self.changed.set()
 
     def reference_session(self, task, account, headless):
         target = self.data / "reference-downloads" / task["id"]

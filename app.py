@@ -286,6 +286,10 @@ class AppServer(ThreadingHTTPServer):
         # Gemini API: khóa lưu mã hóa trong kho khóa của máy (không lưu dạng chữ thường, không trả về giao diện).
         from runner.ai_api import KeyVault
         self.key_vault = KeyVault(self.data_dir)
+        try:  # Reference Studio tạo ảnh bằng Veo 3 qua Google API: dùng chung khóa Google của Veo 3
+            engine.google_key = lambda: self.key_vault.credential("gemini")[0]
+        except AttributeError:
+            pass
         from runner.proxy_profiles import ProxyProfiles
         self.proxy_profiles = ProxyProfiles(store, self.key_vault)  # Proxy Store › Proxy của tôi (mật khẩu trong KeyVault)
         from runner.proxy_store_client import ProxyStoreClient
@@ -849,7 +853,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"projects": store.characters.projects(), "auto": store.setting("reference_auto", False) is True,
                                "accounts": accounts, "chosen_accounts": chosen,
                                "options": store.setting("reference_options", {}), "threads": store.setting("reference_threads", 1),
-                               "queue": store.references.queue()})
+                               "queue": store.references.queue(), **self.reference_engine_info()})
         reference_match = re.fullmatch(r"/api/references/project/([a-f0-9]{32})", path)
         if reference_match:
             try:
@@ -1454,6 +1458,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": str(error)[:400]}, 400)
         return self.reply({"error": "Không tìm thấy."}, 404)
 
+    def reference_engine_info(self):
+        from runner.reference_veo import IMAGE_MODELS
+        store = self.server.store
+        try:
+            has_key = bool(self.server.key_vault.credential("gemini")[0])
+        except Exception:
+            has_key = False
+        return {"engine": store.references.engine(), "veo_method": store.setting("veo_method", "chrome"),
+                "veo_model": store.setting("reference_veo_model", "nano-banana"), "google_key": has_key,
+                "image_models": [{"id": k, "name": v[0]} for k, v in IMAGE_MODELS.items()],
+                "flow_status": getattr(self.server.engine, "flow_status", "")}
+
     def reference_action(self, action, body):
         """Reference Studio: tạo / duyệt ảnh Master và ảnh cảnh qua Muse, Auto Mapper. Tác vụ tốn lượt Muse cần xác nhận."""
         store, engine = self.server.store, self.server.engine
@@ -1483,6 +1499,16 @@ class Handler(BaseHTTPRequestHandler):
                                                    str(body.get("token") or ""))}
             elif action == "accounts":
                 result = {"accounts": refs.set_accounts(body.get("ids"))}
+            elif action == "engine":
+                # Công cụ tạo ảnh: Muse hoặc Veo 3 (Google Flow / Google API theo Cài đặt › Veo 3)
+                from runner.reference_veo import IMAGE_MODELS
+                refs.set_engine(body.get("engine"))
+                if body.get("model") is not None:
+                    if body["model"] not in IMAGE_MODELS:
+                        raise ValueError("Mô hình ảnh không hợp lệ.")
+                    store.save_setting("reference_veo_model", body["model"])
+                engine.changed.set()
+                result = self.reference_engine_info()
             elif action == "auto":
                 # "Tự động tạo & gán" cho kịch bản nhập sau này: kiểm tra tùy chọn trước khi lưu.
                 options = body.get("options") if isinstance(body.get("options"), dict) else {}
