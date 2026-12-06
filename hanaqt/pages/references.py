@@ -4,6 +4,7 @@ Bốn tab: Tổng quan · Nhân vật · Ảnh từng cảnh · Gán vào Prompt
 (tạo lại, thử lại tác vụ đã gửi) luôn hỏi xác nhận trước khi gửi.
 """
 import html
+import json
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -70,6 +71,10 @@ class RefCard(QFrame):
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
     def show(self, title, state, sub, token, caption="", actions=(), qc=("", "muted")):
+        sig = (title, tuple(state), sub, token, caption, tuple(qc), tuple((a[0], a[2]) for a in actions))
+        if sig == getattr(self, "_sig", None) and not self.isHidden():
+            return  # không đổi gì: không dựng lại nút / ảnh (trang làm mới mỗi 3 giây)
+        self._sig = sig
         text, kind = state
         self.qc.set(*qc)
         self.qc.setVisible(bool(qc[0]))
@@ -79,7 +84,10 @@ class RefCard(QFrame):
         self.sub.setText(sub)
         self.sub.setToolTip(sub)
         if token:
-            self.art.set("status", status_icon="image", status_text="Đang tải ảnh…", caption=caption)
+            if token != self.token:
+                self.art.set("status", status_icon="image", status_text="Đang tải ảnh…", caption=caption)
+            else:
+                self.art.caption = caption
             self.token = token
             load_pixmap(self.page.api, thumb_path(token), lambda px, t=token: self.token == t and self.art.set_pixmap(px))
         else:
@@ -161,6 +169,7 @@ class ReferencesPage(Page):
         self.projects = []
         self.auto = False
         self._loading = False
+        self._data_sig = None
         lay = scroll_page(self)
         self.project_box = QComboBox()
         self.project_box.setMinimumWidth(180)
@@ -223,6 +232,27 @@ class ReferencesPage(Page):
         head.addWidget(self.run_switch)
         head.addWidget(self.run_state, 1)
         bl.addLayout(head)
+        # Công cụ tạo ảnh: Muse (tài khoản Muse) hoặc Veo 3 (Google Flow / Google API theo Cài đặt › Veo 3)
+        self.engine_seg = Segmented([("muse", "Muse"), ("veo", "Veo 3 (Google)")], "muse")
+        self.engine_seg.changed.connect(self.set_engine)
+        self.veo_model = QComboBox()
+        self.veo_model.activated.connect(lambda _i: self.set_engine(self.engine_seg.current()))
+        self.veo_model_label = label("Mô hình ảnh", "fieldLabel", wrap=False)
+        self.veo_settings = button("Cài đặt Veo 3", icon="settings", slot=lambda: self.window.show_page("settings"))
+        erow = QWidget()
+        el = QHBoxLayout(erow)
+        el.setContentsMargins(0, 0, 0, 0)
+        el.setSpacing(10)
+        el.addWidget(label("Công cụ tạo ảnh", "fieldLabel", wrap=False))
+        el.addWidget(self.engine_seg)
+        el.addWidget(self.veo_model_label)
+        el.addWidget(self.veo_model)
+        el.addWidget(self.veo_settings)
+        el.addStretch(1)
+        bl.addWidget(erow)
+        self.engine_info = label("", "muted")
+        bl.addWidget(self.engine_info)
+        self.engine = "muse"
         self.aspect = QComboBox()
         self.aspect.addItems(ASPECTS)
         self.max_tasks = QSpinBox()
@@ -244,8 +274,9 @@ class ReferencesPage(Page):
         self.auto_new = Switch("Tự bật cho kịch bản nhập sau này")
         self.auto_new.clicked.connect(self.toggle_auto_new)
         bl.addWidget(self.auto_new)
-        bl.addWidget(note("Mỗi ảnh tạo qua Muse tốn một lượt. Tác vụ đã gửi mà chưa rõ kết quả sẽ <b>không</b> tự gửi lại: "
-                          "mở cuộc trò chuyện Muse để xem, rồi bấm Lấy lại kết quả hoặc Tạo lại.", "warn", "alert"))
+        bl.addWidget(note("Mỗi ảnh tạo qua Muse / Veo 3 tốn một lượt (hoặc tín dụng Google). Tác vụ đã gửi mà chưa rõ kết quả "
+                          "sẽ <b>không</b> tự gửi lại: mở cuộc trò chuyện Muse hoặc dự án Google Flow để xem, rồi bấm Lấy lại "
+                          "kết quả hoặc Tạo lại.", "warn", "alert"))
         v.addWidget(box)
         multi, ml = section("Chạy nhiều dự án lần lượt", subtitle="Tick các dự án cần tạo ảnh. App tạo xong ảnh của dự án này mới "
                             "sang dự án kế tiếp, theo đúng thứ tự trong danh sách. Dùng tỉ lệ ảnh và số ảnh tối đa ở trên.")
@@ -277,6 +308,7 @@ class ReferencesPage(Page):
         self.acc_info = label("", "muted")
         al.addWidget(self.acc_info)
         v.addWidget(acc)
+        self.acc_section = acc
         qc, ql = section("Agent QC ảnh", subtitle="AI có thị giác soi từng ảnh mới như một QC chuyên nghiệp: giải phẫu (thừa/thiếu "
                          "chân, đầu, đuôi), nhân vật có giống Master, đủ khung hành động, liên tục bối cảnh, chữ / logo / lỗi AI, "
                          "phong cách. Bật cùng Tự duyệt thì chỉ ảnh QC đạt mới được duyệt.")
@@ -357,6 +389,7 @@ class ReferencesPage(Page):
             options = data.get("options") or {}
             self.auto_new.setChecked(self.auto)
             self.show_accounts(data.get("accounts") or [], data.get("chosen_accounts") or [])
+            self.show_engine(data)
             if options.get("aspect") in ASPECTS:
                 self.aspect.setCurrentText(options["aspect"])
             if isinstance(options.get("max_tasks"), int):
@@ -378,6 +411,8 @@ class ReferencesPage(Page):
     def choose(self, project_id):
         if not project_id:
             return
+        if project_id != self.project_id:
+            self._data_sig = None
         self.project_id = project_id
         index = self.project_box.findData(project_id)
         if index >= 0:
@@ -393,8 +428,11 @@ class ReferencesPage(Page):
         def done(data):
             self._loading = False
             if pid == self.project_id:
-                self.data = data
-                self.render()
+                sig = json.dumps(data, sort_keys=True, default=str)
+                if sig != self._data_sig:  # dữ liệu không đổi thì không vẽ lại cả trang
+                    self._data_sig = sig
+                    self.data = data
+                    self.render()
             self.load_queue()
 
         def failed(error):
@@ -464,13 +502,16 @@ class ReferencesPage(Page):
             text, kind = TASK_STATES.get(t["status"], (t["status"], "muted"))
             actions = []
             if t["status"] in ("uncertain", "error"):
-                if t["submitted"] and t.get("source_url"):
+                if t["submitted"] and t.get("source_url") and t.get("engine", "muse") == "muse":
                     actions.append(button("Lấy lại kết quả", slot=lambda _=False, i=t["id"]: self.act("fetch", task_id=i)))
                 actions.append(button("Tạo lại", slot=lambda _=False, i=t["id"]: self.act("retry", task_id=i)))
             elif t["status"] == "waiting":
                 actions.append(button("Hủy", slot=lambda _=False, i=t["id"]: self.act("cancel", task_id=i)))
             cell = row(*actions) if actions else ""
-            rows.append(["Master" if t["kind"] == "character" else "Ảnh cảnh", self._target_name(d, t), Pill(text, kind),
+            kind_text = "Master" if t["kind"] == "character" else "Ảnh cảnh"
+            if t.get("engine") == "veo":
+                kind_text += " · Veo 3"
+            rows.append([kind_text, self._target_name(d, t), Pill(text, kind),
                          f"{t.get('progress') or 0}%" if t["status"] == "running" else "",
                          t.get("error") if t["status"] in ("error", "uncertain") else
                          (t.get("phase") or "") if t["status"] == "running" else "", cell])
@@ -609,6 +650,7 @@ class ReferencesPage(Page):
     def act(self, action, **body):
         """POST /api/references/<action>; backend yêu cầu xác nhận (tốn lượt Muse) thì hỏi rồi gửi lại với confirm."""
         body["project_id"] = self.project_id
+        self._data_sig = None  # sau thao tác luôn vẽ lại (kể cả khi lỗi, để công tắc về đúng trạng thái)
 
         def done(result):
             if isinstance(result, dict) and result.get("ok") is False and result.get("confirm"):
@@ -627,7 +669,7 @@ class ReferencesPage(Page):
         run = (self.data or {}).get("run")
         if on:
             est = (self.data or {}).get("estimate") or {}
-            text = (f"Bắt đầu tự tạo & gán cho dự án này?\n\nSẽ tạo khoảng {est.get('total', 0)} ảnh qua Muse "
+            text = (f"Bắt đầu tự tạo & gán cho dự án này?\n\nSẽ tạo khoảng {est.get('total', 0)} ảnh qua {self.engine_name()} "
                     f"(tối đa {self.max_tasks.value()} ảnh lượt này), mỗi ảnh tốn một lượt.")
             if not confirm(self, text, "Tự động tạo & gán"):
                 self.run_switch.setChecked(False)
@@ -638,6 +680,49 @@ class ReferencesPage(Page):
                 self.act("start", options=self.options())
         else:
             self.act("pause")
+
+    # ---------- công cụ tạo ảnh ----------
+    def show_engine(self, info):
+        if "engine" not in info:
+            return
+        self.engine = info["engine"]
+        self.engine_seg.set_current(self.engine)
+        models = info.get("image_models") or []
+        if self.veo_model.count() != len(models):
+            self.veo_model.clear()
+            for m in models:
+                self.veo_model.addItem(m["name"], m["id"])
+        index = self.veo_model.findData(info.get("veo_model"))
+        if index >= 0:
+            self.veo_model.setCurrentIndex(index)
+        veo, api = self.engine == "veo", info.get("veo_method") == "api"
+        self.veo_model.setVisible(veo and api)
+        self.veo_model_label.setVisible(veo and api)
+        self.veo_settings.setVisible(veo)
+        self.acc_section.setVisible(not veo)  # Veo 3 không dùng tài khoản Muse
+        if not veo:
+            text = "Tạo ảnh bằng các tài khoản Muse (chọn tài khoản ở mục Tài khoản tạo ảnh bên dưới)."
+        elif api:
+            text = ("Veo 3 qua <b>Google API key</b> (mô hình ảnh Nano Banana của Google), gửi kèm ảnh Master làm ảnh tham chiếu. "
+                    + ("Đã có API key." if info.get("google_key") else
+                       "<b>Chưa có API key</b>: lưu khóa ở Cài đặt › Veo 3 & Google Flow."))
+        else:
+            text = ("Veo 3 qua <b>Google Flow trong Chrome</b> (hồ sơ Google Flow của tool): chuyển sang chế độ Hình ảnh, tải ảnh "
+                    "Master lên, tạo và tải ảnh về, lần lượt từng ảnh. Đăng nhập Google một lần ở Cài đặt › Veo 3. "
+                    "Đổi sang Google API key ở Cài đặt nếu muốn chạy nhanh hơn.")
+            if info.get("flow_status"):
+                text += f"<br>Trạng thái Flow: {html.escape(info['flow_status'])}"
+        self.engine_info.setText(text)
+
+    def engine_name(self):
+        return "Veo 3 (Google)" if self.engine == "veo" else "Muse"
+
+    def set_engine(self, key):
+        body = {"engine": key}
+        if key == "veo" and self.veo_model.currentData():
+            body["model"] = self.veo_model.currentData()
+        run_async(lambda: self.api.post("/api/references/engine", body), self.show_engine,
+                  lambda e: (self.toast(e, True), self.engine_seg.set_current(self.engine)))
 
     # ---------- hàng chờ nhiều dự án ----------
     QUEUE_PILLS = {"running": "ok", "queued": "info", "review": "accent", "paused": "warn", "done": "muted"}
@@ -651,6 +736,7 @@ class ReferencesPage(Page):
             self._q_loading = False
             self.projects = data.get("projects") or self.projects
             self.render_queue(data.get("queue") or [])
+            self.show_engine(data)
 
         def failed(_error):
             self._q_loading = False
@@ -713,7 +799,7 @@ class ReferencesPage(Page):
         names = {p["id"]: p["name"] for p in self.projects}
         listing = "\n".join(f"{i}. {names.get(pid, pid)}" for i, pid in enumerate(chosen, 1))
         text = (f"Chạy lần lượt {len(chosen)} dự án theo thứ tự:\n\n{listing}\n\nMỗi dự án tạo tối đa {self.max_tasks.value()} ảnh "
-                f"(tỉ lệ {self.aspect.currentText()}) qua Muse, mỗi ảnh tốn một lượt. Xong dự án này mới sang dự án kế.")
+                f"(tỉ lệ {self.aspect.currentText()}) qua {self.engine_name()}, mỗi ảnh tốn một lượt. Xong dự án này mới sang dự án kế.")
         if not confirm(self, text, "Chạy nhiều dự án lần lượt"):
             return
 

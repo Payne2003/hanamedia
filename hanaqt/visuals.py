@@ -1,8 +1,10 @@
 """Thành phần hình ảnh dùng chung: khung ảnh cảnh (vẽ minh họa hoặc ảnh thật), tải ảnh nền, hộp chọn ảnh thư viện."""
 import hashlib
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from collections import OrderedDict
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThreadPool, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QListWidget, QListWidgetItem,
                                QVBoxLayout, QWidget)
 
@@ -19,25 +21,56 @@ SCENES = [
     ("#a58bd6", "#6b55a3", "#352a55", "#f5dca0"),   # tím huyền ảo
 ]
 
-_PIXMAPS = {}
+_PIXMAPS = OrderedDict()   # (đường dẫn, cạnh tối đa) → QPixmap đã thu nhỏ; giữ tối đa PIXMAP_CACHE ảnh gần nhất
+_PENDING = {}              # ảnh đang tải → các callback chờ (không tải trùng khi trang làm mới mỗi vài giây)
+PIXMAP_CACHE = 400
+THUMB_SIDE = 640
+_IMAGE_POOL = QThreadPool()
+_IMAGE_POOL.setMaxThreadCount(3)  # tải ảnh không chiếm hết luồng của các lệnh API khác (trang khỏi bị đứng)
 
 
 def seed_index(seed, n=len(SCENES)):
     return int(hashlib.md5(str(seed).encode()).hexdigest()[:6], 16) % n
 
 
-def load_pixmap(api, path, callback):
-    """Tải ảnh qua backend (có khóa phiên) ở luồng nền, gọi callback(QPixmap) trên luồng giao diện; có cache."""
-    if path in _PIXMAPS:
-        callback(_PIXMAPS[path])
-        return
+def decode_image(data, max_side=THUMB_SIDE):
+    """Giải mã + thu nhỏ ảnh (chạy ở luồng nền; QImage dùng được ngoài luồng giao diện). Ảnh gốc Muse 2K vài MB mà giải mã
+    và co giãn trên luồng giao diện mỗi lần vẽ là nguyên nhân trang ảnh bị giật."""
+    image = QImage.fromData(data)
+    if image.isNull():
+        return None
+    if max_side and max(image.width(), image.height()) > max_side:
+        image = image.scaled(max_side, max_side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    return image
 
-    def done(data):
-        px = QPixmap()
-        if px.loadFromData(data):
-            _PIXMAPS[path] = px
-            callback(px)
-    run_async(lambda: api.get_bytes(path), done, lambda _e: None)
+
+def load_pixmap(api, path, callback, max_side=THUMB_SIDE):
+    """Tải ảnh qua backend (có khóa phiên) ở luồng nền riêng, thu nhỏ ở nền, gọi callback(QPixmap) trên luồng giao diện;
+    có cache (giới hạn) và gộp các yêu cầu trùng. max_side=0: giữ nguyên kích thước."""
+    key = (path, max_side)
+    if key in _PIXMAPS:
+        _PIXMAPS.move_to_end(key)
+        callback(_PIXMAPS[key])
+        return
+    if key in _PENDING:
+        _PENDING[key].append(callback)
+        return
+    _PENDING[key] = [callback]
+
+    def done(image):
+        waiting = _PENDING.pop(key, [])
+        if image is None:
+            return
+        px = QPixmap.fromImage(image)
+        _PIXMAPS[key] = px
+        while len(_PIXMAPS) > PIXMAP_CACHE:
+            _PIXMAPS.popitem(last=False)
+        for cb in waiting:
+            try:
+                cb(px)
+            except RuntimeError:  # widget đã bị hủy
+                pass
+    run_async(lambda: decode_image(api.get_bytes(path), max_side), done, lambda _e: _PENDING.pop(key, None), pool=_IMAGE_POOL)
 
 
 class SceneArt(QWidget):
@@ -63,10 +96,14 @@ class SceneArt(QWidget):
         self.mode, self.seed, self.status_icon, self.status_text = mode, seed, status_icon, status_text
         self.caption, self.caption2, self.badge, self.play = caption, caption2, badge, play
         self.pixmap = pixmap
+        self._scaled = None
         self.update()
 
     def set_pixmap(self, px):
+        if px is self.pixmap and self.mode == "image":
+            return
         self.pixmap = px
+        self._scaled = None
         self.mode = "image"
         self.update()
 
@@ -116,7 +153,11 @@ class SceneArt(QWidget):
         p.setClipPath(self._clip())
         dark_overlay = True
         if self.mode == "image" and self.pixmap and not self.pixmap.isNull():
-            scaled = self.pixmap.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            cached = getattr(self, "_scaled", None)
+            if not cached or cached[0] is not self.pixmap or cached[1] != (w, h):  # co giãn một lần cho mỗi kích thước
+                cached = self._scaled = (self.pixmap, (w, h),
+                                         self.pixmap.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
+            scaled = cached[2]
             p.drawPixmap(int((w - scaled.width()) / 2), int((h - scaled.height()) / 2), scaled)
         elif self.mode in ("art", "image"):
             self._draw_art(p, w, h)

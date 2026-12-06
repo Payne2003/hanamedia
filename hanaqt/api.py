@@ -132,8 +132,9 @@ class _Task(QRunnable):
 _live = set()
 
 
-def run_async(fn, on_done=None, on_error=None):
-    """Chạy fn() ở luồng nền, gọi lại on_done/on_error trên luồng giao diện."""
+def run_async(fn, on_done=None, on_error=None, pool=None):
+    """Chạy fn() ở luồng nền, gọi lại on_done/on_error trên luồng giao diện. pool: hàng luồng riêng (vd tải ảnh) để không
+    chiếm luồng của các lệnh API khác."""
     task = _Task(fn)
     _live.add(task.signals)
     if on_done:
@@ -142,5 +143,5 @@ def run_async(fn, on_done=None, on_error=None):
         task.signals.failed.connect(on_error)
     task.signals.done.connect(lambda *_: _live.discard(task.signals))
     task.signals.failed.connect(lambda *_: _live.discard(task.signals))
-    QThreadPool.globalInstance().start(task)
+    (pool or QThreadPool.globalInstance()).start(task)
     return task
