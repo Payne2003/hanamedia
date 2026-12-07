@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 ASPECTS = ("16:9", "9:16", "1:1", "4:3", "3:4")
@@ -170,3 +171,35 @@ def request_spec(aspect, duration, resolution):
     if resolution in RESOLUTIONS:
         parts.append(f"độ phân giải {LABELS[resolution]}")
     return ("Thông số video: " + ", ".join(parts) + ".") if parts else ""
+
+
+POSTER_WIDTH = 640
+
+
+def poster(source, cache_dir, key=None):
+    """Ảnh bìa JPEG (khung hình ở giây thứ 1, rộng tối đa 640px) cho một video; lưu cache theo đường dẫn + thời điểm sửa
+    nên video đổi thì ảnh bìa đổi theo. Trả về Path ảnh, hoặc None nếu không đọc được video."""
+    import hashlib
+    source = Path(source)
+    if not source.is_file():
+        return None
+    stat = source.stat()
+    name = hashlib.sha1(f"{key or source.resolve()}|{stat.st_mtime_ns}|{stat.st_size}".encode()).hexdigest()[:24]
+    cache_dir = Path(cache_dir)
+    target = cache_dir / f"{name}.jpg"
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp = cache_dir / f"{name}.{os.getpid()}.{threading.get_ident()}.tmp.jpg"
+    try:
+        for at in ("1", "0"):  # video ngắn hơn 1 giây: lấy khung đầu
+            result = run([ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-ss", at, "-i", str(source), "-frames:v", "1",
+                          "-vf", f"scale='min({POSTER_WIDTH},iw)':-2", "-q:v", "4", str(tmp)], 60)
+            if result.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+                tmp.replace(target)
+                return target
+        return None
+    except (VideoError, OSError):
+        return None
+    finally:
+        tmp.unlink(missing_ok=True)

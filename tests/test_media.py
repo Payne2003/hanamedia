@@ -317,6 +317,30 @@ class MediaHTTPTests(MediaBase):
         _, _, body = self.request("POST", "/api/claude/status", {})
         self.assertEqual(json.loads(body)["notices"], [])
 
+    def test_done_video_has_a_real_frame_as_cover(self):
+        from runner import video_tools as video
+        try:
+            video.ffmpeg()
+        except Exception:
+            self.skipTest("không có ffmpeg")
+        clip = self.root / "scene.mp4"
+        video.run([video.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=25:duration=2",
+                   "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)], 120)
+        self.store.enqueue(["prompt cảnh"], 1, "f" * 20)
+        with self.store.connect() as db:
+            job_id = db.execute("SELECT id FROM jobs").fetchone()[0]
+            db.execute("UPDATE jobs SET status='done',output=? WHERE id=?", (str(clip), job_id))
+        status, headers, body = self.request("GET", f"/api/video/{job_id}/poster")
+        self.assertEqual((status, body[:3]), (200, b"\xff\xd8\xff"))  # JPEG
+        from runner.media import image_info
+        self.assertEqual(image_info(body)[2], 640)  # thu nhỏ còn rộng 640
+        cached = list((self.root / "cache" / "posters").glob("*.jpg"))
+        self.assertEqual(len(cached), 1)
+        self.request("GET", f"/api/video/{job_id}/poster")
+        self.assertEqual(len(list((self.root / "cache" / "posters").glob("*.jpg"))), 1)  # dùng lại ảnh đã lưu
+        self.assertEqual(self.request("GET", f"/api/video/{'d' * 32}/poster")[0], 404)
+        self.assertEqual(self.request("GET", f"/api/veo/file/{'e' * 32}/poster")[0], 404)
+
     def test_upload_into_the_open_category_and_move_duplicates(self):
         status, _, body = self.request("POST", "/api/media/upload", png(seed=b"nv"),
                                        {"X-Image-Name": quote("Linh.png"), "Content-Type": "image/png",

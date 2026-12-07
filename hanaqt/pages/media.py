@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDia
 from ..api import ApiError, run_async
 from .. import icons
 from ..base import Page, scroll_page
-from ..visuals import SceneArt
+from ..visuals import SceneArt, load_pixmap
 from ..widgets import Segmented, StatCard, button, colors, confirm, label, note, page_header, row, stat_row
 
 CATEGORIES = {"character": "Nhân vật", "product": "Sản phẩm", "reference": "Tham chiếu", "other": "Khác"}
@@ -89,7 +89,10 @@ class MediaCard(QFrame):
             if not px:
                 self.page.thumb(item["id"])
         else:
-            self.art.set("status", status_icon="film", status_text="", caption=caption, badge=badge, play=True)
+            self.art.set("video", seed=item["id"], caption=caption, badge=badge, play=True)
+            path = f"/api/media/item/{item['id']}/thumbnail"  # ảnh bìa = khung hình thật của video
+            self._poster = path
+            load_pixmap(self.page.api, path, lambda px, p=path: self._poster == p and self.art.set_pixmap(px))
         self.name.setText(str(item.get("display_name") or ""))
         used = int(item.get("used_by_jobs") or 0) + int(item.get("used_by_characters") or 0)
         tags = [CATEGORIES.get(item.get("category"), "") if image else "Video", SOURCES.get(item.get("source_type"), "")]

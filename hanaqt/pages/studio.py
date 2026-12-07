@@ -117,6 +117,14 @@ def _mid(widget, stretch=False):
         h.addStretch(1)
     return holder
 
+
+def poster_path(job, veo=False):
+    """Đường dẫn ảnh bìa (khung hình thật) của video đã xong."""
+    job_id = str(job.get("id") or "")
+    if len(job_id) != 32:
+        return None
+    return f"/api/veo/file/{job_id}/poster" if veo else f"/api/video/{job_id}/poster"
+
 class Elided(QLabel):
     """Một dòng chữ tự cắt "…" theo bề rộng thẻ (không đẩy thẻ rộng ra theo prompt dài)."""
 
@@ -313,8 +321,12 @@ class JobCard(QFrame):
         elif not veo and status == "waiting" and job.get("ref_state") == "ready":
             sub = f"Đủ ảnh {job.get('image_count') or 0}/10 · " + sub
         caption = " · ".join(x for x in ((job.get("name") or "") if not veo else (job.get("model") or ""), duration, aspect) if x)
-        self.art.set("art" if done else "status", seed=job.get("id"), status_icon=SCENE_ICONS.get(group, "clock"),
+        self.art.set("video" if done else "status", seed=job.get("id"), status_icon=SCENE_ICONS.get(group, "clock"),
                      status_text=text, caption=caption, badge=aspect if done else "", play=done)
+        # Video đã xong: ảnh bìa là khung hình thật của video (hình minh họa chỉ hiện trong lúc tải / khi thiếu file)
+        self._poster = poster_path(job, veo) if done else None
+        if self._poster:
+            load_pixmap(self.page.api, self._poster, lambda px, p=self._poster: self._poster == p and self.art.set_pixmap(px))
         self.title.set_full(scene)
         self.title.setToolTip(job.get("prompt") or "")
         self.pill.set(text, kind)
@@ -1548,9 +1560,12 @@ class PromptStudio(QWidget):
         for w in (self.aspect, self.duration, self.resolution, self.account, self.keep_images, self.save_btn, self.lib_btn):
             w.setEnabled(editable)
         done = status == "done" and bool(job.get("output"))
-        self.preview.set("art", seed=job.get("id"), caption=f"{scene} · {job.get('name') or ''}".strip(" ·"),
+        self.preview.set("video", seed=job.get("id"), caption=f"{scene} · {job.get('name') or ''}".strip(" ·"),
                          badge=job.get("aspect") or "", play=done)
-        if self.images:
+        self._poster = poster_path(job, False) if done else None
+        if self._poster:  # đã có video: xem trước bằng khung hình thật của video
+            load_pixmap(self.api, self._poster, lambda px, p=self._poster: self._poster == p and self.preview.set_pixmap(px))
+        elif self.images:
             load_pixmap(self.api, f"/api/library/image/{self.images[0]}", self.preview.set_pixmap)
         self.p_aspect.set(job.get("aspect") or "", "muted")
         self.p_duration.set(f"{job['duration']}s" if job.get("duration") else "", "muted")
