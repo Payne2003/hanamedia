@@ -1,5 +1,6 @@
 """Thành phần hình ảnh dùng chung: khung ảnh cảnh (vẽ minh họa hoặc ảnh thật), tải ảnh nền, hộp chọn ảnh thư viện."""
 import hashlib
+import time
 
 from collections import OrderedDict
 
@@ -22,6 +23,7 @@ SCENES = [
 ]
 
 _PIXMAPS = OrderedDict()   # (đường dẫn, cạnh tối đa) → QPixmap đã thu nhỏ; giữ tối đa PIXMAP_CACHE ảnh gần nhất
+_MISSING = {}              # ảnh vừa tải lỗi (vd video chưa có ảnh bìa) → thời điểm; thử lại sau 60 giây
 _PENDING = {}              # ảnh đang tải → các callback chờ (không tải trùng khi trang làm mới mỗi vài giây)
 PIXMAP_CACHE = 400
 THUMB_SIDE = 640
@@ -55,11 +57,18 @@ def load_pixmap(api, path, callback, max_side=THUMB_SIDE):
     if key in _PENDING:
         _PENDING[key].append(callback)
         return
+    if time.monotonic() - _MISSING.get(key, -1e9) < 60:
+        return
     _PENDING[key] = [callback]
+
+    def failed(_error):
+        _PENDING.pop(key, None)
+        _MISSING[key] = time.monotonic()
 
     def done(image):
         waiting = _PENDING.pop(key, [])
         if image is None:
+            _MISSING[key] = time.monotonic()
             return
         px = QPixmap.fromImage(image)
         _PIXMAPS[key] = px
@@ -70,7 +79,7 @@ def load_pixmap(api, path, callback, max_side=THUMB_SIDE):
                 cb(px)
             except RuntimeError:  # widget đã bị hủy
                 pass
-    run_async(lambda: decode_image(api.get_bytes(path), max_side), done, lambda _e: _PENDING.pop(key, None), pool=_IMAGE_POOL)
+    run_async(lambda: decode_image(api.get_bytes(path), max_side), done, failed, pool=_IMAGE_POOL)
 
 
 class SceneArt(QWidget):
@@ -159,6 +168,11 @@ class SceneArt(QWidget):
                                          self.pixmap.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
             scaled = cached[2]
             p.drawPixmap(int((w - scaled.width()) / 2), int((h - scaled.height()) / 2), scaled)
+        elif self.mode == "video":  # video đang tải ảnh bìa / chưa có ảnh bìa: nền tối trung tính thay cho hình minh họa
+            g = QLinearGradient(0, 0, 0, h)
+            g.setColorAt(0, QColor("#2b2d3a"))
+            g.setColorAt(1, QColor("#16171f"))
+            p.fillRect(QRectF(0, 0, w, h), g)
         elif self.mode in ("art", "image"):
             self._draw_art(p, w, h)
         else:

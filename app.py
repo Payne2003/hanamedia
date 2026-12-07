@@ -468,6 +468,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_poster(self, source):
+        from runner.video_tools import poster
+        image = poster(source, self.server.data_dir / "cache" / "posters") if source else None
+        if not image:
+            return self.reply({"error": "Chưa có ảnh bìa cho video này."}, 404)
+        return self.send_file(image, "image/jpeg", "inline", image.name, "private, max-age=3600")
+
     def send_file(self, file, content_type, disposition="inline", filename=None, cache_control="private, max-age=60"):
         """Gửi file (hỗ trợ Range cho video). filename được làm sạch và mã hóa RFC 5987 (chống chèn header)."""
         size = file.stat().st_size
@@ -530,7 +537,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"error": str(error)}, 404)
             return True
         if part == "thumbnail" and row["media_type"] != "image":
-            self.reply({"error": "Video không có ảnh thu nhỏ."}, 404)
+            self.send_poster(file)  # video trong thư viện: ảnh bìa từ khung hình
             return True
         name = row["display_name"]
         extension = Path(row["relative_path"]).suffix
@@ -913,6 +920,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        poster_match = re.fullmatch(r"/api/(video|veo/file)/([a-f0-9]{32})/poster", path)
+        if poster_match:
+            # Ảnh bìa (khung hình thật) cho thẻ video ở Studio thay cho hình minh họa
+            kind, item_id = poster_match.groups()
+            if kind == "video":
+                with self.server.store.connect() as db:
+                    job = db.execute("SELECT output FROM jobs WHERE id=? AND status='done'", (item_id,)).fetchone()
+                source = Path(job["output"]) if job and job["output"] else None
+            else:
+                source = self.server.veo.output / (item_id + ".mp4")
+            return self.send_poster(source)
         if re.fullmatch(r"/api/(video|media)/[a-f0-9]{32}", path):
             job_id = path.rsplit("/", 1)[1]
             with self.server.store.connect() as db:
