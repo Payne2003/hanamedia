@@ -47,6 +47,8 @@ Dành cho Claude hoặc Codex khi được yêu cầu "Chạy hanamedia-wildlife
   opencv. Xem đủ TẤT CẢ các tờ ảnh trong sheets/.
 - Ghi kết quả vào output/<ten-ngan>/: Wildlife_Prompts_EN_<ten-ngan>.txt (mỗi dòng một cảnh, dòng N = cảnh N)
   và hanamedia_<ten-ngan>.json nếu làm được. Tool tự đưa prompt vào hàng đợi Studio khi thấy file.
+  KHÔNG ghi kết quả (phân tích, prompt, hanamedia_*.json, kịch bản) vào input/ — input/ chỉ để đọc video và gói _pack của tool.
+- hanamedia_<ten-ngan>.json: mỗi cảnh trong "scenes" PHẢI có "scene", "duration" (số giây) và "prompt" (tiếng Anh).
 - Cảnh khó (hai con áp sát / giao nhau / bị che / chưa rõ chủ thể, hướng, kết quả tiếp xúc): XIN XEM KỸ, đừng đoán. Đọc
   input/<ten-ngan>_pack/REVIEW.md: ghi review_request.json → HanaMedia trích dải khung liên tiếp (ảnh lớn có giây thật) vào
   review/ + review_status.json → bạn ghi review_conclusions.json (kèm mức chắc chắn). Phân biệt "lao về phía" / "chạm" / "bắt
@@ -270,6 +272,82 @@ def label_outputs(folder, imported=None, settle=30):
         except OSError:
             (sub / MARKER).unlink(missing_ok=True)
     return renamed
+
+
+# File kết quả Agent đôi khi ghi nhầm vào input/ (hoặc input/<ten>_pack/): tool chuyển sang output/<ten>/.
+RESULT_PATTERNS = (("hanamedia_", ".json"), ("Wildlife_Prompts_EN_", ".txt"), ("phan-tich-canh_", ".md"),
+                   ("kich-ban_", ".md"), ("groups_", ".json"))
+
+
+def _result_name(path):
+    for head, tail in RESULT_PATTERNS:
+        if path.name.startswith(head) and path.name.endswith(tail) and len(path.name) > len(head) + len(tail):
+            return short_name(path.name[len(head):-len(tail)])
+    return ""
+
+
+def rescue_results(folder, settle=30):
+    """Chuyển file kết quả Agent ghi nhầm vào input/ sang output/<ten>/ (không ghi đè bản mới hơn ở output). Trả về tên đã chuyển."""
+    root = Path(folder).expanduser()
+    inbox = root / "input"
+    moved = []
+    try:
+        candidates = [p for p in inbox.iterdir() if p.is_file()]
+        candidates += [p for d in inbox.iterdir() if d.is_dir() and d.name.endswith("_pack") for p in d.iterdir() if p.is_file()]
+    except OSError:
+        return moved
+    now = time.time()
+    for path in candidates:
+        name = _result_name(path)
+        if not name:
+            continue
+        try:
+            if now - path.stat().st_mtime < settle:
+                continue  # Agent có thể đang ghi dở
+            target_dir = next((d for d in (root / "output").glob("*") if d.is_dir() and source_name(d) == name),
+                              root / "output" / name)
+            target = target_dir / path.name
+            if target.exists() and target.stat().st_mtime >= path.stat().st_mtime:
+                path.unlink()  # output đã có bản mới hơn: bỏ bản thừa ở input
+                continue
+            target_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(path), str(target))
+            moved.append(name)
+        except OSError:
+            continue
+    return sorted(set(moved))
+
+
+def has_prompts(path):
+    """Kết quả có ít nhất một prompt đọc được (không tính file JSON rỗng / sai mẫu)."""
+    try:
+        return bool(parse(path)["scene_count"])
+    except (OSError, BridgeError):
+        return False
+
+
+def archive_finished(folder, settle=60):
+    """Dự án đã có kết quả ở output/ (có prompt, không ghi thêm trong settle giây, không còn yêu cầu xem kỹ) → dọn các file của
+    dự án đó khỏi input/ (chuyển sang input-done/<ten>/ để Thoại phim vẫn tìm được video gốc). Trả về tên dự án đã dọn."""
+    root = Path(folder).expanduser()
+    try:
+        groups = {input_group(p) for p in (root / "input").iterdir() if not p.name.startswith(".")}
+    except OSError:
+        return []
+    done = []
+    for path in result_files(root):
+        name = source_name(path.parent)
+        if name not in groups or review_pending(root, name):
+            continue
+        try:
+            newest = max(p.stat().st_mtime for p in path.parent.iterdir())
+        except (OSError, ValueError):
+            continue
+        if time.time() - newest < settle or not has_prompts(path):
+            continue
+        if archive_inputs(root, only=name):
+            done.append(name)
+    return done
 
 
 SHEET_SCENES = 14   # 14 cảnh một tờ, mỗi cảnh 3 khung (đầu / giữa / cuối) giống sheets.py của kỹ năng phân tích
@@ -526,6 +604,63 @@ def group_lengths(folder, pattern="groups_*.json"):
     return []
 
 
+PROMPT_KEYS = ("prompt", "prompt_en", "english_prompt", "video_prompt", "muse_prompt", "prompt_text", "final_prompt", "en_prompt")
+DURATION_KEYS = ("duration", "seconds", "duration_seconds", "duration_s", "length", "length_seconds", "secs")
+TITLE_KEYS = ("title", "name", "title_vi", "scene_title", "heading")
+TEXT_KEYS = ("description", "description_vi", "summary", "action", "content", "noi_dung")
+
+
+def _first(item, keys):
+    for key in keys:
+        value = item.get(key)
+        if isinstance(value, dict):  # vd "prompt": {"en": "...", "vi": "..."}
+            value = value.get("en") or value.get("text") or value.get("prompt") or ""
+        if value not in (None, "", [], {}):
+            return value
+    return None
+
+
+def _range_seconds(value):
+    """"0-8s", "00:00–00:08", "3.5 - 11" → số giây."""
+    def sec(part):
+        bits = [b for b in re.split(r":", part.strip()) if b]
+        try:
+            total = 0.0
+            for bit in bits:
+                total = total * 60 + float(bit.replace(",", "."))
+            return total
+        except ValueError:
+            return None
+    match = re.fullmatch(r"\s*([\d:.,]+)\s*s?\s*[-–—~]\s*([\d:.,]+)\s*s?\s*", str(value or ""))
+    if not match:
+        return None
+    a, b = sec(match.group(1)), sec(match.group(2))
+    return b - a if a is not None and b is not None and b > a else None
+
+
+def normalize_scene(item):
+    """Cảnh Agent viết với tên trường khác (prompt_en, seconds, time "0-8s"…) → thêm đúng trường chuẩn prompt / duration /
+    title / description (giữ nguyên các trường cũ)."""
+    if not isinstance(item, dict):
+        return item
+    out = dict(item)
+    for key, keys in (("prompt", PROMPT_KEYS), ("title", TITLE_KEYS), ("description", TEXT_KEYS)):
+        if not str(out.get(key) or "").strip() or isinstance(out.get(key), dict):
+            value = _first(item, keys)
+            if value is not None:
+                out[key] = value if isinstance(value, str) else str(value)
+    if _number(out.get("duration")) is None:
+        value = _first(item, DURATION_KEYS)
+        number = _number(value) if value is not None else None
+        if number is None:
+            number = _range_seconds(value) if value is not None else None
+        if number is None:
+            number = _range_seconds(item.get("time") or item.get("timecode") or item.get("range") or "")
+        if number is not None:
+            out["duration"] = round(number, 1)
+    return out
+
+
 def parse(path):
     """Đọc hanamedia_<ten>.json (hoặc Wildlife_Prompts_EN_<ten>.txt). Trả về {name, scenes:[{scene, duration, prompt}], …}."""
     path = Path(path)
@@ -544,6 +679,7 @@ def parse(path):
         for index, item in enumerate(info["scenes"][:MAX_SCENES]):
             if not isinstance(item, dict):
                 continue
+            item = normalize_scene(item)
             prompt = " ".join(str(item.get("prompt") or "").split())
             if not prompt:
                 continue
@@ -628,9 +764,11 @@ def result_files(folder):
     if not root.is_dir():
         return found
     for sub in sorted(p for p in root.iterdir() if p.is_dir()):
-        candidates = sorted(sub.glob("hanamedia_*.json")) or sorted(sub.glob("Wildlife_Prompts_EN_*.txt"))
-        if candidates:
-            found.append(candidates[0])
+        jsons, texts = sorted(sub.glob("hanamedia_*.json")), sorted(sub.glob("Wildlife_Prompts_EN_*.txt"))
+        if jsons and texts and not has_prompts(jsons[0]):
+            found.append(texts[0])  # JSON không có prompt nào (sai mẫu): dùng bản prompt .txt cùng thư mục
+        elif jsons or texts:
+            found.append((jsons or texts)[0])
     return found
 
 
@@ -668,10 +806,11 @@ def results(folder, imported=None):
     """Danh sách kết quả của Claude (mới nhất trước) để hiện trên giao diện."""
     imported = imported or {}
     items = []
-    try:
-        label_outputs(folder, imported)
-    except OSError:
-        pass
+    for step in (rescue_results, lambda f: label_outputs(f, imported), archive_finished):
+        try:
+            step(folder)
+        except OSError:
+            pass
     for path in result_files(folder):
         try:
             data = parse(path)

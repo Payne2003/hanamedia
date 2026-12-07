@@ -493,6 +493,21 @@ class Workflows:
                 changed += 1
         return changed
 
+    def refresh_all(self):
+        """Khi mở app (bản mới): ghi khối quy tắc / kỹ năng viết prompt mới nhất vào MỌI workflow trên máy và đồng bộ cho
+        Claude Code / Codex — khách hàng nhận kỹ năng mới ngay sau khi cập nhật, không cần tự bấm đồng bộ."""
+        self.ensure_default()
+        changed = []
+        for path in sorted(self.root.glob("*/workflow.json")):
+            slug = path.parent.name
+            try:
+                if self.apply_managed_rules(slug):
+                    self.sync(slug)
+                    changed.append(slug)
+            except (OSError, WorkflowError, ValueError):
+                continue
+        return changed
+
     def sync_targets(self):
         """Chỗ Claude Code / Codex đọc kỹ năng: <HanaMedia>/.claude/skills, <HanaMedia>/.agents/skills (Codex, chuẩn mới)
         và ~/.codex/skills (Codex bản cũ, giữ để tương thích)."""
@@ -613,6 +628,9 @@ class Workflows:
                 *source,
                 "- Trong file JSON kết quả cho tool, thêm trường \"character\": tên nhân vật chính (tiếng Việt) để tool đặt "
                 "tên thư mục kết quả theo nhân vật.",
+                "- MỌI file kết quả (phân tích, prompt, hanamedia_<ten>.json, kịch bản) ghi vào output/<ten>/ — KHÔNG ghi kết quả vào "
+                "input/ (input/ chỉ để đọc video và gói _pack của tool). Trong hanamedia_<ten>.json mỗi cảnh của \"scenes\" phải có "
+                "\"scene\", \"duration\" (số giây) và \"prompt\" (tiếng Anh).",
                 f"- Trong lúc chạy, ghi tiến độ vào output/_status/{slug}.json dạng "
                 '{"agents": {"<tên kỹ năng>": "working|done|error"}, "item": "<video/việc đang làm>", "percent": 0-100, '
                 '"note": "<một câu>"} — cập nhật mỗi khi chuyển bước.',
@@ -691,6 +709,9 @@ class Workflows:
             raise WorkflowError("Chọn Claude Code hoặc Codex.")
         if mode not in ("run", "apply"):
             raise WorkflowError("Thao tác không hợp lệ.")
+        if mode == "apply" and not self.requests(slug):
+            raise WorkflowError("Chưa có yêu cầu nào để áp dụng: nhập yêu cầu vào ô «Yêu cầu thay đổi» rồi bấm «Gửi yêu cầu» "
+                                "(hoặc bấm thẳng «Chỉ áp dụng yêu cầu», tool tự gửi nội dung trong ô).")
         from .agent_cli import find
         exe = find(engine)
         if not exe:
@@ -755,6 +776,12 @@ class Workflows:
             self.sync(slug)  # AI vừa sửa kỹ năng gốc → chép lại cho Claude Code / Codex / zip
         except (OSError, WorkflowError):
             pass
+        if mode == "run":
+            from . import claude_bridge
+            try:
+                claude_bridge.rescue_results(self.home, settle=0)  # kết quả ghi nhầm vào input/ → output/<ten>/
+            except OSError:
+                pass
         if after:
             try:
                 after(process.returncode)

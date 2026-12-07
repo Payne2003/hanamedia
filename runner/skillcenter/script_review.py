@@ -98,6 +98,8 @@ class ScriptReview:
             raise ReviewError(f"{Path(path).name} không đọc được (có thể Agent đang ghi dở).") from None
         if not isinstance(data, dict) or not isinstance(data.get("scenes"), list):
             raise ReviewError(f"{Path(path).name} thiếu danh sách scenes.")
+        from ..claude_bridge import normalize_scene  # Agent viết tên trường khác (prompt_en, seconds…) vẫn đọc đúng
+        data["scenes"] = [normalize_scene(scene) for scene in data["scenes"]]
         return data
 
     def status(self, file):
