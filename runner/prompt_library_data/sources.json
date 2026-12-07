@@ -1,0 +1,72 @@
+{
+ "kind": "sources",
+ "schema_version": 1,
+ "count": 5,
+ "generated": "2026-12-07",
+ "note": "Không prompt nào đã được HanaMedia thử thực tế (hanamedia_tested=false). 'muse_verified' chỉ chuyển true khi có kết quả thử thật.",
+ "evidence_levels": {
+  "muse_official_exact_prompt": "Prompt chính xác Meta công bố kèm clip Muse chính thức.",
+  "muse_official_prompt_completed": "Prompt chính thức Meta, phần thiếu được bổ sung bởi người tuyển chọn.",
+  "editorial_reconstruction_of_muse_clip": "Người tuyển chọn viết lại từ clip Muse chính thức; không phải prompt gốc.",
+  "creator_reported_muse_run": "Tác giả trên X tự báo đã chạy trên Muse (có video kèm); HanaMedia chưa kiểm tra.",
+  "author_pipeline_example": "Ví dụ trong skill của tác giả, làm cho phim mẫu trên Muse; HanaMedia chưa kiểm tra.",
+  "none_other_model": "Viết cho model khác (Seedance, Kling, Veo, MiniMax, Wan...); không có bằng chứng Muse."
+ },
+ "sources": [
+  {
+   "repo": "apimodels/muse-video-prompts",
+   "url": "https://github.com/apimodels/muse-video-prompts",
+   "key": "apimodels",
+   "commit": "de5ab0be1cc008a0c48770ec94cd9c7e961a3e35",
+   "license": "CC BY 4.0",
+   "attribution": "Prompt do các tác giả trên X đăng kèm video tạo bằng Meta Muse; tuyển chọn bởi apimodels. Ghi tác giả + link gốc cho từng prompt.",
+   "taken": "Toàn văn prompt + tác giả + link X + link video.",
+   "text_included": true,
+   "prompts_kept": 200
+  },
+  {
+   "repo": "imagineVid/Awesome-muse-video-prompts-and-skills",
+   "url": "https://github.com/imagineVid/Awesome-muse-video-prompts-and-skills",
+   "key": "imagineVid",
+   "commit": "5a23ead9fefa56c057dd1df2546962bf7fe5b6e9",
+   "license": "CC BY 4.0",
+   "attribution": "imagineVid; các ca chính thức của Meta Muse kèm trường prompt_source cho biết prompt là bản gốc hay dựng lại.",
+   "taken": "Toàn văn 9 ca + mức bằng chứng theo prompt_source.",
+   "text_included": true,
+   "prompts_kept": 9
+  },
+  {
+   "repo": "sonlovinbot-team/Muse-animated-short-film",
+   "url": "https://github.com/sonlovinbot-team/Muse-animated-short-film",
+   "key": "sonlovinbot",
+   "commit": "72561de52eb8e9ee240f5f79d0485e8d584912a8",
+   "license": "MIT",
+   "attribution": "sonlovinbot-team; skill làm phim hoạt hình ngắn trên Muse ('The Last Lantern').",
+   "taken": "8 mega prompt cảnh + bài học quy trình (khóa nhân vật, khung đầu/cuối, kiểm tra hành động thực tế).",
+   "text_included": true,
+   "prompts_kept": 8
+  },
+  {
+   "repo": "ai-boost/awesome-image-video-prompts",
+   "url": "https://github.com/ai-boost/awesome-image-video-prompts",
+   "key": "ai-boost",
+   "commit": "9bf6d210cf1edbd6d6a2ae1263bd4e3c5d10d7de",
+   "license": "GPL-3.0 (code/ghi chú); prompt thuộc người đăng gốc",
+   "attribution": "README: 'Prompts and videos belong to their original publishers'. Chỉ lưu metadata + link; không chép nguyên văn.",
+   "taken": "Chỉ mục metadata (tiêu đề, model, chủ đề, đặc điểm, link nguồn, tác giả).",
+   "text_included": false,
+   "prompts_kept": 1237
+  },
+  {
+   "repo": "molyin-ai/awesome-ai-prompts",
+   "url": "https://github.com/molyin-ai/awesome-ai-prompts",
+   "key": "molyin",
+   "commit": "8f48987d0d6a2d739184ecb1699ee60ed6f219d2",
+   "license": "MIT (cấu trúc); văn bản prompt thuộc tác giả gốc",
+   "attribution": "LICENSE ghi văn bản prompt bên thứ ba thuộc người tạo. Chỉ lưu metadata + originalLink; không chép nguyên văn.",
+   "taken": "Chỉ mục metadata (tiêu đề, model, chủ đề, đặc điểm, link gốc, tác giả).",
+   "text_included": false,
+   "prompts_kept": 1839
+  }
+ ]
+}

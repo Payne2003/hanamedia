@@ -106,6 +106,13 @@ Người dùng viết tay kiểu này thì ra video đẹp; prompt dài nhiều 
    - **Cảnh yên** (giới thiệu, ăn, nghỉ, chăm con): chuyển động tự nhiên, máy quay chậm và êm, không ép tốc độ.
    Đi theo diễn biến mở → cao trào → kết, chi tiết cụ thể (loài, số con, vị trí, hướng), không mô tả chung chung.
 
+8. **Bài học từ prompt Muse có bằng chứng** (thư viện `runner/prompt_library_data`, chưa thử trong HanaMedia — dùng làm định hướng):
+   - Nói **đúng số con** và giữ nguyên: «exactly two wolves, the same two throughout».
+   - Một khoảnh khắc liền mạch có mở – bước ngoặt – kết; cảnh tài liệu yên ưu tiên «one continuous shot, no cuts».
+   - Tả **tiếp xúc và phản lực**: bụi tung, nước bắn, thân bị hất lùi; mọi động từ phải làm được ngoài đời thật.
+   - Âm thanh tự nhiên khớp hành động trong một câu ngắn («Only natural sounds of hooves on rock and heavy breathing.»).
+   - Giữ một địa hình, một nguồn sáng, một ngoại hình con vật suốt cảnh; chất phim tài liệu thật, không da/lông bóng nhựa.
+
 Ví dụ prompt đúng (theo thứ tự: rượt đuổi / chạy trốn, rượt đuổi, đánh nhau, săn mồi, cảnh yên):
 - {EXAMPLE_VIDEO}
 - {EXAMPLE_CHASE}

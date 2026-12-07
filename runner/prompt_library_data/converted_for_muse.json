@@ -1,0 +1,97 @@
+{
+ "kind": "converted_for_muse",
+ "schema_version": 1,
+ "count": 8,
+ "generated": "2026-12-07",
+ "note": "Không prompt nào đã được HanaMedia thử thực tế (hanamedia_tested=false). 'muse_verified' chỉ chuyển true khi có kết quả thử thật.",
+ "items": [
+  {
+   "id": "conv_macaque_mirror",
+   "theme": "viral_shorts",
+   "subtype": "funny_animal",
+   "inspired_by": "ai-boost:seedance-macaque-copies-hiker-head-tilt",
+   "what_was_kept": "Ý hài 'con vật bắt chước người' chia 4 nhịp; bỏ khối VISUAL STYLE dài.",
+   "prompt": "A macaque on a mossy branch beside a wooden forest walkway, medium shot, realistic like BBC, soft green daylight. 1. A hiker tilts his head at the monkey. 2. The monkey tilts its head the same way. 3. The hiker tilts the other way and the monkey copies again. 4. The monkey loses interest and starts grooming its arm. One continuous moment with a funny payoff. Natural sounds of birds, leaves rustling, a quiet laugh.",
+   "status": "converted_untested",
+   "language": "en",
+   "hanamedia_tested": false
+  },
+  {
+   "id": "conv_exploded_engine",
+   "theme": "engineering_documentary",
+   "subtype": "mechanism",
+   "inspired_by": "ai-boost:h3-exploded-diffuser-callout-showcase",
+   "what_was_kept": "Trình tự macro → toàn cảnh → exploded view → ráp lại; bỏ chữ chú thích (Muse dễ méo chữ).",
+   "prompt": "A chainsaw engine on a dark workbench, soft rim light, macro documentary look. 1. The camera glides close over the engine housing. 2. The housing separates into an exploded view, with the cylinder, piston, crankshaft and carburetor floating in line. 3. The piston pumps and the crankshaft spins, then all parts snap back together. Parts keep their exact shapes and count. Slow orbit camera. Sounds of mechanical clicks and a short engine rev.",
+   "status": "converted_untested",
+   "language": "en",
+   "hanamedia_tested": false
+  },
+  {
+   "id": "conv_tower_rise",
+   "theme": "engineering_documentary",
+   "subtype": "construction",
+   "inspired_by": "ai-boost:h3-glass-skyscraper-assembles-aerial-drone",
+   "what_was_kept": "Một cảnh drone liền, công trình lớn dần qua các mốc; bỏ lớp hologram.",
+   "prompt": "A glass office tower rising on a city construction site, high aerial shot, one continuous slow drone pull-back, realistic documentary footage, golden hour turning to sunset. 1. An empty pit with three yellow tower cranes. 2. Steel frames climb floor by floor as the cranes swing beams into place. 3. Glass panels cover the frame from bottom to top. 4. The finished tower glows with warm office lights against a pink sky. Time compresses smoothly, machines move with real weight. Sounds of distant crane motors and city hum.",
+   "status": "converted_untested",
+   "language": "en",
+   "hanamedia_tested": false
+  },
+  {
+   "id": "conv_pyramid_build",
+   "theme": "engineering_documentary",
+   "subtype": "construction",
+   "inspired_by": "ai-boost:h3-ancient-egypt-pyramid-construction-sunrise-reveal",
+   "what_was_kept": "Dựng lại công trình cổ theo phong cách tài liệu; bỏ khối SETTING/WORKFORCE có nhãn.",
+   "prompt": "Ancient Egyptian workers building a pyramid beside the Nile at sunrise, wide shot, slow push-in, documentary-style realism, warm misty light. 1. Rope teams drag a huge limestone block up a mud-brick ramp on wooden sledges. 2. A worker pours water in front of the sledge so it slides more easily. 3. Masons lever the block into place on the rising pyramid. Real weight and effort in every movement. Natural sounds of ropes creaking, rhythmic chanting, stone scraping.",
+   "status": "converted_untested",
+   "language": "en",
+   "hanamedia_tested": false
+  },
+  {
+   "id": "conv_forge_sword",
+   "theme": "engineering_documentary",
+   "subtype": "craft_process",
+   "inspired_by": "ai-boost:kling4-blacksmith-forges-greatsword",
+   "what_was_kept": "Quy trình chế tác theo bước có thời gian nén; bỏ hệ thống @Image và bản đồ vị trí.",
+   "prompt": "A blacksmith forging a steel blade in a dark stone workshop, medium shot, realistic documentary footage, orange forge light. Exactly one blacksmith, the same person throughout. 1. He pulls a glowing bar from the coals with tongs. 2. He hammers it flat on the anvil, sparks bursting with every strike. 3. He plunges the blade into water and steam explodes upward. 4. He lifts the dark finished blade toward the light. Sounds of hammer clangs, hissing steam, roaring forge.",
+   "status": "converted_untested",
+   "language": "en",
+   "hanamedia_tested": false
+  },
+  {
+   "id": "conv_dolphin_boat",
+   "theme": "wildlife_documentary",
+   "subtype": "calm",
+   "inspired_by": "ai-boost:h3-marina-boat-dolphin-encounter-travel-documentary",
+   "what_was_kept": "Gặp cá heo từ thuyền theo kiểu tài liệu du lịch; bỏ người dẫn và chữ.",
+   "prompt": "A pod of exactly four bottlenose dolphins beside a small boat on a calm blue sea, medium shot from the boat's bow, realistic like BBC, bright morning sun. 1. A dorsal fin cuts the water ahead of the boat. 2. Two dolphins leap side by side, splashing back down. 3. All four swim along the bow wave, rolling to look up. Handheld camera with gentle boat motion, one continuous shot. Natural sounds of waves, splashes, dolphin clicks.",
+   "status": "converted_untested",
+   "language": "en",
+   "hanamedia_tested": false
+  },
+  {
+   "id": "conv_macaw_slowmo",
+   "theme": "wildlife_documentary",
+   "subtype": "portrait",
+   "inspired_by": "molyin-ai:macaw-scream-in-extreme-slow-motion",
+   "what_was_kept": "Cận cảnh chim + slow motion; bỏ yếu tố siêu thực (sóng âm phá cốc).",
+   "prompt": "Extreme close-up of a blue-and-gold macaw on a jungle branch, slow motion, realistic like National Geographic, rich natural color. 1. The macaw inhales, chest feathers lifting. 2. It opens its beak wide and calls, feathers rippling. 3. It spreads its cobalt wings and launches off the branch. Natural sounds of the macaw call, wingbeats, rainforest ambience.",
+   "status": "converted_untested",
+   "language": "en",
+   "hanamedia_tested": false
+  },
+  {
+   "id": "conv_domino_city",
+   "theme": "viral_shorts",
+   "subtype": "transformation",
+   "inspired_by": "molyin-ai:city-wide-domino-experiment-spectacle",
+   "what_was_kept": "Chuỗi phản ứng dây chuyền gây thỏa mãn trong một cảnh liền.",
+   "prompt": "Vertical 9:16, real phone-camera look. A long line of colorful dominoes winding across a wooden floor and up a staircase. 1. A finger tips the first domino. 2. The wave races around a curve and splits into two lines. 3. Both lines climb the stairs and the last domino rings a small bell. One continuous tracking shot, satisfying and physically believable. Sounds of rapid clicking and a bright bell.",
+   "status": "converted_untested",
+   "language": "en",
+   "hanamedia_tested": false
+  }
+ ]
+}
