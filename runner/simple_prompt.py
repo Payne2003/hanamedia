@@ -17,6 +17,12 @@ EXAMPLE_CHASE = ("Pallas's cat and golden eagle by a narrow rock crevice, medium
                  "3. The cat squeezes into the crevice just in time and the eagle misses. 4. The eagle sweeps past, the cat safe "
                  "inside. Continuous action, no pauses.")
 
+EXAMPLE_FIGHT = ("Two male bighorn rams on a dusty mountain ledge, medium shot, camera tracking close at high speed, realistic like "
+                 "BBC, natural afternoon light. 1. Both rams rear up and charge at each other very fast. 2. Their horns slam "
+                 "together with a powerful crack, dust exploding around them. 3. The bigger ram drives forward and shoves the other "
+                 "back toward the edge. 4. The smaller ram stumbles, spins away and flees down the slope. Very fast, powerful, "
+                 "continuous action, no pauses.")
+
 # Video Muse nói theo ngôn ngữ của prompt: luôn dặn tiếng Anh (người dùng cần video tiếng Anh).
 ENGLISH = "All speech, dialogue, narration and on-screen text must be in English."
 
@@ -48,6 +54,7 @@ Người dùng viết tay kiểu này thì ra video đẹp; prompt dài nhiều 
 Ví dụ prompt đúng:
 - {EXAMPLE_VIDEO}
 - {EXAMPLE_CHASE}
+- {EXAMPLE_FIGHT}
 
 Ảnh tham chiếu của cảnh (nếu kỹ năng có ghi `image_prompt` / ảnh cảnh) cũng viết y như vậy, mở đầu bằng «Create one single reference
 image combining all beats in one image,» rồi đến câu bối cảnh và «1. … 2. …».

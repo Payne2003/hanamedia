@@ -23,6 +23,12 @@ class SimplePromptTests(unittest.TestCase):
         self.assertEqual(len(simple_prompt.problems(bad)), 3)
         self.assertEqual(simple_prompt.beats("chạy 2 km rồi dừng"), [])
 
+    def test_analyst_describes_scenes_and_fights_in_detail(self):
+        from runner import agent_rules
+        self.assertIn("Mô tả dựng lại", agent_rules.ANALYST)
+        self.assertIn("TỪNG ĐÒN", agent_rules.ANALYST)
+        self.assertIn("slams", agent_rules.WRITER)
+
     def test_english_is_requested_once(self):
         once = english("A fox runs")
         self.assertEqual(once, "A fox runs. All speech, dialogue, narration and on-screen text must be in English.")
@@ -37,6 +43,8 @@ class SimplePromptTests(unittest.TestCase):
             text = skill.read_text(encoding="utf-8")
             self.assertIn("1. … 2. … 3. … 4. …", text)
             self.assertIn("TIẾNG ANH", text)
+            self.assertIn("KỊCH TÍNH", text)  # cảnh đánh nhau phải viết mạnh mẽ
+            self.assertIn("Dựng lại gần y hệt", text)
             self.assertIn("THẮNG mọi mẫu prompt khác", text)
             self.assertFalse(agent_rules.apply_block(skill, "writer"))  # ghi lại không nhân đôi
             self.assertTrue(agent_rules.apply_block(skill, "prompt"))
