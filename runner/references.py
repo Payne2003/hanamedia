@@ -111,9 +111,9 @@ def loads(value, default=None):
     return default if result is None else result
 
 
-SHEET = ("Tạo 1 ảnh tham chiếu nhân vật: MỘT con duy nhất chụp ở nhiều góc trong cùng 1 ảnh (toàn thân trước, nghiêng 3/4, "
-         "nghiêng, sau và cận mặt), mọi góc là cùng một con (cùng màu lông, hoa văn, kích thước, tuổi), nền xám nhạt trơn, "
-         "chân thực như ảnh BBC. Không chữ.")
+SHEET = ("Create one character reference image: ONE single animal shown from several angles in the same image (full body "
+         "front, 3/4 view, side, back and face close-up), every angle is the same individual (same fur color, pattern, size, "
+         "age), plain light gray background, realistic like a BBC photo. No text.")
 
 
 def character_prompt(row):
@@ -142,32 +142,31 @@ def panel_count(scene):
     return 2 if 0 < duration <= 4 else 4
 
 
-LAYOUTS = {2: "2 khung cạnh nhau", 3: "3 khung cạnh nhau", 4: "lưới 2x2 gồm 4 khung"}
+LAYOUTS = {2: "2 panels side by side", 3: "3 panels side by side", 4: "a 2x2 grid of 4 panels"}
 
 
 def scene_prompt(scene, characters):
-    """Prompt ảnh tham chiếu cảnh theo KIỂU ĐƠN GIẢN (giống cách người dùng làm tay trên Muse): MỘT ảnh gộp các tình tiết
-    «1 là … 2 là …» của cảnh, trung cảnh, chân thực như BBC, màu tự nhiên."""
+    """Prompt ảnh tham chiếu cảnh (tiếng Anh) theo KIỂU ĐƠN GIẢN: MỘT ảnh gộp các tình tiết «1. … 2. …» của cảnh,
+    trung cảnh, chân thực như BBC, màu tự nhiên."""
     action = _scene_action(scene)
     steps = simple_prompt.beats(action)
     panels = len(steps) if steps else panel_count(scene)
-    lines = [f"Tạo 1 ảnh tham chiếu duy nhất cho cảnh này, gộp {panels} tình tiết trong cùng 1 ảnh "
-             f"({LAYOUTS.get(panels, f'{panels} khung')}, đọc trái sang phải, trên xuống dưới), trung cảnh, chân thực như BBC, "
-             "màu tự nhiên không ám màu, bối cảnh hơi mờ, mọi khung cùng một bối cảnh và ánh sáng."]
+    lines = [f"Create one single reference image for this scene, combining {panels} beats in the same image "
+             f"({LAYOUTS.get(panels, f'{panels} panels')}, read left to right, top to bottom), medium shot, realistic like BBC, "
+             "natural colors with no color cast, softly blurred background, every panel in the same setting and light."]
     if steps:
         start = simple_prompt.intro(action)
         lines.append(((start.rstrip(". ") + ". ") if start else "")
-                     + " ".join(f"{n} là {step.rstrip('. ')}." for n, step in enumerate(steps, 1)))
+                     + " ".join(f"{n}. {step.rstrip('. ')}." for n, step in enumerate(steps, 1)))
     else:
-        lines.append(f"Chia diễn biến của cảnh thành {panels} tình tiết liên tiếp theo thứ tự thời gian, mỗi khung một tình tiết: "
-                     + action)
+        lines.append(f"Split the scene into {panels} consecutive beats in time order, one beat per panel: " + action)
     if characters:
-        names = "; ".join(f"ảnh đính kèm {n} = {c['code']} ({c['name']})" for n, c in enumerate(characters, 1))
-        lines.append("Giữ đúng nhân vật như ảnh đính kèm (" + names + "): cùng loài, kích thước, tuổi, màu lông, hoa văn ở mọi "
-                     "khung. Chỉ có đúng các nhân vật này, không thêm con vật hay người khác.")
+        names = "; ".join(f"attached image {n} = {c['code']} ({c['name']})" for n, c in enumerate(characters, 1))
+        lines.append("Keep the characters exactly as in the attached images (" + names + "): same species, size, age, fur color "
+                     "and pattern in every panel. Only these characters, no other animals or people.")
     else:
-        lines.append("Chỉ có bối cảnh, không thêm con vật hay người nếu cảnh không cần.")
-    lines.append("Không chữ, không số, không logo.")
+        lines.append("Setting only, no animals or people unless the scene needs them.")
+    lines.append("No text, no numbers, no logos.")
     return " ".join(lines)
 
 
@@ -1057,7 +1056,7 @@ class ReferenceStudio:
                 raise ValueError("Mục này đang có tác vụ tạo ảnh chờ / đang chạy.")
             fix = " ".join(str(fix or "").split())[:800]
             if fix:  # "Tạo lại theo gợi ý QC": thêm MỘT câu sửa lỗi ngắn của Agent QC vào prompt
-                prompt += " Sửa lỗi lần trước: " + fix[:300]
+                prompt += " Fix from last attempt: " + fix[:300]
             db.execute("""INSERT INTO reference_tasks(id,project_id,kind,target_id,prompt,inputs,fingerprint,request_key,created,updated)
                           VALUES(?,?,?,?,?,?,?,?,?,?)""",
                        (new_id(), project, kind, target_id, prompt, json.dumps(inputs), fingerprint,

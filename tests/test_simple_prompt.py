@@ -29,6 +29,19 @@ class SimplePromptTests(unittest.TestCase):
         self.assertIn("TỪNG ĐÒN", agent_rules.ANALYST)
         self.assertIn("slams", agent_rules.WRITER)
 
+    def test_style_is_chosen_per_prompt(self):
+        from runner.simple_prompt import apply_style, style_of
+        self.assertEqual(style_of("Two rams fight on a ledge. 1. They charge. 2. Horns slam."), "fight")
+        self.assertEqual(style_of("Leopard stalks an impala, then pounces."), "hunt")
+        self.assertEqual(style_of("A fox chases a hare across snow."), "chase")
+        self.assertEqual(style_of("Báo đuổi linh dương"), "chase")
+        self.assertEqual(style_of("Elephants drink at a river. Chúc mừng."), "")  # «chúc» không phải «húc»
+        self.assertIn("powerful fight", apply_style("Two rams fight."))
+        self.assertEqual(apply_style("Elephants drink."), "Elephants drink.")  # cảnh yên giữ nguyên
+        done = "Rams fight. Very fast, continuous action, no pauses."
+        self.assertEqual(apply_style(done), done)  # đã tự ghi nhịp độ thì không thêm
+        self.assertIn("Two rams fight. Very fast, powerful fight", compose_request("SCENE 3 | Duration 8 seconds | Two rams fight."))
+
     def test_english_is_requested_once(self):
         once = english("A fox runs")
         self.assertEqual(once, "A fox runs. All speech, dialogue, narration and on-screen text must be in English.")
@@ -43,7 +56,8 @@ class SimplePromptTests(unittest.TestCase):
             text = skill.read_text(encoding="utf-8")
             self.assertIn("1. … 2. … 3. … 4. …", text)
             self.assertIn("TIẾNG ANH", text)
-            self.assertIn("KỊCH TÍNH", text)  # cảnh đánh nhau phải viết mạnh mẽ
+            self.assertIn("KỊCH TÍNH", text)
+            self.assertIn("Áp kiểu cho TỪNG prompt", text)  # cảnh đánh nhau phải viết mạnh mẽ
             self.assertIn("Dựng lại gần y hệt", text)
             self.assertIn("THẮNG mọi mẫu prompt khác", text)
             self.assertFalse(agent_rules.apply_block(skill, "writer"))  # ghi lại không nhân đôi

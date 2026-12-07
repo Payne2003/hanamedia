@@ -2,7 +2,7 @@
 import tempfile
 import unittest
 
-from runner.simple_prompt import english
+from runner.simple_prompt import apply_style, english
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -94,7 +94,7 @@ class FieldTests(unittest.TestCase):
         self.assertIn("Amazonian oxbow", message)
         self.assertIn("The otters round the shelf in single file.", message)
         simple = "Báo trên đồi cỏ. 1 là báo lao rất nhanh. 2 là báo vồ mạnh."
-        self.assertEqual(compose_request(simple), english(simple))
+        self.assertEqual(compose_request(simple), english(apply_style(simple)))
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder) / "hana.db")
             store.enqueue([old], 1, "r" * 20)

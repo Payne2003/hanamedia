@@ -301,26 +301,26 @@ class PromptAndQCTests(Base):
             char = db.execute("SELECT * FROM characters WHERE project_id=? ORDER BY created LIMIT 1", (self.project,)).fetchone()
             scene = dict(db.execute("SELECT * FROM scenes WHERE id=?", (self.made["scene_ids"][1],)).fetchone())
         sheet = character_prompt(char)
-        for words in ("1 ảnh tham chiếu nhân vật", "MỘT con duy nhất", "nghiêng 3/4", "sau", "cận mặt", "cùng một con"):
+        for words in ("one character reference image", "ONE single animal", "3/4 view", "back", "face close-up", "same individual"):
             self.assertIn(words, sheet)
         grid = scene_prompt(scene, [{"code": "A", "name": "Báo mẹ"}])
-        self.assertIn("gộp 4 tình tiết trong cùng 1 ảnh", grid)
-        self.assertIn("lưới 2x2", grid)
-        self.assertIn("ảnh đính kèm 1 = A", grid)
+        self.assertIn("combining 4 beats in the same image", grid)
+        self.assertIn("2x2 grid", grid)
+        self.assertIn("attached image 1 = A", grid)
         self.assertNotIn("SCENE", grid)  # chữ kỹ thuật của prompt video không lọt vào prompt ảnh
         self.assertNotIn("Duration", grid)
         scene["duration"] = 4
-        self.assertIn("2 khung cạnh nhau", scene_prompt(scene, []))
+        self.assertIn("2 panels side by side", scene_prompt(scene, []))
 
     def test_scene_image_follows_numbered_beats_like_manual_muse_prompt(self):
         from runner.references import panel_count, scene_prompt
-        scene = {"ref_prompt": "", "duration": 8, "prompt": "SCENE 004 | Duration 8 seconds | Dê mẹ và dê con trên sườn núi. "
-                 "1 là giật mình nhìn về phía trước. 2 là quay người hoảng sợ. 3 là lao xuống sườn núi."}
+        scene = {"ref_prompt": "", "duration": 8, "prompt": "SCENE 004 | Duration 8 seconds | Goat mother and kid on a slope. "
+                 "1. They look ahead, startled. 2. They turn in fear. 3. They rush down the slope."}
         self.assertEqual(panel_count(scene), 3)
         text = scene_prompt(scene, [])
-        self.assertTrue(text.startswith("Tạo 1 ảnh tham chiếu duy nhất cho cảnh này, gộp 3 tình tiết trong cùng 1 ảnh"))
-        self.assertIn("Dê mẹ và dê con trên sườn núi. 1 là giật mình nhìn về phía trước. 2 là quay người hoảng sợ. "
-                      "3 là lao xuống sườn núi.", text)
+        self.assertTrue(text.startswith("Create one single reference image for this scene, combining 3 beats in the same image"))
+        self.assertIn("Goat mother and kid on a slope. 1. They look ahead, startled. 2. They turn in fear. "
+                      "3. They rush down the slope.", text)
         self.assertNotIn("SCENE", text)
 
     def test_report_is_normalised_critical_means_fail(self):
