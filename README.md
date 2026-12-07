@@ -1,6 +1,6 @@
 # HANA MEDIA — AI Studio 0.3
 
-Bản chạy cục bộ cho Windows, viết bằng **Python + Selenium + SQLite**; giao diện **HTML/CSS/JavaScript**. Có thể mở và sửa toàn bộ thư mục trong VS Code. Đây là bộ chạy cục bộ, không phải bản web tĩnh đang lưu trên Sites.
+Bản chạy cục bộ cho Windows, viết bằng **Python + Selenium + SQLite**; giao diện **Qt (PySide6)**. Có thể mở và sửa toàn bộ thư mục trong VS Code. Đây là bộ chạy cục bộ, không phải bản web tĩnh đang lưu trên Sites.
 
 ## Đúng phạm vi bạn yêu cầu
 
@@ -126,8 +126,8 @@ Ngoài cách chạy bằng mã nguồn (`CHAY_WINDOWS.cmd`), tool có bản **ap
 - Hồ sơ Chrome dùng cho Flow nằm trong dữ liệu của tool (`profiles/google-flow`), nên được chép sang cùng các hồ sơ khác.
 
 **Logo của app**
-- Logo nằm ở `web/logo.svg` (bản gốc), `web/logo.png` (thanh bên trái), `web/favicon.ico` (tab trình duyệt) và `packaging/hanamedia.ico` (file `HanaMedia.exe`, bộ cài, shortcut Desktop).
-- Đổi logo: chuẩn bị một ảnh PNG vuông (từ 256×256, nên bo góc hoặc nền trong suốt), chạy `python packaging\make_icons.py duong-dan\logo.png` (cần `pip install pillow`), rồi đóng gói lại. Script tạo lại cả 3 file trên.
+- Logo nằm ở `hanaqt/assets/logo.png` (cửa sổ app) và `packaging/hanamedia.ico` (file `HanaMedia.exe`, bộ cài, shortcut Desktop).
+- Đổi logo: chuẩn bị một ảnh PNG vuông (từ 256×256, nên bo góc hoặc nền trong suốt), chạy `python packaging\make_icons.py duong-dan\logo.png` (cần `pip install pillow`), rồi đóng gói lại. Script tạo lại cả 2 file trên.
 
 **Cập nhật và sửa tính năng sau khi đã đóng gói**
 1. Sửa code trong repo như trước (hoặc nhờ Claude sửa), merge vào `main`.
@@ -136,8 +136,6 @@ Ngoài cách chạy bằng mã nguồn (`CHAY_WINDOWS.cmd`), tool có bản **ap
 - Muốn thử nhanh một bản sửa mà không cần đóng gói: chạy bằng mã nguồn `CHAY_WINDOWS.cmd`. Để bản mã nguồn dùng chung dữ liệu với app, đóng app rồi chạy `set HANAMEDIA_DATA=%LOCALAPPDATA%\HanaMedia\data` trước `CHAY_WINDOWS.cmd` trong cùng cửa sổ lệnh. Không mở app và bản mã nguồn cùng lúc trên cùng dữ liệu (tool sẽ báo "đã mở ở cửa sổ khác").
 
 **Khi đóng cửa sổ app**: tool hỏi xác nhận, rồi dừng nhận tác vụ mới và đóng mọi Chrome của tool. Tác vụ đã gửi lên Muse mà chưa tải về sẽ được đánh dấu cần kiểm tra ở lần mở sau (như khi tắt bộ chạy cũ).
-
-**Máy thiếu WebView2** (hiếm trên Windows 10/11): app tự mở giao diện trong trình duyệt và hiện hộp thông báo; bấm OK ở hộp đó là tắt tool. Cài [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) để có cửa sổ app.
 
 ## Thử một video trước
 
@@ -223,7 +221,7 @@ Trong bản Huy Studio cũ, xuất dự án JSON. Trong bản này, bấm **Nh�
 
 Mở thư mục này trong VS Code. Các phần chính:
 
-- `web/`: giao diện.
+- `hanaqt/`: giao diện Qt (PySide6).
 - `runner/store.py`: hàng đợi và ngân sách dự kiến, lưu SQLite.
 - `runner/engine.py`: chia công việc và quản lý phiên.
 - `runner/characters.py`: Character Registry (Character Master) — dự án, cảnh (Scene ID), nhân vật (Character ID), ảnh Master đã duyệt/khóa, nhân vật của từng cảnh và hàng đợi tạo ảnh nhân vật. Lưu trong cùng `studio.sqlite3` (bảng `projects`, `scenes`, `characters`, `scene_characters`, `character_assets`, `image_tasks`; thêm `jobs.scene_id`, `jobs.images_origin`). Dữ liệu cũ tự nâng cấp khi mở, không mất job, tài khoản hay ảnh.
@@ -238,16 +236,6 @@ Dữ liệu và phiên đăng nhập nằm trong `data/`, chỉ trên máy cài 
 Tài liệu kỹ thuật dùng khi triển khai:
 - https://www.selenium.dev/documentation/webdriver/browsers/chrome/
 - https://developer.chrome.com/docs/chromedriver/capabilities
-
-## Wildlife · Sản xuất phim và AI Agent
-
-Mục **Wildlife · Sản xuất phim** bổ sung tám công đoạn sản xuất trên Project/Scene ID hiện có. Bạn có thể phân công **Gemini, ChatGPT và Claude trên trình duyệt**, chọn agent phản biện, xem lịch sử hội ý, kiểm tra QC bằng FFmpeg và frame mẫu, duyệt timeline để Auto Edit render, rồi tạo hồ sơ bàn giao có SHA-256. Không cần API key hoặc Zalo.
-
-Đăng nhập từng AI bằng nút trong bảng agent, đóng cửa sổ đăng nhập rồi bấm **Giao agent** ở công đoạn sẵn sàng. Nghiên cứu, QC từ ảnh mẫu, timeline và âm thanh vẫn cần người dùng kiểm tra; adapter website thật cần xác minh trên tài khoản của bạn. Xem [hướng dẫn sử dụng, thiết kế và giới hạn kiểm chứng](docs/wildlife-production.md).
-
-### API dùng chung cho nhiều người
-
-Tool hỗ trợ **Máy chủ dùng chung / API riêng / Trình duyệt** theo phòng ban. Gateway giữ khóa nhà cung cấp trên máy chủ, cấp mã riêng cho từng người, áp dụng hạn mức ngày và chống gọi trùng. Không đưa khóa của chủ tool vào bản `.exe` phân phối. Xem [thiết lập máy chủ và cấp quyền](docs/shared-api.md).
 
 ## AI Skill Center (kỹ năng cho Claude Code & Codex)
 

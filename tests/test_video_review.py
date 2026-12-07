@@ -224,9 +224,6 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual((status, data["settings"]["enabled"], data["settings"]["max_retries"]), (200, True, 1))
             self.assertEqual(case.request("GET", "/api/state")[1]["video_review"]["max_retries"], 1)
             self.assertEqual(case.request("POST", "/api/video-review/settings", {"settings": {"min_score": 500}})[0], 400)
-            self.assertEqual(case.request("POST", "/api/video-review/run", {"job_id": "x" * 32})[0], 400)
-            status, data = case.request("GET", "/api/video-review")
-            self.assertEqual((status, data["reports"]), (200, {}))
         finally:
             case.tearDown()
 

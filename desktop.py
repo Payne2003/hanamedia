@@ -1,19 +1,15 @@
 """HANA MEDIA dạng app Windows (điểm khởi động của HanaMedia.exe).
 
-Mở bộ chạy (app.py) ở luồng nền và hiện giao diện trong một cửa sổ app riêng (pywebview + WebView2 có sẵn trên
-Windows 10/11). Đóng cửa sổ = tắt tool: dừng nhận tác vụ mới, đóng mọi Chrome của tool.
+Mở bộ chạy (app.py) ở luồng nền và hiện giao diện PySide6 (thư mục hanaqt/). Đóng cửa sổ = tắt tool: dừng nhận tác vụ
+mới, đóng mọi Chrome của tool.
 Lần đầu chạy, tự chép dữ liệu cũ của bản mã nguồn (ví dụ D:\\Huy-Muse-Runner\\data) sang
 %LOCALAPPDATA%\\HanaMedia\\data, gồm cả các hồ sơ Chrome đã đăng nhập.
 
-Giao diện mặc định là PySide6 (thư mục hanaqt/). HanaMedia.exe --web mở giao diện web cũ (pywebview) làm đường lui;
-máy không nạp được PySide6 cũng tự quay về giao diện web.
-Chạy thử không có cửa sổ: HanaMedia.exe --server-only (mở trong trình duyệt, Ctrl+C để tắt).
+Chạy thử chỉ bộ chạy, không có cửa sổ (CI kiểm tra khởi động): HanaMedia.exe --server-only (Ctrl+C để tắt).
 """
 import os
 import sys
 import threading
-import webbrowser
-from pathlib import Path
 
 from runner.paths import DISPLAY_NAME
 
@@ -75,7 +71,6 @@ def self_check():
         token = licensing.sign(raw, {"kid": licensing.key_id(public), "id": "self-check"})
         licensing.verify(token, {licensing.key_id(public): public})
         import tkinter  # noqa: F401  hộp chọn thư mục
-        import webview  # noqa: F401  cửa sổ web (đường lui: --web)
         from PySide6.QtWidgets import QApplication  # noqa: F401  giao diện mặc định (PySide6)
         import hanaqt.app  # noqa: F401
         import app  # noqa: F401
@@ -121,38 +116,16 @@ def main():
     title = f"{DISPLAY_NAME} {APP_VERSION}"
     try:
         if "--server-only" in sys.argv:
-            webbrowser.open(server.origin)
             print(f"{title}: {server.origin} · dữ liệu {data_root()} · Ctrl+C để tắt")
             threading.Event().wait()
-        # Giao diện mặc định: PySide6 (hanaqt). "--web" (hoặc máy thiếu PySide6) dùng cửa sổ web cũ làm đường lui.
-        if "--web" not in sys.argv:
-            try:
-                from hanaqt.app import run as run_qt
-            except Exception as error:  # noqa: BLE001 - thiếu PySide6 / thư viện hệ thống: quay về bản web
-                print(f"Không mở được giao diện Qt ({error}); dùng giao diện web.", file=sys.stderr)
-                run_qt = None
-            if run_qt is not None:
-                icon = Path(__file__).resolve().parent / "web" / "logo.png"
-                run_qt(server.origin, title, str(icon) if icon.exists() else None)
-                return 0
         try:
-            import webview
-        except Exception:
-            webview = None
-        if webview is None:
-            webbrowser.open(server.origin)
-            message(f"Không mở được cửa sổ app (máy thiếu Microsoft Edge WebView2). Tool đang mở trong trình duyệt:\n"
-                    f"{server.origin}\n\nBấm OK để TẮT tool.")
-        else:
-            try:  # cho phép các nút "Tải" trong app lưu file (pywebview mặc định chặn tải xuống)
-                webview.settings["ALLOW_DOWNLOADS"] = True
-            except Exception:
-                pass
-            webview.create_window(title, server.origin, width=1360, height=900, min_size=(960, 640),
-                                  confirm_close=True, text_select=True)
-            webview.start(localization={
-                "global.quitConfirmation": f"Tắt {DISPLAY_NAME}? Tác vụ đang chạy sẽ dừng; tác vụ đã gửi cần kiểm tra lại trên Muse.",
-                "global.ok": "Tắt", "global.cancel": "Không"})
+            from hanaqt.app import run as run_qt
+        except Exception as error:  # noqa: BLE001 - thiếu PySide6 / thư viện hệ thống
+            message(f"Không mở được giao diện {DISPLAY_NAME}:\n{error}\n\nCài lại bản mới nhất từ trang tải về.")
+            return 1
+        from runner.paths import resource_root
+        icon = resource_root() / "hanaqt" / "assets" / "logo.png"
+        run_qt(server.origin, title, str(icon) if icon.exists() else None)
     except KeyboardInterrupt:
         pass
     finally:

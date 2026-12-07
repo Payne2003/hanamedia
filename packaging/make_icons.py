@@ -2,11 +2,10 @@
 
     python packaging/make_icons.py duong-dan/logo.png
 
-Tạo lại: web/logo.png (thanh bên trái), web/favicon.ico (tab trình duyệt), packaging/hanamedia.ico (file .exe,
+Tạo lại: hanaqt/assets/logo.png (thanh bên trái), packaging/hanamedia.ico (file .exe,
 bộ cài, shortcut Desktop). Sau đó đóng gói lại bằng DONG_GOI_WINDOWS.cmd (hoặc để GitHub tự build).
 Cần Pillow: python -m pip install pillow
 """
-import shutil
 import sys
 from pathlib import Path
 
@@ -20,10 +19,9 @@ def main(source):
     side = min(image.size)  # cắt giữa thành hình vuông nếu ảnh không vuông
     left, top = (image.width - side) // 2, (image.height - side) // 2
     image = image.crop((left, top, left + side, top + side))
-    image.resize((256, 256), Image.LANCZOS).save(ROOT / "web" / "logo.png")
+    image.resize((256, 256), Image.LANCZOS).save(ROOT / "hanaqt" / "assets" / "logo.png")
     image.resize((256, 256), Image.LANCZOS).save(ROOT / "packaging" / "hanamedia.ico", sizes=SIZES)
-    shutil.copyfile(ROOT / "packaging" / "hanamedia.ico", ROOT / "web" / "favicon.ico")
-    print("Đã tạo web/logo.png, web/favicon.ico, packaging/hanamedia.ico")
+    print("Đã tạo hanaqt/assets/logo.png, packaging/hanamedia.ico")
     return 0
 
 
