@@ -1,6 +1,8 @@
 """Gửi prompt có phần đầu «SCENE … | Duration …»: tool bỏ phần đầu, kiểm tra ô nhập theo ĐÚNG chữ gửi đi rồi bấm gửi."""
 import tempfile
 import unittest
+
+from runner.simple_prompt import english
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -68,8 +70,9 @@ class SendTests(unittest.TestCase):
             return "video.mp4"
         b.finish_generation = finish
         self.assertEqual(b.generate(PROMPT, "j1", lambda: marks.append(1)), "video.mp4")
-        self.assertEqual((box.text, box.sent, marks), (SENT, True, [1]))
-        self.assertEqual(seen["marker"], prompt_marker(SENT))  # tìm thẻ video theo đúng tin nhắn đã gửi
+        self.assertEqual((box.text, box.sent, marks), (english(SENT), True, [1]))
+        self.assertIn("in English", box.text)  # video phải ra tiếng Anh
+        self.assertEqual(seen["marker"], prompt_marker(english(SENT)))  # tìm thẻ video theo đúng tin nhắn đã gửi
         self.assertNotIn("SCENE", seen["marker"])
 
     def test_truncated_text_is_still_refused_before_send(self):
@@ -91,7 +94,7 @@ class FieldTests(unittest.TestCase):
         self.assertIn("Amazonian oxbow", message)
         self.assertIn("The otters round the shelf in single file.", message)
         simple = "Báo trên đồi cỏ. 1 là báo lao rất nhanh. 2 là báo vồ mạnh."
-        self.assertEqual(compose_request(simple), simple)
+        self.assertEqual(compose_request(simple), english(simple))
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder) / "hana.db")
             store.enqueue([old], 1, "r" * 20)

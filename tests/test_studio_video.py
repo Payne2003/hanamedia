@@ -13,6 +13,7 @@ from app import AppServer
 from runner import video_tools
 from runner.engine import Engine
 from runner.muse import INDEPENDENT, compose_request
+from runner.simple_prompt import english
 from runner.store import Store, video_options
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"fixture"
@@ -45,7 +46,7 @@ class OptionsTests(unittest.TestCase):
         spec = video_tools.request_spec("16:9", 8, "4K")
         self.assertEqual(spec, "Thông số video: tỉ lệ khung 16:9, thời lượng 8 giây, độ phân giải 4K (Ultra HD, 3840×2160).")
         # Tin nhắn gửi Muse chỉ còn prompt (ảnh đính kèm riêng): không lời dặn, thông số hay mã tác vụ.
-        self.assertEqual(compose_request("Dê leo vách đá", "job1", True, spec), "Dê leo vách đá")
+        self.assertEqual(compose_request("Dê leo vách đá", "job1", True, spec), english("Dê leo vách đá"))
         self.assertEqual(video_tools.request_spec("", 0, ""), "")
 
     def test_target_sizes(self):

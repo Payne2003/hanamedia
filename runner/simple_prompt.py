@@ -1,27 +1,40 @@
 """Kiểu prompt ĐƠN GIẢN (người dùng chạy tay ra video đẹp nhất): một câu bối cảnh tự nhiên + các tình tiết đánh số
-«1 là … 2 là … 3 là … 4 là …». Không mã cảnh, không «Duration», không trường có nhãn (Setting:/Camera:/Action:...).
+«1. … 2. … 3. … 4. …» (hoặc «1 là … 2 là …»). Không mã cảnh, không «Duration», không trường có nhãn (Setting:/Camera:/Action:...).
 
 Dùng chung cho: kỹ năng viết prompt của Claude Code / Codex (workflow Wildlife, Kịch bản theo sườn, Universal), sửa kịch bản,
 ảnh tham chiếu từng cảnh (một ảnh gộp các tình tiết) và lớp dọn chữ kỹ thuật trước khi gửi Muse.
 """
 import re
 
-EXAMPLE_VIDEO = ("Dê núi mẹ và dê con trên sườn núi đá cao Bắc Mỹ, trung cảnh, chân thực như BBC, màu tự nhiên buổi sáng "
-                 "không ám màu, bối cảnh hơi mờ. 1 là dê mẹ và dê con đứng trên sườn núi, giật mình nhìn về phía trước. "
-                 "2 là cả hai quay người trong sợ hãi, thân căng lên chuẩn bị chạy. 3 là dê mẹ dẫn đầu, dê con theo sau, "
-                 "lao xuống sườn núi. 4 là cả hai chạy rất nhanh xuống dốc đá, dê con bám sát phía sau.")
+EXAMPLE_VIDEO = ("Mountain goat mother and kid on a high rocky slope in North America, medium shot, realistic like BBC, natural "
+                 "morning colors with no color cast, softly blurred background. 1. The mother and kid stand on the slope and "
+                 "look ahead, startled. 2. Both turn around in fear, bodies tense, ready to run. 3. The mother leads and the kid "
+                 "follows as they rush down the slope. 4. Both run very fast down the rocky hill, the kid right behind.")
 
-EXAMPLE_CHASE = ("Mèo Pallas và đại bàng vàng bên khe đá hẹp, trung cảnh, máy di chuyển theo nhân vật với tốc độ rất cao, "
-                 "chân thực như BBC, màu tự nhiên buổi sáng. 1 là mèo lao rất nhanh về phía khe đá, đại bàng lao rất nhanh phía sau. "
-                 "2 là mèo tới miệng khe đá, đại bàng sát phía sau, móng vuốt xòe ra chuẩn bị vồ. 3 là mèo chui kịp vào khe đá, "
-                 "đại bàng vồ hụt. 4 là đại bàng lướt qua khe đá, mèo an toàn trong khe. Hành động liên tục, không khựng lại.")
+EXAMPLE_CHASE = ("Pallas's cat and golden eagle by a narrow rock crevice, medium shot, camera tracking the animals at very high "
+                 "speed, realistic like BBC, natural morning colors. 1. The cat sprints toward the crevice, the eagle diving fast "
+                 "behind it. 2. The cat reaches the crevice entrance, the eagle right behind with talons spread to strike. "
+                 "3. The cat squeezes into the crevice just in time and the eagle misses. 4. The eagle sweeps past, the cat safe "
+                 "inside. Continuous action, no pauses.")
+
+# Video Muse nói theo ngôn ngữ của prompt: luôn dặn tiếng Anh (người dùng cần video tiếng Anh).
+ENGLISH = "All speech, dialogue, narration and on-screen text must be in English."
+
+
+def english(text):
+    """Thêm câu dặn tiếng Anh vào cuối prompt (không thêm nếu prompt rỗng hoặc đã có)."""
+    text = str(text or "").strip()
+    if not text or ENGLISH.lower() in text.lower():
+        return text
+    return text + ("" if text.endswith((".", "!", "?")) else ".") + " " + ENGLISH
+
 
 RULES = f"""## Kiểu prompt ĐƠN GIẢN — bổ sung của HanaMedia (bắt buộc, THẮNG mọi mẫu prompt khác trong kỹ năng này)
 
 Người dùng viết tay kiểu này thì ra video đẹp; prompt dài nhiều trường kỹ thuật thì ra video cứng, lặp. Mỗi prompt cảnh viết ĐÚNG như sau:
 
 1. **Một câu bối cảnh ngắn, tự nhiên:** con gì, ở đâu, trung cảnh / cận cảnh, «chân thực như BBC, màu tự nhiên không ám màu».
-2. **Rồi 2–4 tình tiết đánh số, viết liền trong prompt:** «1 là … 2 là … 3 là … 4 là …». Mỗi tình tiết MỘT hành động rõ ràng,
+2. **Rồi 2–4 tình tiết đánh số, viết liền trong prompt:** «1. … 2. … 3. … 4. …». Mỗi tình tiết MỘT hành động rõ ràng,
    theo đúng thứ tự xảy ra. Cảnh ngắn (≤ 4 giây) chỉ 2 tình tiết.
 3. **Hành động rất nhanh, mạnh, kịch tính:** rượt đuổi «lao rất nhanh», vồ mồi «vồ mạnh», «bật mạnh», «hành động liên tục, không
    khựng lại, không đứng yên». Không cảnh đứng nhìn lâu, không lặp lại một động tác.
@@ -30,19 +43,19 @@ Người dùng viết tay kiểu này thì ra video đẹp; prompt dài nhiều 
 5. **TUYỆT ĐỐI KHÔNG** viết chữ kỹ thuật vào prompt: không «SCENE 1», không «Duration 8 seconds», không các trường có nhãn
    (Setting:, Camera:, Character behavior:, Action:, Audio:, Style:, ENVIRONMENT:, CHARACTERS:, CONTINUITY:, NEGATIVE…), không dấu «|».
    Số giây đã nằm ở trường `duration`, mã nhân vật nằm ở trường `characters` — KHÔNG lặp vào prompt.
-6. Viết bằng tiếng Việt như người dùng (Muse hiểu tốt). Tên con vật gọi giống nhau ở mọi cảnh.
+6. **Viết prompt bằng TIẾNG ANH** (video phải ra tiếng Anh; prompt tiếng Việt làm Muse nói tiếng Việt). Tên con vật gọi giống nhau ở mọi cảnh.
 
 Ví dụ prompt đúng:
 - {EXAMPLE_VIDEO}
 - {EXAMPLE_CHASE}
 
-Ảnh tham chiếu của cảnh (nếu kỹ năng có ghi `image_prompt` / ảnh cảnh) cũng viết y như vậy, mở đầu bằng «Tạo 1 ảnh tham chiếu duy
-nhất, gộp các tình tiết trong cùng 1 ảnh,» rồi đến câu bối cảnh và «1 là … 2 là …».
+Ảnh tham chiếu của cảnh (nếu kỹ năng có ghi `image_prompt` / ảnh cảnh) cũng viết y như vậy, mở đầu bằng «Create one single reference
+image combining all beats in one image,» rồi đến câu bối cảnh và «1. … 2. …».
 
 Tự kiểm trước khi ghi file: prompt nào còn «SCENE», «Duration», dấu «|» hoặc nhãn «Xxx:» là SAI → viết lại cho đúng kiểu trên."""
 
-SHORT_RULE = ("Prompt viết theo KIỂU ĐƠN GIẢN: một câu bối cảnh tự nhiên (con gì, ở đâu, trung cảnh, chân thực như BBC, màu tự "
-              "nhiên) rồi 2–4 tình tiết «1 là … 2 là … 3 là … 4 là …», mỗi tình tiết một hành động rõ, rất nhanh, liên tục, "
+SHORT_RULE = ("Prompt viết bằng TIẾNG ANH theo KIỂU ĐƠN GIẢN: một câu bối cảnh tự nhiên (con gì, ở đâu, trung cảnh, chân thực như BBC, màu tự "
+              "nhiên) rồi 2–4 tình tiết «1. … 2. … 3. … 4. …», mỗi tình tiết một hành động rõ, rất nhanh, liên tục, "
               "không khựng lại. KHÔNG «SCENE n», KHÔNG «Duration», KHÔNG trường có nhãn (Setting:/Camera:/Action:…), KHÔNG dấu «|». "
               "Ví dụ: «" + EXAMPLE_VIDEO + "»")
 
@@ -105,7 +118,7 @@ def problems(prompt):
     if "|" in text or LABEL.search(text):
         out.append("còn trường có nhãn / dấu «|»")
     if not beats(text):
-        out.append("chưa có tình tiết «1 là … 2 là …»")
+        out.append("chưa có tình tiết «1. … 2. …»")
     return out
 
 

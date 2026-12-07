@@ -184,7 +184,7 @@ description: "Module 06 — Sinh prompt tiếng Anh từng cảnh cho Meta Muse,
 # Module 06 — AI Asset & Prompt Generator
 
 Đọc `{LESSONS}` và `style-master.json` — **mọi luật trong lessons.md phải được áp vào prompt**.
-Mỗi prompt viết theo KIỂU ĐƠN GIẢN ở mục cuối kỹ năng (một câu bối cảnh + «1 là … 2 là … 3 là … 4 là …»); số giây để ở
+Mỗi prompt viết theo KIỂU ĐƠN GIẢN ở mục cuối kỹ năng (một câu bối cảnh + «1. … 2. … 3. … 4. …»); số giây để ở
 `scenes[].duration`, mã nhân vật ở `scenes[].characters` — không lặp vào prompt.
 Trước khi xuất, tự kiểm từng prompt: đúng số nhân vật? đúng kiểu đơn giản? không vi phạm `negative_rules`? số giây ≤ 10?
 Sai thì sửa ngay, không đẩy sang QC. Prompt đưa vào `scenes[].prompt` của `hanamedia_<ten>.json`.
