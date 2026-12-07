@@ -137,6 +137,13 @@ class AppServer(ThreadingHTTPServer):
         saved = self.store.setting("narration_auto") or {}
         return saved if isinstance(saved, dict) else {}
 
+    def refresh_skills(self):
+        """Bản app mới: đưa kỹ năng viết prompt mới nhất vào mọi workflow trên máy khách (không cần bấm đồng bộ)."""
+        try:
+            self.workflows.refresh_all()
+        except Exception:  # noqa: BLE001 — không để lỗi đồng bộ kỹ năng làm hỏng lúc mở app
+            pass
+
     def review_loop(self):
         """Agent Phân tích xin xem kỹ cảnh khó (review_request.json trong input/<ten>_pack/): trích ảnh liên tiếp từ video gốc
         và ghi review_status.json ngay (vài giây một lần), người dùng không phải cắt ảnh hay sao chép kết quả."""
@@ -292,6 +299,7 @@ class AppServer(ThreadingHTTPServer):
         self.voice = VoiceStudio(self.data_dir)  # AI Voice (F5-TTS trên máy) — chỉ máy Super Admin dùng
         threading.Thread(target=self.narration_auto_loop, daemon=True).start()
         threading.Thread(target=self.review_loop, daemon=True).start()
+        threading.Thread(target=self.refresh_skills, name="skill-refresh", daemon=True).start()
         self.chatgpt_web = chatgpt_runner(self.data_dir / "profiles" / "chatgpt-web")
         self.chatgpt_web.api_session = lambda: self.api_session("chatgpt")
         self.claude_web = claude_runner(self.data_dir / "profiles" / "claude-web")
