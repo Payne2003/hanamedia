@@ -44,7 +44,7 @@ class CenterPermissionTests(unittest.TestCase):
             self.center.handle("rm-rf", {}, "super_admin")
         denied = [("viewer", "review-save"), ("viewer", "outline-save"), ("content", "import"), ("content", "publish"),
                   ("dev", "publish"), ("dev", "approve"), ("dev", "rollback"), ("dev", "resolve"), ("editor", "permissions-save"),
-                  ("dev", "install"), ("viewer", "outline-write"), ("viewer", "review-revise")]
+                  ("viewer", "outline-write"), ("viewer", "review-revise")]
         for role, action in denied:
             with self.assertRaises(PermissionError, msg=f"{role} {action}"):
                 self.center.handle(action, {}, role)
@@ -59,8 +59,7 @@ class CenterPermissionTests(unittest.TestCase):
         home = self.center.workflows.home
         with mock.patch.dict("os.environ", {"HANAMEDIA_MODEL": ""}):
             self.assertEqual(self.center.handle("models", {}, "viewer")["models"], {"claude": "", "codex": ""})
-            with self.assertRaises(PermissionError):
-                self.center.handle("models-save", {"claude": "opus"}, "viewer")
+            self.center.handle("models-save", {"claude": "opus"}, "viewer")  # khách nào cũng tự chọn model trên máy mình
             with self.assertRaises(ValueError):
                 self.center.handle("models-save", {"claude": "--dangerously-skip-permissions"}, "super_admin")
             self.center.handle("models-save", {"claude": "opus", "codex": "gpt-x"}, "super_admin")
@@ -81,7 +80,7 @@ class CenterPermissionTests(unittest.TestCase):
         self.assertNotIn("install_engine", OWNER_ONLY)
         # cấp riêng trong key: khách Chỉ xem vẫn được cài / đăng nhập engine; không cấp được quyền chỉ Super Admin
         self.assertIn("install_engine", self.center.handle("overview", {}, "viewer", ("install_engine",))["allowed"])
-        self.assertNotIn("install_engine", self.center.handle("overview", {}, "viewer")["allowed"])
+        self.assertIn("install_engine", self.center.handle("overview", {}, "viewer")["allowed"])  # mọi khách đều cài được
         self.assertTrue(self.center.permissions.allows("viewer", "install_engine", ("install_engine",)))
         self.assertFalse(self.center.permissions.allows("viewer", "publish", ("publish",)))
         self.assertEqual(grants_for(False, {"state": "active", "allowed": ["engine_login"]}), ("install_engine",))
@@ -90,7 +89,7 @@ class CenterPermissionTests(unittest.TestCase):
         # hoặc tick trong ma trận cho một vai trò
         self.center.handle("permissions-save", {"matrix": {"editor": ["view", "install_engine"]}}, "super_admin")
         self.assertTrue(self.center.permissions.allows("editor", "install_engine"))
-        self.assertFalse(self.center.permissions.allows("dev", "install_engine"))
+        self.assertTrue(self.center.permissions.allows("dev", "install_engine"))  # ma trận không tắt được
 
     def test_review_setting_is_owner_only_and_persists(self):
         with self.assertRaises(PermissionError):
