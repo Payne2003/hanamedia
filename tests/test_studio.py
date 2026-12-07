@@ -132,26 +132,19 @@ class PromptFieldsTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_every_labelled_field_is_split_out_of_the_prompt(self):
-        d = self.store.job_detail(self.job)["details"]
-        self.assertEqual(d["setting"], "sausage tree at the riverbank")  # ENVIRONMENT → setting
-        self.assertEqual((d["characters"], d["action"], d["camera"]), ("exactly 3 animals", "the leopards wake", "0-4.9s low angle"))
-        self.assertEqual((d["audio"], d["continuity"]), ("dry grass rustling", "opens on the hatchling; hands off to scene 84"))
-        self.assertTrue(d["rendering"].startswith("real-time"))
-        self.assertEqual(d["ending"], "")  # prompt không có khung cuối
+    def test_labelled_fields_are_not_accepted_in_queue(self):
+        prompt = self.store.job_detail(self.job)["prompt"]
+        self.assertEqual(prompt, "SCENE 83 | Duration 8 seconds | sausage tree at the riverbank. exactly 3 animals. the leopards wake.")
 
-    def test_editing_a_field_assigns_it_back_into_the_prompt(self):
-        details = self.store.job_detail(self.job)["details"]
-        details.update(audio="wind only, no rustling", ending="leopards at the foot of the tree")
-        job = self.store.update_job(self.job, self.PROMPT, details)
-        self.assertIn("AUDIO: wind only, no rustling | CONTINUITY:", job["prompt"])  # đúng chỗ, giữ nhãn và dấu |
-        self.assertTrue(job["prompt"].endswith("| ENDING FRAME: leopards at the foot of the tree"))  # trường mới thêm cuối
-        self.assertIn("ENVIRONMENT: sausage tree", job["prompt"])  # trường khác giữ nguyên
-        self.assertEqual(job["details"]["audio"], "wind only, no rustling")
+    def test_editing_back_to_labelled_fields_is_cleaned_again(self):
+        job = self.store.update_job(self.job, self.PROMPT + " | AUDIO: wind")
+        for word in ("ENVIRONMENT", "AUDIO", "RENDERING", "CONTINUITY"):
+            self.assertNotIn(word, job["prompt"])
+        self.assertIn("the leopards wake.", job["prompt"])
 
     def test_editing_the_prompt_text_wins_over_fields(self):
         details = self.store.job_detail(self.job)["details"]
         details["audio"] = "ignored"
         job = self.store.update_job(self.job, self.PROMPT.replace("wake", "sleep"), details)
         self.assertIn("the leopards sleep", job["prompt"])
-        self.assertIn("AUDIO: dry grass rustling", job["prompt"])  # sửa chữ prompt thì ô trường không đè lên
+        self.assertNotIn("ignored", job["prompt"])  # sửa chữ prompt thì ô trường không đè lên

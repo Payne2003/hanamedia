@@ -107,3 +107,51 @@ def problems(prompt):
     if not beats(text):
         out.append("chưa có tình tiết «1 là … 2 là …»")
     return out
+
+
+# ---- Bỏ trường có nhãn (ENVIRONMENT: … | CHARACTERS: … | CAMERA: … | RENDERING RULES: …) -------------------------------
+# Người dùng không nhận prompt kiểu trường kỹ thuật nữa: giữ NỘI DUNG bối cảnh / nhân vật / hành động thành câu thường,
+# bỏ hẳn các trường kỹ thuật (máy quay, âm thanh, luật render, cấm…). Video Muse hay hơn với câu đơn giản.
+KEEP_FIELDS = {"environment", "setting", "location", "scene", "background", "context", "characters", "character", "subject",
+               "subjects", "animal", "animals", "action", "actions", "beats", "story", "motion", "event", "events", "moment"}
+DROP_FIELDS = {"camera", "camera move", "camera movement", "shot", "framing", "lens", "audio", "sound", "music", "sfx",
+               "rendering rules", "rendering", "render", "rules", "negative", "negatives", "negative prompt", "avoid",
+               "style", "look", "quality", "format", "aspect ratio", "resolution", "technical", "constraints", "notes",
+               "lighting", "light", "color", "colour", "grade", "mood", "duration", "timing", "continuity", "lock",
+               "strict negative", "do not", "dont", "don't"}
+FIELD = re.compile(r"(?:^|[|\n;])\s*([A-Za-z][A-Za-z /&'_\-]{1,30}?)\s*:")
+
+
+def _is_field(label):
+    name = re.sub(r"\s+", " ", label).strip().lower()
+    return name in KEEP_FIELDS or name in DROP_FIELDS or (label.strip().isupper() and len(label.strip()) >= 3)
+
+
+def unfield(text):
+    """«ENVIRONMENT: a | CHARACTERS: b | CAMERA: c» → «a. b.» Không có trường nhãn thì giữ nguyên."""
+    text = str(text or "").strip()
+    marks = [m for m in FIELD.finditer(text) if _is_field(m.group(1))]
+    if not marks:
+        return text
+    parts = []
+    head = text[:marks[0].start()].strip(" |;\n")
+    if head:
+        parts.append(head)
+    for n, m in enumerate(marks):
+        end = marks[n + 1].start() if n + 1 < len(marks) else len(text)
+        name = re.sub(r"\s+", " ", m.group(1)).strip().lower()
+        body = text[m.end():end].strip(" |;\n")
+        if name in DROP_FIELDS or not body:
+            continue
+        parts.append(body)
+    out = " ".join(p if p.endswith((".", "!", "?")) else p + "." for p in parts)
+    return re.sub(r"\s*\|\s*", ", ", out).strip()
+
+
+def clean(prompt):
+    """Prompt đưa vào hàng chờ: giữ phần đầu SCENE / Duration (tool quản lý số giây), phần còn lại bỏ trường có nhãn."""
+    text = str(prompt or "").strip()
+    match = HEADER.match(text)
+    head = text[:match.end()] if match else ""
+    body = unfield(text[len(head):])
+    return (head.rstrip() + " " + body).strip() if head else body
