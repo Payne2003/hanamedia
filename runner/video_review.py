@@ -1,9 +1,10 @@
 """Agent kiểm duyệt video: mỗi video Muse vừa tải về được soát như người dùng tự xem.
 
 1. Đo trên máy (ffmpeg, không tốn token): video có đứng hình / cứng đơ không, có đoạn lặp lại (vòng lặp) không.
-2. AI có thị giác (Claude Code / Codex trên máy, hoặc Gemini / ChatGPT / Claude qua khóa API) xem 8 khung liên tiếp và chấm
-   theo đúng prompt: đủ các tình tiết «1 là … 2 là …» đúng thứ tự chưa, hành động có rất nhanh, mạnh, liên tục không,
-   có lỗi giải phẫu / thừa con vật / chữ không.
+   Máy cũng đo hướng di chuyển của vùng chuyển động (trái→phải, số lần đảo hướng).
+2. ffmpeg cắt 12 khung có nhãn giây; AI có thị giác (Claude Code / Codex trên máy, hoặc Gemini / ChatGPT / Claude qua khóa
+   API) phân tích TỪNG khung: số con vật, con nào làm gì, đi hướng nào; rồi kết luận đúng số con, hướng hợp lý, diễn biến
+   logic, đủ các tình tiết «1 là … 2 là …» đúng thứ tự, hành động rất nhanh, mạnh, liên tục, không lỗi hình.
 3. Không đạt và bật «Tự tạo lại»: đưa prompt về hàng chờ để Muse tạo lại (tối đa max_retries lần mỗi prompt; video cũ vẫn
    giữ trong thư mục lưu). Hết lượt thì giữ video tốt nhất hiện có và ghi lý do để người dùng xem.
 Lỗi AI / ffmpeg → báo cáo lỗi, KHÔNG tự gọi lại và KHÔNG tự tạo lại video (tạo lại tốn lượt Muse).
@@ -34,8 +35,9 @@ CLI_PROVIDERS = ("cli", "claude_cli", "codex_cli")
 API_PROVIDERS = ("gemini", "chatgpt", "claude")
 PROVIDERS = CLI_PROVIDERS + API_PROVIDERS
 DEFAULTS = {"enabled": False, "provider": "cli", "min_score": 70, "auto_retry": True, "max_retries": 2}
-CATEGORIES = ("intent", "stiff", "repeat", "speed", "anatomy", "count", "artifact", "text", "style", "other")
-FRAMES = 8          # khung gửi AI
+CATEGORIES = ("intent", "stiff", "repeat", "speed", "anatomy", "count", "direction", "logic", "artifact", "text", "style",
+              "other")
+FRAMES = 12         # khung gửi AI (cắt bằng ffmpeg, có nhãn giây thật)
 PROBE_FRAMES = 24   # khung nhỏ để đo chuyển động trên máy
 PROBE_SIZE = (64, 36)
 STILL_DIFF = 1.6    # chênh lệch trung bình (0–255) dưới mức này = hai khung gần như y hệt
@@ -53,7 +55,11 @@ CHECKLIST = """Danh mục (category):
 - repeat: một động tác / đoạn hình lặp đi lặp lại (vòng lặp), video «dậm chân tại chỗ».
 - speed: hành động chậm chạp, thiếu lực, không kịch tính so với prompt (rượt đuổi, vồ mồi phải rất nhanh, mạnh).
 - anatomy: thừa / thiếu / dính chân, đầu, đuôi; cơ thể biến dạng, tan chảy.
-- count: thừa hoặc thiếu con vật so với prompt; con vật lạ xuất hiện.
+- count: thừa hoặc thiếu con vật so với prompt; số con thay đổi giữa các khung (con vật tự mọc ra / biến mất).
+- direction: hướng di chuyển vô lý — đang chạy trái→phải bỗng đảo ngược, con mồi chạy VỀ PHÍA kẻ săn, kẻ đuổi chạy ngược
+  hướng con bị đuổi, nhân vật «dịch chuyển tức thời» sang chỗ khác — trừ khi prompt yêu cầu quay đầu.
+- logic: diễn biến không hợp lý — nguyên nhân / kết quả sai thứ tự, vồ mà không chạm, đang lao xuống dốc lại ở trên đỉnh,
+  kết quả khác prompt (prompt «vồ hụt» mà vồ trúng), vật lý phi thực tế (bay lơ lửng, xuyên qua đá).
 - artifact: mờ nhòe, nhấp nháy, vệt AI, nền vỡ.
 - text: có chữ, số, logo, watermark.
 - style: không chân thực (hoạt hình, 3D, màu ảo).
@@ -61,11 +67,15 @@ Mức độ (severity): critical = không dùng được; major = nên tạo l�
 
 OUTPUT = """Chỉ trả về MỘT đối tượng JSON, không thêm chữ nào khác:
 {"verdict":"pass|fail","score":0-100,
+ "expected_count":<số con vật prompt yêu cầu>,
+ "frames":[{"frame":1,"count":<số con thấy trong khung>,"action":"con nào đang làm gì","direction":"trái→phải|phải→trái|lại gần|ra xa|đứng yên"}],
+ "count_ok":true|false,"direction_ok":true|false,"logic_ok":true|false,
  "beats":[{"beat":1,"seen":true|false,"note":"thấy ở khung nào / thiếu gì"}],
  "issues":[{"severity":"critical|major|minor","category":"intent|stiff|repeat|speed|anatomy|count|artifact|text|style|other",
             "frame":<số khung hoặc null>,"description":"mô tả lỗi tiếng Việt"}],
  "summary":"nhận xét 1-2 câu tiếng Việt"}
-Quy tắc: thiếu tình tiết chính, cứng đơ, lặp lại hoặc lỗi critical → fail. Video đẹp, đúng ý, hành động nhanh rõ → pass."""
+Quy tắc: ghi ĐỦ từng khung trong "frames". Thiếu tình tiết chính, sai số con, hướng vô lý, sai logic, cứng đơ, lặp lại hoặc
+lỗi critical → fail. Video đẹp, đúng ý, đúng số con, hướng và diễn biến hợp lý, hành động nhanh rõ → pass."""
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -124,6 +134,37 @@ def diff(a, b):
     return sum(abs(x - y) for x, y in zip(a, b)) / max(len(a), 1)
 
 
+def centroid(a, b, size=PROBE_SIZE, threshold=25):
+    """Tâm vùng thay đổi giữa hai khung (x, y theo tỉ lệ 0–1) hoặc None nếu gần như không đổi."""
+    w, _ = size
+    total = sx = sy = 0
+    for i, (x, y) in enumerate(zip(a, b)):
+        d = abs(x - y)
+        if d > threshold:
+            total += d
+            sx += d * (i % w)
+            sy += d * (i // w)
+    if total < 255 * 6:
+        return None
+    return sx / total / max(w - 1, 1), sy / total / max(len(a) // w - 1, 1)
+
+
+def trajectory(frames):
+    """Hướng di chuyển của vùng chuyển động theo thời gian: trái→phải / phải→trái / không rõ + số lần đảo hướng ngang."""
+    points = [c for c in (centroid(frames[i], frames[i + 1]) for i in range(len(frames) - 1)) if c]
+    if len(points) < 4:
+        return {"direction": "không rõ", "reversals": 0, "path": []}
+    xs = [p[0] for p in points]
+    smooth = [sum(xs[max(0, i - 1):i + 2]) / len(xs[max(0, i - 1):i + 2]) for i in range(len(xs))]
+    moves = [b - a for a, b in zip(smooth, smooth[1:]) if abs(b - a) > 0.04]
+    reversals = sum(1 for a, b in zip(moves, moves[1:]) if (a > 0) != (b > 0))
+    dx = smooth[-1] - smooth[0]
+    direction = "trái→phải" if dx > 0.15 else "phải→trái" if dx < -0.15 else "không rõ"
+    step = max(1, len(points) // 6)
+    return {"direction": direction, "reversals": reversals,
+            "path": [f"{p[0]:.2f},{p[1]:.2f}" for p in points[::step]][:8]}
+
+
 def motion_metrics(frames):
     """Đo chuyển động: motion (chênh lệch trung bình giữa khung liền nhau), still (tỉ lệ cặp gần như y hệt), repeat (khung
     xa nhau mà giống hệt trong khi giữa chúng có chuyển động = vòng lặp) và kết luận stiff / looped."""
@@ -139,18 +180,21 @@ def motion_metrics(frames):
             if diff(frames[i], frames[j]) < min(STILL_DIFF, 0.25 * sum(between) / len(between)) and max(between) > LOW_MOTION * 1.5:
                 repeat += 1
     return {"frames": len(frames), "motion": round(motion, 2), "still": round(still, 2), "repeat": repeat,
-            "stiff": motion < LOW_MOTION or still >= 0.5, "looped": repeat >= 2}
+            "stiff": motion < LOW_MOTION or still >= 0.5, "looped": repeat >= 2, **trajectory(frames)}
 
 
 def sample_frames(path, duration, folder, count=FRAMES):
-    """count khung JPEG (rộng 640) rải đều trong video → [đường dẫn]. Bỏ 0.2 giây đầu / cuối (khung đen chuyển cảnh)."""
+    """Cắt count khung JPEG (rộng 640) rải đều trong video bằng ffmpeg, ghi nhãn «Khung N · X.Xs» lên góc ảnh để Agent đối
+    chiếu thứ tự / thời điểm. Bỏ 0.2 giây đầu / cuối (khung đen chuyển cảnh). Trả [đường dẫn]."""
     from . import frames as framelib
     paths = []
     span = max(duration - 0.4, 0.1)
     for n in range(count):
         moment = 0.2 + span * (n + 0.5) / count
         target = Path(folder) / f"{n + 1}.jpg"
-        if framelib.extract(path, moment, target, width=640, fit="width", quality=3) is not None:
+        real = framelib.extract(path, moment, target, width=640, fit="width", quality=3)
+        if real is not None:
+            framelib.label(target, f"Khung {n + 1} · {real:.1f}s")
             paths.append(target)
     return paths
 
@@ -158,17 +202,24 @@ def sample_frames(path, duration, folder, count=FRAMES):
 def build_prompt(prompt, metrics, frames):
     text = simple_prompt.strip_header(prompt)
     steps = simple_prompt.beats(text)
-    lines = [ROLE, "", f"Bạn được xem {frames} khung hình liên tiếp của video (1.jpg → {frames}.jpg theo thời gian).",
+    lines = [ROLE, "", f"Bạn được xem {frames} khung hình cắt từ video bằng ffmpeg (1.jpg → {frames}.jpg theo thời gian, nhãn "
+             "«Khung N · giây» ở góc ảnh).",
+             "Làm theo thứ tự: (1) từng khung: đếm số con vật, ghi con nào đang làm gì và đi hướng nào; (2) so số con với prompt và "
+             "giữa các khung; (3) xét hướng di chuyển có nhất quán, hợp lý không (kẻ đuổi phải theo hướng con bị đuổi); "
+             "(4) xét diễn biến có logic, đúng thứ tự tình tiết; (5) xét tốc độ, cứng đơ, lặp lại, lỗi hình.",
              "", "PROMPT người dùng đã gửi Muse:", text[:3000], ""]
     if steps:
         lines.append("Các tình tiết phải thấy, đúng thứ tự: " + " ".join(f"{n} là {s}." for n, s in enumerate(steps, 1)))
     else:
         lines.append("Prompt không đánh số tình tiết: tự rút 2–4 hành động chính của prompt rồi kiểm từng hành động.")
     lines += ["", "Đo trên máy (24 khung nhỏ): " + json.dumps(
-        {k: metrics.get(k) for k in ("motion", "still", "repeat")}, ensure_ascii=False)
+        {k: metrics.get(k) for k in ("motion", "still", "repeat", "direction", "reversals", "path")}, ensure_ascii=False)
+        + (f" → vùng chuyển động đi {metrics.get('direction')}." if metrics.get("direction") not in (None, "không rõ") else "")
+        + (f" → máy thấy đảo hướng ngang {metrics.get('reversals')} lần, kiểm kỹ hướng." if (metrics.get("reversals") or 0) >= 2 else "")
         + (" → máy nghi CỨNG ĐƠ / ít chuyển động." if metrics.get("stiff") else "")
         + (" → máy nghi có ĐOẠN LẶP LẠI." if metrics.get("looped") else ""),
-        "(motion < 3 là gần như đứng yên; rượt đuổi nhanh thường > 8.)", "", CHECKLIST, "", OUTPUT]
+        "(motion < 3 là gần như đứng yên; rượt đuổi nhanh thường > 8. path = tâm vùng chuyển động x,y theo thời gian, "
+        "0,0 = góc trên trái. Số đo chỉ là gợi ý, kết luận theo hình.)", "", CHECKLIST, "", OUTPUT]
     return "\n".join(lines)
 
 
@@ -193,6 +244,22 @@ def parse_report(answer, min_score, metrics=None):
                        "frame": frame, "description": str(item.get("description") or "")[:400]})
     beats = [{"beat": b.get("beat"), "seen": b.get("seen") is True, "note": str(b.get("note") or "")[:200]}
              for b in (data.get("beats") or []) if isinstance(b, dict)][:8]
+    seen = []
+    for f in (data.get("frames") or [])[:20]:
+        if isinstance(f, dict):
+            count = f.get("count") if isinstance(f.get("count"), int) and not isinstance(f.get("count"), bool) else None
+            seen.append({"frame": f.get("frame"), "count": count, "action": str(f.get("action") or "")[:160],
+                         "direction": str(f.get("direction") or "")[:30]})
+    checks = {k: data.get(k) is not False for k in ("count_ok", "direction_ok", "logic_ok")}
+    expected = data.get("expected_count") if isinstance(data.get("expected_count"), int) else None
+    counts = [f["count"] for f in seen if f["count"] is not None]
+    if expected and counts and sum(1 for c in counts if c != expected) > len(counts) // 3:
+        checks["count_ok"] = False  # quá 1/3 số khung sai số con so với prompt
+    for key, category, text in (("count_ok", "count", "Số con vật sai hoặc thay đổi giữa các khung."),
+                                ("direction_ok", "direction", "Hướng di chuyển của nhân vật không hợp lý."),
+                                ("logic_ok", "logic", "Diễn biến không hợp lý / sai thứ tự.")):
+        if not checks[key] and not any(i["category"] == category for i in issues):
+            issues.append({"severity": "major", "category": category, "frame": None, "description": text})
     score = data.get("score")
     score = max(0, min(100, int(score))) if isinstance(score, (int, float)) and not isinstance(score, bool) else 0
     verdict = "pass" if data.get("verdict") == "pass" else "fail"
@@ -203,8 +270,8 @@ def parse_report(answer, min_score, metrics=None):
     # «looped» chỉ là gợi ý cho AI (nền đứng yên + con vật nhỏ di chuyển cũng có thể giống lặp): không tự đánh trượt.
     if any(i["severity"] in ("critical", "major") for i in issues) or any(not b["seen"] for b in beats) or score < min_score:
         verdict = "fail"
-    return {"verdict": verdict, "score": score, "issues": issues[:20], "beats": beats,
-            "summary": str(data.get("summary") or "")[:600]}
+    return {"verdict": verdict, "score": score, "issues": issues[:20], "beats": beats, "frames": seen,
+            "expected_count": expected, **checks, "summary": str(data.get("summary") or "")[:600]}
 
 
 def skill_text():
@@ -218,10 +285,11 @@ description: Kiểm duyệt video AI (xem các khung hình liên tiếp) như bi
 {ROLE}
 
 ## Quy trình
-1. Mở và xem LẦN LƯỢT từng ảnh 1.jpg, 2.jpg… (các khung liên tiếp của MỘT video, theo thời gian).
-2. So diễn biến với các tình tiết trong prompt: tình tiết nào thấy, ở khung nào; thứ tự có đúng không.
-3. Đánh giá tốc độ / độ kịch tính, cứng đơ, lặp lại, lỗi giải phẫu, thừa con vật, chữ.
-4. Không sửa, không tạo file, không chạy lệnh nào khác. Trả lời đúng JSON ở cuối.
+1. Mở và xem LẦN LƯỢT từng ảnh 1.jpg, 2.jpg… (khung cắt bằng ffmpeg từ MỘT video, theo thời gian, có nhãn giây).
+2. Từng khung: đếm số con vật, ghi con nào làm gì, đi hướng nào.
+3. So với prompt: đủ tình tiết, đúng thứ tự, đúng số con; hướng di chuyển nhất quán; diễn biến hợp logic.
+4. Đánh giá tốc độ / độ kịch tính, cứng đơ, lặp lại, lỗi giải phẫu, chữ.
+5. Không sửa, không tạo file, không chạy lệnh nào khác. Trả lời đúng JSON ở cuối.
 
 ## Danh mục
 {CHECKLIST}
@@ -355,7 +423,9 @@ class VideoReview:
                           action=?,error='',updated=? WHERE id=?""",
                        (config["provider"], str(answer.get("model") or "")[:80], report["verdict"], report["score"],
                         json.dumps(report["issues"], ensure_ascii=False),
-                        report["summary"], json.dumps({**metrics, "beats": report["beats"]}, ensure_ascii=False),
+                        report["summary"], json.dumps({**metrics, "beats": report["beats"], "frames": report["frames"],
+                                   "expected_count": report["expected_count"],
+                                   **{k: report[k] for k in ("count_ok", "direction_ok", "logic_ok")}}, ensure_ascii=False),
                         action, time.time(), review["id"]))
         self.apply(job, report, action, config)
         report["action"] = action

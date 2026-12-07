@@ -258,9 +258,9 @@ class SettingsPage(Page):
         # ---- Agent kiểm duyệt video ----
         self.review_pill = Pill("", "muted")
         box, bl = section("Agent kiểm duyệt video", self.review_pill)
-        bl.addWidget(label("Mỗi video Muse vừa tải về được Agent xem 8 khung liên tiếp và đo chuyển động trên máy: đúng các tình "
-                           "tiết «1 là … 2 là …» của prompt chưa, hành động có nhanh, mạnh, liên tục không, có cứng đơ hay lặp lại "
-                           "không. Không đạt thì tự yêu cầu Muse tạo lại (video cũ vẫn giữ trong thư mục lưu).", "muted"))
+        bl.addWidget(label("Mỗi video Muse vừa tải về được Agent xem 12 khung cắt bằng ffmpeg và đo chuyển động trên máy: đúng các tình "
+                           "tiết «1 là … 2 là …» của prompt chưa, đếm số con từng khung, hướng di chuyển và diễn biến có hợp lý không, "
+                           "hành động có nhanh, mạnh, liên tục không, có cứng đơ hay lặp lại không. Không đạt thì tự yêu cầu Muse tạo lại (video cũ vẫn giữ trong thư mục lưu).", "muted"))
         self.review_on = Switch()
         self.review_on.clicked.connect(lambda on: self.save_review({"enabled": on}))
         bl.addWidget(row(label("Bật Agent kiểm duyệt video", wrap=False), None, self.review_on, stretch_end=False))

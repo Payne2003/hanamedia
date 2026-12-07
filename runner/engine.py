@@ -740,7 +740,8 @@ class Engine:
                 return None
             return refs.claim(1, "veo")
         runner = FlowImages(refs, claim, lambda folder: FlowImageSession(self.flow_profile, folder, FLOW_URL),
-                            status=lambda text: setattr(self, "flow_status", text), stop=lambda: self.closing,
+                            status=lambda text: setattr(self, "flow_status", text),
+                            stop=lambda: self.closing or refs.stopped(),
                             wake=self.qc_wake.set)
         try:
             runner.run()

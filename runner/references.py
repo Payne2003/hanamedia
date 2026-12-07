@@ -111,11 +111,9 @@ def loads(value, default=None):
     return default if result is None else result
 
 
-SHEET = ("ONE single image laid out as a clean character turnaround reference sheet of ONE individual: full-body front "
-         "view, three-quarter view, side profile and back view side by side, plus one close-up portrait of the head. Every "
-         "view shows the SAME individual with identical colours, markings, proportions, age and size. Plain light-grey "
-         "background, even soft studio lighting, photorealistic wildlife photography, sharp focus, no text, no labels, no "
-         "numbers, no logo, no watermark.")
+SHEET = ("Tạo 1 ảnh tham chiếu nhân vật: MỘT con duy nhất chụp ở nhiều góc trong cùng 1 ảnh (toàn thân trước, nghiêng 3/4, "
+         "nghiêng, sau và cận mặt), mọi góc là cùng một con (cùng màu lông, hoa văn, kích thước, tuổi), nền xám nhạt trơn, "
+         "chân thực như ảnh BBC. Không chữ.")
 
 
 def character_prompt(row):
@@ -763,9 +761,38 @@ class ReferenceStudio:
         self.store.save_setting("reference_engine", value)
         return value
 
+    # ---------- nút DỪNG chung (mọi dự án) ----------
+    def stopped(self):
+        return self.store.setting("reference_stopped", False) is True
+
+    def stop_all(self):
+        """Dừng tạo ảnh ở MỌI dự án: không nhận tác vụ mới (ảnh đã gửi Muse / Flow thì chờ xong, không gửi lại).
+        Trạng thái từng dự án và hàng chờ giữ nguyên để bấm Tiếp tục là chạy lại đúng chỗ."""
+        self.store.save_setting("reference_stopped", True)
+        with self.store.connect() as db:
+            running = db.execute("SELECT count(*) FROM reference_tasks WHERE status='running'").fetchone()[0]
+        return {"stopped": True, "running": running}
+
+    def stop_after_launch(self):
+        """Mở app: đang có dự án chạy / chờ lượt thì bật DỪNG — không tự tạo ảnh tiếp (tốn lượt) khi vừa mở lại máy / app.
+        Người dùng bấm «Tiếp tục tạo ảnh» khi muốn chạy tiếp đúng chỗ cũ."""
+        with self.store.connect() as db:
+            active = db.execute("SELECT 1 FROM reference_runs WHERE state IN ('running','queued') LIMIT 1").fetchone()
+        if active and not self.stopped():
+            self.store.save_setting("reference_stopped", True)
+            return True
+        return False
+
+    def resume_all(self):
+        self.store.save_setting("reference_stopped", False)
+        self._planned = self._queued = 0
+        return {"stopped": False}
+
     def _housekeeping(self):
         """Chuyển lượt hàng chờ nhiều dự án + lập kế hoạch dự án đang chạy (mỗi việc tối đa 5 giây / lần vì bộ chạy hỏi
-        mỗi giây). Trả về False khi không có dự án nào đang chạy."""
+        mỗi giây). Trả về False khi không có dự án nào đang chạy hoặc người dùng đã bấm Dừng tạo ảnh."""
+        if self.stopped():
+            return False
         if time.monotonic() - getattr(self, "_queued", 0) >= 5:
             self._queued = time.monotonic()
             try:
@@ -1029,8 +1056,8 @@ class ReferenceStudio:
                           (kind, target_id)).fetchone():
                 raise ValueError("Mục này đang có tác vụ tạo ảnh chờ / đang chạy.")
             fix = " ".join(str(fix or "").split())[:800]
-            if fix:  # "Tạo lại theo gợi ý QC": thêm câu sửa lỗi của Agent QC vào prompt
-                prompt += " Fix these problems found in the previous attempt: " + fix
+            if fix:  # "Tạo lại theo gợi ý QC": thêm MỘT câu sửa lỗi ngắn của Agent QC vào prompt
+                prompt += " Sửa lỗi lần trước: " + fix[:300]
             db.execute("""INSERT INTO reference_tasks(id,project_id,kind,target_id,prompt,inputs,fingerprint,request_key,created,updated)
                           VALUES(?,?,?,?,?,?,?,?,?,?)""",
                        (new_id(), project, kind, target_id, prompt, json.dumps(inputs), fingerprint,

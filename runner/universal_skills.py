@@ -129,7 +129,8 @@ description: "Module 02 — Khóa phong cách từ bản phân tích: Style Mast
 Đọc `{LESSONS}`. Từ bản phân tích, rút ra phong cách bằng chứng-đã-xác-minh rồi KHÓA lại trong `style-master.json`:
 - `style`: màu, ánh sáng, độ thực, nhịp, kiểu máy quay, âm thanh — mỗi mục kèm `confidence` và `evidence` (cảnh nào).
 - `asset_rules`: nhân vật / đồ vật phải giữ gì cố định xuyên suốt.
-- `negative_rules`: những thứ CẤM xuất hiện (gộp từ phân tích + các luật trong lessons.md).
+- `negative_rules`: những thứ CẤM xuất hiện (gộp từ phân tích + các luật trong lessons.md) — chỉ để TỰ KIỂM, KHÔNG dán
+  danh sách này vào prompt (prompt dài nhiều câu cấm làm video cứng).
 Mục nào `confidence` thấp thì ghi rõ để QC kiểm kỹ, không khẳng định như thật.
 '''
 

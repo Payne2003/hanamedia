@@ -1490,7 +1490,8 @@ class Handler(BaseHTTPRequestHandler):
         return {"engine": store.references.engine(), "veo_method": store.setting("veo_method", "chrome"),
                 "veo_model": store.setting("reference_veo_model", "nano-banana"), "google_key": has_key,
                 "image_models": [{"id": k, "name": v[0]} for k, v in IMAGE_MODELS.items()],
-                "flow_status": getattr(self.server.engine, "flow_status", "")}
+                "flow_status": getattr(self.server.engine, "flow_status", ""),
+                "stopped": store.references.stopped()}
 
     def reference_action(self, action, body):
         """Reference Studio: tạo / duyệt ảnh Master và ảnh cảnh qua Muse, Auto Mapper. Tác vụ tốn lượt Muse cần xác nhận."""
@@ -1503,6 +1504,10 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "queue-start":
                 # chọn nhiều dự án: chạy lần lượt từng dự án theo thứ tự đã chọn
                 result = {"queue": refs.start_queue(body.get("project_ids"), body.get("options"))}
+            elif action == "stop-all":
+                result = refs.stop_all()
+            elif action == "resume-all":
+                result = refs.resume_all()
             elif action == "queue-cancel":
                 result = {"cancelled": refs.cancel_queue(), "queue": refs.queue()}
             elif action in ("pause", "resume"):
@@ -2517,6 +2522,10 @@ def start_runner(port=8765):
         raise RuntimeError("Reelix đã mở ở cửa sổ khác. Không mở hai bộ chạy với cùng thư mục dữ liệu.") from None
     try:
         store = Store(DATA / "studio.sqlite3")
+        try:  # TRƯỚC khi bộ chạy khởi động: mở lại app không tự tạo ảnh tham chiếu tiếp (bấm Tiếp tục khi muốn)
+            store.references.stop_after_launch()
+        except Exception:
+            pass
         engine = Engine(store, DATA)
         engine.auto_plan = True  # mở lại app: tự chia prompt đang chờ cho các tài khoản ngay
         server = None

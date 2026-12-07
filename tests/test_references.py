@@ -192,6 +192,28 @@ class PlanAndGenerateTests(Base):
             self.refs.set_state(self.project, "paused")
 
 
+class StopAllTests(Base):
+    def test_stop_blocks_every_project_and_resume_continues(self):
+        self.refs.start(self.project)
+        self.refs.stop_all()
+        self.assertTrue(self.refs.stopped())
+        self.refs._planned = self.refs._queued = 0
+        self.assertIsNone(self.store.claim_reference(5))
+        self.assertFalse(self.refs.has_waiting())
+        self.refs.resume_all()
+        self.assertIsNotNone(self.store.claim_reference(5))
+
+    def test_reopening_app_does_not_continue_by_itself(self):
+        self.assertFalse(self.refs.stop_after_launch())  # chưa có dự án chạy: không bật dừng
+        self.refs.start(self.project)
+        self.assertTrue(self.refs.stop_after_launch())
+        self.assertTrue(self.refs.stopped())
+        self.assertIsNone(self.store.claim_reference(5))
+        with self.store.connect() as db:  # trạng thái dự án giữ nguyên: Tiếp tục là chạy đúng chỗ cũ
+            self.assertEqual(db.execute("SELECT state FROM reference_runs WHERE project_id=?", (self.project,)).fetchone()[0],
+                             "running")
+
+
 class MultiProjectQueueTests(Base):
     def setUp(self):
         super().setUp()
@@ -279,7 +301,7 @@ class PromptAndQCTests(Base):
             char = db.execute("SELECT * FROM characters WHERE project_id=? ORDER BY created LIMIT 1", (self.project,)).fetchone()
             scene = dict(db.execute("SELECT * FROM scenes WHERE id=?", (self.made["scene_ids"][1],)).fetchone())
         sheet = character_prompt(char)
-        for words in ("ONE single image", "front", "three-quarter", "side profile", "back view", "SAME individual"):
+        for words in ("1 ảnh tham chiếu nhân vật", "MỘT con duy nhất", "nghiêng 3/4", "sau", "cận mặt", "cùng một con"):
             self.assertIn(words, sheet)
         grid = scene_prompt(scene, [{"code": "A", "name": "Báo mẹ"}])
         self.assertIn("gộp 4 tình tiết trong cùng 1 ảnh", grid)
@@ -779,6 +801,12 @@ class ReferenceHTTPTests(Base):
         status, data = self.request("POST", "/api/references/queue-cancel", {})
         self.assertEqual((status, data["cancelled"]), (200, 1))
         self.assertEqual(self.request("POST", "/api/references/queue-start", {"project_ids": []})[0], 400)
+
+    def test_stop_and_resume_via_api(self):
+        self.assertEqual(self.request("POST", "/api/references/stop-all", {})[1]["stopped"], True)
+        self.assertTrue(self.request("GET", "/api/references/projects")[1]["stopped"])
+        self.assertEqual(self.request("POST", "/api/references/resume-all", {})[1]["stopped"], False)
+        self.assertFalse(self.request("GET", "/api/references/projects")[1]["stopped"])
 
     def test_choose_accounts_via_api(self):
         status, data = self.request("POST", "/api/references/accounts", {"ids": [f"{1:032x}"]})

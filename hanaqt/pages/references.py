@@ -178,9 +178,18 @@ class ReferencesPage(Page):
         self.project_box.setMinimumContentsLength(16)
         self.project_box.activated.connect(lambda _i: self.choose(self.project_box.currentData()))
         self.reload_btn = button("Làm mới", icon="refresh", slot=self.load)
+        # Nút DỪNG chung: dừng tạo ảnh ở mọi dự án (cũng tự bật khi mở lại app để không tự chạy tốn lượt)
+        self.stop_btn = button("Dừng tạo ảnh", danger=True, icon="pause", slot=lambda: self.act("stop-all"),
+                               tip="Dừng tạo ảnh ở mọi dự án. Ảnh đã gửi Muse / Flow thì chờ xong, không gửi thêm.")
+        self.resume_btn = button("Tiếp tục tạo ảnh", primary=True, icon="play", slot=lambda: self.act("resume-all"))
+        self.resume_btn.hide()
         lay.addWidget(page_header("Sản xuất", "Reference Studio",
                                   "Ảnh Master cho mỗi nhân vật và ảnh mở đầu cho từng cảnh, tự gán vào prompt video.",
-                                  (self.project_box, self.reload_btn)))
+                                  (self.project_box, self.reload_btn, self.stop_btn, self.resume_btn)))
+        self.stopped_note = note("<b>Đã dừng tạo ảnh</b> ở mọi dự án (bấm Dừng, hoặc app vừa mở lại). Không có ảnh mới nào được "
+                                 "gửi đi. Bấm <b>Tiếp tục tạo ảnh</b> để chạy tiếp đúng chỗ cũ.", "warn", "pause")
+        self.stopped_note.hide()
+        lay.addWidget(self.stopped_note)
         self.tabs = Segmented(TABS, "overview")
         self.tabs.changed.connect(self.show_tab)
         lay.addWidget(row(self.tabs))
@@ -685,6 +694,10 @@ class ReferencesPage(Page):
     def show_engine(self, info):
         if "engine" not in info:
             return
+        stopped = bool(info.get("stopped"))
+        self.stop_btn.setVisible(not stopped)
+        self.resume_btn.setVisible(stopped)
+        self.stopped_note.setVisible(stopped)
         self.engine = info["engine"]
         self.engine_seg.set_current(self.engine)
         models = info.get("image_models") or []

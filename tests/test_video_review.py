@@ -40,7 +40,47 @@ class MotionTests(unittest.TestCase):
         self.assertNotIn("SCENE 1", text)
 
 
+class DirectionTests(unittest.TestCase):
+    def blob(self, x):
+        """Khung 64x36 nền xám với một khối sáng 6x6 ở cột x."""
+        data = bytearray([60] * (64 * 36))
+        for row in range(15, 21):
+            for col in range(x, min(x + 6, 64)):
+                data[row * 64 + col] = 230
+        return bytes(data)
+
+    def test_left_to_right_and_reversals(self):
+        right = vr.trajectory([self.blob(2 + i * 2) for i in range(24)])
+        self.assertEqual((right["direction"], right["reversals"]), ("trái→phải", 0))
+        left = vr.trajectory([self.blob(54 - i * 2) for i in range(24)])
+        self.assertEqual(left["direction"], "phải→trái")
+        xs = list(range(4, 40, 4)) + list(range(40, 4, -4)) + list(range(4, 40, 4))
+        zigzag = vr.trajectory([self.blob(x) for x in xs])
+        self.assertGreaterEqual(zigzag["reversals"], 2)
+        self.assertEqual(vr.trajectory([frame(100)] * 24)["direction"], "không rõ")
+
+    def test_prompt_asks_per_frame_count_direction_logic(self):
+        text = vr.build_prompt("Báo đuổi linh dương. 1 là báo lao. 2 là báo vồ.",
+                               {"motion": 9, "still": 0, "repeat": 0, "direction": "trái→phải", "reversals": 3, "path": []}, 8)
+        for word in ("đếm số con", "hướng", "logic", "expected_count", "direction_ok", "đảo hướng ngang 3 lần"):
+            self.assertIn(word, text)
+
+
 class ReportTests(unittest.TestCase):
+    def test_count_direction_logic_flags_fail(self):
+        base = {"verdict": "pass", "score": 92, "expected_count": 2,
+                "frames": [{"frame": n, "count": 2, "action": "báo đuổi linh dương", "direction": "trái→phải"}
+                           for n in range(1, 13)]}
+        ok = vr.parse_report(json.dumps(base), 70)
+        self.assertEqual((ok["verdict"], len(ok["frames"]), ok["count_ok"]), ("pass", 12, True))
+        for key, category in (("direction_ok", "direction"), ("logic_ok", "logic"), ("count_ok", "count")):
+            bad = vr.parse_report(json.dumps({**base, key: False}), 70)
+            self.assertEqual(bad["verdict"], "fail")
+            self.assertIn(category, {i["category"] for i in bad["issues"]})
+        extra = dict(base, frames=[{"frame": n, "count": 3 if n > 4 else 2} for n in range(1, 13)])
+        report = vr.parse_report(json.dumps(extra), 70)  # AI quên đánh dấu nhưng số con sai ở > 1/3 khung
+        self.assertEqual((report["verdict"], report["count_ok"]), ("fail", False))
+
     def test_missing_beat_or_major_issue_fails(self):
         ok = json.dumps({"verdict": "pass", "score": 88, "beats": [{"beat": 1, "seen": True}, {"beat": 2, "seen": True}],
                          "issues": [], "summary": "đẹp"})
