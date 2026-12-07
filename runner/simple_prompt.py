@@ -17,8 +17,60 @@ EXAMPLE_CHASE = ("Pallas's cat and golden eagle by a narrow rock crevice, medium
                  "3. The cat squeezes into the crevice just in time and the eagle misses. 4. The eagle sweeps past, the cat safe "
                  "inside. Continuous action, no pauses.")
 
+EXAMPLE_FIGHT = ("Two male bighorn rams on a dusty mountain ledge, medium shot, camera tracking close at high speed, realistic like "
+                 "BBC, natural afternoon light. 1. Both rams rear up and charge at each other very fast. 2. Their horns slam "
+                 "together with a powerful crack, dust exploding around them. 3. The bigger ram drives forward and shoves the other "
+                 "back toward the edge. 4. The smaller ram stumbles, spins away and flees down the slope. Very fast, powerful, "
+                 "continuous action, no pauses.")
+
+EXAMPLE_HUNT = ("Snow leopard and blue sheep on a steep rocky cliff in the Himalayas, medium shot, camera tracking close, realistic "
+                "like BBC, natural cold morning light. 1. The snow leopard crouches low behind a boulder, eyes locked on the sheep. "
+                "2. It explodes forward and races down the cliff at full speed. 3. It leaps at the sheep, the sheep jumping away at "
+                "the last moment. 4. Both tumble down the scree in a cloud of snow and rocks. Explosive burst of speed, continuous "
+                "action, no pauses.")
+
+EXAMPLE_CALM = ("African elephant mother and calf at a muddy riverbank at sunset, wide shot, slow gentle camera push-in, realistic "
+                "like BBC, warm natural colors. 1. The mother sprays water over her back with her trunk. 2. The calf splashes "
+                "beside her and leans against her leg. 3. Both walk slowly out of the water side by side.")
+
 # Video Muse nói theo ngôn ngữ của prompt: luôn dặn tiếng Anh (người dùng cần video tiếng Anh).
 ENGLISH = "All speech, dialogue, narration and on-screen text must be in English."
+
+
+# Kiểu của TỪNG prompt (không theo ngách / cả video): prompt nào là cảnh đánh nhau thì áp kiểu đánh nhau, cảnh săn mồi áp kiểu
+# săn mồi, cảnh rượt đuổi áp kiểu rượt đuổi; cảnh yên (giới thiệu, ăn, nghỉ, chăm con) giữ nguyên. Thứ tự = ưu tiên.
+STYLES = (
+    ("fight", re.compile(r"\b(fight\w*|battl\w*|clash\w*|brawl\w*|duel\w*|rams? into|ramm\w+|slam\w*|headbutt\w*|wrestl\w*|"
+                         r"grappl\w*|bites? (?:at|into|down)|counter-?attack\w*|đánh nhau|giao chiến|húc|quật|cắn nhau|phản đòn|vật nhau)\b",
+                         re.I),
+     "Very fast, powerful fight with clear hits and reactions, dust and debris flying, camera tracking close at high speed, "
+     "continuous action, no pauses."),
+    ("hunt", re.compile(r"\b(hunt\w*|pounc\w*|ambush\w*|stalk\w*|prey|lunges? at|strik\w+ at|snatch\w*|săn|vồ|rình|đớp mồi)\b",
+                        re.I),
+     "Explosive burst of speed at the strike, camera tracking close, continuous action, no pauses."),
+    ("chase", re.compile(r"\b(chas\w+|pursu\w+|flee\w*|flees|escap\w+|runs? away|sprint\w*|bolts?|rượt|đuổi|chạy trốn|tháo chạy)\b",
+                         re.I),
+     "Very fast chase, camera tracking at high speed alongside the animals, continuous action, no pauses."),
+)
+STYLE_DONE = re.compile(r"no pauses|continuous action|không khựng|liên tục", re.I)
+
+
+def style_of(text):
+    """Kiểu của prompt này: 'fight' / 'hunt' / 'chase' hoặc '' (cảnh yên)."""
+    for name, pattern, _ in STYLES:
+        if pattern.search(str(text or "")):
+            return name
+    return ""
+
+
+def apply_style(text):
+    """Thêm một câu nhịp độ đúng kiểu của CHÍNH prompt này (không thêm nếu prompt đã tự ghi nhịp độ hoặc là cảnh yên)."""
+    text = str(text or "").strip()
+    kind = style_of(text)
+    if not text or not kind or STYLE_DONE.search(text):
+        return text
+    sentence = next(line for name, _, line in STYLES if name == kind)
+    return text + ("" if text.endswith((".", "!", "?")) else ".") + " " + sentence
 
 
 def english(text):
@@ -45,9 +97,21 @@ Người dùng viết tay kiểu này thì ra video đẹp; prompt dài nhiều 
    Số giây đã nằm ở trường `duration`, mã nhân vật nằm ở trường `characters` — KHÔNG lặp vào prompt.
 6. **Viết prompt bằng TIẾNG ANH** (video phải ra tiếng Anh; prompt tiếng Việt làm Muse nói tiếng Việt). Tên con vật gọi giống nhau ở mọi cảnh.
 
-Ví dụ prompt đúng:
+7. **Áp kiểu cho TỪNG prompt, không áp chung cho cả video hay cả ngách:** trước khi viết mỗi cảnh, tự xác định kiểu của chính cảnh đó
+   rồi viết theo khung của kiểu ấy; các cảnh trong cùng video có thể khác kiểu.
+   - **Đánh nhau** (húc, cắn, quật, vật nhau, phản đòn): mỗi tình tiết một đòn rõ — ai ra đòn, đòn gì, con kia phản ứng ra sao; bụi /
+     nước / cỏ văng; máy quay bám sát tốc độ cao; «very fast, powerful, continuous action, no pauses».
+   - **Săn / vồ mồi**: rình → bùng nổ tốc độ → cú vồ → kết quả đúng mức nhìn thấy; máy quay bám sát lúc vồ.
+   - **Rượt đuổi / chạy trốn**: hướng chạy rõ trong khung, khoảng cách hai con thay đổi, máy quay chạy song song tốc độ cao.
+   - **Cảnh yên** (giới thiệu, ăn, nghỉ, chăm con): chuyển động tự nhiên, máy quay chậm và êm, không ép tốc độ.
+   Đi theo diễn biến mở → cao trào → kết, chi tiết cụ thể (loài, số con, vị trí, hướng), không mô tả chung chung.
+
+Ví dụ prompt đúng (theo thứ tự: rượt đuổi / chạy trốn, rượt đuổi, đánh nhau, săn mồi, cảnh yên):
 - {EXAMPLE_VIDEO}
 - {EXAMPLE_CHASE}
+- {EXAMPLE_FIGHT}
+- {EXAMPLE_HUNT}
+- {EXAMPLE_CALM}
 
 Ảnh tham chiếu của cảnh (nếu kỹ năng có ghi `image_prompt` / ảnh cảnh) cũng viết y như vậy, mở đầu bằng «Create one single reference
 image combining all beats in one image,» rồi đến câu bối cảnh và «1. … 2. …».

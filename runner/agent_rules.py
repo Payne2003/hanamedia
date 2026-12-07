@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import simple_prompt
 
-VERSION = 3
+VERSION = 4
 MARK = "HANAMEDIA:action-analysis"
 
 
@@ -42,7 +42,14 @@ Mục tiêu: biết CON NÀO đang làm GÌ, hướng tới CON NÀO, diễn bi�
    nhỏ vẫn có thể quan trọng dù điểm thấp — quyết định theo nội dung ảnh, không theo điểm số.
 6. **Chỉ báo xong bước phân tích** (ghi `analyst: done`, bàn giao cho Agent Viết prompt) khi MỌI yêu cầu xem kỹ đã có kết luận và đã được
    đưa vào mục «Hành động quan trọng». Còn yêu cầu mở thì bước này vẫn là «working».
-7. Giữ nguyên định dạng file đầu ra hiện có (Studio / Muse đọc chúng); chỉ THÊM mục «Hành động quan trọng», không sửa cột hay thứ tự cũ."""
+7. Giữ nguyên định dạng file đầu ra hiện có (Studio / Muse đọc chúng); chỉ THÊM mục «Hành động quan trọng», không sửa cột hay thứ tự cũ.
+8. **Mô tả hình ảnh đủ chi tiết để dựng lại video GẦN Y HỆT đối thủ.** Thêm mục «Mô tả dựng lại» ở cuối file, mỗi cảnh một dòng:
+   `Cảnh | Con vật (loài, màu lông, kích cỡ, dấu nhận dạng, số lượng) | Bối cảnh (địa hình, cây cỏ, nước, đá, thời tiết, giờ trong ngày) |
+   Cỡ cảnh (cận / trung / toàn) | Máy quay (đứng yên / lia theo / bám sát / từ trên cao / tốc độ) | Ánh sáng & màu | Vị trí và hướng di
+   chuyển của từng con trong khung (trái→phải, lại gần máy…) | Tốc độ & cường độ (chậm / nhanh / bùng nổ)`. Chỉ ghi điều NHÌN THẤY trong ảnh.
+9. **Cảnh đánh nhau / kịch tính** (rượt đuổi, vồ mồi, húc, cắn, quật, giành mồi, phản đòn): đánh dấu «KỊCH TÍNH» và tách TỪNG ĐÒN theo
+   giây thật — ai ra đòn, đòn gì (vồ, cắn, húc, cào, quật đuôi, đá hậu), trúng chỗ nào nếu thấy, con kia phản ứng ra sao (ngã, lăn, bật lại,
+   tháo chạy), bụi / nước / cỏ văng thế nào. Dải khung thưa mà đòn diễn ra nhanh thì XIN XEM KỸ (mục 5) để có đủ từng nhịp."""
 
 WRITER = """## Giữ đúng mức chắc chắn của bản phân tích — bổ sung của HanaMedia (bắt buộc)
 
@@ -53,6 +60,12 @@ WRITER = """## Giữ đúng mức chắc chắn của bản phân tích — bổ
   và tảng đá che khuất; KHÔNG tự thêm «ngoạm được dê», «vồ trúng», «kéo xuống».
 - Giữ đúng chủ thể, đối tượng và thứ tự diễn biến của bản phân tích; camera đã cắt sang góc khác thì viết như cảnh mới, không nối hành động
   qua điểm cắt.
+- **Dựng lại gần y hệt video đối thủ:** dùng mục «Mô tả dựng lại» — giữ đúng loài, màu lông, số con, bối cảnh, cỡ cảnh, cách máy
+  quay chạy, ánh sáng và hướng di chuyển trong khung của từng cảnh, viết gọn trong câu bối cảnh; tình tiết đi đúng thứ tự giây thật.
+- **Cảnh «KỊCH TÍNH» (đánh nhau, rượt đuổi, vồ mồi) phải ra video mạnh mẽ:** mỗi tình tiết một đòn rõ ràng theo bản phân tích, dùng động
+  từ mạnh (lunges explosively, slams into, bites hard, rams, swipes, flips, tumbles, dust and water spray), «very fast, powerful,
+  continuous action, no pauses», máy quay bám sát tốc độ cao. Mạnh ở cách chuyển động — vẫn giữ đúng mức chắc chắn ở trên, không bịa
+  kết quả và không tả máu me / vết thương ghê rợn.
 - Các quy tắc an toàn Meta / Muse vẫn áp dụng. CẤU TRÚC FILE giữ nguyên để tool đưa vào Studio (mỗi dòng một cảnh,
   `Wildlife_Prompts_EN_*.txt` / `hanamedia_*.json`), nhưng NỘI DUNG từng prompt viết theo kiểu đơn giản ở mục dưới.
 
