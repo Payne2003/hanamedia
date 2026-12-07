@@ -679,7 +679,8 @@ class LicensePage(Page):
         for b in self.perm_boxes.values():
             b.deleteLater()
         self.perm_boxes = {}
-        items = [(k, v) for k, v in d["permissions"].items() if not k.startswith("skill_")]
+        # «Cài / đăng nhập Claude Code, Codex» mở cho mọi khách → không cần ô tick
+        items = [(k, v) for k, v in d["permissions"].items() if not k.startswith("skill_") and k != "engine_login"]
         for i, (k, v) in enumerate(items):
             b = QCheckBox(v)
             b.setChecked(k in selected and k in allowed)

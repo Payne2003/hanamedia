@@ -11,7 +11,7 @@ Super Admin gán vai trò riêng cho từng tài khoản ở mục Bản quyền
 quyền skill_dev / skill_editor / skill_content / skill_viewer) — có thì dùng vai trò đó thay cho bảng suy từ role ở trên.
 Super Admin chỉnh được ma trận (tab Phân quyền), nhưng các quyền "approve", "publish", "rollback", "resolve_conflict",
 "manage_permissions" luôn chỉ dành cho super_admin (không mở rộng được). "install_engine" (cài / đăng nhập Claude Code,
-Codex) Super Admin cấp tùy ý: tick trong ma trận, hoặc tick quyền "engine_login" cho từng tài khoản ở mục Bản quyền.
+Codex) mở cho MỌI khách hàng, mọi vai trò (EVERYONE) — không cần tick.
 """
 import json
 import re
@@ -42,6 +42,8 @@ ACTIONS = {
 OWNER_ONLY = ("approve", "publish", "rollback", "resolve_conflict", "manage_permissions")
 # Quyền trong key bản quyền → thao tác Skill Center cấp thêm cho đúng tài khoản đó (Super Admin tick ở mục Bản quyền)
 KEY_GRANTS = {"engine_login": "install_engine"}
+# Thao tác mọi tài khoản / mọi vai trò đều được làm (kể cả Chỉ xem): khách nào cũng tự cài và đăng nhập Claude Code, Codex.
+EVERYONE = ("install_engine",)
 DEFAULTS = {
     "super_admin": list(ACTIONS),
     "dev": ["view", "view_logs", "run_workflow", "edit_script", "edit_outline", "report_error", "import_skill",
@@ -112,7 +114,7 @@ class Permissions:
                 allowed = [a for a in allowed if a not in OWNER_ONLY]
             else:
                 allowed = list(ACTIONS)
-            out[role] = allowed
+            out[role] = allowed + [a for a in EVERYONE if a not in allowed]
         return out
 
     def save(self, matrix):
@@ -131,7 +133,7 @@ class Permissions:
     def allows(self, role, action, grants=()):
         if action not in ACTIONS:
             return False
-        if action in grants and action not in OWNER_ONLY:
+        if action in EVERYONE or (action in grants and action not in OWNER_ONLY):
             return True
         return action in self.matrix().get(role if role in ROLES else "viewer", [])
 
