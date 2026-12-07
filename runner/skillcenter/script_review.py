@@ -46,7 +46,7 @@ def scene_problems(scene):
     elif duration > 10:
         warnings.append("Dài hơn 10 giây (một clip thường tối đa 8–10 giây).")
     if prompt:
-        if not simple_prompt.is_simple(prompt):  # kiểu đơn giản (tiếng Việt, «1 là … 2 là …») là kiểu chuẩn: không soi theo mẫu cũ
+        if not simple_prompt.is_simple(prompt):  # kiểu đơn giản (tiếng Anh, «1. … 2. …») là kiểu chuẩn: không soi theo mẫu cũ
             warnings += ["Nên viết kiểu đơn giản: " + "; ".join(simple_prompt.problems(prompt)) + "."]
             try:
                 from ..content import qc_problems
@@ -365,7 +365,7 @@ class ScriptReview:
             f"- Ghi bản sửa vào {out} dạng JSON một object:",
             '  {"summary": "<trả lời ngắn cho người dùng: đã sửa gì, tóm tắt từng hồi mới (hồi — nội dung — số cảnh — số giây)>",',
             '   "scenes": [{"scene": 1, "act": 1, "title": "...", "duration": 8, "description": "...", "dialogue": "...", '
-            '"camera": "...", "characters": ["..."], "prompt": "<câu bối cảnh>. 1 là ... 2 là ... 3 là ... 4 là ..."}, ...]}',
+            '"camera": "...", "characters": ["..."], "prompt": "<câu bối cảnh>. 1. ... 2. ... 3. ... 4. ..."}, ...]}',
             "- KHÔNG sửa file nào khác. KHÔNG đưa vào Studio, KHÔNG gửi tác vụ tạo video.",
         ]
         return out, "\n".join(lines)

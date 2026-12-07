@@ -5,14 +5,15 @@ from pathlib import Path
 
 from runner import agent_rules, simple_prompt
 from runner.muse import compose_request
+from runner.simple_prompt import english
 
 
 class SimplePromptTests(unittest.TestCase):
     def test_technical_header_is_removed_before_muse(self):
-        self.assertEqual(compose_request("SCENE 001 | Duration 8 seconds | Báo lao rất nhanh"), "Báo lao rất nhanh")
-        self.assertEqual(compose_request("Duration 8 seconds. Dê con chạy xuống dốc"), "Dê con chạy xuống dốc")
-        self.assertEqual(compose_request("SCENE 155 (duration 2.8 seconds) | a fox"), "a fox")
-        self.assertEqual(compose_request("Shot of a leopard at dawn"), "Shot of a leopard at dawn")
+        self.assertEqual(compose_request("SCENE 001 | Duration 8 seconds | Báo lao rất nhanh"), english("Báo lao rất nhanh"))
+        self.assertEqual(compose_request("Duration 8 seconds. Dê con chạy xuống dốc"), english("Dê con chạy xuống dốc"))
+        self.assertEqual(compose_request("SCENE 155 (duration 2.8 seconds) | a fox"), english("a fox"))
+        self.assertEqual(compose_request("Shot of a leopard at dawn"), english("Shot of a leopard at dawn"))
 
     def test_beats_and_problems(self):
         self.assertEqual(len(simple_prompt.beats(simple_prompt.EXAMPLE_VIDEO)), 4)
@@ -22,13 +23,20 @@ class SimplePromptTests(unittest.TestCase):
         self.assertEqual(len(simple_prompt.problems(bad)), 3)
         self.assertEqual(simple_prompt.beats("chạy 2 km rồi dừng"), [])
 
+    def test_english_is_requested_once(self):
+        once = english("A fox runs")
+        self.assertEqual(once, "A fox runs. All speech, dialogue, narration and on-screen text must be in English.")
+        self.assertEqual(english(once), once)
+        self.assertEqual(english(""), "")
+
     def test_rules_block_reaches_codex_writer_skills(self):
         with tempfile.TemporaryDirectory() as folder:
             skill = Path(folder) / "SKILL.md"
             skill.write_text("---\nname: wildlife-motion-prompt-meta\n---\nPrompt: SCENE n | Duration ...\n", encoding="utf-8")
             self.assertTrue(agent_rules.apply_block(skill, "writer"))
             text = skill.read_text(encoding="utf-8")
-            self.assertIn("1 là … 2 là … 3 là … 4 là …", text)
+            self.assertIn("1. … 2. … 3. … 4. …", text)
+            self.assertIn("TIẾNG ANH", text)
             self.assertIn("THẮNG mọi mẫu prompt khác", text)
             self.assertFalse(agent_rules.apply_block(skill, "writer"))  # ghi lại không nhân đôi
             self.assertTrue(agent_rules.apply_block(skill, "prompt"))

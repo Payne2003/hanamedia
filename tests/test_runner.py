@@ -20,6 +20,7 @@ from app import AppServer
 from runner.engine import Engine
 from runner.flow import chrome_profile_arguments, default_chrome_profile
 from runner.instance import InstanceLock
+from runner.simple_prompt import english
 from runner.muse import MuseBrowser, MuseFailure, compose_request, mask_codes, newest_otp, otp_codes, otp_messages, recent_messages, valid_mp4
 from runner.store import Store, mailbox_for
 
@@ -1034,8 +1035,8 @@ class ParsingTests(unittest.TestCase):
 
     def test_request_is_only_the_prompt(self):
         from runner.muse import prompt_marker
-        self.assertEqual(compose_request("  Biển xanh  ", "unique-scene"), "Biển xanh")
-        self.assertEqual(compose_request("Biển", "image-scene", use_images=True), "Biển")  # ảnh đính kèm riêng
+        self.assertEqual(compose_request("  Biển xanh  ", "unique-scene"), english("Biển xanh"))
+        self.assertEqual(compose_request("Biển", "image-scene", use_images=True), english("Biển"))  # ảnh đính kèm riêng
         long = "Generate a 3-second   ultra-realistic\nvideo " + "of a snow leopard " * 20
         self.assertEqual(prompt_marker(long), " ".join(long.split())[:80].strip())
 

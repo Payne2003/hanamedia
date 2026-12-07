@@ -160,11 +160,12 @@ def prompt_marker(prompt):
 
 
 def compose_request(prompt, job_id="", use_images=False, spec=""):
-    """Tin nhắn gửi Muse: CHỈ prompt (ảnh nhân vật đính kèm riêng). Không thêm lời dặn, thông số hay mã tác vụ.
+    """Tin nhắn gửi Muse: prompt + một câu dặn tiếng Anh (ảnh nhân vật đính kèm riêng). Không thêm thông số hay mã tác vụ.
     Phần đầu kỹ thuật «SCENE 001 | Duration 8 seconds |» (tool dùng để quản lý số giây) bị bỏ: Muse làm tốt hơn với câu tự nhiên.
     job_id/use_images/spec giữ để tương thích lời gọi cũ."""
-    from .simple_prompt import strip_header, unfield
-    return unfield(strip_header(prompt))  # bỏ cả trường có nhãn (ENVIRONMENT / CAMERA / RENDERING RULES…) của prompt cũ
+    from .simple_prompt import english, strip_header, unfield
+    # bỏ cả trường có nhãn (ENVIRONMENT / CAMERA / RENDERING RULES…) của prompt cũ; luôn dặn video nói tiếng Anh
+    return english(unfield(strip_header(prompt)))
 
 
 # Muse trả lời bằng chữ thay vì tạo video. Chỉ đọc câu trả lời NẰM SAU mã tác vụ của chính prompt vừa gửi.
