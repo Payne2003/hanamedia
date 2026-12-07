@@ -104,6 +104,29 @@ class Engine:
         self.qc_wake = threading.Event()
         self.qc_thread = threading.Thread(target=self.qc_worker, daemon=True)
         self.qc_thread.start()
+        self.review_wake = threading.Event()
+        try:
+            self.store.video_review.recover()
+        except Exception:
+            pass
+        self.review_thread = threading.Thread(target=self.video_review_worker, daemon=True)
+        self.review_thread.start()
+
+    # ---- Agent kiểm duyệt video --------------------------------------------------------------------------------------
+    def video_review_worker(self):
+        """Lần lượt kiểm duyệt video vừa tải (Agent có thị giác). Không đạt → tự đưa prompt về hàng chờ (theo cài đặt)."""
+        while not self.closing:
+            review = None
+            try:
+                review = self.store.video_review.claim()
+                if review:
+                    self.store.video_review.run_one(review)  # không đạt: prompt về hàng chờ, bộ điều phối tự nhận
+                    self.changed.set()
+            except Exception:
+                pass
+            if not review:
+                self.review_wake.wait(3)
+                self.review_wake.clear()
 
     # ---- Agent QC ảnh tham chiếu (Reference Studio) ------------------------------------------------------------------
     def qc_worker(self):
@@ -882,6 +905,11 @@ class Engine:
         self.server_streak.pop(job.get("account_id"), None)  # tạo được video: xoá chuỗi lỗi máy chủ của tài khoản
         final = self.place(job, target, file, folder)
         self.store.finish(job["id"], output=str(final))
+        try:
+            if self.store.video_review.enqueue(job["id"]):
+                self.review_wake.set()
+        except Exception:
+            pass  # kiểm duyệt lỗi không được làm hỏng kết quả tác vụ
         if job.get("resolution") or self.store.batch_stitch(job["batch"]):
             self.post_requests.put(job["id"])  # nâng độ phân giải / ghép video chạy riêng, không giữ tài khoản Muse
 
@@ -1180,6 +1208,8 @@ class Engine:
             threads = list(self.threads)
         if getattr(self, "qc_wake", None):
             self.qc_wake.set()
+        if getattr(self, "review_wake", None):
+            self.review_wake.set()
         qc_thread = getattr(self, "qc_thread", None)
         if qc_thread and qc_thread is not threading.current_thread():
             qc_thread.join(5)

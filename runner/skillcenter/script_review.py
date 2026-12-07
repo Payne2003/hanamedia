@@ -14,6 +14,7 @@ import re
 import time
 from pathlib import Path
 
+from .. import simple_prompt
 from .security import redact
 
 EDITABLE = ("scene", "act", "title", "duration", "description", "dialogue", "camera", "characters", "prompt", "note", "route")
@@ -45,11 +46,13 @@ def scene_problems(scene):
     elif duration > 10:
         warnings.append("Dài hơn 10 giây (một clip thường tối đa 8–10 giây).")
     if prompt:
-        try:
-            from ..content import qc_problems
-            warnings += [str(p) for p in qc_problems(prompt, duration)][:6]
-        except Exception:
-            pass
+        if not simple_prompt.is_simple(prompt):  # kiểu đơn giản (tiếng Việt, «1 là … 2 là …») là kiểu chuẩn: không soi theo mẫu cũ
+            warnings += ["Nên viết kiểu đơn giản: " + "; ".join(simple_prompt.problems(prompt)) + "."]
+            try:
+                from ..content import qc_problems
+                warnings += [str(p) for p in qc_problems(prompt, duration) if "tiếng Việt" not in str(p)][:5]
+            except Exception:
+                pass
     return {"blocking": blocking, "warnings": warnings}
 
 
@@ -329,6 +332,7 @@ class ScriptReview:
             f"- Kịch bản hiện tại (chỉ đọc): {current}. Cảnh cần viết lại: số {int(scene_number)}.",
             f"- Ghi chú của người dùng: {redact(note)[:1500] or '(không có — làm cảnh rõ ràng, đúng số giây hơn)'}",
             "- Giữ đúng mạch các cảnh trước / sau, giữ mã nhân vật, giữ số giây trừ khi ghi chú yêu cầu đổi.",
+            "- " + simple_prompt.SHORT_RULE,
             f"- Ghi kết quả vào {out} dạng JSON một object: "
             '{"scene": <số>, "duration": <giây>, "prompt": "...", "dialogue": "...", "camera": "...", "description": "..."} '
             "(chỉ các trường cần đổi + scene + prompt).",
@@ -356,11 +360,12 @@ class ScriptReview:
         lines += [
             f"- YÊU CẦU CỦA NGƯỜI DÙNG: {note}",
             "- Giữ nguyên những cảnh không liên quan tới yêu cầu. Giữ mã nhân vật. Mỗi cảnh phải có prompt, số giây (duration), "
-            "và act (số hồi) nếu kịch bản có hồi. Prompt bắt đầu bằng «SCENE <số> | Duration <giây> seconds |».",
+            "và act (số hồi) nếu kịch bản có hồi.",
+            "- " + simple_prompt.SHORT_RULE,
             f"- Ghi bản sửa vào {out} dạng JSON một object:",
             '  {"summary": "<trả lời ngắn cho người dùng: đã sửa gì, tóm tắt từng hồi mới (hồi — nội dung — số cảnh — số giây)>",',
             '   "scenes": [{"scene": 1, "act": 1, "title": "...", "duration": 8, "description": "...", "dialogue": "...", '
-            '"camera": "...", "characters": ["..."], "prompt": "SCENE 1 | Duration 8 seconds | ..."}, ...]}',
+            '"camera": "...", "characters": ["..."], "prompt": "<câu bối cảnh>. 1 là ... 2 là ... 3 là ... 4 là ..."}, ...]}',
             "- KHÔNG sửa file nào khác. KHÔNG đưa vào Studio, KHÔNG gửi tác vụ tạo video.",
         ]
         return out, "\n".join(lines)

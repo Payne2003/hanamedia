@@ -273,11 +273,18 @@ class Workflows:
         path = self.root / pack.SLUG
         if not (path / "workflow.json").is_file():
             self.write_json(path / "workflow.json", pack.WORKFLOW)
+        import hashlib
         for rel, text in pack.files().items():
             target = path / "skills" / rel
             if not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text, encoding="utf-8", newline="\n")
+            elif rel in pack.UPGRADES:  # bản gốc cũ chưa sửa tay → bản mới
+                try:
+                    if hashlib.sha256(target.read_text(encoding="utf-8").encode()).hexdigest()[:16] in pack.UPGRADES[rel]:
+                        target.write_text(text, encoding="utf-8", newline="\n")
+                except OSError:
+                    pass
         for name, data in pack.manifests().items():
             folder = path / "skills" / name
             if folder.is_dir() and not (folder / mf.MANIFEST).exists():
@@ -465,10 +472,14 @@ class Workflows:
 
     def apply_managed_rules(self, slug):
         """Workflow Wildlife: ghi khối quy tắc nhận diện hành động vào SKILL.md của Agent Phân tích, Agent Viết prompt và
-        Master (đúng các kỹ năng workflow.json gắn cho từng vai). Kỹ năng chưa nạp thì bỏ qua, lần sync sau sẽ ghi."""
+        Master (đúng các kỹ năng workflow.json gắn cho từng vai). Kỹ năng chưa nạp thì bỏ qua, lần sync sau sẽ ghi.
+        Kịch bản theo sườn / Universal: ghi khối «kiểu prompt đơn giản» vào kỹ năng viết prompt."""
+        from . import agent_rules
+        if slug in agent_rules.PROMPT_SKILLS:
+            target = self.root / slug / "skills" / agent_rules.PROMPT_SKILLS[slug] / "SKILL.md"
+            return int(agent_rules.apply_block(target, "prompt"))
         if slug != "wildlife":
             return 0
-        from . import agent_rules
         agents = self.load(slug)["agents"]
         changed = 0
         for role, slot in (("analyst", "analyst"), ("writer", "writer"), ("conductor", "conductor")):

@@ -12,6 +12,7 @@ from .flow import FLOW_URL, FlowImageSession
 from .hana_short.veo import FlowVeo, wait_download
 from .muse import valid_mp4
 from . import veo_api
+from .simple_prompt import strip_header
 
 
 def flow_home_url(value):
@@ -166,7 +167,7 @@ class VeoBatch:
                 })
                 if not settings.get("ok"):
                     raise ValueError(settings.get("detail") or "Flow chưa áp dụng cài đặt Veo.")
-                prompt = flow.call("setPrompt", job["prompt"])
+                prompt = flow.call("setPrompt", strip_header(job["prompt"]))
                 if not prompt.get("ok"):
                     raise ValueError(prompt.get("detail") or "Flow chưa nhận prompt.")
                 before = flow.call("snapshot")

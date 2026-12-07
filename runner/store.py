@@ -212,6 +212,10 @@ class Store:
                 stitch_output TEXT, stitch_error TEXT NOT NULL DEFAULT '', created REAL NOT NULL)""")
         self.characters = CharacterRegistry(self)
         self.references = ReferenceStudio(self)
+        from .video_review import VideoReview
+        self.video_review = VideoReview(self)  # Agent kiểm duyệt video Muse vừa tải về
+        with self.connect() as db:
+            self.video_review.migrate(db)
         from .muse_training import MuseTraining
         self.training = MuseTraining(self)
         from .production import ProductionBoard

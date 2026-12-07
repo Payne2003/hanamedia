@@ -282,11 +282,24 @@ class PromptAndQCTests(Base):
         for words in ("ONE single image", "front", "three-quarter", "side profile", "back view", "SAME individual"):
             self.assertIn(words, sheet)
         grid = scene_prompt(scene, [{"code": "A", "name": "Báo mẹ"}])
-        self.assertIn("2x2 grid of 4 panels", grid)
-        self.assertIn("consecutive key moments", grid)
-        self.assertIn("attached image 1 = A", grid)
+        self.assertIn("gộp 4 tình tiết trong cùng 1 ảnh", grid)
+        self.assertIn("lưới 2x2", grid)
+        self.assertIn("ảnh đính kèm 1 = A", grid)
+        self.assertNotIn("SCENE", grid)  # chữ kỹ thuật của prompt video không lọt vào prompt ảnh
+        self.assertNotIn("Duration", grid)
         scene["duration"] = 4
-        self.assertIn("2 panels side by side", scene_prompt(scene, []))
+        self.assertIn("2 khung cạnh nhau", scene_prompt(scene, []))
+
+    def test_scene_image_follows_numbered_beats_like_manual_muse_prompt(self):
+        from runner.references import panel_count, scene_prompt
+        scene = {"ref_prompt": "", "duration": 8, "prompt": "SCENE 004 | Duration 8 seconds | Dê mẹ và dê con trên sườn núi. "
+                 "1 là giật mình nhìn về phía trước. 2 là quay người hoảng sợ. 3 là lao xuống sườn núi."}
+        self.assertEqual(panel_count(scene), 3)
+        text = scene_prompt(scene, [])
+        self.assertTrue(text.startswith("Tạo 1 ảnh tham chiếu duy nhất cho cảnh này, gộp 3 tình tiết trong cùng 1 ảnh"))
+        self.assertIn("Dê mẹ và dê con trên sườn núi. 1 là giật mình nhìn về phía trước. 2 là quay người hoảng sợ. "
+                      "3 là lao xuống sườn núi.", text)
+        self.assertNotIn("SCENE", text)
 
     def test_report_is_normalised_critical_means_fail(self):
         from runner.reference_qc import parse_report

@@ -161,8 +161,10 @@ def prompt_marker(prompt):
 
 def compose_request(prompt, job_id="", use_images=False, spec=""):
     """Tin nhắn gửi Muse: CHỈ prompt (ảnh nhân vật đính kèm riêng). Không thêm lời dặn, thông số hay mã tác vụ.
+    Phần đầu kỹ thuật «SCENE 001 | Duration 8 seconds |» (tool dùng để quản lý số giây) bị bỏ: Muse làm tốt hơn với câu tự nhiên.
     job_id/use_images/spec giữ để tương thích lời gọi cũ."""
-    return str(prompt or "").strip()
+    from .simple_prompt import strip_header
+    return strip_header(prompt)
 
 
 # Muse trả lời bằng chữ thay vì tạo video. Chỉ đọc câu trả lời NẰM SAU mã tác vụ của chính prompt vừa gửi.

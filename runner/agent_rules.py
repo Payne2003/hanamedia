@@ -7,7 +7,9 @@ khối đổi, không đụng phần còn lại của kỹ năng.
 """
 from pathlib import Path
 
-VERSION = 2
+from . import simple_prompt
+
+VERSION = 3
 MARK = "HANAMEDIA:action-analysis"
 
 
@@ -51,8 +53,10 @@ WRITER = """## Giữ đúng mức chắc chắn của bản phân tích — bổ
   và tảng đá che khuất; KHÔNG tự thêm «ngoạm được dê», «vồ trúng», «kéo xuống».
 - Giữ đúng chủ thể, đối tượng và thứ tự diễn biến của bản phân tích; camera đã cắt sang góc khác thì viết như cảnh mới, không nối hành động
   qua điểm cắt.
-- Các quy tắc an toàn Meta / Muse và định dạng của kỹ năng này vẫn áp dụng: mỗi dòng một cảnh, `Wildlife_Prompts_EN_*.txt` / `hanamedia_*.json`
-  giữ nguyên cấu trúc để tool đưa vào Studio."""
+- Các quy tắc an toàn Meta / Muse vẫn áp dụng. CẤU TRÚC FILE giữ nguyên để tool đưa vào Studio (mỗi dòng một cảnh,
+  `Wildlife_Prompts_EN_*.txt` / `hanamedia_*.json`), nhưng NỘI DUNG từng prompt viết theo kiểu đơn giản ở mục dưới.
+
+""" + simple_prompt.RULES
 
 CONDUCTOR = """## Thứ tự bàn giao — bổ sung của HanaMedia (bắt buộc)
 
@@ -60,7 +64,9 @@ Sau bước phân tích: nếu `input/<ten>_pack/review_request.json` có yêu c
 ghi `review_conclusions.json` cho từng yêu cầu. Chỉ chuyển sang Agent Viết prompt khi `review_handoff.md` không còn dòng «CHƯA CÓ KẾT LUẬN».
 Ghi tiến độ `analyst: working` cho tới lúc đó."""
 
-BLOCKS = {"analyst": ANALYST, "writer": WRITER, "conductor": CONDUCTOR}
+BLOCKS = {"analyst": ANALYST, "writer": WRITER, "conductor": CONDUCTOR, "prompt": simple_prompt.RULES}
+# Workflow khác Wildlife: kỹ năng viết prompt nhận khối «kiểu prompt đơn giản».
+PROMPT_SKILLS = {"kich-ban": "story-outline-writer", "universal": "universal-prompt-generator"}
 
 
 def render(role):

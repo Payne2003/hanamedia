@@ -20,6 +20,8 @@ import re
 import time
 import uuid
 
+from . import simple_prompt
+from .simple_prompt import strip_header
 from .characters import MAX_REFERENCE_IMAGES, character_code, check_id, text
 
 from .reference_qc import SCHEMA as QC_SCHEMA, ReferenceQC  # noqa: E402
@@ -122,8 +124,19 @@ def character_prompt(row):
     return f"{SHEET} Subject: {subject}"
 
 
+def _scene_action(scene):
+    return strip_header(text(scene["ref_prompt"]) or text(scene["prompt"], 3000))
+
+
 def panel_count(scene):
-    """Số khung hành động trong ảnh cảnh: cảnh ngắn (≤ 4 giây) 2 khung, còn lại 4 khung (lưới 2×2)."""
+    """Số khung hành động trong ảnh cảnh: prompt có tình tiết «1 là … 2 là …» → đúng số tình tiết (2–4); không có thì cảnh
+    ngắn (≤ 4 giây) 2 khung, còn lại 4 khung (lưới 2×2)."""
+    try:
+        steps = simple_prompt.beats(_scene_action(scene))
+    except (IndexError, KeyError, TypeError):
+        steps = []
+    if steps:
+        return len(steps)
     try:
         duration = float(scene["duration"] or 0)
     except (TypeError, ValueError, IndexError, KeyError):
@@ -131,22 +144,33 @@ def panel_count(scene):
     return 2 if 0 < duration <= 4 else 4
 
 
+LAYOUTS = {2: "2 khung cạnh nhau", 3: "3 khung cạnh nhau", 4: "lưới 2x2 gồm 4 khung"}
+
+
 def scene_prompt(scene, characters):
-    """Prompt ảnh tham chiếu cảnh: MỘT ảnh ghép các khung hành động liên tiếp của cảnh (bảng phân cảnh), như ảnh mẫu Muse."""
-    panels = panel_count(scene)
-    layout = "2 panels side by side" if panels == 2 else "a 2x2 grid of 4 panels"
-    action = text(scene["ref_prompt"]) or text(scene["prompt"], 3000)
-    base = (f"ONE single image laid out as {layout}, read left to right, top to bottom. Split the action of this scene into "
-            f"{panels} consecutive key moments in time order, one moment per panel, from how the scene starts to how it "
-            "ends. Every panel uses the same location, the same lighting and time of day, and a consistent medium-wide "
-            "camera angle, so the panels read as one continuous shot. Scene: " + action)
-    if characters:
-        names = "; ".join(f"attached image {n} = {c['code']} ({c['name']})" for n, c in enumerate(characters, 1))
-        base += (" Keep every character identical to its attached reference sheet (" + names + "): same species, body "
-                 "size, age, colours and markings in every panel. Show exactly these characters, no extra animals or people.")
+    """Prompt ảnh tham chiếu cảnh theo KIỂU ĐƠN GIẢN (giống cách người dùng làm tay trên Muse): MỘT ảnh gộp các tình tiết
+    «1 là … 2 là …» của cảnh, trung cảnh, chân thực như BBC, màu tự nhiên."""
+    action = _scene_action(scene)
+    steps = simple_prompt.beats(action)
+    panels = len(steps) if steps else panel_count(scene)
+    lines = [f"Tạo 1 ảnh tham chiếu duy nhất cho cảnh này, gộp {panels} tình tiết trong cùng 1 ảnh "
+             f"({LAYOUTS.get(panels, f'{panels} khung')}, đọc trái sang phải, trên xuống dưới), trung cảnh, chân thực như BBC, "
+             "màu tự nhiên không ám màu, bối cảnh hơi mờ, mọi khung cùng một bối cảnh và ánh sáng."]
+    if steps:
+        start = simple_prompt.intro(action)
+        lines.append(((start.rstrip(". ") + ". ") if start else "")
+                     + " ".join(f"{n} là {step.rstrip('. ')}." for n, step in enumerate(steps, 1)))
     else:
-        base += " Environment only: no characters or animals unless the scene text requires them."
-    return base + " Photorealistic wildlife documentary still, natural colours, sharp, no text, no numbers, no watermark."
+        lines.append(f"Chia diễn biến của cảnh thành {panels} tình tiết liên tiếp theo thứ tự thời gian, mỗi khung một tình tiết: "
+                     + action)
+    if characters:
+        names = "; ".join(f"ảnh đính kèm {n} = {c['code']} ({c['name']})" for n, c in enumerate(characters, 1))
+        lines.append("Giữ đúng nhân vật như ảnh đính kèm (" + names + "): cùng loài, kích thước, tuổi, màu lông, hoa văn ở mọi "
+                     "khung. Chỉ có đúng các nhân vật này, không thêm con vật hay người khác.")
+    else:
+        lines.append("Chỉ có bối cảnh, không thêm con vật hay người nếu cảnh không cần.")
+    lines.append("Không chữ, không số, không logo.")
+    return " ".join(lines)
 
 
 class ReferenceStudio:

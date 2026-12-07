@@ -772,6 +772,7 @@ class Handler(BaseHTTPRequestHandler):
             update = self.server.updater.status()
             data["update"] = {k: update.get(k) for k in ("supported", "available", "latest", "phase", "progress", "error")}
             data["theme"] = self.server.store.setting("theme", "dark")
+            data["video_review"] = self.server.store.video_review.settings()
             data["support"] = self.server.store.support_bar()
             data["community"] = self.server.store.community()
             shared = self.server.shared
@@ -849,6 +850,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"projects": self.server.store.characters.projects()})
         if path == "/api/muse-training":
             return self.reply(self.server.store.training.overview())
+        if path == "/api/video-review":
+            review = self.server.store.video_review
+            return self.reply({"settings": review.settings(), "reports": review.latest()})
         if path.startswith("/api/references/") and not self.can("reference_studio"):
             return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
@@ -2330,6 +2334,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.voice_action(path, body)
             elif path.startswith("/api/narration/"):
                 return self.narration_action(path, body)
+            elif path == "/api/video-review/settings":
+                from runner.video_review import save_settings
+                return self.reply({"ok": True, "settings": save_settings(store, body.get("settings"))})
+            elif path == "/api/video-review/run":
+                review_id = store.video_review.enqueue(str(body.get("job_id") or ""), force=True)
+                self.server.engine.review_wake.set()
+                return self.reply({"ok": True, "id": review_id})
             elif path == "/api/content/review-rules":
                 store.save_setting("review_rules", str(body.get("rules") or "").strip()[:6000])
                 store.save_setting("review_lock", str(body.get("lock") or "").strip()[:2000])

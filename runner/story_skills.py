@@ -3,6 +3,8 @@
 Sườn lưu ở <HanaMedia>/outlines/<tên-sườn>/outline.json (+ outline.md dễ đọc) — xem runner/skillcenter/outlines.py.
 """
 SLUG = "kich-ban"
+# Bản gốc cũ chưa sửa tay (prompt «SCENE n | Duration…») → tool nâng lên bản mới; bản đã sửa tay giữ nguyên.
+UPGRADES = {f"story-outline-writer/SKILL.md": ("90a1aa900cfca7dc",)}
 EXTRACTOR = "story-outline-extractor"
 WRITER = "story-outline-writer"
 
@@ -79,7 +81,7 @@ description: "Viết KỊCH BẢN MỚI bám đúng một sườn theo hồi tro
 3. Cảnh đầu tiên làm đúng `hook`; cảnh cuối làm đúng `ending`; mỗi hồi kết bằng `turning_point` của hồi đó.
 4. Mỗi cảnh ghi: `scene` (số thứ tự), `act` (số hồi, bắt đầu từ 1), `title`, `duration` (giây), `description`
    (diễn biến, tiếng Việt), `dialogue` (lời thoại / lời dẫn nếu có), `camera`, `characters` (mã nhân vật),
-   `prompt` (prompt video tiếng Anh, bắt đầu bằng `SCENE <n> | Duration <giây> seconds |`, đủ bối cảnh, hành động, góc máy).
+   `prompt` (prompt video theo KIỂU ĐƠN GIẢN ở mục cuối kỹ năng: một câu bối cảnh + «1 là … 2 là … 3 là … 4 là …»).
 5. Nhân vật mới: mỗi nhân vật một `code` IN_HOA cố định, mô tả ngoại hình CỐ ĐỊNH dùng lại ở mọi cảnh.
 6. Tuân thủ mọi `rules` của sườn. Không chép nội dung câu chuyện gốc mà sườn học từ đó.
 
@@ -89,13 +91,14 @@ description: "Viết KỊCH BẢN MỚI bám đúng một sườn theo hồi tro
 {{"video": "", "duration": 120, "character": "tên nhân vật chính", "outline": "<tên-sườn>",
   "characters": [{{"code": "MAIN_GIRL", "name": "Linh", "description": "ngoại hình cố định", "image_prompt": "..."}}],
   "scenes": [{{"scene": 1, "act": 1, "title": "...", "duration": 8, "description": "...", "dialogue": "...",
-              "camera": "...", "characters": ["MAIN_GIRL"], "prompt": "SCENE 1 | Duration 8 seconds | ..."}}]}}
+              "camera": "...", "characters": ["MAIN_GIRL"], "prompt": "<câu bối cảnh>. 1 là ... 2 là ... 3 là ... 4 là ..."}}]}}
 ```
 - `output/<dự án>/kich-ban_<dự án>.md`: kịch bản dễ đọc, chia theo hồi.
 - Tiến độ: `output/_status/{SLUG}.json` dạng {{"agents": {{"{WRITER}": "working|done|error"}}, "item": "<dự án>", "percent": 0-100}}.
 
 ## Tiêu chí nghiệm thu (HanaMedia tự kiểm sau khi bạn xong)
 - Có đủ mọi hồi của sườn, cảnh nào cũng có `act`, `duration`, `prompt`.
+- Prompt nào cũng đúng kiểu đơn giản: có «1 là … 2 là …», không «SCENE», không «Duration», không trường có nhãn.
 - Tỉ lệ thời lượng từng hồi lệch sườn không quá 10 điểm phần trăm; tổng thời lượng lệch mục tiêu không quá 20%.
 - Kịch bản dừng ở trạng thái chờ duyệt: KHÔNG tự đưa vào Studio, KHÔNG tạo video, KHÔNG hỏi lại người dùng giữa chừng.
 '''
@@ -122,7 +125,7 @@ def manifests():
             "changelog": [{"version": "1.0.0", "date": "2026-12-04", "note": "Bản đầu", "by": "HanaMedia"}],
         },
         WRITER: {
-            "id": f"{SLUG}/{WRITER}", "name": WRITER, "version": "1.0.0", "category": "content", "state": "Published",
+            "id": f"{SLUG}/{WRITER}", "name": WRITER, "version": "1.1.0", "category": "content", "state": "Published",
             "status": "implemented", "engines": ["claude", "codex"], "permissions": ["read_input", "write_output"],
             "description": "Viết kịch bản mới bám đúng sườn theo hồi, xuất hanamedia_<dự án>.json chờ duyệt.",
             "input_schema": {"outline": "outlines/<tên>/outline.json", "topic": "str", "characters": "str",
@@ -135,6 +138,7 @@ def manifests():
             "failure_handling": "Thiếu hồi / lệch tỉ lệ → báo trong Duyệt kịch bản; không tự vào Studio.",
             "tests": [{"name": "Giữ tiêu chí nghiệm thu", "must_contain": ["KHÔNG tự đưa vào Studio", "## Tiêu chí nghiệm thu"],
                        "must_not_contain": [], "sections": ["Đầu ra (bắt buộc)"]}],
-            "changelog": [{"version": "1.0.0", "date": "2026-12-04", "note": "Bản đầu", "by": "HanaMedia"}],
+            "changelog": [{"version": "1.1.0", "date": "2026-12-07", "note": "Prompt kiểu đơn giản «1 là … 2 là …», bỏ chữ kỹ thuật", "by": "HanaMedia"},
+                          {"version": "1.0.0", "date": "2026-12-04", "note": "Bản đầu", "by": "HanaMedia"}],
         },
     }

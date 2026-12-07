@@ -21,6 +21,7 @@ LESSONS = "workflows/universal/lessons.md"
 UPGRADES = {
     f"{CONDUCTOR}/SKILL.md": ("1ace46fa19b76644", "c55b238635204502"),
     f"{ASSETS}/SKILL.md": ("63dbcef80ac2238b",),
+    f"{PROMPTS}/SKILL.md": ("4a2bf5c63d30d731",),  # prompt «SCENE n | Duration…» cũ → kiểu đơn giản
 }
 REFERENCE_RULE = (
     "- ẢNH THAM CHIẾU (bắt buộc): với MỌI mục trong characters[] (nhân vật, đồ vật, bối cảnh cần nhất quán) tạo một ảnh nền "
@@ -182,9 +183,9 @@ description: "Module 06 — Sinh prompt tiếng Anh từng cảnh cho Meta Muse,
 # Module 06 — AI Asset & Prompt Generator
 
 Đọc `{LESSONS}` và `style-master.json` — **mọi luật trong lessons.md phải được áp vào prompt**.
-Mỗi prompt: `SCENE n | Duration X seconds | ENVIRONMENT | CHARACTERS (dùng đúng mã + mô tả CỐ ĐỊNH từ nhan-vat.json) |
-ACTION (theo mốc giây) | CAMERA | AUDIO | CONTINUITY (mở bằng … / kết bằng … / bàn giao cho cảnh n+1) | RENDERING RULES`.
-Trước khi xuất, tự kiểm từng prompt: đúng số nhân vật? đúng mã/mô tả? không vi phạm `negative_rules`? số giây ≤ 10?
+Mỗi prompt viết theo KIỂU ĐƠN GIẢN ở mục cuối kỹ năng (một câu bối cảnh + «1 là … 2 là … 3 là … 4 là …»); số giây để ở
+`scenes[].duration`, mã nhân vật ở `scenes[].characters` — không lặp vào prompt.
+Trước khi xuất, tự kiểm từng prompt: đúng số nhân vật? đúng kiểu đơn giản? không vi phạm `negative_rules`? số giây ≤ 10?
 Sai thì sửa ngay, không đẩy sang QC. Prompt đưa vào `scenes[].prompt` của `hanamedia_<ten>.json`.
 '''
 
