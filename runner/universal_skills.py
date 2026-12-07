@@ -21,6 +21,7 @@ LESSONS = "workflows/universal/lessons.md"
 UPGRADES = {
     f"{CONDUCTOR}/SKILL.md": ("1ace46fa19b76644", "c55b238635204502"),
     f"{ASSETS}/SKILL.md": ("63dbcef80ac2238b",),
+    f"{PROMPTS}/SKILL.md": ("4a2bf5c63d30d731",),  # prompt «SCENE n | Duration…» cũ → kiểu đơn giản
 }
 REFERENCE_RULE = (
     "- ẢNH THAM CHIẾU (bắt buộc): với MỌI mục trong characters[] (nhân vật, đồ vật, bối cảnh cần nhất quán) tạo một ảnh nền "
@@ -128,7 +129,8 @@ description: "Module 02 — Khóa phong cách từ bản phân tích: Style Mast
 Đọc `{LESSONS}`. Từ bản phân tích, rút ra phong cách bằng chứng-đã-xác-minh rồi KHÓA lại trong `style-master.json`:
 - `style`: màu, ánh sáng, độ thực, nhịp, kiểu máy quay, âm thanh — mỗi mục kèm `confidence` và `evidence` (cảnh nào).
 - `asset_rules`: nhân vật / đồ vật phải giữ gì cố định xuyên suốt.
-- `negative_rules`: những thứ CẤM xuất hiện (gộp từ phân tích + các luật trong lessons.md).
+- `negative_rules`: những thứ CẤM xuất hiện (gộp từ phân tích + các luật trong lessons.md) — chỉ để TỰ KIỂM, KHÔNG dán
+  danh sách này vào prompt (prompt dài nhiều câu cấm làm video cứng).
 Mục nào `confidence` thấp thì ghi rõ để QC kiểm kỹ, không khẳng định như thật.
 '''
 
@@ -182,9 +184,9 @@ description: "Module 06 — Sinh prompt tiếng Anh từng cảnh cho Meta Muse,
 # Module 06 — AI Asset & Prompt Generator
 
 Đọc `{LESSONS}` và `style-master.json` — **mọi luật trong lessons.md phải được áp vào prompt**.
-Mỗi prompt: `SCENE n | Duration X seconds | ENVIRONMENT | CHARACTERS (dùng đúng mã + mô tả CỐ ĐỊNH từ nhan-vat.json) |
-ACTION (theo mốc giây) | CAMERA | AUDIO | CONTINUITY (mở bằng … / kết bằng … / bàn giao cho cảnh n+1) | RENDERING RULES`.
-Trước khi xuất, tự kiểm từng prompt: đúng số nhân vật? đúng mã/mô tả? không vi phạm `negative_rules`? số giây ≤ 10?
+Mỗi prompt viết theo KIỂU ĐƠN GIẢN ở mục cuối kỹ năng (một câu bối cảnh + «1 là … 2 là … 3 là … 4 là …»); số giây để ở
+`scenes[].duration`, mã nhân vật ở `scenes[].characters` — không lặp vào prompt.
+Trước khi xuất, tự kiểm từng prompt: đúng số nhân vật? đúng kiểu đơn giản? không vi phạm `negative_rules`? số giây ≤ 10?
 Sai thì sửa ngay, không đẩy sang QC. Prompt đưa vào `scenes[].prompt` của `hanamedia_<ten>.json`.
 '''
 

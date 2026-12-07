@@ -254,6 +254,37 @@ class SettingsPage(Page):
         bl.addWidget(label("Nhật ký chỉ gồm phiên bản, cấu hình máy và lỗi tác vụ; không chứa prompt, cookie, mật khẩu hay OTP.", "small"))
         bl.addStretch(1)
         grid.addWidget(box, 2, 1)
+
+        # ---- Agent kiểm duyệt video ----
+        self.review_pill = Pill("", "muted")
+        box, bl = section("Agent kiểm duyệt video", self.review_pill)
+        bl.addWidget(label("Mỗi video Muse vừa tải về được Agent xem 12 khung cắt bằng ffmpeg và đo chuyển động trên máy: đúng các tình "
+                           "tiết «1 là … 2 là …» của prompt chưa, đếm số con từng khung, hướng di chuyển và diễn biến có hợp lý không, "
+                           "hành động có nhanh, mạnh, liên tục không, có cứng đơ hay lặp lại không. Không đạt thì tự yêu cầu Muse tạo lại (video cũ vẫn giữ trong thư mục lưu).", "muted"))
+        self.review_on = Switch()
+        self.review_on.clicked.connect(lambda on: self.save_review({"enabled": on}))
+        bl.addWidget(row(label("Bật Agent kiểm duyệt video", wrap=False), None, self.review_on, stretch_end=False))
+        self.review_provider = QComboBox()
+        for value, name in (("cli", "Claude Code / Codex trên máy"), ("claude_cli", "Claude Code"), ("codex_cli", "Codex"),
+                            ("gemini", "Gemini (khóa API)"), ("chatgpt", "ChatGPT (khóa API)"), ("claude", "Claude (khóa API)")):
+            self.review_provider.addItem(name, value)
+        self.review_provider.activated.connect(lambda _i: self.save_review({"provider": self.review_provider.currentData()}))
+        bl.addWidget(field("AI xem video", self.review_provider))
+        self.review_retry = Switch()
+        self.review_retry.clicked.connect(lambda on: self.save_review({"auto_retry": on}))
+        bl.addWidget(row(label("Không đạt thì tự tạo lại", wrap=False), None, self.review_retry, stretch_end=False))
+        self.review_max = QSpinBox()
+        self.review_max.setRange(0, 5)
+        self.review_max.setSuffix(" lần / prompt")
+        self.review_max.editingFinished.connect(lambda: self.save_review({"max_retries": self.review_max.value()}))
+        self.review_score = QSpinBox()
+        self.review_score.setRange(0, 100)
+        self.review_score.setSuffix(" điểm")
+        self.review_score.editingFinished.connect(lambda: self.save_review({"min_score": self.review_score.value()}))
+        bl.addWidget(row(field("Tạo lại tối đa", self.review_max), field("Điểm đạt", self.review_score)))
+        bl.addWidget(label("Mỗi lần tạo lại tốn một lượt Muse. Kết quả hiện ở dòng trạng thái của từng prompt trong Studio.", "small"))
+        bl.addStretch(1)
+        grid.addWidget(box, 3, 0)
         lay.addStretch(1)
         self._veo_mode()
 
@@ -276,6 +307,7 @@ class SettingsPage(Page):
 
     def render(self, force=False):
         s = self.state or {}
+        self.render_review(force)
         content = s.get("content") or {}
         g = content.get("api") or {}
         self.gemini_badge.set(f"Đang dùng · {g.get('model')}" if g.get("mode") == "api" else "Đã có key" if g.get("configured")
@@ -366,6 +398,21 @@ class SettingsPage(Page):
         self.veo_key_field.setVisible(api_mode)
         self.veo_remove.setVisible(api_mode)
         self.veo_login.setVisible(not api_mode)
+
+    def save_review(self, body):
+        self.post("/api/video-review/settings", {"settings": body})
+
+    def render_review(self, force=False):
+        r = (self.state or {}).get("video_review") or {}
+        self.review_pill.set("Đang bật" if r.get("enabled") else "Đang tắt", "ok" if r.get("enabled") else "muted")
+        self.review_on.setChecked(bool(r.get("enabled")))
+        self.review_retry.setChecked(bool(r.get("auto_retry", True)))
+        if force or not self._keep(self.review_provider):
+            self.review_provider.setCurrentIndex(max(0, self.review_provider.findData(r.get("provider") or "cli")))
+        if force or not self._keep(self.review_max):
+            self.review_max.setValue(int(r.get("max_retries", 2)))
+        if force or not self._keep(self.review_score):
+            self.review_score.setValue(int(r.get("min_score", 70)))
 
     def set_theme(self, value):
         self.post("/api/settings/theme", {"theme": value})

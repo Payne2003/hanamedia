@@ -772,6 +772,7 @@ class Handler(BaseHTTPRequestHandler):
             update = self.server.updater.status()
             data["update"] = {k: update.get(k) for k in ("supported", "available", "latest", "phase", "progress", "error")}
             data["theme"] = self.server.store.setting("theme", "dark")
+            data["video_review"] = self.server.store.video_review.settings()
             data["support"] = self.server.store.support_bar()
             data["community"] = self.server.store.community()
             shared = self.server.shared
@@ -849,6 +850,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"projects": self.server.store.characters.projects()})
         if path == "/api/muse-training":
             return self.reply(self.server.store.training.overview())
+        if path == "/api/video-review":
+            review = self.server.store.video_review
+            return self.reply({"settings": review.settings(), "reports": review.latest()})
         if path.startswith("/api/references/") and not self.can("reference_studio"):
             return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
@@ -1486,7 +1490,8 @@ class Handler(BaseHTTPRequestHandler):
         return {"engine": store.references.engine(), "veo_method": store.setting("veo_method", "chrome"),
                 "veo_model": store.setting("reference_veo_model", "nano-banana"), "google_key": has_key,
                 "image_models": [{"id": k, "name": v[0]} for k, v in IMAGE_MODELS.items()],
-                "flow_status": getattr(self.server.engine, "flow_status", "")}
+                "flow_status": getattr(self.server.engine, "flow_status", ""),
+                "stopped": store.references.stopped()}
 
     def reference_action(self, action, body):
         """Reference Studio: tạo / duyệt ảnh Master và ảnh cảnh qua Muse, Auto Mapper. Tác vụ tốn lượt Muse cần xác nhận."""
@@ -1499,6 +1504,10 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "queue-start":
                 # chọn nhiều dự án: chạy lần lượt từng dự án theo thứ tự đã chọn
                 result = {"queue": refs.start_queue(body.get("project_ids"), body.get("options"))}
+            elif action == "stop-all":
+                result = refs.stop_all()
+            elif action == "resume-all":
+                result = refs.resume_all()
             elif action == "queue-cancel":
                 result = {"cancelled": refs.cancel_queue(), "queue": refs.queue()}
             elif action in ("pause", "resume"):
@@ -2330,6 +2339,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.voice_action(path, body)
             elif path.startswith("/api/narration/"):
                 return self.narration_action(path, body)
+            elif path == "/api/video-review/settings":
+                from runner.video_review import save_settings
+                return self.reply({"ok": True, "settings": save_settings(store, body.get("settings"))})
+            elif path == "/api/video-review/run":
+                review_id = store.video_review.enqueue(str(body.get("job_id") or ""), force=True)
+                self.server.engine.review_wake.set()
+                return self.reply({"ok": True, "id": review_id})
             elif path == "/api/content/review-rules":
                 store.save_setting("review_rules", str(body.get("rules") or "").strip()[:6000])
                 store.save_setting("review_lock", str(body.get("lock") or "").strip()[:2000])
@@ -2506,6 +2522,10 @@ def start_runner(port=8765):
         raise RuntimeError("Reelix đã mở ở cửa sổ khác. Không mở hai bộ chạy với cùng thư mục dữ liệu.") from None
     try:
         store = Store(DATA / "studio.sqlite3")
+        try:  # TRƯỚC khi bộ chạy khởi động: mở lại app không tự tạo ảnh tham chiếu tiếp (bấm Tiếp tục khi muốn)
+            store.references.stop_after_launch()
+        except Exception:
+            pass
         engine = Engine(store, DATA)
         engine.auto_plan = True  # mở lại app: tự chia prompt đang chờ cho các tài khoản ngay
         server = None

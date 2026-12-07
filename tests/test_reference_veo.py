@@ -90,9 +90,11 @@ class VeoEngineTests(Base):
 
     def engine(self):
         self.store.claim_reference = lambda limit=1: None
+        self.refs.stop_all()  # chặn luồng nền nhận tác vụ trong lúc Engine vừa khởi động (trước khi tắt reference_ok)
         engine = Engine(self.store, self.root / "engine-data")
         engine.google_key = lambda: "KEY"
         engine.reference_ok = lambda: False  # luồng điều phối nền không tự nhận; test tự gọi
+        self.refs.resume_all()
         return engine
 
     def test_api_worker_saves_image_or_marks_uncertain_or_error(self):

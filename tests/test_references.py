@@ -192,6 +192,28 @@ class PlanAndGenerateTests(Base):
             self.refs.set_state(self.project, "paused")
 
 
+class StopAllTests(Base):
+    def test_stop_blocks_every_project_and_resume_continues(self):
+        self.refs.start(self.project)
+        self.refs.stop_all()
+        self.assertTrue(self.refs.stopped())
+        self.refs._planned = self.refs._queued = 0
+        self.assertIsNone(self.store.claim_reference(5))
+        self.assertFalse(self.refs.has_waiting())
+        self.refs.resume_all()
+        self.assertIsNotNone(self.store.claim_reference(5))
+
+    def test_reopening_app_does_not_continue_by_itself(self):
+        self.assertFalse(self.refs.stop_after_launch())  # chưa có dự án chạy: không bật dừng
+        self.refs.start(self.project)
+        self.assertTrue(self.refs.stop_after_launch())
+        self.assertTrue(self.refs.stopped())
+        self.assertIsNone(self.store.claim_reference(5))
+        with self.store.connect() as db:  # trạng thái dự án giữ nguyên: Tiếp tục là chạy đúng chỗ cũ
+            self.assertEqual(db.execute("SELECT state FROM reference_runs WHERE project_id=?", (self.project,)).fetchone()[0],
+                             "running")
+
+
 class MultiProjectQueueTests(Base):
     def setUp(self):
         super().setUp()
@@ -279,14 +301,27 @@ class PromptAndQCTests(Base):
             char = db.execute("SELECT * FROM characters WHERE project_id=? ORDER BY created LIMIT 1", (self.project,)).fetchone()
             scene = dict(db.execute("SELECT * FROM scenes WHERE id=?", (self.made["scene_ids"][1],)).fetchone())
         sheet = character_prompt(char)
-        for words in ("ONE single image", "front", "three-quarter", "side profile", "back view", "SAME individual"):
+        for words in ("1 ảnh tham chiếu nhân vật", "MỘT con duy nhất", "nghiêng 3/4", "sau", "cận mặt", "cùng một con"):
             self.assertIn(words, sheet)
         grid = scene_prompt(scene, [{"code": "A", "name": "Báo mẹ"}])
-        self.assertIn("2x2 grid of 4 panels", grid)
-        self.assertIn("consecutive key moments", grid)
-        self.assertIn("attached image 1 = A", grid)
+        self.assertIn("gộp 4 tình tiết trong cùng 1 ảnh", grid)
+        self.assertIn("lưới 2x2", grid)
+        self.assertIn("ảnh đính kèm 1 = A", grid)
+        self.assertNotIn("SCENE", grid)  # chữ kỹ thuật của prompt video không lọt vào prompt ảnh
+        self.assertNotIn("Duration", grid)
         scene["duration"] = 4
-        self.assertIn("2 panels side by side", scene_prompt(scene, []))
+        self.assertIn("2 khung cạnh nhau", scene_prompt(scene, []))
+
+    def test_scene_image_follows_numbered_beats_like_manual_muse_prompt(self):
+        from runner.references import panel_count, scene_prompt
+        scene = {"ref_prompt": "", "duration": 8, "prompt": "SCENE 004 | Duration 8 seconds | Dê mẹ và dê con trên sườn núi. "
+                 "1 là giật mình nhìn về phía trước. 2 là quay người hoảng sợ. 3 là lao xuống sườn núi."}
+        self.assertEqual(panel_count(scene), 3)
+        text = scene_prompt(scene, [])
+        self.assertTrue(text.startswith("Tạo 1 ảnh tham chiếu duy nhất cho cảnh này, gộp 3 tình tiết trong cùng 1 ảnh"))
+        self.assertIn("Dê mẹ và dê con trên sườn núi. 1 là giật mình nhìn về phía trước. 2 là quay người hoảng sợ. "
+                      "3 là lao xuống sườn núi.", text)
+        self.assertNotIn("SCENE", text)
 
     def test_report_is_normalised_critical_means_fail(self):
         from runner.reference_qc import parse_report
@@ -766,6 +801,12 @@ class ReferenceHTTPTests(Base):
         status, data = self.request("POST", "/api/references/queue-cancel", {})
         self.assertEqual((status, data["cancelled"]), (200, 1))
         self.assertEqual(self.request("POST", "/api/references/queue-start", {"project_ids": []})[0], 400)
+
+    def test_stop_and_resume_via_api(self):
+        self.assertEqual(self.request("POST", "/api/references/stop-all", {})[1]["stopped"], True)
+        self.assertTrue(self.request("GET", "/api/references/projects")[1]["stopped"])
+        self.assertEqual(self.request("POST", "/api/references/resume-all", {})[1]["stopped"], False)
+        self.assertFalse(self.request("GET", "/api/references/projects")[1]["stopped"])
 
     def test_choose_accounts_via_api(self):
         status, data = self.request("POST", "/api/references/accounts", {"ids": [f"{1:032x}"]})

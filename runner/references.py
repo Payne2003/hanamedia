@@ -20,6 +20,8 @@ import re
 import time
 import uuid
 
+from . import simple_prompt
+from .simple_prompt import strip_header
 from .characters import MAX_REFERENCE_IMAGES, character_code, check_id, text
 
 from .reference_qc import SCHEMA as QC_SCHEMA, ReferenceQC  # noqa: E402
@@ -109,11 +111,9 @@ def loads(value, default=None):
     return default if result is None else result
 
 
-SHEET = ("ONE single image laid out as a clean character turnaround reference sheet of ONE individual: full-body front "
-         "view, three-quarter view, side profile and back view side by side, plus one close-up portrait of the head. Every "
-         "view shows the SAME individual with identical colours, markings, proportions, age and size. Plain light-grey "
-         "background, even soft studio lighting, photorealistic wildlife photography, sharp focus, no text, no labels, no "
-         "numbers, no logo, no watermark.")
+SHEET = ("Tạo 1 ảnh tham chiếu nhân vật: MỘT con duy nhất chụp ở nhiều góc trong cùng 1 ảnh (toàn thân trước, nghiêng 3/4, "
+         "nghiêng, sau và cận mặt), mọi góc là cùng một con (cùng màu lông, hoa văn, kích thước, tuổi), nền xám nhạt trơn, "
+         "chân thực như ảnh BBC. Không chữ.")
 
 
 def character_prompt(row):
@@ -122,8 +122,19 @@ def character_prompt(row):
     return f"{SHEET} Subject: {subject}"
 
 
+def _scene_action(scene):
+    return strip_header(text(scene["ref_prompt"]) or text(scene["prompt"], 3000))
+
+
 def panel_count(scene):
-    """Số khung hành động trong ảnh cảnh: cảnh ngắn (≤ 4 giây) 2 khung, còn lại 4 khung (lưới 2×2)."""
+    """Số khung hành động trong ảnh cảnh: prompt có tình tiết «1 là … 2 là …» → đúng số tình tiết (2–4); không có thì cảnh
+    ngắn (≤ 4 giây) 2 khung, còn lại 4 khung (lưới 2×2)."""
+    try:
+        steps = simple_prompt.beats(_scene_action(scene))
+    except (IndexError, KeyError, TypeError):
+        steps = []
+    if steps:
+        return len(steps)
     try:
         duration = float(scene["duration"] or 0)
     except (TypeError, ValueError, IndexError, KeyError):
@@ -131,22 +142,33 @@ def panel_count(scene):
     return 2 if 0 < duration <= 4 else 4
 
 
+LAYOUTS = {2: "2 khung cạnh nhau", 3: "3 khung cạnh nhau", 4: "lưới 2x2 gồm 4 khung"}
+
+
 def scene_prompt(scene, characters):
-    """Prompt ảnh tham chiếu cảnh: MỘT ảnh ghép các khung hành động liên tiếp của cảnh (bảng phân cảnh), như ảnh mẫu Muse."""
-    panels = panel_count(scene)
-    layout = "2 panels side by side" if panels == 2 else "a 2x2 grid of 4 panels"
-    action = text(scene["ref_prompt"]) or text(scene["prompt"], 3000)
-    base = (f"ONE single image laid out as {layout}, read left to right, top to bottom. Split the action of this scene into "
-            f"{panels} consecutive key moments in time order, one moment per panel, from how the scene starts to how it "
-            "ends. Every panel uses the same location, the same lighting and time of day, and a consistent medium-wide "
-            "camera angle, so the panels read as one continuous shot. Scene: " + action)
-    if characters:
-        names = "; ".join(f"attached image {n} = {c['code']} ({c['name']})" for n, c in enumerate(characters, 1))
-        base += (" Keep every character identical to its attached reference sheet (" + names + "): same species, body "
-                 "size, age, colours and markings in every panel. Show exactly these characters, no extra animals or people.")
+    """Prompt ảnh tham chiếu cảnh theo KIỂU ĐƠN GIẢN (giống cách người dùng làm tay trên Muse): MỘT ảnh gộp các tình tiết
+    «1 là … 2 là …» của cảnh, trung cảnh, chân thực như BBC, màu tự nhiên."""
+    action = _scene_action(scene)
+    steps = simple_prompt.beats(action)
+    panels = len(steps) if steps else panel_count(scene)
+    lines = [f"Tạo 1 ảnh tham chiếu duy nhất cho cảnh này, gộp {panels} tình tiết trong cùng 1 ảnh "
+             f"({LAYOUTS.get(panels, f'{panels} khung')}, đọc trái sang phải, trên xuống dưới), trung cảnh, chân thực như BBC, "
+             "màu tự nhiên không ám màu, bối cảnh hơi mờ, mọi khung cùng một bối cảnh và ánh sáng."]
+    if steps:
+        start = simple_prompt.intro(action)
+        lines.append(((start.rstrip(". ") + ". ") if start else "")
+                     + " ".join(f"{n} là {step.rstrip('. ')}." for n, step in enumerate(steps, 1)))
     else:
-        base += " Environment only: no characters or animals unless the scene text requires them."
-    return base + " Photorealistic wildlife documentary still, natural colours, sharp, no text, no numbers, no watermark."
+        lines.append(f"Chia diễn biến của cảnh thành {panels} tình tiết liên tiếp theo thứ tự thời gian, mỗi khung một tình tiết: "
+                     + action)
+    if characters:
+        names = "; ".join(f"ảnh đính kèm {n} = {c['code']} ({c['name']})" for n, c in enumerate(characters, 1))
+        lines.append("Giữ đúng nhân vật như ảnh đính kèm (" + names + "): cùng loài, kích thước, tuổi, màu lông, hoa văn ở mọi "
+                     "khung. Chỉ có đúng các nhân vật này, không thêm con vật hay người khác.")
+    else:
+        lines.append("Chỉ có bối cảnh, không thêm con vật hay người nếu cảnh không cần.")
+    lines.append("Không chữ, không số, không logo.")
+    return " ".join(lines)
 
 
 class ReferenceStudio:
@@ -739,9 +761,38 @@ class ReferenceStudio:
         self.store.save_setting("reference_engine", value)
         return value
 
+    # ---------- nút DỪNG chung (mọi dự án) ----------
+    def stopped(self):
+        return self.store.setting("reference_stopped", False) is True
+
+    def stop_all(self):
+        """Dừng tạo ảnh ở MỌI dự án: không nhận tác vụ mới (ảnh đã gửi Muse / Flow thì chờ xong, không gửi lại).
+        Trạng thái từng dự án và hàng chờ giữ nguyên để bấm Tiếp tục là chạy lại đúng chỗ."""
+        self.store.save_setting("reference_stopped", True)
+        with self.store.connect() as db:
+            running = db.execute("SELECT count(*) FROM reference_tasks WHERE status='running'").fetchone()[0]
+        return {"stopped": True, "running": running}
+
+    def stop_after_launch(self):
+        """Mở app: đang có dự án chạy / chờ lượt thì bật DỪNG — không tự tạo ảnh tiếp (tốn lượt) khi vừa mở lại máy / app.
+        Người dùng bấm «Tiếp tục tạo ảnh» khi muốn chạy tiếp đúng chỗ cũ."""
+        with self.store.connect() as db:
+            active = db.execute("SELECT 1 FROM reference_runs WHERE state IN ('running','queued') LIMIT 1").fetchone()
+        if active and not self.stopped():
+            self.store.save_setting("reference_stopped", True)
+            return True
+        return False
+
+    def resume_all(self):
+        self.store.save_setting("reference_stopped", False)
+        self._planned = self._queued = 0
+        return {"stopped": False}
+
     def _housekeeping(self):
         """Chuyển lượt hàng chờ nhiều dự án + lập kế hoạch dự án đang chạy (mỗi việc tối đa 5 giây / lần vì bộ chạy hỏi
-        mỗi giây). Trả về False khi không có dự án nào đang chạy."""
+        mỗi giây). Trả về False khi không có dự án nào đang chạy hoặc người dùng đã bấm Dừng tạo ảnh."""
+        if self.stopped():
+            return False
         if time.monotonic() - getattr(self, "_queued", 0) >= 5:
             self._queued = time.monotonic()
             try:
@@ -1005,8 +1056,8 @@ class ReferenceStudio:
                           (kind, target_id)).fetchone():
                 raise ValueError("Mục này đang có tác vụ tạo ảnh chờ / đang chạy.")
             fix = " ".join(str(fix or "").split())[:800]
-            if fix:  # "Tạo lại theo gợi ý QC": thêm câu sửa lỗi của Agent QC vào prompt
-                prompt += " Fix these problems found in the previous attempt: " + fix
+            if fix:  # "Tạo lại theo gợi ý QC": thêm MỘT câu sửa lỗi ngắn của Agent QC vào prompt
+                prompt += " Sửa lỗi lần trước: " + fix[:300]
             db.execute("""INSERT INTO reference_tasks(id,project_id,kind,target_id,prompt,inputs,fingerprint,request_key,created,updated)
                           VALUES(?,?,?,?,?,?,?,?,?,?)""",
                        (new_id(), project, kind, target_id, prompt, json.dumps(inputs), fingerprint,

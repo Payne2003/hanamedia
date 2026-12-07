@@ -1,0 +1,109 @@
+"""Kiểu prompt ĐƠN GIẢN (người dùng chạy tay ra video đẹp nhất): một câu bối cảnh tự nhiên + các tình tiết đánh số
+«1 là … 2 là … 3 là … 4 là …». Không mã cảnh, không «Duration», không trường có nhãn (Setting:/Camera:/Action:...).
+
+Dùng chung cho: kỹ năng viết prompt của Claude Code / Codex (workflow Wildlife, Kịch bản theo sườn, Universal), sửa kịch bản,
+ảnh tham chiếu từng cảnh (một ảnh gộp các tình tiết) và lớp dọn chữ kỹ thuật trước khi gửi Muse.
+"""
+import re
+
+EXAMPLE_VIDEO = ("Dê núi mẹ và dê con trên sườn núi đá cao Bắc Mỹ, trung cảnh, chân thực như BBC, màu tự nhiên buổi sáng "
+                 "không ám màu, bối cảnh hơi mờ. 1 là dê mẹ và dê con đứng trên sườn núi, giật mình nhìn về phía trước. "
+                 "2 là cả hai quay người trong sợ hãi, thân căng lên chuẩn bị chạy. 3 là dê mẹ dẫn đầu, dê con theo sau, "
+                 "lao xuống sườn núi. 4 là cả hai chạy rất nhanh xuống dốc đá, dê con bám sát phía sau.")
+
+EXAMPLE_CHASE = ("Mèo Pallas và đại bàng vàng bên khe đá hẹp, trung cảnh, máy di chuyển theo nhân vật với tốc độ rất cao, "
+                 "chân thực như BBC, màu tự nhiên buổi sáng. 1 là mèo lao rất nhanh về phía khe đá, đại bàng lao rất nhanh phía sau. "
+                 "2 là mèo tới miệng khe đá, đại bàng sát phía sau, móng vuốt xòe ra chuẩn bị vồ. 3 là mèo chui kịp vào khe đá, "
+                 "đại bàng vồ hụt. 4 là đại bàng lướt qua khe đá, mèo an toàn trong khe. Hành động liên tục, không khựng lại.")
+
+RULES = f"""## Kiểu prompt ĐƠN GIẢN — bổ sung của HanaMedia (bắt buộc, THẮNG mọi mẫu prompt khác trong kỹ năng này)
+
+Người dùng viết tay kiểu này thì ra video đẹp; prompt dài nhiều trường kỹ thuật thì ra video cứng, lặp. Mỗi prompt cảnh viết ĐÚNG như sau:
+
+1. **Một câu bối cảnh ngắn, tự nhiên:** con gì, ở đâu, trung cảnh / cận cảnh, «chân thực như BBC, màu tự nhiên không ám màu».
+2. **Rồi 2–4 tình tiết đánh số, viết liền trong prompt:** «1 là … 2 là … 3 là … 4 là …». Mỗi tình tiết MỘT hành động rõ ràng,
+   theo đúng thứ tự xảy ra. Cảnh ngắn (≤ 4 giây) chỉ 2 tình tiết.
+3. **Hành động rất nhanh, mạnh, kịch tính:** rượt đuổi «lao rất nhanh», vồ mồi «vồ mạnh», «bật mạnh», «hành động liên tục, không
+   khựng lại, không đứng yên». Không cảnh đứng nhìn lâu, không lặp lại một động tác.
+4. **Không nhồi:** mỗi cảnh chỉ một diễn biến chính; không liệt kê nhiều góc máy, không mô tả lông / ánh sáng dài dòng, không
+   danh sách điều cấm dài (tối đa một câu ngắn nếu thật cần).
+5. **TUYỆT ĐỐI KHÔNG** viết chữ kỹ thuật vào prompt: không «SCENE 1», không «Duration 8 seconds», không các trường có nhãn
+   (Setting:, Camera:, Character behavior:, Action:, Audio:, Style:, ENVIRONMENT:, CHARACTERS:, CONTINUITY:, NEGATIVE…), không dấu «|».
+   Số giây đã nằm ở trường `duration`, mã nhân vật nằm ở trường `characters` — KHÔNG lặp vào prompt.
+6. Viết bằng tiếng Việt như người dùng (Muse hiểu tốt). Tên con vật gọi giống nhau ở mọi cảnh.
+
+Ví dụ prompt đúng:
+- {EXAMPLE_VIDEO}
+- {EXAMPLE_CHASE}
+
+Ảnh tham chiếu của cảnh (nếu kỹ năng có ghi `image_prompt` / ảnh cảnh) cũng viết y như vậy, mở đầu bằng «Tạo 1 ảnh tham chiếu duy
+nhất, gộp các tình tiết trong cùng 1 ảnh,» rồi đến câu bối cảnh và «1 là … 2 là …».
+
+Tự kiểm trước khi ghi file: prompt nào còn «SCENE», «Duration», dấu «|» hoặc nhãn «Xxx:» là SAI → viết lại cho đúng kiểu trên."""
+
+SHORT_RULE = ("Prompt viết theo KIỂU ĐƠN GIẢN: một câu bối cảnh tự nhiên (con gì, ở đâu, trung cảnh, chân thực như BBC, màu tự "
+              "nhiên) rồi 2–4 tình tiết «1 là … 2 là … 3 là … 4 là …», mỗi tình tiết một hành động rõ, rất nhanh, liên tục, "
+              "không khựng lại. KHÔNG «SCENE n», KHÔNG «Duration», KHÔNG trường có nhãn (Setting:/Camera:/Action:…), KHÔNG dấu «|». "
+              "Ví dụ: «" + EXAMPLE_VIDEO + "»")
+
+HEADER = re.compile(r"^\s*(?:SCENE|CẢNH|SHOT)\s*#?\d[\w.\-]*\s*(?:\([^)]*\))?\s*(?:[|:—–\-]\s*)?"
+                    r"(?:(?:exact\s+)?duration\s*:?\s*[\d.,]+\s*(?:s|sec|secs|seconds|giây)\b\s*(?:[|:—–\-]\s*)?)?", re.I)
+DURATION_ONLY = re.compile(r"^\s*(?:exact\s+)?duration\s*:?\s*[\d.,]+\s*(?:s|sec|secs|seconds|giây)\b\s*[|:—–\-.]\s*", re.I)
+BEAT = re.compile(r"(?:(?<=^)|(?<=[\s.;,!?]))([1-9])\s*(?:là|[.)]|:)\s+", re.I)
+LABEL = re.compile(r"(?:^|[|;\n])\s*[A-Z][A-Za-z ]{2,30}:", re.M)
+
+
+def strip_header(prompt):
+    """Bỏ phần đầu kỹ thuật «SCENE 001 | Duration 8 seconds |» (Muse không cần; số giây đã do tool quản lý)."""
+    text = str(prompt or "").strip()
+    match = HEADER.match(text)
+    if match:
+        text = text[match.end():].strip()
+    text = DURATION_ONLY.sub("", text, count=1).strip()
+    return text
+
+
+def beats(text, limit=4):
+    """Các tình tiết «1 là … 2 là …» trong prompt (đúng thứ tự 1, 2, 3...). Không đủ ≥ 2 tình tiết liên tiếp → []."""
+    text = str(text or "")
+    found, expected, picks = [], 1, []
+    for m in BEAT.finditer(text):
+        if int(m.group(1)) == expected:
+            picks.append(m)
+            expected += 1
+    if len(picks) < 2:
+        return []
+    for n, m in enumerate(picks):
+        end = picks[n + 1].start() if n + 1 < len(picks) else len(text)
+        part = text[m.end():end].strip().rstrip(".;,").strip()
+        if part:
+            found.append(part)
+    return found[:limit] if len(found) >= 2 else []
+
+
+def intro(text):
+    """Câu bối cảnh đứng trước tình tiết số 1 (rỗng nếu không có tình tiết)."""
+    text = str(text or "")
+    for m in BEAT.finditer(text):
+        if m.group(1) == "1":
+            return text[:m.start()].strip()
+    return ""
+
+
+def is_simple(prompt):
+    """Prompt đúng kiểu đơn giản: có ≥ 2 tình tiết đánh số và không có đầu kỹ thuật / dấu «|» / trường có nhãn."""
+    text = str(prompt or "")
+    return not problems(text)
+
+
+def problems(prompt):
+    """Lỗi so với kiểu đơn giản (để Duyệt kịch bản cảnh báo)."""
+    text = str(prompt or "")
+    out = []
+    if HEADER.match(text) or re.search(r"\bduration\s*:?\s*\d", text, re.I):
+        out.append("còn chữ kỹ thuật (SCENE / Duration)")
+    if "|" in text or LABEL.search(text):
+        out.append("còn trường có nhãn / dấu «|»")
+    if not beats(text):
+        out.append("chưa có tình tiết «1 là … 2 là …»")
+    return out

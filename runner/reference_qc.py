@@ -65,7 +65,7 @@ OUTPUT = """Chỉ trả về MỘT đối tượng JSON, không thêm chữ nào
             "panel":<số khung, 1 = trên trái, đọc trái→phải, trên→dưới; null nếu cả ảnh>,"description":"mô tả lỗi bằng tiếng Việt",
             "fix":"cách sửa ngắn"}],
  "summary":"nhận xét 1-2 câu tiếng Việt",
- "fix_prompt":"câu tiếng Anh bổ sung vào prompt để lần tạo sau tránh các lỗi trên (rỗng nếu đạt)"}
+ "fix_prompt":"MỘT câu tiếng Việt ngắn (dưới 25 từ) nói cần sửa gì ở lần tạo sau, không liệt kê điều cấm (rỗng nếu đạt)"}
 Quy tắc: có lỗi critical → verdict fail; có lỗi major → tối đa warn và điểm < 80; ảnh sạch → pass."""
 
 
