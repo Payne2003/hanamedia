@@ -196,40 +196,5 @@ class CharacterHTTPTests(unittest.TestCase):
         connection.close()
         return response.status, data
 
-    def test_project_extract_apply_and_manual_edit_flow(self):
-        status, data = self.call("POST", "/api/projects/create", {"name": "Dê núi", "script": "Kịch bản", "scenes": SCENES})
-        self.assertEqual(status, 200)
-        project = data["project"]
-        self.assertEqual(len(project["scenes"]), 4)
-        status, job = self.call("POST", "/api/characters/extract", {"project_id": project["id"], "engine": "gemini"})
-        self.assertEqual((status, job["total"]), (200, 4))
-        self.assertEqual(self.runner.job["kind"], "characters")
-        self.assertEqual(self.runner.job["prompt"], "Kịch bản")
-        self.assertEqual(self.call("POST", "/api/characters/apply", {"engine": "gemini", "job_id": job["id"]})[0], 400)  # đang chạy
-        self.runner.job.update(busy=False, result=chars.parse_characters(ANSWER, 4) | {"missing": [3]})
-        status, applied = self.call("POST", "/api/characters/apply", {"engine": "gemini", "job_id": job["id"]})
-        self.assertEqual((status, applied["summary"]["added"], applied["missing"]), (200, 3, [3]))
-        self.assertEqual(self.call("POST", "/api/characters/apply", {"engine": "gemini", "job_id": job["id"]})[0], 400)  # đã lưu
-        characters = applied["project"]["characters"]
-        third = applied["project"]["scenes"][2]["id"]
-        self.assertEqual(self.call("POST", "/api/scenes/characters", {"scene_id": third, "character_ids": [characters[2]["id"]]})[0], 200)
-        self.assertEqual(self.call("POST", "/api/characters/update", {"id": characters[0]["id"], "name": "Dê đầu đàn"})[0], 200)
-        status, added = self.call("POST", "/api/characters/add", {"project_id": project["id"], "name": "Dê đực"})
-        self.assertEqual(added["code"], "DE_DUC_2")
-        status, full = self.call("GET", f"/api/project/{project['id']}")
-        self.assertEqual(full["scenes"][2]["character_ids"], [characters[2]["id"]])
-        self.assertTrue(full["scenes"][2]["manual"])
-        self.assertEqual(full["characters"][0]["name"], "Dê đầu đàn")
-        self.assertEqual(len(self.call("GET", "/api/projects")[1]["projects"]), 1)
-        self.assertEqual(self.call("POST", "/api/characters/lock", {"id": characters[0]["id"], "locked": True})[0], 400)  # chưa có ảnh Master
-        token = self.store.add_image(b"\x89PNG\r\n\x1a\nmaster")["token"]
-        self.store.characters.approve_asset(self.store.characters.add_asset(characters[0]["id"], token))
-        self.assertEqual(self.call("POST", "/api/characters/lock", {"id": characters[0]["id"], "locked": True})[0], 200)
-        self.assertEqual(self.call("POST", "/api/characters/update", {"id": characters[0]["id"], "name": "X"})[0], 400)  # đã khóa
-        self.assertEqual(self.call("POST", "/api/characters/lock", {"id": characters[0]["id"], "locked": False})[0], 200)
-        self.assertEqual(self.call("POST", "/api/projects/create", {"scenes": []})[0], 400)
-        self.assertEqual(self.call("GET", "/api/project/" + "b" * 32)[0], 404)
-
-
 if __name__ == "__main__":
     unittest.main()

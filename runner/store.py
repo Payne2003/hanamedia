@@ -218,8 +218,6 @@ class Store:
             self.video_review.migrate(db)
         from .muse_training import MuseTraining
         self.training = MuseTraining(self)
-        from .production import ProductionBoard
-        self.production = ProductionBoard(self)
         self.media = MediaLibrary(self)
         self.cleanup_images()
         self.media.purge_hidden()

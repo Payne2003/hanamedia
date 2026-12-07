@@ -53,10 +53,7 @@ class SupportBarTests(unittest.TestCase):
                 connection.close()
                 return result
             self.assertEqual(call("GET", "/api/state")[1]["support"]["phone"], "0983105651")
-            self.assertEqual(call("POST", "/api/settings/support", {"message": "A", "phone": "0983105651"}, key=False)[0], 403)
-            status, data = call("POST", "/api/settings/support", {"message": "Mời cafe", "phone": "0901234567", "qr": None})
-            self.assertEqual((status, data["support"]["phone"]), (200, "0901234567"))
-            self.assertEqual(call("POST", "/api/settings/support", {"phone": "x"})[0], 400)
+            self.assertEqual(call("POST", "/api/settings/theme", {"theme": "light"}, key=False)[0], 403)
         finally:
             server.shutdown()
             server.server_close()

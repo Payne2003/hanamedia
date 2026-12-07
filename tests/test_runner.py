@@ -1202,7 +1202,7 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request("/data/profiles/a/Cookies")[0], 404)
         self.assertEqual(self.request("/api/state", headers={"Host": "evil.invalid"})[0], 403)
         self.assertEqual(self.request("/api/state", headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
-        self.assertEqual(self.request("/")[0], 200)
+        self.assertEqual(self.request("/")[0], 404)  # không còn giao diện web: chỉ có API cho app Qt
 
     def test_server_ignores_client_disconnects_but_logs_unexpected_errors(self):
         output = io.StringIO()
@@ -1252,18 +1252,15 @@ class HTTPTests(unittest.TestCase):
                              "mode": "image", "images": [[replay_image]]})
         self.assertEqual(self.request("/api/jobs", "POST", replay, json_headers)[0], 200)
         job = self.store.snapshot()["jobs"][0]
-        self.assertEqual(self.request(f"/api/image/{job['id']}/0"), (200, image))
+        self.assertEqual(self.store.job_image(job["id"], 0)[0].read_bytes(), image)
         delete = json.dumps({"ids": [job["id"]]})
         self.assertEqual(self.request("/api/jobs/delete", "POST", delete, json_headers)[0], 200)
-        self.assertEqual(self.request(f"/api/image/{job['id']}/0")[0], 404)
+        self.assertIsNone(self.store.job_image(job["id"], 0))
 
     def test_library_upload_list_and_image_fetch(self):
         image = b"\x89PNG\r\n\x1a\nlibrary fixture"
-        headers = {"Content-Type": "image/png", "Origin": self.server.origin,
-                   "X-Runner-Key": self.server.secret, "X-Image-Name": "portrait.png"}
-        status, response = self.request("/api/library/image-upload", "POST", image, headers)
-        self.assertEqual(status, 200)
-        token = json.loads(response)["token"]
+        token = self.store.add_image(image)["token"]
+        self.store.add_library_image(token, "portrait.png")
         self.assertEqual(self.store.library_images()[0]["name"], "portrait.png")
         self.assertEqual(self.request("/api/library"), (200, json.dumps(
             {"images": self.store.library_images()}, ensure_ascii=False).encode()))

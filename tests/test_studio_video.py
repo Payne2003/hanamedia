@@ -237,14 +237,7 @@ class StudioHTTPTests(unittest.TestCase):
         self.assertEqual(state["batches"][0]["batch"], batch)
         self.assertEqual(self.call("POST", "/api/jobs", {"prompts": ["x"], "cost": 1, "batch": str(uuid.uuid4()),
                                                          "options": {"duration": 20}})[0], 400)
-        self.assertEqual(self.call("POST", "/api/batch/stitch", {"batch": batch})[0], 200)
-        self.assertEqual(self.stitched, [batch])
-        self.assertEqual(self.call("POST", "/api/batch/stitch", {"batch": "../x"})[0], 400)
-        self.assertEqual(self.call("GET", f"/api/batch/{batch}/video")[0], 404)
-        video = make_video(self.root / "ghép.mp4", "320x180", 1)
-        self.store.set_stitch(batch, "done", str(video))
-        status, raw = self.call("GET", f"/api/batch/{batch}/video")
-        self.assertEqual((status, raw), (200, video.read_bytes()))
+        self.assertEqual(self.call("POST", "/api/batch/stitch", {"batch": batch})[0], 404)  # ghép tự động khi lượt xong
 
 
 if __name__ == "__main__":
