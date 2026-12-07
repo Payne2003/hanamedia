@@ -7,8 +7,8 @@ import html
 import json
 import time
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame,
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame, QSizePolicy,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMenu, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTextEdit, QToolButton,
                                QVBoxLayout, QWidget)
@@ -137,6 +137,18 @@ def engine_combo(value="codex"):
     c.setCurrentIndex(max(0, c.findData(value)))
     return c
 
+
+
+class ClickRow(QWidget):
+    """Hàng bấm được (đầu thẻ hồi ở Sườn kịch bản): phát clicked khi nhấn chuột trái."""
+    clicked = Signal()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            event.accept()
+            self.clicked.emit()
+        else:
+            super().mousePressEvent(event)
 
 class SkillsPage(Page):
     key = "skills"
@@ -1328,7 +1340,10 @@ class SkillsPage(Page):
         else:
             rl.addWidget(label("Chọn một sườn, hoặc bấm «Thêm sườn mới».", "muted"))
         rl.addStretch(1)
-        lay.addWidget(self.hbox((left, 2), (right, 3)))
+        for box in (left, right):  # nội dung dài không làm hai cột rộng hơn màn hình
+            box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            box.setMinimumWidth(200)  # bề rộng tối thiểu tường minh: bỏ qua bề rộng tối thiểu do nội dung bên trong đòi
+        lay.addWidget(self.hbox((left, 2), (right, 5)))
 
         # Tác vụ Agent: tách sườn từ kịch bản / câu chuyện
         box1, b1 = section("Tác vụ Agent")
@@ -1344,6 +1359,9 @@ class SkillsPage(Page):
         go = self.pbtn("  Giao Agent viết", "run_workflow", lambda: self._outline_write_dialog(slug, o or {}), enabled=ok_write, primary=True)
         set_icon(go, "sparkles", "accent_text")
         b2.addWidget(go)
+        for box in (box1, box2):
+            box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            box.setMinimumWidth(200)
         lay.addWidget(self.hbox((box1, 1), (box2, 1)))
         lay.addStretch(1)
         return w
@@ -1380,9 +1398,17 @@ class SkillsPage(Page):
             num.setFixedWidth(22)
             w = {"title": line(a.get("title")), "share": line(a.get("share") if a.get("share") is not None else ""),
                  "purpose": line(a.get("purpose")), "events": textedit("\n".join(a.get("events") or []), 50), "frame": frame}
-            head_title = label(str(a.get("title") or f"Hồi {n}"), "strong", wrap=False)
+            head_title = label(str(a.get("title") or f"Hồi {n}"), "strong")
             sub_txt = " · ".join(x for x in (a.get("purpose"), (a.get("events") or [""])[0]) if x)
-            head_sub = label(sub_txt or "Bấm để sửa mục đích và sự kiện", "small", wrap=False)
+            head_sub = label(sub_txt or "Bấm để sửa mục đích và sự kiện", "small")
+            chevron = label("Sửa ▾", "small", wrap=False)
+            for lb in (head_title, head_sub, num, chevron):
+                # Chữ ở đầu thẻ không bắt chuột (trước đây chữ cho bôi đen nên bấm vào thẻ không mở ra để sửa) và tự xuống
+                # dòng theo bề rộng (dòng dài không còn đẩy khung tràn ra ngoài màn hình).
+                lb.setTextInteractionFlags(Qt.NoTextInteraction)
+                lb.setAttribute(Qt.WA_TransparentForMouseEvents)
+            head_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            head_sub.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             secs = ""
             try:
                 if a.get("share") and total:
@@ -1400,8 +1426,16 @@ class SkillsPage(Page):
             tc.addWidget(head_sub)
             hl.addLayout(tc, 1)
             if secs:
-                hl.addWidget(Pill(secs, "muted"))
-            fl.addLayout(hl)
+                pill = Pill(secs, "muted")
+                pill.setAttribute(Qt.WA_TransparentForMouseEvents)
+                hl.addWidget(pill)
+            hl.addWidget(chevron)
+            header = ClickRow()
+            header.setLayout(hl)
+            hl.setContentsMargins(0, 0, 0, 0)
+            header.setCursor(Qt.PointingHandCursor)
+            header.setToolTip("Bấm để mở / thu gọn phần sửa hồi này")
+            fl.addWidget(header)
             body = QWidget()
             bl2 = QVBoxLayout(body)
             bl2.setContentsMargins(32, 4, 0, 4)
@@ -1410,9 +1444,16 @@ class SkillsPage(Page):
             bl2.addWidget(field("Mục đích", w["purpose"]))
             bl2.addWidget(field("Sự kiện (mỗi dòng một)", w["events"]))
             bl2.addWidget(row(button("Bỏ hồi này", icon="trash", slot=lambda: (acts.remove(w), frame.deleteLater())), stretch_end=True))
-            body.setVisible(opened)
-            frame.setCursor(Qt.PointingHandCursor)
-            frame.mousePressEvent = lambda e: body.setVisible(not body.isVisible()) if e.position().y() < 46 else None
+            def toggle(show=None):  # noqa: E306
+                show = body.isHidden() if show is None else show
+                body.setVisible(show)
+                chevron.setText("Thu gọn ▴" if show else "Sửa ▾")
+                if show:
+                    w["title"].setFocus()
+
+            toggle(opened)
+            header.clicked.connect(lambda: toggle())
+            w["toggle"] = toggle
             fl.addWidget(body)
             acts.append(w)
             acts_box.addWidget(frame)

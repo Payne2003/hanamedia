@@ -138,6 +138,19 @@ class QtWidgetsLayout(unittest.TestCase):
         self.assertTrue(name.text().endswith("…"))
         self.assertGreaterEqual(StudioPage.COMPOSE_COMPACT, 340)
 
+    def test_outline_act_header_opens_on_click(self):
+        """Bấm vào thẻ hồi ở Sườn kịch bản phải mở phần sửa (trước đây chữ cho bôi đen nuốt cú bấm)."""
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from hanaqt.pages.skills import ClickRow
+        row = ClickRow()
+        hits = []
+        row.clicked.connect(lambda: hits.append(1))
+        event = QMouseEvent(QEvent.MouseButtonPress, QPointF(5, 5), QPointF(5, 5), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        self.app.sendEvent(row, event)
+        self.assertEqual(hits, [1])
+        self.assertTrue(event.isAccepted())
+
     def test_window_fits_small_or_scaled_screens(self):
         """Màn hình 1366×768 / phóng to 150% (1280×680): cửa sổ nằm gọn trong màn hình, không tràn mất mép."""
         from PySide6.QtCore import QRect
