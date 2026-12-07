@@ -1,0 +1,520 @@
+{
+ "kind": "master_prompts",
+ "schema_version": 1,
+ "count": 15,
+ "generated": "2026-12-07",
+ "note": "Không prompt nào đã được HanaMedia thử thực tế (hanamedia_tested=false). 'muse_verified' chỉ chuyển true khi có kết quả thử thật.",
+ "lessons": [
+  {
+   "id": "exact_count",
+   "rule": "State the exact number of animals and keep it fixed: 'exactly two wolves, the same two throughout'.",
+   "why": "Ca chính thức của Meta (5 chú vịt con) nhấn mạnh số lượng cố định để Muse không thêm/bớt cá thể.",
+   "evidence": [
+    "imagineVid:4"
+   ]
+  },
+  {
+   "id": "one_moment_arc",
+   "rule": "Describe one continuous moment with a clear beginning, turn and payoff.",
+   "why": "Prompt chính thức 'four-orange juggle' và 'ducklings' đều viết một khoảnh khắc ~10 giây có mở – bước ngoặt – kết.",
+   "evidence": [
+    "imagineVid:3",
+    "imagineVid:4"
+   ]
+  },
+  {
+   "id": "single_take",
+   "rule": "Prefer one continuous shot with no cuts for documentary scenes; name the camera move once.",
+   "why": "Phần lớn prompt phong cảnh/nhân văn Muse do người dùng đăng dùng 'một cảnh quay liền, không cắt' (一镜到底).",
+   "evidence": [
+    "apimodels:MV166",
+    "apimodels:MV170",
+    "apimodels:MV173"
+   ]
+  },
+  {
+   "id": "film_texture",
+   "rule": "Ask for a real-camera documentary look: natural light, muted film color, fine grain, no plastic AI skin or fur.",
+   "why": "Prompt Muse thể loại tài liệu thường dặn 'bỏ cảm giác AI', 'không làm mịn da', chất phim hạt thô.",
+   "evidence": [
+    "apimodels:MV170",
+    "apimodels:MV173",
+    "apimodels:MV171"
+   ]
+  },
+  {
+   "id": "physical_contact",
+   "rule": "Spell out weight, contact and reaction: dust kicks up, water splashes, the body is knocked back.",
+   "why": "Ca kiểm tra năng lực của Meta và các prompt hành động đều yêu cầu tiếp xúc, quán tính, va chạm tin được.",
+   "evidence": [
+    "imagineVid:9",
+    "imagineVid:8"
+   ]
+  },
+  {
+   "id": "native_audio",
+   "rule": "Name the natural sounds that match the action (hooves, breath, wind, splash); no music unless wanted.",
+   "why": "Muse tạo âm thanh cùng video; các ca chính thức đều liệt kê tiếng động đồng bộ với hành động.",
+   "evidence": [
+    "imagineVid:3",
+    "imagineVid:4",
+    "imagineVid:5"
+   ]
+  },
+  {
+   "id": "stable_world",
+   "rule": "Keep one geography, one light and one subject identity for the whole clip.",
+   "why": "Ca dựng lại 'baby panda' và 'courier' yêu cầu giữ nguyên địa hình, ánh sáng, đặc điểm khuôn mặt/lông.",
+   "evidence": [
+    "imagineVid:8",
+    "imagineVid:9"
+   ]
+  },
+  {
+   "id": "realistic_mechanics",
+   "rule": "Every verb must be physically possible in the real world; check small actions step by step.",
+   "why": "Bài học lớn nhất của phim mẫu 'The Last Lantern' làm trên Muse: hành động phi logic làm hỏng cảnh.",
+   "evidence": [
+    "sonlovinbot-team:SCENE_5"
+   ]
+  }
+ ],
+ "items": [
+  {
+   "id": "wild_fight",
+   "theme": "wildlife_documentary",
+   "subtype": "fight",
+   "title": "Wildlife fight / rivalry",
+   "when_to_use": "Hai con vật đánh nhau, húc, cắn, tranh lãnh thổ.",
+   "seconds": 8,
+   "aspect": "16:9",
+   "template": "{animals} on {setting}, {shot}, camera tracking close at high speed, realistic like BBC, {light}. Exactly {count} animals, the same {count} throughout. 1. {beat1} 2. {beat2} 3. {beat3} 4. {beat4} Very fast, powerful, continuous action with clear hits and reactions, dust and debris flying. Only natural sounds of {sounds}.",
+   "example": "Two male bighorn rams on a dusty mountain ledge, medium shot, camera tracking close at high speed, realistic like BBC, natural afternoon light. Exactly two rams, the same two throughout. 1. Both rams rear up and charge at each other. 2. Their horns slam together with a sharp crack, dust exploding around them. 3. The bigger ram drives forward and shoves the other back toward the edge. 4. The smaller ram stumbles, spins away and flees down the slope. Very fast, powerful, continuous action with clear hits and reactions, dust and debris flying. Only natural sounds of hooves on rock, horn crack, heavy breathing.",
+   "slots": [
+    "animals",
+    "setting",
+    "shot",
+    "light",
+    "count",
+    "beat1",
+    "beat2",
+    "beat3",
+    "beat4",
+    "sounds"
+   ],
+   "based_on": [
+    "imagineVid:4",
+    "imagineVid:9",
+    "apimodels:MV183"
+   ],
+   "structure_notes": "Mỗi tình tiết một đòn: ra đòn → trúng → phản ứng. Số con cố định. Âm thanh theo hành động.",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "wild_hunt",
+   "theme": "wildlife_documentary",
+   "subtype": "hunt",
+   "title": "Predator hunt / ambush",
+   "when_to_use": "Thú săn rình rồi vồ mồi. Không tả máu me; kết quả chỉ ghi điều nhìn thấy.",
+   "seconds": 8,
+   "aspect": "16:9",
+   "template": "{predator} and {prey} in {setting}, {shot}, camera tracking close, realistic like BBC, {light}. 1. {stalk} 2. {burst} 3. {strike} 4. {outcome} Explosive burst of speed at the strike, continuous action, no pauses. Only natural sounds of {sounds}.",
+   "example": "Snow leopard and blue sheep on a steep rocky cliff in the Himalayas, medium shot, camera tracking close, realistic like BBC, cold natural morning light. 1. The snow leopard crouches low behind a boulder, eyes locked on the sheep. 2. It explodes forward and races down the cliff at full speed. 3. It leaps at the sheep, which jumps away at the last moment. 4. Both tumble down the scree in a cloud of snow and rocks. Explosive burst of speed at the strike, continuous action, no pauses. Only natural sounds of wind, scattering rocks, paws hitting snow.",
+   "slots": [
+    "predator",
+    "prey",
+    "setting",
+    "shot",
+    "light",
+    "stalk",
+    "burst",
+    "strike",
+    "outcome",
+    "sounds"
+   ],
+   "based_on": [
+    "imagineVid:9",
+    "apimodels:MV168"
+   ],
+   "structure_notes": "Rình → bùng nổ tốc độ → cú vồ → kết quả đúng mức nhìn thấy.",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "wild_chase",
+   "theme": "wildlife_documentary",
+   "subtype": "chase",
+   "title": "High-speed chase / escape",
+   "when_to_use": "Rượt đuổi, chạy trốn, đàn thú chạy.",
+   "seconds": 8,
+   "aspect": "16:9",
+   "template": "{chaser} chasing {target} across {setting}, {shot}, camera racing alongside at high speed, realistic like BBC, {light}. 1. {beat1} 2. {beat2} 3. {beat3} 4. {beat4} Very fast chase, the gap between them changing, continuous action, no pauses. Only natural sounds of {sounds}.",
+   "example": "A cheetah chasing a Thomson's gazelle across dry savanna grass, wide tracking shot, camera racing alongside at high speed, realistic like BBC, warm late-afternoon light. 1. The gazelle bolts as the cheetah breaks from the grass. 2. The cheetah closes the gap in long strides, dust trailing behind. 3. The gazelle cuts sharply left and the cheetah skids to follow. 4. The gazelle zigzags away into tall grass as the cheetah slows, panting. Very fast chase, the gap between them changing, continuous action, no pauses. Only natural sounds of pounding feet, grass whipping, heavy panting.",
+   "slots": [
+    "chaser",
+    "target",
+    "setting",
+    "shot",
+    "light",
+    "beat1",
+    "beat2",
+    "beat3",
+    "beat4",
+    "sounds"
+   ],
+   "based_on": [
+    "imagineVid:9",
+    "apimodels:MV170"
+   ],
+   "structure_notes": "Hướng chạy rõ trong khung, khoảng cách hai con thay đổi theo từng tình tiết.",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "wild_calm",
+   "theme": "wildlife_documentary",
+   "subtype": "calm",
+   "title": "Calm behaviour / family moment",
+   "when_to_use": "Giới thiệu loài, ăn, nghỉ, chăm con, khoảnh khắc yên.",
+   "seconds": 8,
+   "aspect": "16:9",
+   "template": "{animals} at {setting}, {shot}, slow gentle camera {move}, realistic like BBC, {light}, muted natural film color with fine grain. 1. {beat1} 2. {beat2} 3. {beat3} One continuous shot, no cuts. Only natural sounds of {sounds}.",
+   "example": "African elephant mother and calf at a muddy riverbank at sunset, wide shot, slow gentle camera push-in, realistic like BBC, warm low sunlight, muted natural film color with fine grain. 1. The mother sprays water over her back with her trunk. 2. The calf splashes beside her and leans against her leg. 3. Both walk slowly out of the water side by side. One continuous shot, no cuts. Only natural sounds of water splashing, soft rumbles, birds in the distance.",
+   "slots": [
+    "animals",
+    "setting",
+    "shot",
+    "move",
+    "light",
+    "beat1",
+    "beat2",
+    "beat3",
+    "sounds"
+   ],
+   "based_on": [
+    "imagineVid:2",
+    "imagineVid:8",
+    "apimodels:MV169",
+    "apimodels:MV170"
+   ],
+   "structure_notes": "Máy quay chậm, một cảnh liền; chất phim tài liệu (màu dịu, hạt phim).",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "wild_portrait",
+   "theme": "wildlife_documentary",
+   "subtype": "portrait",
+   "title": "Animal close-up portrait",
+   "when_to_use": "Cận cảnh một con vật để mở đầu hoặc kết video.",
+   "seconds": 6,
+   "aspect": "16:9",
+   "template": "Documentary close-up of {animal} in {setting}, 85mm lens, shallow depth of field, {light}, muted film color with real grain, no plastic-looking fur. 1. {beat1} 2. {beat2} Locked-off camera with a faint handheld tremor, one continuous shot. Only natural sounds of {sounds}.",
+   "example": "Documentary close-up of an old male lion resting in tall golden grass, 85mm lens, shallow depth of field, side backlight at dawn, muted film color with real grain, no plastic-looking fur. 1. The lion breathes slowly, flies landing on his scarred mane. 2. He opens his eyes and turns his head toward the camera. Locked-off camera with a faint handheld tremor, one continuous shot. Only natural sounds of wind in grass, buzzing flies, a low breath.",
+   "slots": [
+    "animal",
+    "setting",
+    "light",
+    "beat1",
+    "beat2",
+    "sounds"
+   ],
+   "based_on": [
+    "apimodels:MV173",
+    "apimodels:MV169"
+   ],
+   "structure_notes": "Phỏng theo cấu trúc chân dung tài liệu Muse: ống 85mm, ánh ngược, hạt phim, cấm da/lông nhựa.",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "eng_construction",
+   "theme": "engineering_documentary",
+   "subtype": "construction",
+   "title": "Construction progress (time-lapse feel)",
+   "when_to_use": "Công trình xây dựng tiến triển: cầu, tòa nhà, đập, đường hầm.",
+   "seconds": 8,
+   "aspect": "16:9",
+   "template": "{structure} being built at {setting}, {shot}, {camera}, realistic documentary footage, {light}. 1. {stage1} 2. {stage2} 3. {stage3} 4. {stage4} Time compresses smoothly while machines and workers move with real weight. Natural sounds of {sounds}.",
+   "example": "A steel arch bridge being built across a deep river gorge, wide aerial shot, one continuous slow drone pull-back, realistic documentary footage, clear morning light. 1. Two concrete towers stand on opposite cliffs with tower cranes beside them. 2. Steel arch segments are lifted and bolted on from both sides, sparks flying at the joints. 3. The two halves meet in the middle and lock together. 4. The road deck slides into place and the finished bridge glows in the sunlight. Time compresses smoothly while machines and workers move with real weight. Natural sounds of crane motors, metal clanks, wind in the gorge.",
+   "slots": [
+    "structure",
+    "setting",
+    "shot",
+    "camera",
+    "light",
+    "stage1",
+    "stage2",
+    "stage3",
+    "stage4",
+    "sounds"
+   ],
+   "based_on": [
+    "ai-boost:h3-glass-skyscraper-assembles-aerial-drone",
+    "molyin-ai:synchronized-construction-mega-machine-transformation",
+    "ai-boost:h3-ancient-egypt-pyramid-construction-sunrise-reveal"
+   ],
+   "structure_notes": "Chuyển đổi từ model khác: một cảnh drone liền, các giai đoạn theo thứ tự thời gian, máy móc có trọng lượng thật.",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "eng_mechanism",
+   "theme": "engineering_documentary",
+   "subtype": "mechanism",
+   "title": "How a machine works (exploded view)",
+   "when_to_use": "Giải thích bên trong một cỗ máy: động cơ, hộp số, bơm.",
+   "seconds": 10,
+   "aspect": "16:9",
+   "template": "{machine} on {surface}, {light}, macro product-documentary look. 1. {beat1} 2. {beat2} 3. {beat3} Parts move in clean straight lines and keep their exact shapes and count. Slow smooth camera {move}. Sounds of {sounds}. No text or labels.",
+   "example": "A four-cylinder car engine on a dark workshop table, soft overhead light, macro product-documentary look. 1. The camera glides over the closed engine block. 2. The block lifts apart in an exploded view, pistons, crankshaft and valves floating in perfect alignment. 3. The crankshaft turns and the pistons pump up and down in sequence, then all parts reassemble. Parts move in clean straight lines and keep their exact shapes and count. Slow smooth camera orbit. Sounds of soft mechanical clicks and a low engine hum. No text or labels.",
+   "slots": [
+    "machine",
+    "surface",
+    "light",
+    "beat1",
+    "beat2",
+    "beat3",
+    "move",
+    "sounds"
+   ],
+   "based_on": [
+    "ai-boost:h3-exploded-diffuser-callout-showcase",
+    "imagineVid:7"
+   ],
+   "structure_notes": "Chuyển đổi từ prompt exploded-view: chi tiết giữ nguyên hình và số lượng; không chữ (Muse dễ méo chữ).",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "eng_machine_work",
+   "theme": "engineering_documentary",
+   "subtype": "machine_at_work",
+   "title": "Heavy machine at work",
+   "when_to_use": "Máy xúc, cần cẩu, máy khoan, dây chuyền đang làm việc.",
+   "seconds": 8,
+   "aspect": "16:9",
+   "template": "{machine} working at {setting}, {shot}, camera {camera}, realistic documentary footage, {light}. 1. {beat1} 2. {beat2} 3. {beat3} Real weight, hydraulic motion and debris physics, one continuous shot. Natural sounds of {sounds}.",
+   "example": "A giant mining excavator working in an open-pit copper mine, medium-wide shot, camera slowly tracking sideways at ground level, realistic documentary footage, hazy midday sun. 1. The bucket digs deep into the rock wall and fills with ore. 2. The arm swings around with heavy hydraulic motion, dust pouring from the bucket. 3. It dumps the ore into a huge haul truck, which sinks slightly under the weight. Real weight, hydraulic motion and debris physics, one continuous shot. Natural sounds of diesel roar, hydraulic hiss, falling rock.",
+   "slots": [
+    "machine",
+    "setting",
+    "shot",
+    "camera",
+    "light",
+    "beat1",
+    "beat2",
+    "beat3",
+    "sounds"
+   ],
+   "based_on": [
+    "imagineVid:9",
+    "ai-boost:kling4-blacksmith-forges-greatsword"
+   ],
+   "structure_notes": "Nhấn trọng lượng và vật lý (thùng lún xuống khi đổ quặng).",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "eng_physics_explainer",
+   "theme": "engineering_documentary",
+   "subtype": "explainer",
+   "title": "Physics / science explainer",
+   "when_to_use": "Giải thích một nguyên lý khoa học bằng hình ảnh vật thật.",
+   "seconds": 10,
+   "aspect": "16:9",
+   "template": "A {seconds}-second {style} explainer of {principle} on {set}. 1. {beat1} 2. {beat2} 3. {beat3} Keep every prop the same and move it in small, physically correct steps. {light}, locked camera angles. Sounds of {sounds}. No equations or warped text.",
+   "example": "A 10-second stop-motion explainer of how an arch bridge carries weight, on a wooden classroom table. 1. Wooden blocks form a flat beam between two books and sag when a toy truck rolls on. 2. The same blocks are rebuilt into an arch and the truck crosses without the bridge bending. 3. Small paper arrows slide along the arch toward the books, showing the load pushing outward. Keep every prop the same and move it in small, physically correct steps. Warm desk lamp light, locked camera angles. Sounds of soft wooden taps and a gentle whoosh. No equations or warped text.",
+   "slots": [
+    "seconds",
+    "style",
+    "principle",
+    "set",
+    "beat1",
+    "beat2",
+    "beat3",
+    "light",
+    "sounds"
+   ],
+   "based_on": [
+    "imagineVid:7"
+   ],
+   "structure_notes": "Theo ca 'Bernoulli' dựng lại từ clip Muse chính thức: đạo cụ thật, bước nhỏ, tránh chữ/phương trình.",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "cine_one_take",
+   "theme": "cinematic",
+   "subtype": "one_take",
+   "title": "Cinematic one-take moment",
+   "when_to_use": "Một khoảnh khắc điện ảnh liền mạch, không cắt.",
+   "seconds": 8,
+   "aspect": "16:9",
+   "template": "{subject} in {setting}, {lens}, {light}, {grade}. 1. {beat1} 2. {beat2} 3. {beat3} One continuous {camera} shot, no cuts, stable geography and light. Sounds of {sounds}.",
+   "example": "A lone fisherman rowing a wooden boat through thick river mist at dawn, 35mm anamorphic lens, soft cold blue light warming to gold, muted film grade with grain. 1. The boat glides out of the fog toward the camera. 2. The fisherman stops rowing and looks up as sunlight breaks through. 3. A flock of herons lifts off the water around him. One continuous slow dolly-back shot, no cuts, stable geography and light. Sounds of oars dripping, water lapping, wings beating.",
+   "slots": [
+    "subject",
+    "setting",
+    "lens",
+    "light",
+    "grade",
+    "beat1",
+    "beat2",
+    "beat3",
+    "camera",
+    "sounds"
+   ],
+   "based_on": [
+    "apimodels:MV166",
+    "apimodels:MV179",
+    "imagineVid:5"
+   ],
+   "structure_notes": "Mở – bước ngoặt – kết trong một cảnh liền; nêu ống kính, ánh sáng, tông màu ngắn gọn.",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "cine_drama_beats",
+   "theme": "cinematic",
+   "subtype": "drama",
+   "title": "Dramatic multi-beat scene",
+   "when_to_use": "Cảnh kịch tính có nhân vật, cao trào rõ.",
+   "seconds": 8,
+   "aspect": "16:9",
+   "template": "{characters} in {setting}, {shot}, {light}, cinematic realism. The same characters, faces and clothes throughout. 1. {beat1} 2. {beat2} 3. {beat3} 4. {beat4} Camera {camera}. Sounds of {sounds}.",
+   "example": "A mountain rescuer and an injured climber on a narrow snowy ridge during a storm, medium shot, harsh flat light with blowing snow, cinematic realism. The same two people, faces and clothes throughout. 1. The rescuer crawls along the ridge toward the climber. 2. A gust knocks loose snow over them and they both grab the rope. 3. The rescuer clips the climber's harness to his own. 4. They stand up together and lean into the wind. Camera handheld, pushing closer with each beat. Sounds of howling wind, rope creak, heavy breathing.",
+   "slots": [
+    "characters",
+    "setting",
+    "shot",
+    "light",
+    "beat1",
+    "beat2",
+    "beat3",
+    "beat4",
+    "camera",
+    "sounds"
+   ],
+   "based_on": [
+    "apimodels:MV168",
+    "sonlovinbot-team:SCENE_5",
+    "sonlovinbot-team:SCENE_6"
+   ],
+   "structure_notes": "Khóa nhân vật bằng một câu; hành động thực tế từng bước (bài học 'The Last Lantern').",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "cine_story_scene",
+   "theme": "cinematic",
+   "subtype": "story_series",
+   "title": "Story series scene with first/last frame",
+   "when_to_use": "Phim ngắn nhiều cảnh nối nhau; cảnh sau bắt đầu bằng khung cuối của cảnh trước.",
+   "seconds": 8,
+   "aspect": "16:9",
+   "template": "{style}, {aspect}. {character_lock} Starts on {first_frame}. 1. {beat1} 2. {beat2} 3. {beat3} Ends on {last_frame}. Camera {camera}. Sounds of {sounds}.",
+   "example": "Soft 2D storybook animation, 16:9. A small red fox with a white-tipped tail and a torn left ear, the same fox in every frame. Starts on the fox curled up asleep in a hollow log at dusk. 1. Snowflakes drift in and the fox wakes, ears twitching. 2. It crawls out and sniffs fresh tracks in the snow. 3. It trots away along the tracks into the blue forest. Ends on the fox small in the distance between tall pines. Camera slow push-in, then follows. Sounds of soft wind, crunching snow.",
+   "slots": [
+    "style",
+    "aspect",
+    "character_lock",
+    "first_frame",
+    "beat1",
+    "beat2",
+    "beat3",
+    "last_frame",
+    "camera",
+    "sounds"
+   ],
+   "based_on": [
+    "sonlovinbot-team:SCENE_1",
+    "sonlovinbot-team:SCENE_2"
+   ],
+   "structure_notes": "Từ pipeline 'The Last Lantern': khung đầu/cuối nối cảnh; ảnh nhân vật đính kèm trước ảnh khung.",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "viral_hook_animal",
+   "theme": "viral_shorts",
+   "subtype": "funny_animal",
+   "title": "Funny animal moment (vertical)",
+   "when_to_use": "Khoảnh khắc động vật hài, bất ngờ cho Shorts/Reels/TikTok.",
+   "seconds": 8,
+   "aspect": "9:16",
+   "template": "Vertical 9:16, {look}. {animal} {setting}. 1. {hook} 2. {build} 3. {payoff} One continuous {duration}-second moment with a clear setup and punchline. Sounds of {sounds}.",
+   "example": "Vertical 9:16, real phone-camera look with slight handheld shake. A curious raccoon on a backyard patio table at night. 1. The raccoon grabs a donut and freezes when the porch light snaps on. 2. It slowly puts the donut back while staring at the camera. 3. It snatches the donut again and sprints off the table. One continuous 8-second moment with a clear setup and punchline. Sounds of porch light click, tiny claws on wood, a muffled laugh.",
+   "slots": [
+    "look",
+    "animal",
+    "setting",
+    "hook",
+    "build",
+    "payoff",
+    "duration",
+    "sounds"
+   ],
+   "based_on": [
+    "imagineVid:3",
+    "apimodels:MV178",
+    "ai-boost:seedance-macaque-copies-hiker-head-tilt"
+   ],
+   "structure_notes": "Câu mở là cái móc trong 1–2 giây đầu; kết bằng cú bất ngờ; giả lập máy điện thoại cho thật.",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "viral_pov",
+   "theme": "viral_shorts",
+   "subtype": "pov",
+   "title": "POV immersive short",
+   "when_to_use": "Góc nhìn thứ nhất: đi bộ, lặn, lái xe, gặp con vật.",
+   "seconds": 8,
+   "aspect": "9:16",
+   "template": "First-person POV, vertical 9:16, {look}. {setting}. 1. {beat1} 2. {beat2} 3. {beat3} Natural walking/handheld motion, one continuous shot. Sounds of {sounds}.",
+   "example": "First-person POV, vertical 9:16, natural handheld GoPro look. Snorkeling over a shallow coral reef in clear turquoise water. 1. Small fish scatter as the camera glides forward. 2. A sea turtle rises from below and swims right past the lens. 3. The camera turns to follow it as it fades into the blue. Natural swimming motion, one continuous shot. Sounds of muffled underwater bubbles and breathing through the snorkel.",
+   "slots": [
+    "look",
+    "setting",
+    "beat1",
+    "beat2",
+    "beat3",
+    "sounds"
+   ],
+   "based_on": [
+    "imagineVid:5",
+    "apimodels:MV189"
+   ],
+   "structure_notes": "Theo ca chính thức 'half-frozen pond walk': máy cầm tay tự nhiên, âm thanh môi trường.",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  },
+  {
+   "id": "viral_transformation",
+   "theme": "viral_shorts",
+   "subtype": "transformation",
+   "title": "Satisfying transformation",
+   "when_to_use": "Biến đổi trước/sau gây thỏa mãn: xây, dọn, lớn lên, ghép.",
+   "seconds": 8,
+   "aspect": "9:16",
+   "template": "Vertical 9:16, {look}. {subject}. 1. {before} 2. {process} 3. {after} Smooth, satisfying, physically believable change, one continuous shot. Sounds of {sounds}.",
+   "example": "Vertical 9:16, macro nature time-lapse look. A bean seed in dark soil on a windowsill. 1. The seed cracks open and a pale root pushes down. 2. A green shoot uncurls upward, leaves unfolding toward the sunlight. 3. The plant stands tall with fresh leaves trembling slightly. Smooth, satisfying, physically believable change, one continuous shot. Sounds of soft soil crackle and quiet birdsong.",
+   "slots": [
+    "look",
+    "subject",
+    "before",
+    "process",
+    "after",
+    "sounds"
+   ],
+   "based_on": [
+    "molyin-ai:synchronized-construction-mega-machine-transformation"
+   ],
+   "structure_notes": "Chuyển đổi từ prompt transformation của model khác; giữ vật lý tin được.",
+   "status": "untested_in_hanamedia",
+   "language": "en"
+  }
+ ]
+}

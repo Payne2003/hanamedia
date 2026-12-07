@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import simple_prompt
 
-VERSION = 4
+VERSION = 5
 MARK = "HANAMEDIA:action-analysis"
 
 
