@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import simple_prompt
 
-VERSION = 5
+VERSION = 6
 MARK = "HANAMEDIA:action-analysis"
 
 
@@ -77,13 +77,47 @@ Sau bước phân tích: nếu `input/<ten>_pack/review_request.json` có yêu c
 ghi `review_conclusions.json` cho từng yêu cầu. Chỉ chuyển sang Agent Viết prompt khi `review_handoff.md` không còn dòng «CHƯA CÓ KẾT LUẬN».
 Ghi tiến độ `analyst: working` cho tới lúc đó."""
 
+DRAMA = """## Cảnh kịch tính phải ra video mạnh mẽ — bổ sung của HanaMedia (bắt buộc)
+
+- Cảnh đánh nhau, rượt đuổi, vồ mồi, va chạm: mỗi tình tiết một đòn / một pha rõ ràng (ai làm gì, đối phương phản ứng ra sao), động từ
+  mạnh (lunges explosively, slams into, bites hard, rams, swipes, flips, tumbles, dust and water spray), «very fast, powerful, continuous
+  action, no pauses», máy quay bám sát tốc độ cao. Không tả máu me / vết thương ghê rợn.
+- Cảnh yên (giới thiệu, cảm xúc, kết) thì chậm và êm — áp kiểu cho TỪNG cảnh, không áp chung cả kịch bản.
+
+"""
+
+
+def library_block():
+    """Mẫu Master Prompt cho Muse (runner/prompt_library_data) dạng gọn để agent viết prompt chọn mẫu khớp kiểu cảnh."""
+    from . import prompt_library
+    names = {"wildlife_documentary": "Wildlife Documentary", "engineering_documentary": "Engineering Documentary",
+             "cinematic": "Cinematic", "viral_shorts": "Viral Shorts"}
+    lines = ["## Mẫu prompt Muse theo chủ đề — bổ sung của HanaMedia",
+             "",
+             "Trước khi viết prompt mỗi cảnh, chọn mẫu khớp KIỂU của cảnh đó (đánh nhau, săn, rượt, cảnh yên, thi công, cơ chế máy, cảnh",
+             "điện ảnh liền mạch, cảnh kịch tính có nhân vật, phim nhiều cảnh, shorts hài / POV / biến đổi) rồi THAY toàn bộ nội dung cho đúng",
+             "kịch bản; chỉ giữ cấu trúc. Các mẫu chưa được thử trên Muse — dùng làm khung, không chép nguyên.",
+             ""]
+    for theme in prompt_library.THEMES:
+        lines.append(f"**{names[theme]}**")
+        for m in prompt_library.masters(theme):
+            lines.append(f"- {m['title']} ({m['when_to_use']}) — «{m['example']}»")
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def story_prompt_block():
+    return DRAMA + library_block() + simple_prompt.RULES
+
+
 BLOCKS = {"analyst": ANALYST, "writer": WRITER, "conductor": CONDUCTOR, "prompt": simple_prompt.RULES}
 # Workflow khác Wildlife: kỹ năng viết prompt nhận khối «kiểu prompt đơn giản».
 PROMPT_SKILLS = {"kich-ban": "story-outline-writer", "universal": "universal-prompt-generator"}
 
 
 def render(role):
-    return f"{begin(role)}\n{BLOCKS[role]}\n{end(role)}\n"
+    body = {"prompt": story_prompt_block, "writer": lambda: WRITER + "\n\n" + library_block()}.get(role, lambda: BLOCKS[role])()
+    return f"{begin(role)}\n{body}\n{end(role)}\n"
 
 
 def apply_block(skill_file, role):

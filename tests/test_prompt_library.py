@@ -72,3 +72,23 @@ class PromptLibraryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OutlineSkillUpgradeTest(unittest.TestCase):
+    def test_outline_writer_gets_drama_rules_and_master_prompts(self):
+        from runner import agent_rules
+        self.assertEqual(agent_rules.PROMPT_SKILLS["kich-ban"], "story-outline-writer")
+        block = agent_rules.render("prompt")
+        self.assertIn("Cảnh kịch tính", block)
+        self.assertIn("Mẫu prompt Muse theo chủ đề", block)
+        for m in lib.masters():
+            self.assertIn(m["example"], block)
+        self.assertIn(simple_prompt.RULES, block)
+        self.assertIn("Mẫu prompt Muse theo chủ đề", agent_rules.render("writer"))
+
+    def test_outline_plan_asks_for_english_prompts(self):
+        import inspect
+        from runner.skillcenter import outlines
+        src = inspect.getsource(outlines.OutlineLibrary.plan) if hasattr(outlines, "OutlineLibrary") else inspect.getsource(outlines)
+        self.assertIn("TIẾNG ANH", src)
+        self.assertIn('language="en"', src)

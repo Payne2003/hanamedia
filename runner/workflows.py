@@ -473,13 +473,18 @@ class Workflows:
     def apply_managed_rules(self, slug):
         """Workflow Wildlife: ghi khối quy tắc nhận diện hành động vào SKILL.md của Agent Phân tích, Agent Viết prompt và
         Master (đúng các kỹ năng workflow.json gắn cho từng vai). Kỹ năng chưa nạp thì bỏ qua, lần sync sau sẽ ghi.
-        Kịch bản theo sườn / Universal: ghi khối «kiểu prompt đơn giản» vào kỹ năng viết prompt."""
+        Kịch bản theo sườn / Universal / workflow tự tạo: ghi khối viết prompt (kiểu đơn giản + cảnh kịch tính + mẫu Muse) vào
+        kỹ năng viết prompt."""
         from . import agent_rules
         if slug in agent_rules.PROMPT_SKILLS:
             target = self.root / slug / "skills" / agent_rules.PROMPT_SKILLS[slug] / "SKILL.md"
             return int(agent_rules.apply_block(target, "prompt"))
         if slug != "wildlife":
-            return 0
+            if slug in BUILTIN:
+                return 0
+            # Workflow tự tạo: kỹ năng ở vai «Agent 2» là kỹ năng viết prompt → cũng nhận khối viết prompt đã nâng cấp.
+            name = (self.load(slug).get("agents", {}).get("writer") or {}).get("skill")
+            return int(bool(name) and agent_rules.apply_block(self.root / slug / "skills" / slugify(name) / "SKILL.md", "prompt"))
         agents = self.load(slug)["agents"]
         changed = 0
         for role, slot in (("analyst", "analyst"), ("writer", "writer"), ("conductor", "conductor")):
