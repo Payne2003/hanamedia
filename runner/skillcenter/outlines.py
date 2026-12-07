@@ -319,7 +319,7 @@ class Outlines:
             name, n = f"{base}-{n}", n + 1
         return name
 
-    def plan(self, slug, actor, topic, characters="", duration=None, language="vi", note="", engine=""):
+    def plan(self, slug, actor, topic, characters="", duration=None, language="en", note="", engine=""):
         """Chuẩn bị một lần viết kịch bản theo sườn: tên dự án + các dòng lệnh cho Agent (dùng chung cho Skill Center và
         workflow «Kịch bản theo sườn» ở Không gian Agent). Ghi _runs/<dự án>.json để «Lấy kết quả» / Duyệt kịch bản."""
         outline = self.get(slug)
@@ -335,7 +335,9 @@ class Outlines:
             f"- DỰ ÁN: {project} → ghi output/{project}/hanamedia_{project}.json và output/{project}/kich-ban_{project}.md.",
             f"- Chủ đề mới: {redact(topic)}",
             f"- Nhân vật mới: {redact(_t(characters, 2000)) or '(tự đặt phù hợp chủ đề)'}",
-            f"- Thời lượng mục tiêu: {seconds:g} giây · Ngôn ngữ lời thoại: {_t(language, 10) or 'vi'}",
+            f"- Thời lượng mục tiêu: {seconds:g} giây · Ngôn ngữ lời thoại: {_t(language, 10) or 'en'}",
+            "- Prompt video mỗi cảnh viết TIẾNG ANH theo kiểu đơn giản (câu bối cảnh + «1. … 2. …»), áp kiểu cho TỪNG cảnh; cảnh kịch tính "
+            "viết mạnh theo mục «Cảnh kịch tính», chọn khung trong «Mẫu prompt Muse theo chủ đề» ở cuối kỹ năng.",
         ]
         if note.strip():
             lines.append(f"- Ghi chú thêm: {redact(_t(note, 2000))}")
@@ -348,7 +350,7 @@ class Outlines:
         (runs / f"{project}.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
         return project, lines
 
-    def write(self, slug, engine, actor, topic, characters="", duration=None, language="vi", note="", chat=False):
+    def write(self, slug, engine, actor, topic, characters="", duration=None, language="en", note="", chat=False):
         if not self.runner:
             raise OutlineError("Chưa có bộ chạy engine.")
         project, lines = self.plan(slug, actor, topic, characters, duration, language, note, engine)

@@ -75,6 +75,25 @@ class SimplePromptTests(unittest.TestCase):
                 self.assertIn("Kiểu prompt ĐƠN GIẢN", text)
                 self.assertNotIn("bắt đầu bằng `SCENE <n> | Duration", text)
 
+    def test_custom_workflow_writer_skill_gets_prompt_block(self):
+        from runner.workflows import Workflows
+        with tempfile.TemporaryDirectory() as folder:
+            flows = Workflows(lambda: folder)
+            flows.ensure_default()
+            slug = flows.save({"name": "Kênh của tôi", "agents": {"writer": {"name": "Agent 2", "role": "Viết prompt",
+                                                                             "skill": "my-prompt-writer"}}})
+            slug = slug["slug"] if isinstance(slug, dict) else slug
+            skill = Path(folder) / "workflows" / slug / "skills" / "my-prompt-writer" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("---\nname: my-prompt-writer\n---\n# Viết prompt\n", encoding="utf-8")
+            self.assertEqual(flows.apply_managed_rules(slug), 1)
+            text = skill.read_text(encoding="utf-8")
+            self.assertIn("Kiểu prompt ĐƠN GIẢN", text)
+            self.assertIn("Mẫu prompt Muse theo chủ đề", text)
+            self.assertIn("Cảnh kịch tính", text)
+            self.assertEqual(flows.apply_managed_rules(slug), 0)  # ghi lại không nhân đôi
+            self.assertEqual(flows.apply_managed_rules("thoai-phim"), 0)  # thoại phim không viết prompt video
+
 
 if __name__ == "__main__":
     unittest.main()

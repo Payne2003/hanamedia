@@ -1036,7 +1036,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             project, task = outlines.plan(str(body.get("outline") or ""), self.skill_role(), str(body.get("topic") or ""),
                                           str(body.get("characters") or ""), body.get("duration"),
-                                          str(body.get("language") or "vi"), str(body.get("note") or ""),
+                                          str(body.get("language") or "en"), str(body.get("note") or ""),
                                           str(body.get("engine") or ""))
         except OutlineError as error:
             raise WorkflowError(str(error)) from None
