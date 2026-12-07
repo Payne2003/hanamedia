@@ -1214,6 +1214,9 @@ class Engine:
         qc_thread = getattr(self, "qc_thread", None)
         if qc_thread and qc_thread is not threading.current_thread():
             qc_thread.join(5)
+        review_thread = getattr(self, "review_thread", None)
+        if review_thread and review_thread is not threading.current_thread():
+            review_thread.join(5)  # luồng kiểm duyệt video đang giữ kết nối CSDL (Windows không xóa được file đang mở)
         # Đợi vòng điều phối dừng hẳn (nó có thể đang chia prompt trong CSDL) trước khi đóng / xóa dữ liệu.
         supervisor = getattr(self, "supervisor", None)
         if supervisor and supervisor is not threading.current_thread():
