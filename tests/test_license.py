@@ -804,7 +804,7 @@ class LicenseHTTPTests(unittest.TestCase):
         self.call("POST", "/api/license/activate", {"key": viewer})
         self.assertEqual(self.call("PATCH", "/api/media/item/" + "a" * 32, {"display_name": "x"})[0], 403)
         self.assertEqual(self.call("GET", "/api/state")[0], 200)  # vẫn xem được dữ liệu
-        self.assertEqual(self.call("POST", "/api/settings/community", {"groups": [], "videos": []})[0], 200)
+        self.assertEqual(self.call("POST", "/api/settings/theme", {"theme": "light"})[0], 200)  # cài đặt luôn được phép
 
     def test_issuer_endpoints(self):
         self.server.license = self.issuer

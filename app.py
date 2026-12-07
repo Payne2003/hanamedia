@@ -2,7 +2,6 @@
 import argparse
 import hmac
 import json
-import mimetypes
 import os
 from pathlib import Path
 import re
@@ -133,29 +132,6 @@ class AppServer(ThreadingHTTPServer):
         if not key:
             raise ValueError("Chưa có API key Gemini. Vào Cài đặt → Gemini, bấm “Lấy API key”, dán khóa rồi bấm Lưu.")
         return gemini_api.GeminiAPISession(key, info["model"], info["thinking"], rpm=info["rpm"])
-
-    @property
-    def shorts(self):
-        """Short Veo hàng loạt (runner/hana_short): kịch bản + duyệt bằng Claude/Codex, tạo cảnh bằng Veo trên Flow."""
-        if self._shorts is None:
-            from runner import claude_bridge as bridge
-            from runner.hana_short.service import ShortStudio
-            store = self.store
-            self._shorts = ShortStudio(store, self.data_dir, lambda: store.setting("claude_folder") or bridge.default_folder(),
-                                       sounds=getattr(self.agents, "sounds", None),
-                                       open_session=lambda downloads: self.open_short_flow(downloads),
-                                       flow_status=lambda: getattr(self.engine, "flow_status", ""))
-        return self._shorts
-
-    def open_short_flow(self, downloads):
-        """Chrome Flow cho Short: nhường hồ sơ (đóng Chrome Flow tạo ảnh của tool nếu đang rảnh) rồi mở bằng Selenium."""
-        from runner.flow import FlowImageSession
-        if getattr(self.engine, "flow_busy", False):
-            raise RuntimeError("Chức năng tạo ảnh Flow của tool đang chạy - đợi xong rồi bấm Chạy lại.")
-        release = getattr(self.engine, "release_flow", None)
-        if release:
-            release()
-        return FlowImageSession(self.flow_profile(), downloads)
 
     def narration_auto_settings(self):
         saved = self.store.setting("narration_auto") or {}
@@ -314,7 +290,6 @@ class AppServer(ThreadingHTTPServer):
                                       store.setting("claude_folder") or _bridge.default_folder(), name, slug))
         from runner.voice import VoiceStudio
         self.voice = VoiceStudio(self.data_dir)  # AI Voice (F5-TTS trên máy) — chỉ máy Super Admin dùng
-        self._shorts = None  # Short Veo hàng loạt: tạo khi dùng lần đầu (xem property shorts)
         threading.Thread(target=self.narration_auto_loop, daemon=True).start()
         threading.Thread(target=self.review_loop, daemon=True).start()
         self.chatgpt_web = chatgpt_runner(self.data_dir / "profiles" / "chatgpt-web")
@@ -330,17 +305,10 @@ class AppServer(ThreadingHTTPServer):
             self.shared.register("Flow", engine.release_flow)
         if store.setting("shared_google_profile") is True:
             self.apply_shared(True)
-        from runner.production_agents import ProductionAgents
-        from runner.video_download import VideoDownloader
-        self.agents = ProductionAgents(self)
-        self.downloader = VideoDownloader(self.data_dir / "production" / "sources")
+        from runner.production_sounds import SoundLibrary  # thư viện nhạc nền cho AI Voice
+        self.sounds = SoundLibrary(store, Path(store.path).parent / "production" / "sounds")
         from runner.veo_batch import VeoBatch
         self.veo = VeoBatch(store, engine, self.license, self.data_dir, self.key_vault)
-
-    def server_close(self):
-        if hasattr(self, "agents"):
-            self.agents.close()
-        super().server_close()
 
     def license_watch(self):
         """Máy khách: tải danh sách thu hồi khi mở app rồi mỗi giờ (lỗi mạng thì thử lại sau 10 phút).
@@ -398,12 +366,11 @@ class AppServer(ThreadingHTTPServer):
         if hasattr(self, "veo") and self.veo.running:
             return True
         with self.store.connect() as db:
-            return (db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0] > 0 or
-                    hasattr(self, "agents") and db.execute("SELECT COUNT(*) FROM production_runs WHERE status='running'").fetchone()[0] > 0)
+            return db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0] > 0
 
     def exit_for_update(self):
         """Bộ cài đã chạy: đóng Chrome của tool rồi tắt app để bộ cài chép đè (bộ cài tự mở lại app)."""
-        for close in (self.agents.close, self.engine.close_browsers, self.gemini_web.close, self.chatgpt_web.close, self.claude_web.close):
+        for close in (self.engine.close_browsers, self.gemini_web.close, self.chatgpt_web.close, self.claude_web.close):
             try:
                 close()
             except Exception:
@@ -598,14 +565,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": "Không ghi được file vào thư mục dữ liệu. Kiểm tra dung lượng ổ đĩa và quyền ghi."}, 500)
 
     # Bản quyền: chạy video / tải media cần quyền tương ứng còn hạn. Xem dữ liệu, cài đặt, kích hoạt luôn được phép.
-    JOB_PATHS = {"/api/jobs", "/api/jobs/reprompt", "/api/start", "/api/jobs/update", "/api/jobs/apply-settings", "/api/jobs/rerun", "/api/retry", "/api/jobs/fetch", "/api/batch/stitch",
-                 "/api/jobs/characters", "/api/jobs/attach-characters", "/api/login", "/api/accounts/login-all",
-                 "/api/review", "/api/accounts/check", "/api/accounts/check-all",
-                 "/api/production/agent/run", "/api/production/agent/approve", "/api/production/agent/api-test",
-                 "/api/production/agent/auto", "/api/production/agent/approve-batch", "/api/production/queue-muse",
+    JOB_PATHS = {"/api/jobs", "/api/start", "/api/jobs/update", "/api/jobs/apply-settings", "/api/jobs/rerun", "/api/retry",
+                 "/api/jobs/fetch", "/api/login", "/api/accounts/check", "/api/accounts/check-all",
                  "/api/veo/enqueue", "/api/veo/start", "/api/veo/retry"}
-    MEDIA_PATHS = {"/api/production/sounds/upload", "/api/media/upload", "/api/media/delete-batch", "/api/library/image-upload", "/api/image-upload",
-                   "/api/library/delete", "/api/library/import-flow"}
+    MEDIA_PATHS = {"/api/media/upload", "/api/media/delete-batch", "/api/image-upload"}
 
     def required_permission(self, method, path):
         if method in ("PATCH", "DELETE") and path.startswith("/api/media/item/"):
@@ -802,20 +765,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(job)
             except ValueError as error:
                 return self.reply({"error": str(error)}, 404)
-        stitched = re.fullmatch(r"/api/batch/([a-zA-Z0-9-]{16,80})/video", path)
-        if stitched:
-            with self.server.store.connect() as db:
-                row = db.execute("SELECT stitch_output FROM batch_options WHERE batch=? AND stitch_status='done'",
-                                 (stitched.group(1),)).fetchone()
-            file = Path(row["stitch_output"]) if row and row["stitch_output"] else None
-            if not file or not file.is_file() or file.suffix.lower() != ".mp4":
-                return self.reply({"error": "Video ghép không còn trên máy."}, 404)
-            download = "download" in parse_qs(urlsplit(self.path).query)
-            return self.send_file(file, "video/mp4", "attachment" if download else "inline", file.name)
         if path == "/api/logs":
             return self.reply(self.server.log_report())
-        if path == "/api/update":
-            return self.reply(self.server.updater.status())
         if path == "/api/license":
             manager = self.server.license
             data = {"status": manager.status(), "roles": licensing.ROLE_NAMES, "permissions": licensing.PERMISSION_NAMES,
@@ -834,25 +785,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"images": self.server.store.library_images()})
         if path.startswith("/api/media") and self.media_get(path):
             return
-        if path == "/api/production":
-            return self.reply({"projects": self.server.store.production.list_projects()})
-        if path == "/api/production/download":
-            return self.reply(self.server.downloader.status())
-        production_match = re.fullmatch(r"/api/production/([a-f0-9]{32})", path)
-        if production_match:
-            try:
-                return self.reply({**self.server.store.production.snapshot(production_match.group(1)),
-                                   "agent_state": self.server.agents.public(production_match.group(1)),
-                                   "execution_mode": "department_agents_with_manual_review"})
-            except ValueError as error:
-                return self.reply({"error": str(error)}, 404)
-        if path == "/api/projects":
-            return self.reply({"projects": self.server.store.characters.projects()})
         if path == "/api/muse-training":
             return self.reply(self.server.store.training.overview())
-        if path == "/api/video-review":
-            review = self.server.store.video_review
-            return self.reply({"settings": review.settings(), "reports": review.latest()})
         if path.startswith("/api/references/") and not self.can("reference_studio"):
             return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
@@ -871,37 +805,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(self.server.store.references.overview(reference_match.group(1)))
             except ValueError as error:
                 return self.reply({"error": str(error)}, 404)
-        project_match = re.fullmatch(r"/api/project/([a-f0-9]{32})", path)
-        if project_match:
-            try:
-                return self.reply(self.server.store.characters.project(project_match.group(1)))
-            except ValueError as error:
-                return self.reply({"error": str(error)}, 404)
-        production_file = re.fullmatch(r"/api/production/run/([a-f0-9]{32})/(film|manifest|plan\.csv|plan\.json|report\.xlsx|"
-                                       r"frame/(?:[a-z0-9]{1,32}/)?[a-z0-9-]{1,40})", path)
-        if production_file:
-            run_id, part = production_file.groups()
-            with self.server.store.connect() as db:
-                run = db.execute("SELECT project_id FROM production_runs WHERE id=?", (run_id,)).fetchone()
-            if not run:
-                return self.reply({"error": "Không tìm thấy lần chạy."}, 404)
-            folder = self.server.agents.root / run["project_id"] / run_id
-            files = {"film": ("film.mp4", "video/mp4"), "manifest": ("manifest.json", "application/json"),
-                     "plan.csv": ("edit_plan.csv", "text/csv; charset=utf-8"), "plan.json": ("edit_plan.json", "application/json"),
-                     "report.xlsx": ("reverse_engineering.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
-            relative, kind = files.get(part) or ("evidence/" + part.split("/", 1)[1] + ".jpg", "image/jpeg")
-            file = (folder / relative).resolve()
-            if not file.is_relative_to(folder.resolve()) or not file.is_file():
-                return self.reply({"error": "Chưa có tệp đầu ra."}, 404)
-            return self.send_file(file, kind, "inline" if kind in ("video/mp4", "image/jpeg") else "attachment", file.name)
-        production_sound = re.fullmatch(r"/api/production/sound/([a-f0-9]{32})", path)
-        if production_sound:
-            try:
-                file = self.server.agents.sounds.path(production_sound.group(1))
-            except ValueError as error:
-                return self.reply({"error": str(error)}, 404)
-            kinds = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".flac": "audio/flac"}
-            return self.send_file(file, kinds.get(file.suffix.lower(), "application/octet-stream"), "inline", file.name)
         library_image = re.fullmatch(r"/api/library/image/([a-f0-9]{32})", path)
         if library_image:
             image = self.server.store.image_file(library_image.group(1))
@@ -910,17 +813,6 @@ class Handler(BaseHTTPRequestHandler):
             file, content_type = image
             body = file.read_bytes()
             self.headers_out(200, content_type, len(body), "private, max-age=60")
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        image_match = re.fullmatch(r"/api/image/([a-f0-9]{32})/(\d{1,2})", path)
-        if image_match:
-            image = self.server.store.job_image(image_match.group(1), int(image_match.group(2)))
-            if not image:
-                return self.reply({"error": "Không tìm thấy ảnh của tác vụ."}, 404)
-            file, content_type = image
-            body = file.read_bytes()
-            self.headers_out(200, content_type, len(body), "private, max-age=30")
             self.end_headers()
             self.wfile.write(body)
             return
@@ -975,22 +867,7 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             return
-        mapping = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css",
-                   "/production.js": "production.js", "/production-agents.js": "production-agents.js",
-                   "/skill-center.js": "skill-center.js", "/skill-center.css": "skill-center.css",
-                   "/hq3d.js": "hq3d.js", "/three.module.min.js": "three.module.min.js",
-                   "/logo.png": "logo.png", "/logo.svg": "logo.svg", "/favicon.ico": "favicon.ico"}
-        addon = re.fullmatch(r"/addons/([A-Za-z]+\.js)", path)  # module hiệu ứng Three.js (web/addons/, thư mục phẳng)
-        if addon and (ROOT / "web" / "addons" / addon.group(1)).is_file():
-            mapping[path] = "addons/" + addon.group(1)
-        if path not in mapping:
-            return self.reply({"error": "Không tìm thấy."}, 404)
-        file = ROOT / "web" / mapping[path]
-        body = file.read_bytes()
-        kind = {".ico": "image/x-icon", ".png": "image/png", ".svg": "image/svg+xml", ".js": "text/javascript"}.get(file.suffix)
-        self.headers_out(200, kind or (mimetypes.guess_type(file.name)[0] or "text/plain") + "; charset=utf-8", len(body))
-        self.end_headers()
-        self.wfile.write(body)
+        return self.reply({"error": "Không tìm thấy."}, 404)
 
     def pick_videos(self):
         """Hộp chọn NHIỀU video một lần. Trả về danh sách đường dẫn (rỗng nếu bấm Hủy)."""
@@ -1116,55 +993,7 @@ class Handler(BaseHTTPRequestHandler):
         return {"owner": owner, "ai_voice": owner or self.server.license.allows("ai_voice"),
                 "narration": owner or self.server.license.allows("narration"),
                 "universal": owner or self.server.license.allows("universal"),
-                "reference_studio": owner or self.server.license.allows("reference_studio"),
-                "veo_short": False}  # Short Veo hàng loạt đã bỏ
-
-    def short_action(self, path, body):
-        """Short Veo hàng loạt: thư viện Nhân vật × Sản phẩm → lô → chạy nền (Claude/Codex + Veo trên Flow) → thành phẩm."""
-        from runner.hana_short.jobs import JobError
-        from runner.hana_short.media import MediaError
-        return self.reply({"error": "Tính năng Short Veo hàng loạt đã bỏ."}, 404)
-        shorts = self.server.shorts
-        try:
-            if path == "/api/short/status":
-                return self.reply(shorts.status())
-            if path == "/api/short/library":
-                return self.reply(shorts.library())
-            if path == "/api/short/create":
-                made = shorts.create(body.get("name"), body.get("rows"))
-                return self.reply(dict(shorts.status(), created=made))
-            if path == "/api/short/csv":
-                made = shorts.import_csv(body.get("name"), body.get("text"))
-                return self.reply(dict(shorts.status(), created=made))
-            if path == "/api/short/settings":
-                shorts.save_settings(body)
-                return self.reply(shorts.status())
-            if path == "/api/short/start":
-                return self.reply(shorts.start())
-            if path == "/api/short/stop":
-                return self.reply(shorts.stop())
-            if path == "/api/short/unblock":
-                shorts.unblock()
-                return self.reply(shorts.status())
-            if path == "/api/short/resolve":
-                shorts.resolve(str(body.get("job") or ""), str(body.get("scene") or ""), str(body.get("action") or ""),
-                               str(body.get("note") or "")[:300])
-                return self.reply(shorts.status())
-            if path == "/api/short/delete":
-                shorts.delete(str(body.get("job") or ""))
-                return self.reply(shorts.status())
-            if path == "/api/short/open":
-                target = shorts.file(str(body.get("job") or ""), str(body.get("kind") or "folder"))
-                if not target:
-                    raise JobError("Chưa có thành phẩm.")
-                if body.get("kind") == "final":
-                    reveal_file(target)
-                elif not open_folder(Path(target)):
-                    raise JobError("Không mở được thư mục: " + str(target))
-                return self.reply({"ok": True})
-        except (JobError, MediaError, ValueError, OSError) as error:
-            return self.reply({"error": str(error)[:500]}, 400)
-        return self.reply({"error": "Không tìm thấy."}, 404)
+                "reference_studio": owner or self.server.license.allows("reference_studio")}
 
     def skill_role(self):
         """Vai trò AI Skill Center của máy này (suy từ bản quyền; máy Super Admin = super_admin)."""
@@ -1383,7 +1212,7 @@ class Handler(BaseHTTPRequestHandler):
         from runner.voice import VoiceError
 
         def sounds_list():
-            sounds = getattr(self.server.agents, "sounds", None)
+            sounds = getattr(self.server, "sounds", None)
             return [{"id": x["id"], "name": x["name"], "tags": x["tags"]} for x in sounds.list()] if sounds else []
 
         def audio_extra(data):
@@ -1392,7 +1221,7 @@ class Handler(BaseHTTPRequestHandler):
             music_id = str(data.get("music_id") or "")
             if music_id:
                 try:
-                    extra["music"] = str(self.server.agents.sounds.path(music_id))
+                    extra["music"] = str(self.server.sounds.path(music_id))
                 except (ValueError, OSError, AttributeError):
                     raise VoiceError("Không tìm thấy nhạc nền trong thư viện âm thanh.") from None
                 extra["music_volume"] = max(0.0, min(1.0, float(data.get("music_volume") if data.get("music_volume") is not None else .12)))
@@ -1800,10 +1629,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/api/license/"):
                 return self.license_action(path)
-            if path == "/api/update/open-page":
-                self.rfile.read(min(int(self.headers.get("Content-Length", "0") or 0), 10_000))
-                webbrowser.open(self.server.updater.release_page())  # địa chỉ cố định của kho phát hành  # địa chỉ cố định của kho phát hành
-                return self.reply({"ok": True, "url": self.server.updater.release_page()})
             if path in ("/api/update/check", "/api/update/install"):
                 self.rfile.read(min(int(self.headers.get("Content-Length", "0") or 0), 10_000))
             if path == "/api/update/check":
@@ -1815,27 +1640,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply({"error": str(error)}, 400)
             if path.startswith("/api/media/"):
                 return self.media_mutate("POST", path)
-            if path == "/api/production/sounds/upload":
-                size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 80 * 1024 * 1024:
-                    raise ValueError("File âm thanh trống hoặc lớn hơn 80 MB.")
-                item, duplicate = self.server.agents.sounds.add(self.rfile.read(size), unquote(self.headers.get("X-Sound-Name", "")),
-                                                                unquote(self.headers.get("X-Sound-Tags", "")))
-                return self.reply({"ok": True, "duplicate": duplicate, "sound": item})
-            if path == "/api/short/import-clip":
-                if True:  # Short Veo hàng loạt đã bỏ
-                    return self.reply({"error": "Tính năng Short Veo hàng loạt đã bỏ."}, 404)
-                from runner.hana_short.jobs import JobError
-                size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 500 * 1024 * 1024:
-                    raise ValueError("File clip trống hoặc lớn hơn 500 MB.")
-                try:
-                    clip = self.server.shorts.import_clip(unquote(self.headers.get("X-Short-Job", "")),
-                                                          unquote(self.headers.get("X-Short-Scene", "")),
-                                                          self.rfile.read(size), unquote(self.headers.get("X-Short-File", "")))
-                except JobError as error:
-                    return self.reply({"error": str(error)}, 400)
-                return self.reply({"ok": True, "clip": clip})
             if path == "/api/voice/upload":
                 if not self.can("ai_voice"):
                     return self.reply({"error": "Tài khoản này chưa được cấp quyền AI Voice."}, 403)
@@ -1852,15 +1656,11 @@ class Handler(BaseHTTPRequestHandler):
                 except VoiceError as error:
                     return self.reply({"error": str(error)}, 400)
                 return self.reply({"ok": True, "profile": profile})
-            if path in ("/api/image-upload", "/api/library/image-upload"):
+            if path == "/api/image-upload":
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 10_000_000:
                     raise ValueError("Ảnh phải có dung lượng tối đa 10 MB.")
-                image = store.add_image(self.rfile.read(size))
-                if path == "/api/library/image-upload":
-                    store.add_library_image(image["token"],
-                                            unquote(self.headers.get("X-Image-Name", "Ảnh tham chiếu")))
-                return self.reply(image)
+                return self.reply(store.add_image(self.rfile.read(size)))
             if self.headers.get_content_type() != "application/json":
                 raise ValueError("Yêu cầu phải là JSON.")
             size = int(self.headers.get("Content-Length", "0"))
@@ -1869,107 +1669,10 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise ValueError("Dữ liệu không hợp lệ.")
-            if path == "/api/production/agent/api-save":
-                return self.reply(self.server.agents.api.vault.save(body.get("provider"),key=body.get("key"),model=body.get("model"),
-                    max_output_tokens=body.get("max_output_tokens"),remove=body.get("remove") is True))
-            elif path == "/api/production/agent/gateway-info":
-                return self.reply(self.server.agents.api.relay_info())
-            elif path == "/api/production/agent/gateway-save":
-                return self.reply(self.server.agents.api.vault.save_gateway(body.get("url",""),body.get("token"),body.get("remove") is True))
-            elif path == "/api/production/agent/api-test":
-                if body.get("transport")=="gateway":
-                    if not self.server.agents.gateway_enabled:
-                        raise ValueError("Máy chủ trung gian chưa mở. Dùng trình duyệt hoặc API riêng trên máy này.")
-                    result=self.server.agents.api.relay(body.get("provider"), 'Return only JSON: {"ok":true}.')
-                    return self.reply({"ok":True,"model":result.get("model"),"usage":result.get("usage",{})})
-                return self.reply(self.server.agents.api.test(body.get("provider")))
-            elif path == "/api/production/agent/login":
-                provider = body.get("provider")
-                if provider not in self.server.agents.runners():
-                    raise ValueError("AI không được hỗ trợ.")
-                if provider in ("gemini", "chatgpt") and self.server.shared.enabled:
-                    raise ValueError("Đang dùng hồ sơ chung. Vào Cài đặt → Đăng nhập tài khoản chung.")
-                self.server.agents.runners()[provider].open_login()
-                return self.reply({"ok": True})
-            elif path == "/api/production/agent/configure":
-                return self.reply(self.server.agents.configure(body["project_id"], body.get("config")))
-            elif path == "/api/production/agent/run":
-                return self.reply(self.server.agents.start(body["task_id"]))
-            elif path == "/api/production/agent/approve":
-                return self.reply(self.server.agents.apply(body["run_id"], human=True,
-                                                          audio_confirmed=body.get("audio_confirmed") is True))
-            elif path == "/api/production/agent/rework":
-                return self.reply(self.server.agents.rework(body["run_id"], body.get("target"), body.get("scene_id")))
-            elif path == "/api/production/agent/approve-batch":
-                return self.reply(self.server.agents.approve_batch(body["project_id"], body.get("stage")))
-            elif path == "/api/production/agent/auto":
-                return self.reply(self.server.agents.set_auto(body["project_id"], body.get("enabled")))
-            elif path == "/api/production/agent/sync-all":
-                return self.reply(self.server.agents.sync_all(body["project_id"]))
-            elif path == "/api/production/queue-muse":
-                def enqueue(prompts, batch, scene_ids, options):
-                    reserved = self.server.license.reserve_jobs(len(prompts))
-                    try:
-                        store.enqueue(prompts, 1, batch, None, "text", None, scene_ids, options)
-                    except Exception:
-                        self.server.license.refund_jobs(reserved, len(prompts))
-                        raise
-                try:
-                    result = self.server.agents.queue_muse(body["project_id"], enqueue)
-                except PermissionError as error:
-                    return self.reply({"error": str(error), "license": True}, 403)
-                engine.changed.set()
-                return self.reply(result)
-            elif path == "/api/production/sounds/update":
-                self.server.agents.sounds.update(body.get("id"), body.get("name"), body.get("tags"))
-                return self.reply({"ok": True, "sounds": self.server.agents.sounds.list()})
-            elif path == "/api/production/sounds/delete":
-                self.server.agents.sounds.delete(body.get("id"))
-                return self.reply({"ok": True, "sounds": self.server.agents.sounds.list()})
-            elif path == "/api/production/download":
-                return self.reply(self.server.downloader.start(body.get("url")))
-            elif path == "/api/production/download-cancel":
-                self.server.downloader.cancel()
-                return self.reply({"ok": True})
-            elif path == "/api/production/pick-video":
-                return self.reply({"path": self.pick_video()})
-            elif path == "/api/production/agent/reject":
-                return self.reply(self.server.agents.reject(body["run_id"]))
-            elif path == "/api/production/agent/stop":
-                return self.reply(self.server.agents.cancel())
-            elif path == "/api/production/agent/sync-muse":
-                return self.reply(self.server.agents.sync_muse(body["task_id"], body.get("job_id")))
-            elif path == "/api/production/create" and "scenes" not in body:
-                return self.reply(store.production.create(body.get("name"), body.get("brief", ""), body.get("source_video", ""),
-                                                          body.get("target_seconds", 510), body.get("source_url", ""),
-                                                          body.get("clip_seconds", 10)))
-            elif path == "/api/production/create":
-                scenes = body.get("scenes")
-                if not isinstance(scenes, list) or not 1 <= len(scenes) <= 200:
-                    raise ValueError("Nhập từ 1 đến 200 mô tả cảnh.")
-                if any(not isinstance(scene, dict) or not str(scene.get("action", "")).strip() for scene in scenes):
-                    raise ValueError("Mỗi cảnh cần mô tả hành động.")
-                project_id = store.characters.create_project(body.get("name"), body.get("brief"), body.get("source_url"))
-                try:
-                    store.characters.add_scenes(project_id, scenes)
-                    result = store.production.enable(project_id)
-                except Exception:
-                    store.characters.delete_project(project_id)
-                    raise
-                return self.reply(result)
-            elif path == "/api/production/enable":
-                return self.reply(store.production.enable(body["project_id"]))
-            elif path == "/api/production/control":
-                return self.reply(store.production.control(body["project_id"], body.get("action")))
-            elif path == "/api/production/task":
-                return self.reply(store.production.transition(body["task_id"], body.get("action"),
-                                                             body.get("output", ""), body.get("job_id")))
-            elif path == "/api/accounts":
+            if path == "/api/accounts":
                 if "emails" in body:
                     return self.reply({"ok": True, **store.add_accounts(body["emails"], body.get("budget", DEFAULT_BUDGET))})
                 store.add_account(body["email"], body.get("mailbox", ""), body.get("budget", DEFAULT_BUDGET))
-            elif path == "/api/accounts/login-all":
-                return self.reply({"ok": True, "count": engine.login_all(body.get("parallel", 2))})
             elif path == "/api/accounts/delete":
                 if not re.fullmatch(r"[a-f0-9]{32}", str(body.get("id", ""))):
                     raise ValueError("Tài khoản không hợp lệ.")
@@ -1989,10 +1692,6 @@ class Handler(BaseHTTPRequestHandler):
                     store.configure_account(body["id"], body["enabled"], body["budget"], body.get("threads"), body.get("chat_mode"))
             elif path == "/api/login":
                 engine.login(body["id"])
-            elif path == "/api/review":
-                engine.login(body["id"], review=True)
-            elif path == "/api/review-close":
-                engine.close_review(body["id"])
             elif path == "/api/jobs":
                 count = len(body["prompts"]) if isinstance(body.get("prompts"), list) else 0
                 before = len(store.snapshot()["jobs"])
@@ -2010,14 +1709,6 @@ class Handler(BaseHTTPRequestHandler):
                 if len(store.snapshot()["jobs"]) == before:  # gửi lại cùng mã yêu cầu: không tính quota lần nữa
                     self.server.license.refund_jobs(reserved, count)
                 engine.changed.set()
-            elif path == "/api/jobs/reprompt":
-                changed = store.reprompt(body.get("batch"), body.get("ordinal"), body.get("prompt"))
-                engine.changed.set()
-                return self.reply({"ok": True, "changed": changed})
-            elif path == "/api/batch/stitch":
-                if not re.fullmatch(r"[a-zA-Z0-9-]{16,80}", str(body.get("batch", ""))):
-                    raise ValueError("Lượt chạy không hợp lệ.")
-                engine.stitch_now(body["batch"])
             elif path == "/api/jobs/update":
                 account = body.get("account_id") or None
                 if account is not None and not re.fullmatch(r"[a-f0-9]{32}", str(account)):
@@ -2026,80 +1717,16 @@ class Handler(BaseHTTPRequestHandler):
                                        body.get("mode", "text"), account, body.get("video"))
                 engine.changed.set()
                 return self.reply({"ok": True, "job": job})
-            elif path == "/api/characters/master":
-                # Gắn ảnh (từ Thư viện) làm ảnh Master đã duyệt của nhân vật, rồi gắn vào mọi prompt đang chờ dùng nhân vật này
-                registry = store.characters
-                asset = registry.add_asset(str(body.get("character_id") or ""), str(body.get("token") or ""), "library")
-                registry.approve_asset(asset)
-                attached = len(registry.attach_waiting(str(body.get("character_id") or "")))
-                engine.changed.set()
-                return self.reply({"ok": True, "attached": attached})
-            elif path == "/api/characters/import-folder":
-                # Chọn thư mục có ảnh tham chiếu (vd. thư mục nháp của workflow): khớp tên file với nhân vật đang thiếu ảnh
-                chosen = str(body.get("path") or "").strip() or self.server.pick_directory("--pick-folder", [])
-                if not chosen:
-                    return self.reply({"imported": [], "unmatched": [], "attached": 0, "cancelled": True})
-                from runner import claude_bridge as _bridge
-                root = Path(chosen).expanduser()
-                if not root.is_dir():
-                    raise ValueError("Không thấy thư mục đã chọn.")
-                files = []
-                for sub in [root, root / "anh-tham-chieu", *sorted(p for p in root.iterdir() if p.is_dir())[:20]]:
-                    try:
-                        files += [(p, None) for p in sorted(sub.iterdir())
-                                  if p.is_file() and p.suffix.lower() in _bridge.IMAGE_TYPES and p.stat().st_size <= 10_000_000]
-                    except OSError:
-                        continue
-                files = list(dict.fromkeys(files))[:200]
-                result = store.characters.import_reference_images(files)
-                engine.changed.set()
-                return self.reply(result)
-            elif path == "/api/projects/sequential":
-                store.save_setting("project_sequential", body.get("enabled") is not False)
-                engine.changed.set()
-                return self.reply({"ok": True})
-            elif path == "/api/characters/guard":
-                store.save_setting("character_guard", body.get("enabled") is not False)
-                engine.changed.set()
-                return self.reply({"ok": True})
             elif path == "/api/jobs/apply-settings":
                 result = store.apply_waiting(body.get("options"), body.get("previous"), body.get("images_only") is True)
                 engine.changed.set()
                 return self.reply({"ok": True, **result})
-            elif path in ("/api/jobs/characters", "/api/jobs/attach-characters"):
-                registry = store.characters
-                if path == "/api/jobs/characters":
-                    registry.set_job_characters(body["id"], body.get("character_ids", []))
-                else:
-                    try:
-                        registry.attach_job_characters(body["id"], body.get("confirm") is True)
-                    except NeedsConfirm as question:
-                        return self.reply({"ok": False, "confirm": str(question)})
-                    engine.changed.set()
-                job = store.job_detail(body["id"])
-                job["characters"] = registry.job_characters(body["id"])
-                return self.reply({"ok": True, "job": job})
             elif path == "/api/jobs/rerun":
                 store.rerun(body["id"], bool(body.get("confirmed")))
                 engine.changed.set()
             elif path == "/api/jobs/delete":
                 store.delete_jobs(body["ids"])
                 engine.changed.set()
-            elif path == "/api/library/delete":
-                store.delete_library_images(body["tokens"])
-            elif path == "/api/library/import-flow":
-                imported = store.import_flow_downloads(engine.flow_downloads)
-                return self.reply({"ok": True, "imported": imported})
-            elif path == "/api/settings/community":
-                return self.reply({"ok": True, "community": store.save_community(body.get("groups"), body.get("videos"))})
-            elif path == "/api/open-link":
-                url = str(body.get("url") or "")
-                if not store.community_link(url):
-                    raise ValueError("Link không có trong trang Cộng đồng.")
-                webbrowser.open(url)  # mở bằng trình duyệt mặc định của máy
-            elif path == "/api/settings/support":
-                return self.reply({"ok": True, "support": store.save_support_bar(body.get("message"), body.get("phone"),
-                                                                                  body.get("qr"))})
             elif path == "/api/logs/open-folder":
                 folder = self.server.data_dir / "logs"
                 folder.mkdir(parents=True, exist_ok=True)
@@ -2158,17 +1785,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply({"error": str(error)}, 400)
             elif path == "/api/settings/gpu":
                 store.save_setting("gpu_encode", body.get("enabled") is True)
-            elif path == "/api/settings/shared-account":
-                self.server.apply_shared(body.get("enabled") is True)
-            elif path == "/api/shared-login":
-                self.server.open_shared_login(store.setting("gemini_web_email") or "")
-            elif path == "/api/flow/login":
-                if self.server.shared.enabled:
-                    self.server.open_shared_login(store.setting("gemini_web_email") or "")
-                else:
-                    engine.open_flow_login()
-            elif path == "/api/flow/create-image":
-                engine.create_flow_image(body["prompt"])
             elif path == "/api/start":
                 engine.start(body["parallel"], body["headless"], body.get("automatic", True))
             elif path == "/api/pause":
@@ -2207,91 +1823,6 @@ class Handler(BaseHTTPRequestHandler):
                         store.save_setting("output_folder", str(target))
                 finally:
                     self.server.folder_lock.release()
-            elif path == "/api/content/web-settings":
-                email = str(body.get("email") or "").strip().lower()
-                if email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
-                    raise ValueError("Email Google không hợp lệ.")
-                store.save_setting("gemini_web_email", email[:254])
-                store.save_setting("gemini_web_model", str(body.get("model") or "").strip()[:40])
-            elif path == "/api/content/export-xlsx":
-                folder = self.server.data_dir / "exports"
-                folder.mkdir(parents=True, exist_ok=True)
-                target = folder / "kich-ban.xlsx"
-                content.script_workbook(body.get("scenes"), body.get("windows") if isinstance(body.get("windows"), list) else None,
-                                        str(body.get("script") or "")[:40000], target, body.get("subjects"))
-                return self.send_file(target, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                      "attachment", "kich-ban.xlsx", cache_control="no-store")
-            elif path == "/api/content/web-run":
-                kind = "review" if body.get("kind") == "review" else "generate"
-                from runner.gemini_web import VIDEO_LIMIT, VIDEO_TYPES
-                video_file = str(body.get("video_file") or "").strip()
-                if video_file:
-                    source = Path(video_file)
-                    if not source.is_file():
-                        raise ValueError("Không thấy file video đã chọn (có thể đã bị xóa hoặc chuyển chỗ). Chọn lại file.")
-                    if source.suffix.lower() not in VIDEO_TYPES:
-                        raise ValueError("Gemini chỉ nhận file video " + ", ".join(VIDEO_TYPES) + ". Hãy dùng file .mp4.")
-                    if source.stat().st_size > VIDEO_LIMIT:
-                        raise ValueError("File video lớn hơn 2 GB, Gemini không nhận. Dùng bản nhẹ hơn (720p/1080p).")
-                prompt = content.web_prompt(kind, body.get("brief", ""), body.get("video_url", ""),
-                                            body.get("language", "vi"), body.get("scenes"), attached=bool(video_file))
-                job = self.server.gemini_web.start(kind, prompt, store.setting("gemini_web_email") or "",
-                                                   store.setting("gemini_web_model") or "",
-                                                   {"video": str(Path(video_file).resolve()), "measure": body.get("measure") is not False,
-                                                    "split": "fixed" if body.get("split") == "fixed" else "shot"}
-                                                   if video_file else None)
-                return self.reply({"ok": True, "id": job})
-            elif path == "/api/content/review-prompts":
-                prompts = [line.strip() for line in str(body.get("text") or "").replace("\r", "").split("\n") if line.strip()]
-                if not prompts:
-                    raise ValueError("Chưa có prompt để kiểm duyệt.")
-                if len(prompts) > content.MAX_EN_LINES:
-                    raise ValueError(f"Tối đa {content.MAX_EN_LINES} prompt mỗi lần kiểm duyệt.")
-                rules = str(body.get("rules") or "").strip()[:6000] or content.DEFAULT_REVIEW_RULES
-                lock = str(body.get("lock") or "").strip()[:2000] or content.DEFAULT_LOCK
-                store.save_setting("review_rules", rules)
-                store.save_setting("review_lock", lock)
-                chatgpt = body.get("engine") == "chatgpt"
-                runner = self.server.chatgpt_web if chatgpt else self.server.gemini_web
-                job = runner.start("promptreview", "", "" if chatgpt else (store.setting("gemini_web_email") or ""),
-                                   (store.setting("chatgpt_web_model", "Thinking") if chatgpt else store.setting("gemini_web_model") or ""),
-                                   {"prompts": prompts, "rules": rules, "lock": lock,
-                                    # chia cảnh theo góc quay: thời lượng riêng từng prompt; không thì một số cho tất cả
-                                    "seconds": [int(d) if isinstance(d, int) and 1 <= d <= 60 else None
-                                                for d in body["durations"][:len(prompts)]]
-                                    if isinstance(body.get("durations"), list) and len(body["durations"]) == len(prompts)
-                                    else int(body["seconds"]) if str(body.get("seconds") or "").isdigit()
-                                    and 1 <= int(body["seconds"]) <= 60 else None})
-                return self.reply({"ok": True, "id": job, "total": len(prompts), "engine": "chatgpt" if chatgpt else "gemini"})
-            elif path == "/api/content/camera-custom":
-                store.save_setting("camera_custom", str(body.get("text") or "")[:20000])
-                return self.reply({"ok": True, "count": camera_count(store.setting("camera_custom") or "")})
-            elif path == "/api/content/plugin":
-                from runner import prompt_plugin
-                saved = self.server.data_dir / "prompt-plugin.json"
-                action = body.get("action")
-                if action == "remove":
-                    saved.unlink(missing_ok=True)
-                    content.set_plugin(None)
-                    return self.reply({"ok": True, "plugin": None})
-                if action == "pick":
-                    folder = self.server.pick_directory("--pick-plugin", ["--plugin"])
-                    if not folder:
-                        return self.reply({"ok": True, "plugin": self.server.plugin_public()})
-                elif action == "path":  # dự phòng khi hộp chọn thư mục không mở được: người dùng dán đường dẫn
-                    folder = str(body.get("path") or "").strip().strip('"')
-                    if not folder:
-                        raise ValueError("Dán đường dẫn thư mục plugin.")
-                elif action == "reload":
-                    folder = (content.PLUGIN or {}).get("folder") or ""
-                    if not folder:
-                        raise ValueError("Chưa nạp plugin.")
-                else:
-                    raise ValueError("Thao tác không hợp lệ.")
-                plugin = prompt_plugin.load(folder)
-                saved.write_text(json.dumps(plugin, ensure_ascii=False), encoding="utf-8")
-                content.set_plugin(plugin)
-                return self.reply({"ok": True, "plugin": self.server.plugin_public()})
             elif path == "/api/veo/enqueue":
                 return self.reply(self.server.veo.enqueue(body.get("text"), body.get("model"), body.get("aspect"), body.get("provider", "chrome")))
             elif path == "/api/veo/start":
@@ -2325,8 +1856,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.veo.retry(body.get("id"))
             elif path == "/api/veo/delete":
                 self.server.veo.delete(body.get("id"))
-            elif path.startswith("/api/short/"):
-                return self.short_action(path, body)
             elif path == "/api/features":
                 return self.reply(self.features())
             elif path.startswith("/api/claude/"):
@@ -2342,94 +1871,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/video-review/settings":
                 from runner.video_review import save_settings
                 return self.reply({"ok": True, "settings": save_settings(store, body.get("settings"))})
-            elif path == "/api/video-review/run":
-                review_id = store.video_review.enqueue(str(body.get("job_id") or ""), force=True)
-                self.server.engine.review_wake.set()
-                return self.reply({"ok": True, "id": review_id})
-            elif path == "/api/content/review-rules":
-                store.save_setting("review_rules", str(body.get("rules") or "").strip()[:6000])
-                store.save_setting("review_lock", str(body.get("lock") or "").strip()[:2000])
             elif path == "/api/content/chatgpt-settings":
                 store.save_setting("chatgpt_web_model", str(body.get("model") if body.get("model") is not None else "Thinking").strip()[:40])
-            elif path == "/api/content/english-run":
-                lines = content.split_scene_lines(body.get("text", ""))
-                chatgpt = body.get("engine") == "chatgpt"
-                runner = self.server.chatgpt_web if chatgpt else self.server.gemini_web
-                job = runner.start("english", "", "" if chatgpt else (store.setting("gemini_web_email") or ""),
-                                   (store.setting("chatgpt_web_model", "Thinking") if chatgpt else store.setting("gemini_web_model") or ""), lines,
-                                                   (str(body.get("style") or ""),
-                                                    body.get("aspect") if body.get("aspect") in content.ASPECTS else "16:9",
-                                                    # kiểu prompt: chi tiết theo mẫu (mặc định, gửi từng cảnh) hoặc gọn có nhãn
-                                                    (body.get("structured") is not False) if body.get("format") == "labels"
-                                                    else "detailed",
-                                                    body.get("seconds") if body.get("seconds") in content.SECONDS_CHOICES
-                                                    else content.DEFAULT_SECONDS,
-                                                    body.get("angles") if body.get("angles") in content.ANGLE_CHOICES else 0,
-                                                    body.get("library") is True,
-                                                    str(store.setting("camera_custom") or "")[:20000],
-                                                    content.clean_windows(body.get("windows"))))
-                return self.reply({"ok": True, "id": job, "total": len(lines), "engine": "chatgpt" if chatgpt else "gemini"})
-            elif path == "/api/projects/create":
-                registry = store.characters
-                scenes = body.get("scenes")
-                if not isinstance(scenes, list) or not scenes:
-                    raise ValueError("Chưa có danh sách cảnh để lưu thành dự án.")
-                project_id = registry.create_project(body.get("name", ""), body.get("brief", ""),
-                                                     body.get("video_url", ""), body.get("script", ""))
-                try:
-                    registry.add_scenes(project_id, scenes)
-                except ValueError:
-                    registry.delete_project(project_id)
-                    raise
-                return self.reply({"ok": True, "project": registry.project(project_id)})
-            elif path == "/api/projects/delete":
-                store.characters.delete_project(body["id"])
-            elif path == "/api/characters/extract":
-                project, scene_ids, scenes = store.characters.scene_inputs(body["project_id"])
-                if not scenes:
-                    raise ValueError("Dự án chưa có cảnh nào.")
-                chatgpt = body.get("engine") == "chatgpt"
-                runner = self.server.chatgpt_web if chatgpt else self.server.gemini_web
-                job = runner.start("characters", project["script"], "" if chatgpt else (store.setting("gemini_web_email") or ""),
-                                   (store.setting("chatgpt_web_model", "Thinking") if chatgpt else store.setting("gemini_web_model") or ""), scenes)
-                # Ghi nhớ Scene ID theo đúng thứ tự gửi cho AI: C1 = cảnh đầu tiên lúc gửi, kể cả nếu sau đó sắp xếp lại.
-                self.server.character_jobs[job] = (project["id"], scene_ids)
-                return self.reply({"ok": True, "id": job, "engine": "chatgpt" if chatgpt else "gemini", "total": len(scenes)})
-            elif path == "/api/characters/apply":
-                runner = self.server.chatgpt_web if body.get("engine") == "chatgpt" else self.server.gemini_web
-                job = runner.snapshot()
-                pending = self.server.character_jobs.get(str(body.get("job_id", "")))
-                if not pending or job.get("id") != body.get("job_id") or job.get("kind") != "characters":
-                    raise ValueError("Không tìm thấy kết quả phân tích nhân vật này (có thể đã lưu rồi).")
-                if job.get("busy"):
-                    raise ValueError("AI vẫn đang phân tích nhân vật. Đợi xong rồi lưu.")
-                if not job.get("result"):
-                    raise ValueError(job.get("error") or "Không có kết quả phân tích nhân vật.")
-                summary = store.characters.apply_extraction(pending[0], pending[1], job["result"])
-                self.server.character_jobs.pop(body["job_id"], None)
-                return self.reply({"ok": True, "summary": summary, "missing": job["result"].get("missing", []),
-                                   "unknown": job["result"].get("unknown", []), "project": store.characters.project(pending[0])})
-            elif path == "/api/characters/add":
-                made = store.characters.add_character(body["project_id"], body.get("name", ""), body.get("description", ""),
-                                                      body.get("image_prompt", ""))
-                return self.reply({"ok": True, **made})
-            elif path == "/api/characters/update":
-                store.characters.update_character(body["id"], body.get("name"), body.get("description"), body.get("image_prompt"))
-            elif path == "/api/characters/asset":
-                # Ảnh nhân vật lấy từ thư viện / tải lên / tải từ Flow. approve=True: dùng luôn làm ảnh Master.
-                origin = body.get("origin") if body.get("origin") in ("flow", "upload", "library") else "library"
-                asset = store.characters.add_asset(body["character_id"], body["token"], origin)
-                if body.get("approve") is True:
-                    store.characters.approve_asset(asset)
-                return self.reply({"ok": True, "asset_id": asset})
-            elif path == "/api/characters/approve":
-                store.characters.approve_asset(body["asset_id"])
-            elif path == "/api/characters/lock":
-                store.characters.set_locked(body["id"], body.get("locked") is True)
-            elif path == "/api/characters/delete":
-                store.characters.delete_character(body["id"])
-            elif path == "/api/scenes/characters":
-                store.characters.set_scene_characters(body["scene_id"], body.get("character_ids", []), source="manual")
             elif path == "/api/content/web-login" and self.server.shared.enabled:
                 self.server.open_shared_login(store.setting("gemini_web_email") or "")
             elif path == "/api/content/web-login":
@@ -2437,8 +1880,6 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.chatgpt_web.open_login()
                 else:
                     self.server.gemini_web.open_login(store.setting("gemini_web_email") or "")
-            elif path == "/api/content/web-take":
-                (self.server.chatgpt_web if body.get("engine") == "chatgpt" else self.server.gemini_web).take_now()
             elif path == "/api/support/chat":
                 history = body.get("history") if isinstance(body.get("history"), list) else []
                 return self.reply(self.server.support.ask(body.get("message"), history))
@@ -2485,8 +1926,6 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Số yêu cầu mỗi phút từ 0 đến 1000 (0 = không giới hạn).")
                     store.save_setting(prefix + "_rpm", str(rpm))
                 return self.reply(self.server.api_public(engine))
-            elif path == "/api/content/web-stop":
-                (self.server.chatgpt_web if body.get("engine") == "chatgpt" else self.server.gemini_web).cancel()
             elif path.startswith("/api/muse-training/"):
                 return self.training_action(path[len("/api/muse-training/"):], body)
             elif path.startswith("/api/references/"):
@@ -2547,7 +1986,6 @@ def start_runner(port=8765):
 def stop_runner(server, engine, instance, wait=None):
     """Dừng nhận tác vụ mới, đợi tác vụ đang chạy (tối đa `wait` giây; None = đợi hết), đóng mọi Chrome."""
     import time
-    server.agents.close()
     threads = engine.shutdown()
     deadline = None if wait is None else time.monotonic() + wait
     try:

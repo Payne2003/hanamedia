@@ -110,26 +110,12 @@ class ContentHTTPTests(unittest.TestCase):
         connection.close()
         return data
 
-    def test_video_file_is_checked_before_gemini_starts(self):
-        status, data = self.post("/api/content/web-run", {"brief": "x", "video_file": "/khong/co/file.mp4"})
-        self.assertEqual(status, 400)
-        self.assertIn("Không thấy file video", data["error"])
-        with tempfile.TemporaryDirectory() as folder:
-            other = Path(folder) / "a.mkv"
-            other.write_bytes(b"x")
-            status, data = self.post("/api/content/web-run", {"brief": "x", "video_file": str(other)})
-            self.assertEqual(status, 400)
-            self.assertIn(".mp4", data["error"])
-
     def test_only_gemini_pro_endpoints_remain_and_old_key_is_cleared(self):
         for path in ("/api/content/settings", "/api/content/generate", "/api/content/review",
                      "/api/content/duration", "/api/content/web-prompt", "/api/content/parse"):
             self.assertEqual(self.post(path, {"brief": "x"})[0], 404, path)
-        self.assertEqual(self.post("/api/content/web-settings", {"email": "jimmy@gmail.com", "model": "Pro"})[0], 200)
-        web = self.state()["content"]
-        self.assertEqual((web["version"], web["web"]["email"], web["web"]["model"]),
-                         (content.VERSION, "jimmy@gmail.com", "Pro"))
-        self.assertEqual(self.post("/api/content/web-settings", {"email": "sai email"})[0], 400)
+        for path in ("/api/content/web-settings", "/api/content/web-run", "/api/content/english-run"):
+            self.assertEqual(self.post(path, {"brief": "x"})[0], 404, path)  # Content Studio web cũ đã bỏ
         self.store.save_setting("gemini_api_key", "AIzaOLD000000000000000000")
         engine = type("Idle", (), {"snapshot": lambda self: {}, "changed": threading.Event()})()
         other = AppServer(0, self.store, engine)
@@ -670,55 +656,6 @@ class ChatGPTEngineTests(unittest.TestCase):
         session.driver = Driver()
         with self.assertRaisesRegex(gemini_web.GeminiWebError, "Đăng nhập ChatGPT"):
             session.wait_ready(lambda _: None, threading.Event(), timeout=5)
-
-    def test_english_run_endpoint_routes_to_chatgpt(self):
-        from runner import chatgpt_web, gemini_web
-        store = Store(Path(tempfile.mkdtemp()) / "t.db")
-        engine = type("Idle", (), {"snapshot": lambda self: {}, "changed": threading.Event()})()
-        server = AppServer(0, store, engine)
-        line = "1. A wide shot of a snowy cliff at dawn, 16:9 aspect ratio.\n" + content.END_EN
-
-        class Session:
-            NAME = "ChatGPT"
-            def __init__(self, profile):
-                pass
-            def alive(self):
-                return True
-            def close(self):
-                pass
-            def new_chat(self):
-                pass
-            def wait_ready(self, status, stop, email=""):
-                pass
-            def choose_model(self, name):
-                return name
-            def ask(self, text, status, stop, email="", label=""):
-                return line
-
-        server.chatgpt_web.close()
-        server.chatgpt_web = chatgpt_web.chatgpt_runner(Path(tempfile.mkdtemp()) / "chatgpt-web", Session)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
-            connection.request("POST", "/api/content/english-run", body=json.dumps(
-                {"engine": "chatgpt", "text": "Bối cảnh 1: Vách đá", "format": "labels"}),
-                headers={"Content-Type": "application/json", "Origin": server.origin, "X-Runner-Key": server.secret})
-            reply = json.loads(connection.getresponse().read())
-            self.assertEqual(reply["engine"], "chatgpt")
-            for _ in range(50):
-                if not server.chatgpt_web.snapshot()["busy"]:
-                    break
-                threading.Event().wait(0.05)
-            result = server.chatgpt_web.snapshot()["result"]
-            self.assertEqual(result["english"], ["A wide shot of a snowy cliff at dawn, 16:9 aspect ratio."])
-            self.assertEqual(server.gemini_web.snapshot()["id"], "")  # Gemini không bị dùng
-        finally:
-            server.shutdown()
-            server.server_close()
-            server.gemini_web.close()
-            server.chatgpt_web.close()
-
 
 class TakeNowTests(unittest.TestCase):
     def test_take_now_returns_visible_answer_while_tool_still_waits(self):

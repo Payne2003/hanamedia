@@ -20,7 +20,7 @@ def frozen():
 
 
 def resource_root():
-    """Thư mục chứa web/ (trong gói PyInstaller là sys._MEIPASS)."""
+    """Thư mục tài nguyên (hanaqt/assets…); trong gói PyInstaller là sys._MEIPASS."""
     if frozen():
         return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
     return SOURCE_ROOT
