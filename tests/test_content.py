@@ -855,7 +855,9 @@ class StructuredPromptTests(unittest.TestCase):
         store.enqueue([self.LINE], 1, uuid.uuid4().hex, sources=["Bối cảnh 1: Khác, góc quay: Khác, hành vi nhân vật: Khác, "
                                                                  "Nội dung hành động nhân vật: Khác;"])
         job = store.snapshot()["jobs"][0]
-        self.assertEqual(store.job_detail(job["id"])["details"]["camera"], "Static eye-level close-up")
+        detail = store.job_detail(job["id"])
+        self.assertNotIn("CAMERA:", detail["prompt"])  # hàng chờ không nhận trường có nhãn nữa
+        self.assertNotIn("Static eye-level close-up", detail["prompt"])
 
 
 

@@ -248,6 +248,7 @@ class Store:
             db.execute("UPDATE accounts SET state='new',detail='Cần kiểm tra lại phiên' WHERE state IN ('busy','authenticating','reviewing','checking')")
             db.execute("UPDATE accounts SET health=CASE WHEN health_before!='' THEN health_before ELSE 'UNKNOWN' END,"
                        "health_before='' WHERE health='CHECKING'")
+        self.repair_unsent_marker()
         self.characters.recover_image_tasks()
         self.references.recover()
         self.training.recover()
@@ -449,6 +450,8 @@ class Store:
             raise ValueError("Prompt trống hoặc dài quá 20.000 ký tự.")
         if mode not in ("text", "image"):
             raise ValueError("Chế độ tạo video không hợp lệ.")
+        from .simple_prompt import clean
+        prompts = [clean(p) or p for p in prompts]  # không nhận trường có nhãn (ENVIRONMENT / CAMERA / RENDERING RULES…)
         if images is None:
             images = [[] for _ in prompts]
         if (not isinstance(images, list) or len(images) != len(prompts) or
@@ -1089,6 +1092,8 @@ class Store:
                 changed = {k: v for k, v in details.items() if v.strip() and v.strip() != before.get(k, "")}
                 if changed:
                     prompt = apply_fields(row["prompt"], changed)
+            from .simple_prompt import clean
+            prompt = clean(prompt) or prompt  # không nhận trường có nhãn
             # Người dùng đổi ảnh: từ giờ là ảnh tự gắn, Auto Character Mapper không ghi đè nếu chưa xác nhận.
             origin = "manual" if json.loads(row["images"] or "[]") != images else row["images_origin"]
             if account_id:
@@ -1252,6 +1257,31 @@ class Store:
                        (f"Tự chạy lại (lần {job['auto_retries'] + 1}/{limit}): {note}"[:300], time.time(), job_id))
         self.plan_waiting()
         return True
+
+    UNSENT_MARKER = "Muse không hiển thị đầy đủ prompt trong ô nhập. Chưa gửi yêu cầu."
+
+    def repair_unsent_marker(self):
+        """Sửa một lần lỗi bản 1.1.403–1.1.405: prompt có phần đầu SCENE / Duration bị tool tưởng là gõ thiếu nên KHÔNG gửi,
+        3 lần như vậy thì tài khoản bị tạm dừng («Cần kiểm tra»). Đưa các prompt chưa gửi đó về Chờ và mở lại tài khoản
+        bị tạm dừng chỉ vì lỗi này (phiên Muse vẫn còn; nếu phiên thật sự hết thì lần chạy tới tự báo đăng nhập)."""
+        if self.setting("repair_unsent_marker", False):
+            return 0
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            paused = [r["id"] for r in db.execute(
+                "SELECT id FROM accounts WHERE state='attention' AND detail LIKE '3 tác vụ liền bị lỗi%'").fetchall()]
+            for account_id in paused:
+                errors = [r["error"] for r in db.execute("""SELECT error FROM jobs WHERE account_id=? AND status IN ('done','error')
+                                                            ORDER BY updated DESC LIMIT 3""", (account_id,)).fetchall()]
+                if errors and all(e == self.UNSENT_MARKER for e in errors):
+                    db.execute("UPDATE accounts SET state='ready',detail='' WHERE id=?", (account_id,))
+            jobs = db.execute("""UPDATE jobs SET status='waiting',phase='Đợi tài khoản',progress=0,error='',account_id=NULL,
+                                 updated=? WHERE status='error' AND submitted=0 AND error=?""",
+                              (time.time(), self.UNSENT_MARKER)).rowcount
+        self.save_setting("repair_unsent_marker", True)
+        if jobs:
+            self.plan_waiting()
+        return jobs
 
     def failing_streak(self, account_id, count=3):
         """True nếu `count` tác vụ gần nhất của tài khoản đều lỗi (tài khoản có vấn đề: tạm dừng, chia prompt cho tài khoản khác)."""

@@ -163,8 +163,8 @@ def compose_request(prompt, job_id="", use_images=False, spec=""):
     """Tin nhắn gửi Muse: CHỈ prompt (ảnh nhân vật đính kèm riêng). Không thêm lời dặn, thông số hay mã tác vụ.
     Phần đầu kỹ thuật «SCENE 001 | Duration 8 seconds |» (tool dùng để quản lý số giây) bị bỏ: Muse làm tốt hơn với câu tự nhiên.
     job_id/use_images/spec giữ để tương thích lời gọi cũ."""
-    from .simple_prompt import strip_header
-    return strip_header(prompt)
+    from .simple_prompt import strip_header, unfield
+    return unfield(strip_header(prompt))  # bỏ cả trường có nhãn (ENVIRONMENT / CAMERA / RENDERING RULES…) của prompt cũ
 
 
 # Muse trả lời bằng chữ thay vì tạo video. Chỉ đọc câu trả lời NẰM SAU mã tác vụ của chính prompt vừa gửi.
@@ -1076,8 +1076,11 @@ return false;
         marker = "Mã tác vụ: " + job_id  # tác vụ gửi bằng bản cũ (có mã tác vụ)
         found = self.find_in_history(marker, timeout=60 if prompt else 180)
         if not found and prompt:
-            marker = prompt_marker(prompt)
-            found = self.find_in_history(marker)
+            # Bản mới gửi prompt đã bỏ phần đầu SCENE / Duration; tác vụ gửi bằng bản cũ thì còn nguyên prompt.
+            for marker in dict.fromkeys((prompt_marker(compose_request(prompt)), prompt_marker(prompt))):
+                found = self.find_in_history(marker)
+                if found:
+                    break
         if not found:
             raise MuseFailure("Không thấy prompt của tác vụ này trong cuộc trò chuyện Muse đã lưu.")
         files_before = set(self.downloads.iterdir())
@@ -1173,10 +1176,12 @@ return before>0 ? 'scrolled' : 'top';
             box = self.wait(self.composer, 10, "Ảnh đã chọn nhưng không tìm thấy lại ô prompt trên Muse.")
         before = {self.card_key(c) for c in self.video_cards()}
         files_before = set(self.downloads.iterdir())
-        marker = prompt_marker(prompt)
+        # Dấu nhận dạng + kiểm tra ô nhập theo ĐÚNG chữ gửi đi: phần đầu «SCENE … | Duration …» đã bị bỏ khỏi tin nhắn,
+        # so với prompt gốc thì không bao giờ khớp → tool tưởng Muse gõ thiếu và không bấm gửi.
         request = compose_request(prompt)
+        marker = prompt_marker(request)
         with self.exclusive():  # tab khác không được chen vào giữa lúc gõ và gửi prompt
-            self.type_and_send(box, request, prompt, marker, images, before_submit, automatic)
+            self.type_and_send(box, request, request, marker, images, before_submit, automatic)
         return self.finish_generation(marker, before, files_before, automatic, timeout)
 
     def type_and_send(self, box, request, prompt, marker, images, before_submit, automatic):
