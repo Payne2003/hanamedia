@@ -113,9 +113,13 @@ class HealthMonitor:
             if browser is None:
                 data = self.engine.data
                 try:
-                    proxy = getattr(self.engine, "muse_proxy", "")
+                    proxy = (self.engine.proxy_for_account(account_id)
+                             if hasattr(self.engine, "proxy_for_account") else getattr(self.engine, "muse_proxy", ""))
                     options = {"proxy": proxy} if proxy and self.factory is open_check_browser else {}
                     browser = self.factory(data / "profiles" / account_id, data / "login-downloads" / account_id, **options)
+                except muse.MuseFailure as error:
+                    browser = None
+                    message = str(error)
                 except Exception:
                     browser = None
                     message = ("Không mở được Chrome ẩn để kiểm tra. Hồ sơ Chrome của tài khoản có thể đang mở ở cửa sổ khác; "

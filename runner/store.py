@@ -109,9 +109,15 @@ ACCOUNT_COLUMNS = {
     "chat_mode": "TEXT NOT NULL DEFAULT 'auto'",
     # Hết hạn mức Muse (state 'limited') tới thời điểm này; quá hạn thì tool tự cho tài khoản chạy lại.
     "limited_until": "REAL NOT NULL DEFAULT 0",
+    # Proxy riêng cho từng tài khoản Muse: default (dùng proxy chung) | direct (không proxy) |
+    # profile (chọn từ Proxy của tôi) | custom (proxy nhập riêng; mật khẩu lưu mã hóa trong KeyVault).
+    "proxy_mode": "TEXT NOT NULL DEFAULT 'default'",
+    "proxy_profile_id": "TEXT NOT NULL DEFAULT ''",
+    "proxy_endpoint": "TEXT NOT NULL DEFAULT ''",
 }
 THREAD_CHOICES = (1, 2, 3, 4, 5)
 CHAT_MODES = ("auto", "main", "side")
+PROXY_MODES = ("default", "direct", "profile", "custom")
 DEFAULT_BUDGET = 10000  # credit dự kiến mặc định của tài khoản mới
 
 
@@ -221,7 +227,7 @@ class Store:
         self.media = MediaLibrary(self)
         with self.connect() as db:
             from .db_schema import ensure_version
-            ensure_version(db, "studio", 2, "HanaMedia Studio schema (jobs, accounts, media, characters, references, review)")
+            ensure_version(db, "studio", 3, "HanaMedia Studio schema (jobs, accounts+per-account proxy, media, characters, references, review)")
         self.cleanup_images()
         self.media.purge_hidden()
 
@@ -380,20 +386,41 @@ class Store:
         except sqlite3.OperationalError:
             pass
 
-    def configure_account(self, account_id, enabled, budget, threads=None, chat_mode=None):
+    def accounts_using_proxy_profile(self, profile_id):
+        """Danh sách email tài khoản Muse đang gắn một proxy profile cụ thể."""
+        pid = str(profile_id or "").strip()
+        if not pid:
+            return []
+        with self.connect() as db:
+            rows = db.execute("SELECT email FROM accounts WHERE proxy_mode='profile' AND proxy_profile_id=? ORDER BY email",
+                              (pid,)).fetchall()
+            return [r["email"] for r in rows]
+
+    def configure_account(self, account_id, enabled, budget, threads=None, chat_mode=None,
+                          proxy_mode=None, proxy_profile_id=None, proxy_endpoint=None):
         if threads is not None and threads not in THREAD_CHOICES:
             raise ValueError("Số tab mỗi tài khoản từ 1 đến 5.")
         if chat_mode is not None and chat_mode not in CHAT_MODES:
             raise ValueError("Chọn Đoạn chat chính, Đoạn chat phụ hoặc Tự động.")
+        if proxy_mode is not None and proxy_mode not in PROXY_MODES:
+            raise ValueError("Chế độ proxy của tài khoản không hợp lệ.")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone()
             if not row or row["state"] in LOCKED_STATES:
                 raise ValueError("Tài khoản đang bận hoặc không tồn tại.")
-            db.execute("UPDATE accounts SET enabled=?,budget=?,threads=?,chat_mode=? WHERE id=?",
+            next_mode = row["proxy_mode"] if proxy_mode is None else proxy_mode
+            next_pid = row["proxy_profile_id"] if proxy_profile_id is None else str(proxy_profile_id or "")
+            next_ep = row["proxy_endpoint"] if proxy_endpoint is None else str(proxy_endpoint or "")
+            proxy_changed = (next_mode != row["proxy_mode"] or next_pid != row["proxy_profile_id"]
+                             or next_ep != row["proxy_endpoint"])
+            db.execute("""UPDATE accounts SET enabled=?,budget=?,threads=?,chat_mode=?,
+                          proxy_mode=?,proxy_profile_id=?,proxy_endpoint=? WHERE id=?""",
                        (int(bool(enabled)), number(budget), row["threads"] if threads is None else threads,
-                        row["chat_mode"] if chat_mode is None else chat_mode, account_id))
+                        row["chat_mode"] if chat_mode is None else chat_mode,
+                        next_mode, next_pid, next_ep, account_id))
         self.plan_waiting()
+        return proxy_changed
 
     def delete_account(self, account_id):
         """Xóa tài khoản khỏi danh sách. Prompt đang chờ được chia lại cho tài khoản khác; video đã tải giữ nguyên."""
@@ -1421,7 +1448,7 @@ class Store:
     def snapshot(self):
         with self.connect() as db:
             accounts = [dict(r) for r in db.execute(
-                """SELECT a.id,a.email,a.enabled,a.budget,a.state,a.detail,a.health,a.last_checked,a.last_error,a.video_blocked,a.threads,a.chat_mode,a.limited_until,
+                """SELECT a.id,a.email,a.enabled,a.budget,a.state,a.detail,a.health,a.last_checked,a.last_error,a.video_blocked,a.threads,a.chat_mode,a.limited_until,a.proxy_mode,a.proxy_profile_id,a.proxy_endpoint,
                    (SELECT count(*) FROM jobs j WHERE j.status='running' AND j.account_id=a.id) AS jobs_running,
                    (SELECT count(*) FROM jobs j WHERE j.status='waiting' AND j.assigned_account_id=a.id) AS jobs_assigned,
                    (SELECT count(*) FROM jobs j WHERE j.status='done' AND j.account_id=a.id) AS jobs_completed,

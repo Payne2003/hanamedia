@@ -68,6 +68,7 @@ class Engine:
         self.review_stops = {}
         self.browsers = {}
         self.account_locks = {}
+        self.account_proxy_bridges = {}  # account_id -> ((endpoint, username, password), ProxyBridge)
         from .power import KeepAwake
         self.awake = KeepAwake()  # máy không tự ngủ khi đang tạo video (chỉ gọi từ luồng supervise)
         self.network_pause = 0.0  # mất mạng (đổi VPN, rớt Wi-Fi): tạm không giao tác vụ mới tới thời điểm này  # mở Chrome / đăng nhập / mở tab của một tài khoản: mỗi lúc một luồng
@@ -111,6 +112,108 @@ class Engine:
             pass
         self.review_thread = threading.Thread(target=self.video_review_worker, daemon=True)
         self.review_thread.start()
+
+    # ---- Proxy riêng cho từng tài khoản Muse -------------------------------------------------------------------------
+    def _close_account_proxy_bridge(self, account_id):
+        with self.lock:
+            entry = self.account_proxy_bridges.pop(account_id, None)
+        if entry:
+            try:
+                entry[1].close()
+            except Exception:
+                pass
+
+    def _chrome_proxy_for(self, account_id, endpoint, username="", password=""):
+        endpoint = str(endpoint or "").strip()
+        if not endpoint:
+            self._close_account_proxy_bridge(account_id)
+            return ""
+        if not username:
+            self._close_account_proxy_bridge(account_id)
+            return endpoint
+        key = (endpoint, username, password)
+        with self.lock:
+            existing = self.account_proxy_bridges.get(account_id)
+            if existing and existing[0] == key:
+                return existing[1].chrome_url
+        from .proxy_bridge import ProxyBridge
+        bridge = ProxyBridge(endpoint, username, password)
+        old = None
+        with self.lock:
+            if self.closing:
+                try:
+                    bridge.close()
+                except Exception:
+                    pass
+                return ""
+            prev = self.account_proxy_bridges.get(account_id)
+            if prev and prev[0] == key:
+                # Luồng khác đã vừa tạo cùng cầu nối
+                try:
+                    bridge.close()
+                except Exception:
+                    pass
+                return prev[1].chrome_url
+            old = prev[1] if prev else None
+            self.account_proxy_bridges[account_id] = (key, bridge)
+        if old:
+            try:
+                old.close()
+            except Exception:
+                pass
+        return bridge.chrome_url
+
+    def proxy_for_account(self, account_or_id):
+        """Trả về chuỗi --proxy-server cho Chrome của tài khoản Muse này (hỗ trợ proxy riêng từng tài khoản)."""
+        if isinstance(account_or_id, dict):
+            account_id = account_or_id["id"]
+            try:
+                account = self.store.account(account_id)
+            except ValueError:
+                account = account_or_id
+        else:
+            account_id = str(account_or_id)
+            account = self.store.account(account_id)
+        mode = (account.get("proxy_mode") or "default").strip()
+        if mode == "direct":
+            self._close_account_proxy_bridge(account_id)
+            return ""
+        if mode == "profile":
+            pid = (account.get("proxy_profile_id") or "").strip()
+            if not pid:
+                raise MuseFailure("Tài khoản chưa chọn proxy trong danh sách Proxy của tôi.")
+            from .ai_api import KeyVault
+            from .proxy_profiles import ProxyProfiles
+            prof = ProxyProfiles(self.store, KeyVault(self.data)).resolve_profile(pid)
+            if not prof:
+                raise MuseFailure("Proxy đã gắn cho tài khoản này không còn tồn tại. Mở Chi tiết tài khoản để chọn lại.")
+            if prof["revoked"] or prof["expired"]:
+                raise MuseFailure(f"Proxy «{prof['name']}» của tài khoản này đã hết hạn hoặc bị thu hồi. Gia hạn hoặc chọn proxy khác.")
+            return self._chrome_proxy_for(account_id, prof["endpoint"], prof["username"], prof["password"])
+        if mode == "custom":
+            endpoint = (account.get("proxy_endpoint") or "").strip()
+            if not endpoint:
+                self._close_account_proxy_bridge(account_id)
+                return ""
+            from .ai_api import KeyVault
+            cred = KeyVault(self.data).account_proxy(account_id)
+            username = cred.get("username", "") if cred.get("endpoint") == endpoint else ""
+            password = cred.get("password", "") if cred.get("endpoint") == endpoint else ""
+            return self._chrome_proxy_for(account_id, endpoint, username, password)
+        # default: dùng proxy chung của Muse (nếu có) hoặc kết nối hệ thống
+        self._close_account_proxy_bridge(account_id)
+        return self.muse_proxy
+
+    def reset_account_browser(self, account_id):
+        """Đóng Chrome đang giữ và cầu nối proxy cũ của tài khoản (khi đổi proxy) để lần mở sau dùng ngay proxy mới."""
+        with self.lock:
+            browser = self.browsers.pop(account_id, None)
+        if browser:
+            try:
+                browser.close()
+            except Exception:
+                pass
+        self._close_account_proxy_bridge(account_id)
 
     # ---- Agent kiểm duyệt video --------------------------------------------------------------------------------------
     def video_review_worker(self):
@@ -548,7 +651,8 @@ class Engine:
         if browser is not None and getattr(browser, "router", None) is None:
             self.attach_router(browser)  # Chrome mở từ nút Đăng nhập / Kiểm tra: gắn bộ chia tab trước khi chạy
         if browser is None:
-            proxy = {"proxy": self.muse_proxy} if self.muse_proxy else {}
+            chrome_proxy = self.proxy_for_account(account)
+            proxy = {"proxy": chrome_proxy} if chrome_proxy else {}
             browser = MuseBrowser(self.data / "profiles" / account["id"], target, headless, phase, **proxy)
             router_acquired = False
             try:
@@ -1150,6 +1254,12 @@ class Engine:
             browser = self.browsers.pop(account_id, None)
         if browser:
             browser.close()
+        self._close_account_proxy_bridge(account_id)
+        try:
+            from .ai_api import KeyVault
+            KeyVault(self.data).save_account_proxy(account_id, None)
+        except Exception:
+            pass
         profile = self.data / "profiles" / account_id
         if profile.resolve().parent == (self.data / "profiles").resolve():  # chỉ xóa đúng thư mục hồ sơ của tài khoản
             shutil.rmtree(profile, ignore_errors=True)
@@ -1192,7 +1302,8 @@ class Engine:
         keep = False
         state, detail = "attention", "Không khởi động được phiên Chrome."
         try:
-            proxy = {"proxy": self.muse_proxy} if self.muse_proxy else {}
+            chrome_proxy = self.proxy_for_account(account)
+            proxy = {"proxy": chrome_proxy} if chrome_proxy else {}
             browser = MuseBrowser(self.data / "profiles" / account["id"], self.data / "login-downloads" / account["id"], False,
                                   lambda p: self.store.set_account(account["id"], "authenticating", p), **proxy)
             browser.login(account)
@@ -1266,9 +1377,16 @@ class Engine:
         with self.lock:
             browsers = list(self.browsers.values())
             self.browsers.clear()
+            acc_bridges = [entry[1] for entry in self.account_proxy_bridges.values()]
+            self.account_proxy_bridges.clear()
         for browser in browsers:
             try:
                 browser.close()
+            except Exception:
+                pass
+        for bridge in acc_bridges:
+            try:
+                bridge.close()
             except Exception:
                 pass
         try:

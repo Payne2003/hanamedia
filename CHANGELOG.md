@@ -2,7 +2,17 @@
 
 Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chuẩn [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — Full System Remediation & Security Hardening (`fix/full-system-remediation`, base `a6fe0c4`)
+## [Unreleased] — Per-Account Proxy for Muse Accounts
+
+### Added
+- **Proxy riêng cho từng tài khoản Muse**: Hỗ trợ gắn proxy độc lập theo từng tài khoản Muse (`default` / `direct` / `profile` từ *Proxy của tôi* hoặc *Proxy đã mua* / `custom` nhập riêng `IP:port:user:pass` hoặc `http://` / `socks5://`).
+  - Nâng cấp schema SQLite `studio` lên `v3` (`accounts.proxy_mode`, `proxy_profile_id`, `proxy_endpoint`) tương thích ngược 100%.
+  - Mật khẩu proxy riêng mã hóa trong `KeyVault` (`_account_proxies`), không lưu plaintext vào SQLite hay xuất ra `/api/state`.
+  - `Engine` tạo & quản lý `ProxyBridge` riêng theo từng tài khoản, áp dụng cho cả chạy tác vụ (`root_session`), đăng nhập (`login_worker`) và kiểm tra phiên (`HealthMonitor`), tự đóng Chrome đang rảnh của tài khoản khi đổi proxy để áp dụng ngay không cần khởi động lại app.
+  - Chặn xóa proxy trong *Proxy của tôi* nếu đang được gắn cho tài khoản Muse.
+  - Bổ sung cột **PROXY**, nút **Chi tiết** luôn truy cập được trước khi đăng nhập, và khung chọn/nhập proxy riêng trong `AccountDialog` (`hanaqt/pages/accounts.py`).
+
+## [1.1.423] — Full System Remediation & Security Hardening (`a4eeae3`, base `a6fe0c4`)
 
 ### Security
 - **CRITICAL-02 (License Privacy & Key Separation)**: Tách `update_token` (`utok`) ngẫu nhiên 256-bit độc lập khỏi `license_id` công khai; chuyển kênh cập nhật sang `keys/v2-<hash(utok)>.txt`, thêm `rotate_update_token()`, xóa/ghi đè tệp kênh khi khóa/xóa tài khoản và giữ fallback tương thích ngược có kiểm soát.

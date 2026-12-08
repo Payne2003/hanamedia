@@ -739,6 +739,36 @@ class Handler(BaseHTTPRequestHandler):
             data["muse_proxy_active"] = getattr(self.server.engine, "muse_proxy_endpoint", "")
             data["muse_proxy_auth"] = bool(self.server.key_vault.muse_proxy())
             data["muse_proxy_pending"] = (self.server.store.setting("muse_proxy_revision", "") != getattr(self.server.engine, "muse_proxy_revision", "") or data["muse_proxy"] != data["muse_proxy_active"])
+            from runner.proxy_profiles import mask as _mask_proxy_user
+            _profiles = {p["id"]: p for p in (self.server.proxy_profiles.public().get("items") or [])}
+            _acc_creds = self.server.key_vault.account_proxies()
+            _shared_ep = data["muse_proxy"]
+            for _acc in data.get("accounts") or []:
+                _mode = (_acc.get("proxy_mode") or "default").strip()
+                _pid = (_acc.get("proxy_profile_id") or "").strip()
+                _ep = (_acc.get("proxy_endpoint") or "").strip()
+                if _mode == "direct":
+                    _acc.update(proxy_label="Trực tiếp", proxy_name="", proxy_auth=False, proxy_username="")
+                elif _mode == "profile":
+                    _p = _profiles.get(_pid)
+                    if _p:
+                        _suffix = " (hết hạn)" if _p.get("status") == "expired" else ""
+                        _acc.update(proxy_label=f"{_p['name']}{_suffix}", proxy_name=_p["name"],
+                                    proxy_endpoint=_p["endpoint"], proxy_auth=bool(_p.get("auth")),
+                                    proxy_username=_p.get("username") or "")
+                    else:
+                        _acc.update(proxy_label="Proxy đã bị xóa", proxy_name="", proxy_auth=False, proxy_username="")
+                elif _mode == "custom" and _ep:
+                    _cred = _acc_creds.get(_acc["id"]) or {}
+                    _user = _cred.get("username", "") if _cred.get("endpoint") == _ep else ""
+                    _masked = _mask_proxy_user(_user)
+                    _host = _ep.split("://", 1)[-1]
+                    _acc.update(proxy_label=f"{_host}" + (f" ({_masked})" if _masked else ""),
+                                proxy_name="", proxy_auth=bool(_user), proxy_username=_masked)
+                else:
+                    _acc.update(proxy_mode="default",
+                                proxy_label=("Mặc định · " + _shared_ep.split("://", 1)[-1]) if _shared_ep else "Mặc định",
+                                proxy_name="", proxy_auth=bool(data["muse_proxy_auth"] and _shared_ep), proxy_username="")
             data["key"] = self.server.secret
             data["app_version"] = APP_VERSION
             status = self.server.license.status()
@@ -1679,7 +1709,50 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"ok": True, **engine.health.check_all()})
             elif path == "/api/accounts/update":
                 with engine.lock:
-                    store.configure_account(body["id"], body["enabled"], body["budget"], body.get("threads"), body.get("chat_mode"))
+                    account_id = body["id"]
+                    proxy_mode = body.get("proxy_mode")
+                    proxy_profile_id = None
+                    proxy_endpoint = None
+                    new_secret = None
+                    update_secret = False
+                    if proxy_mode is not None:
+                        proxy_mode = str(proxy_mode).strip() or "default"
+                        current_acc = store.account(account_id)
+                        if proxy_mode in ("default", "direct"):
+                            proxy_profile_id, proxy_endpoint = "", ""
+                            update_secret, new_secret = True, None
+                        elif proxy_mode == "profile":
+                            pid = str(body.get("proxy_profile_id") or "").strip()
+                            prof = self.server.proxy_profiles.resolve_profile(pid)
+                            if not prof:
+                                raise ValueError("Chọn một proxy hợp lệ trong danh sách Proxy của tôi.")
+                            if prof["revoked"] or prof["expired"]:
+                                raise ValueError("Proxy đã hết hạn hoặc bị thu hồi. Gia hạn hoặc chọn proxy khác.")
+                            proxy_profile_id, proxy_endpoint = pid, ""
+                            update_secret, new_secret = True, None
+                        elif proxy_mode == "custom":
+                            from runner.proxy_profiles import parse_proxy
+                            raw_proxy = str(body.get("proxy_raw") or "").strip()
+                            if raw_proxy:
+                                endpoint, username, password = parse_proxy(raw_proxy)
+                                proxy_profile_id, proxy_endpoint = "", endpoint
+                                update_secret = True
+                                new_secret = ({"endpoint": endpoint, "username": username, "password": password}
+                                              if username else None)
+                            elif current_acc.get("proxy_mode") == "custom" and current_acc.get("proxy_endpoint"):
+                                proxy_profile_id = ""
+                                proxy_endpoint = current_acc["proxy_endpoint"]
+                            else:
+                                raise ValueError("Nhập proxy riêng dạng IP:port:user:pass hoặc http://host:port.")
+                        else:
+                            raise ValueError("Chế độ proxy của tài khoản không hợp lệ.")
+                    changed = store.configure_account(
+                        account_id, body["enabled"], body["budget"], body.get("threads"), body.get("chat_mode"),
+                        proxy_mode=proxy_mode, proxy_profile_id=proxy_profile_id, proxy_endpoint=proxy_endpoint)
+                    if update_secret:
+                        self.server.key_vault.save_account_proxy(account_id, new_secret)
+                if proxy_mode is not None and (changed or update_secret) and hasattr(engine, "reset_account_browser"):
+                    engine.reset_account_browser(account_id)
             elif path == "/api/login":
                 engine.login(body["id"])
             elif path == "/api/jobs":

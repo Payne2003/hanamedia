@@ -102,6 +102,39 @@ class SkillCenterAndGuiBehaviorTests(unittest.TestCase):
             self.assertFalse(win.timer.isActive())
             self.assertFalse(win.feature_timer.isActive())
 
+    def test_accounts_page_and_dialog_support_per_account_proxy(self):
+        from hanaqt.pages.accounts import AccountDialog, AccountsPage
+        saved = []
+        win = SimpleNamespace(
+            api=SimpleNamespace(origin="http://127.0.0.1:0", ready=False, get=lambda *_a, **_k: {}, post=lambda *_a, **_k: {}),
+            toast=lambda *_a, **_k: None, refresh=lambda: None, features={})
+        page = AccountsPage(win)
+        page.proxy_profiles = [{"id": "p1", "name": "SG DC", "endpoint": "http://1.2.3.4:8080", "username": "us•••", "status": "available"}]
+        acc = {
+            "id": "a" * 32, "email": "nick@example.com", "enabled": True, "budget": 5000,
+            "state": "new", "health": "UNKNOWN", "chat_mode": "auto", "threads": 1,
+            "proxy_mode": "custom", "proxy_endpoint": "http://9.8.7.6:8080", "proxy_username": "al•••",
+            "proxy_label": "9.8.7.6:8080 (al•••)",
+        }
+        page.on_state({"accounts": [acc]})
+        self.assertEqual(page.table.columnCount(), 7)
+        self.assertEqual(page.table.item(0, 2).text(), "9.8.7.6:8080 (al•••)")
+
+        page.save = lambda *args, **kwargs: saved.append((args, kwargs))
+        dlg = AccountDialog(page, acc)
+        try:
+            self.assertEqual(dlg.proxy_mode.currentData(), "custom")
+            self.assertFalse(dlg.proxy_profile_wrap.isVisible())
+            dlg.proxy_mode.setCurrentIndex(dlg.proxy_mode.findData("profile"))
+            self.assertFalse(dlg.proxy_custom_wrap.isVisible())
+            self.assertEqual(dlg.proxy_profile.currentData(), "p1")
+            dlg.save()
+        finally:
+            dlg.close()
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0][1]["proxy_mode"], "profile")
+        self.assertEqual(saved[0][1]["proxy_profile_id"], "p1")
+
 
 if __name__ == "__main__":
     unittest.main()

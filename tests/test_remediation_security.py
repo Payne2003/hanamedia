@@ -388,7 +388,7 @@ class Phase3And7BackendRegressionTests(unittest.TestCase):
             store = Store(db_path)
             check = store.integrity(full=True)
             self.assertTrue(check["ok"])
-            self.assertEqual(check["schema_versions"]["studio"], 2)
+            self.assertEqual(check["schema_versions"]["studio"], 3)
             # Downgrade guard rejects opening a newer schema version
             conn = sqlite3.connect(db_path)
             try:
