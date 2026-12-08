@@ -1104,6 +1104,17 @@ class AgentsPage(Page):
         self.wf_call("/api/workflows/clear-requests", {}, done)
 
     def wf_run(self, engine, mode):
+        pending = self.wf_request.toPlainText().strip()
+        if pending:  # yêu cầu gõ trong ô mà chưa bấm «Gửi yêu cầu»: gửi trước rồi mới chạy (không để AI chạy mà không có yêu cầu)
+            def sent(r):
+                w = self.current_wf()
+                if w is not None and "requests" in r:
+                    w["requests"] = r["requests"]
+                self.wf_request.clear()
+                self.render_workflow()
+                self.wf_run(engine, mode)
+            return self.wf_call("/api/workflows/request",
+                                {"text": pending[:6000], "target": self.wf_target.currentData() or ""}, sent)
         if mode == "run" and self.wf["slug"] == OUTLINE_SLUG:
             return self.outline_run(engine)
 
