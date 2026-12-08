@@ -184,7 +184,7 @@ def poster(source, cache_dir, key=None):
     if not source.is_file():
         return None
     stat = source.stat()
-    name = hashlib.sha1(f"{key or source.resolve()}|{stat.st_mtime_ns}|{stat.st_size}".encode()).hexdigest()[:24]
+    name = hashlib.sha1(f"{key or source.resolve()}|{stat.st_mtime_ns}|{stat.st_size}".encode(), usedforsecurity=False).hexdigest()[:24]
     cache_dir = Path(cache_dir)
     target = cache_dir / f"{name}.jpg"
     if target.is_file() and target.stat().st_size > 0:

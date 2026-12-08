@@ -264,13 +264,18 @@ class VeoBatch:
                         with self.store.connect() as db:
                             db.execute("UPDATE veo_jobs SET operation=?, detail=? WHERE id=?", (operation, 'Google API đang tạo video', job_id))
                     deadline = time.monotonic() + 1800
-                    while not self.engine.closing and time.monotonic() < deadline:
+                    while not self.engine.closing and not self.paused.is_set() and time.monotonic() < deadline:
                         result = veo_api.poll(key, operation)
                         if result.get('done'):
                             break
-                        time.sleep(10)
+                        if self.paused.wait(10):
+                            break
                     else:
-                        raise ValueError('Video đang xử lý. Bấm Chạy để tiếp tục theo dõi.')
+                        if not self.paused.is_set():
+                            raise ValueError('Video đang xử lý. Bấm Chạy để tiếp tục theo dõi.')
+                    if self.paused.is_set() or self.engine.closing:
+                        self.update(job_id, 'submitted', 'Đã tạm dừng theo dõi; bấm Chạy để tiếp tục.')
+                        return
                     if result.get('error'):
                         self.update(job_id, 'error', 'Google API báo tạo video thất bại.')
                         continue
@@ -286,6 +291,9 @@ class VeoBatch:
         finally:
             with self.lock:
                 self.running = False
+
+    def stop(self):
+        self.paused.set()
 
     @staticmethod
     def check_page(state):

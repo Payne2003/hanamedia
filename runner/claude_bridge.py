@@ -774,13 +774,13 @@ def result_files(folder):
 
 def signature(path):
     stat = Path(path).stat()
-    return hashlib.sha1(f"{Path(path).resolve()}|{stat.st_size}|{int(stat.st_mtime)}".encode()).hexdigest()[:20]
+    return hashlib.sha1(f"{Path(path).resolve()}|{stat.st_size}|{int(stat.st_mtime)}".encode(), usedforsecurity=False).hexdigest()[:20]
 
 
 def folder_key(path):
     """Khóa theo thư mục kết quả output/<ten>/: đã đưa một file của thư mục này (vd .txt) thì không tự đưa thêm file
     khác của cùng thư mục (vd .json ghi sau) → không nhân đôi prompt trong Studio."""
-    return "d" + hashlib.sha1(str(Path(path).resolve().parent).encode()).hexdigest()[:19]
+    return "d" + hashlib.sha1(str(Path(path).resolve().parent).encode(), usedforsecurity=False).hexdigest()[:19]
 
 
 def batch_id(path):

@@ -45,24 +45,47 @@ def _id(prefix):
 
 
 def parse_stock_line(line):
-    """'host:port:user:pass' hoặc 'http://host:port' / 'socks5://host:port'. Trả (endpoint, username, password)."""
-    line = line.strip()
-    parts = line.split(":")
-    if len(parts) == 4 and "://" not in line:
-        host, port, username, password = parts
-        endpoint = f"http://{host}:{port}"
+    """'host:port:user:pass', 'http://user:pass@host:port', hoặc 'http://host:port' / 'socks5://host:port'.
+    Trả (endpoint, username, password)."""
+    from urllib.parse import unquote
+    line = str(line or "").strip()
+    if not line:
+        raise StoreError("Định dạng proxy không hợp lệ.")
+    username = password = ""
+    if "://" not in line:
+        parts = line.split(":", 3)
+        if len(parts) == 4:
+            host, port_s, username, password = parts
+            endpoint = f"http://{host}:{port_s}"
+        elif len(parts) == 2:
+            endpoint = f"http://{parts[0]}:{parts[1]}"
+        else:
+            raise StoreError("Định dạng proxy không hợp lệ.")
     else:
-        endpoint, username, password = line, "", ""
+        try:
+            parsed_in = urlsplit(line)
+            port_in = parsed_in.port
+        except ValueError:
+            raise StoreError("Cổng proxy không hợp lệ.") from None
+        if parsed_in.username is not None or parsed_in.password is not None:
+            username = unquote(parsed_in.username or "")
+            password = unquote(parsed_in.password or "")
+            host = f"[{parsed_in.hostname}]" if parsed_in.hostname and ":" in parsed_in.hostname else (parsed_in.hostname or "")
+            endpoint = f"{parsed_in.scheme}://{host}:{port_in}" if port_in else ""
+        else:
+            endpoint = line
     try:
         parsed = urlsplit(endpoint)
         port = parsed.port
     except ValueError:
         raise StoreError("Cổng proxy không hợp lệ.") from None
     if (parsed.scheme not in PROTOCOLS or not parsed.hostname or not port or parsed.username or parsed.path
-            or parsed.query or any(c.isspace() for c in endpoint)):
+            or parsed.query or parsed.fragment or any(c.isspace() for c in endpoint)):
         raise StoreError("Định dạng proxy không hợp lệ.")
     if any(ord(c) < 33 or ord(c) > 126 for c in username + password):
         raise StoreError("Tên đăng nhập / mật khẩu proxy chứa ký tự không hợp lệ.")
+    if username and not password:
+        raise StoreError("Proxy có tên đăng nhập phải có mật khẩu.")
     if username and parsed.scheme != "http":
         raise StoreError("Proxy có mật khẩu phải là HTTP (app dùng cầu nối HTTP cho Chrome).")
     return endpoint, username, password
@@ -138,11 +161,19 @@ class StoreService:
                 items = [{"sku": ent["sku"], "quantity": 1}]
             if not isinstance(items, list) or not 1 <= len(items) <= 5:
                 raise StoreError("Đơn cần từ 1 đến 5 sản phẩm.")
-            lines, total = [], 0
+            # Gộp SKU trùng để chống vượt giới hạn MAX_QTY bằng cách lặp cùng SKU nhiều dòng
+            merged_qty = {}
             for item in items:
-                sku, qty = str((item or {}).get("sku") or ""), (item or {}).get("quantity")
+                if not isinstance(item, dict):
+                    raise StoreError("Mục đơn hàng không hợp lệ.")
+                sku, qty = str(item.get("sku") or "").strip().upper(), item.get("quantity")
                 if type(qty) is not int or not 1 <= qty <= MAX_QTY:
                     raise StoreError(f"Số lượng phải từ 1 đến {MAX_QTY}.")
+                merged_qty[sku] = merged_qty.get(sku, 0) + qty
+                if merged_qty[sku] > MAX_QTY:
+                    raise StoreError(f"Tổng số lượng cho mỗi sản phẩm tối đa là {MAX_QTY}.")
+            lines, total = [], 0
+            for sku, qty in merged_qty.items():
                 product = db.execute("SELECT * FROM products WHERE sku=?", (sku,)).fetchone()
                 if not product or (not product["visible"] and not renew_of):
                     raise NotFound("Sản phẩm không còn bán.")
@@ -292,8 +323,14 @@ class StoreService:
                            (order_id, self.clock(), sid))
         return True
 
-    def _fulfill(self, db, order_id):
+    def _fulfill(self, db, order_id, allow_topup=False):
+        """Bàn giao nguyên tử (SAVEPOINT): hoặc cấp đủ toàn bộ đơn, hoặc hoàn tác toàn bộ phân bổ dở và đánh dấu
+        FULFILLMENT_FAILED. Idempotent: đơn đã DELIVERED hoặc đã cấp đủ entitlement không bao giờ cấp trùng."""
         order = db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+        if not order:
+            raise NotFound("Không tìm thấy đơn.")
+        if order["status"] == "DELIVERED":
+            return "delivered"
         self._event(db, order_id, "FULFILLING", "Đang bàn giao")
         now = self.clock()
         items = db.execute("SELECT * FROM order_items WHERE order_id=?", (order_id,)).fetchall()
@@ -306,17 +343,63 @@ class StoreService:
             db.execute("UPDATE entitlements SET expires=? WHERE id=?", (max(now, ent["expires"]) + days * 86400, ent["id"]))
             self._event(db, order_id, "DELIVERED", f"Đã gia hạn thêm {days} ngày")
             return "delivered"
-        for item in items:
-            stock = db.execute("SELECT id FROM stock_items WHERE reserved_order=? AND sku=? AND status='reserved' LIMIT ?",
-                               (order_id, item["sku"], item["quantity"])).fetchall()
-            if len(stock) < item["quantity"]:
-                self._event(db, order_id, "FULFILLMENT_FAILED", "Thiếu kho đã giữ cho đơn: cần xử lý thủ công")
-                return "fulfillment_failed"
-            for s in stock:
-                db.execute("UPDATE stock_items SET status='allocated',updated=? WHERE id=?", (now, s["id"]))
-                db.execute("""INSERT INTO entitlements(id,order_id,customer_id,stock_item_id,sku,starts,expires,status,created)
-                              VALUES(?,?,?,?,?,?,?,?,?)""", (_id("ENT-"), order_id, order["customer_id"], s["id"], item["sku"],
-                                                            now, now + item["duration_days"] * 86400, "active", now))
+        # Đếm entitlement đã cấp cho đơn này (chống cấp trùng nếu retry sau lỗi một phần cũ)
+        existing_counts = {
+            r["sku"]: r["n"]
+            for r in db.execute("SELECT sku, count(*) AS n FROM entitlements WHERE order_id=? GROUP BY sku", (order_id,))
+        }
+        db.execute("SAVEPOINT fulfill_sp")
+        try:
+            allocations = []
+            for item in items:
+                sku = item["sku"]
+                need = max(0, int(item["quantity"]) - int(existing_counts.get(sku, 0)))
+                if need == 0:
+                    continue
+                reserved = db.execute(
+                    "SELECT id FROM stock_items WHERE reserved_order=? AND sku=? AND status='reserved' ORDER BY created LIMIT ?",
+                    (order_id, sku, need),
+                ).fetchall()
+                chosen = [r["id"] for r in reserved]
+                if len(chosen) < need and allow_topup:
+                    deficit = need - len(chosen)
+                    extra = db.execute(
+                        "SELECT id FROM stock_items WHERE sku=? AND status='available' ORDER BY created LIMIT ?",
+                        (sku, deficit),
+                    ).fetchall()
+                    for r in extra:
+                        if db.execute(
+                            "UPDATE stock_items SET status='reserved',reserved_order=?,updated=? WHERE id=? AND status='available'",
+                            (order_id, now, r["id"]),
+                        ).rowcount == 1:
+                            chosen.append(r["id"])
+                if len(chosen) < need:
+                    db.execute("ROLLBACK TO SAVEPOINT fulfill_sp")
+                    db.execute("RELEASE SAVEPOINT fulfill_sp")
+                    self._event(db, order_id, "FULFILLMENT_FAILED",
+                                f"Thiếu kho cho {sku} (cần {need}, có {len(chosen)}): cần nạp kho và bàn giao lại")
+                    return "fulfillment_failed"
+                allocations.append((item, chosen))
+            for item, stock_ids in allocations:
+                for sid in stock_ids:
+                    changed = db.execute(
+                        "UPDATE stock_items SET status='allocated',reserved_order=?,updated=? WHERE id=? AND status='reserved' AND reserved_order=?",
+                        (order_id, now, sid, order_id),
+                    ).rowcount
+                    if changed != 1:
+                        raise Conflict("Trạng thái kho thay đổi trong khi bàn giao.")
+                    db.execute(
+                        """INSERT INTO entitlements(id,order_id,customer_id,stock_item_id,sku,starts,expires,status,created)
+                           VALUES(?,?,?,?,?,?,?,?,?)""",
+                        (_id("ENT-"), order_id, order["customer_id"], sid, item["sku"],
+                         now, now + item["duration_days"] * 86400, "active", now),
+                    )
+            db.execute("RELEASE SAVEPOINT fulfill_sp")
+        except Exception:
+            db.execute("ROLLBACK TO SAVEPOINT fulfill_sp")
+            db.execute("RELEASE SAVEPOINT fulfill_sp")
+            self._event(db, order_id, "FULFILLMENT_FAILED", "Lỗi phân bổ kho nguyên tử: đã hoàn tác, cần thử lại")
+            return "fulfillment_failed"
         self._event(db, order_id, "DELIVERED", "Proxy đã bàn giao")
         return "delivered"
 
@@ -463,7 +546,7 @@ class StoreService:
             if order["status"] != "FULFILLMENT_FAILED":
                 raise StoreError("Chỉ bàn giao lại đơn bàn giao lỗi.")
             self.audit(db, actor, "order.retry", order_id)
-            return {"outcome": self._fulfill(db, order_id)}
+            return {"outcome": self._fulfill(db, order_id, allow_topup=True)}
 
     def request_refund(self, actor, order_id, reason):
         """Ghi nhận yêu cầu hoàn tiền (REFUND_PENDING). Đơn chỉ thành REFUNDED khi cổng xác nhận qua webhook."""

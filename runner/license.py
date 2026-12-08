@@ -17,6 +17,9 @@ Giới hạn (nói rõ với người dùng): người rành kỹ thuật vẫn 
 import base64
 import calendar
 import hashlib
+import platform
+import secrets
+import socket
 import subprocess
 import sys
 import json
@@ -96,9 +99,13 @@ def normalize_short(text):
 
 
 def new_short_code():
-    import secrets
     body = "".join(secrets.choice(SHORT_ALPHABET) for _ in range(16))
     return "HANA-" + "-".join(body[i:i + 4] for i in range(0, 16, 4))
+
+
+def new_update_token():
+    """Khóa bí mật 256-bit riêng cho kênh tự cập nhật (tách biệt hoàn toàn khỏi license_id công khai)."""
+    return secrets.token_urlsafe(32)
 
 
 def short_secret(code):
@@ -108,12 +115,27 @@ def short_secret(code):
     return f"keys/{name}.txt", key
 
 
-def update_secret(license_id):
-    """(tên file, khóa Fernet) của kênh cập nhật key theo mã bản quyền: Super Admin gia hạn / đổi role là máy khách tự
-    nhận key mới. Chỉ ai có key (biết mã bản quyền bên trong) mới tìm và giải mã được."""
+def update_channel_secret(update_token):
+    """(tên file, khóa Fernet) cho kênh tự cập nhật v2: suy ra từ update_token ngẫu nhiên 256-bit (KHÔNG dùng license_id).
+    Thu hồi license_id trên danh sách công khai không bao giờ làm lộ tên file hay khóa giải mã kênh cập nhật."""
+    token = str(update_token or "").strip()
+    if len(token) < 24:
+        raise LicenseError("Update token không hợp lệ.")
+    name = hashlib.sha256(("hana-update-v2-name:" + token).encode()).hexdigest()[:32]
+    key = base64.urlsafe_b64encode(hashlib.sha256(("hana-update-v2-key:" + token).encode()).digest())
+    return f"keys/v2-{name}.txt", key
+
+
+def legacy_update_secret(license_id):
+    """Kênh cập nhật v1 cũ (CHỈ dùng để gỡ file cũ / migration một chiều cho key cũ chưa có utok)."""
     name = hashlib.sha256(("hana-update-name:" + str(license_id)).encode()).hexdigest()[:32]
     key = base64.urlsafe_b64encode(hashlib.sha256(("hana-update-key:" + str(license_id)).encode()).digest())
     return f"keys/u-{name}.txt", key
+
+
+def update_secret(license_id):
+    """Alias tương thích ngược: trả kênh v1 cũ. Luồng phát hành mới LUÔN dùng update_channel_secret(update_token)."""
+    return legacy_update_secret(license_id)
 
 
 class _Conflict(Exception):
@@ -185,7 +207,8 @@ def machine_code():
                 break
             except OSError:
                 continue
-    raw = raw or os.environ.get("COMPUTERNAME") or os.uname().nodename
+    if not raw:
+        raw = os.environ.get("COMPUTERNAME") or platform.node() or socket.gethostname() or "unknown-host"
     digest = hashlib.sha256(("hanamedia-machine:" + raw).encode()).hexdigest()[:16].upper()
     _MACHINE = "-".join(digest[i:i + 4] for i in range(0, 16, 4))
     return _MACHINE
@@ -273,6 +296,8 @@ def verify(token, trusted, depth=0):
         Ed25519PublicKey.from_public_bytes(public).verify(signature, f"{PREFIX}.{parts[1]}".encode())
     except InvalidSignature:
         raise LicenseError("Chữ ký key không hợp lệ (key đã bị sửa hoặc giả).") from None
+    if parse_day(payload.get("expires"), None) is None:
+        raise LicenseError("Key thiếu hoặc sai định dạng ngày hết hạn.")
     if parent is not None:
         if not set(parent.get("permissions") or []) & set(ISSUE_PERMISSIONS):
             raise LicenseError("Key do một tài khoản không có quyền cấp key tạo ra.")
@@ -280,7 +305,9 @@ def verify(token, trusted, depth=0):
             raise LicenseError("Key có role cao hơn người cấp.")
         if not set(payload.get("permissions") or []) <= set(parent.get("permissions") or []):
             raise LicenseError("Key có quyền vượt quá quyền của người cấp.")
-        if str(payload.get("expires")) > str(parent.get("expires")):
+        parent_exp = parse_day(parent.get("expires"), None)
+        child_exp = parse_day(payload.get("expires"), None)
+        if not parent_exp or not child_exp or child_exp > parent_exp:
             raise LicenseError("Key có hạn dùng vượt quá hạn của người cấp.")
         payload = {**payload, "issued_by": parent.get("name"), "issued_by_role": parent.get("role"),
                    "chain_ids": [*(parent.get("chain_ids") or []), parent.get("id")]}
@@ -391,6 +418,10 @@ class LicenseManager:
                 db.execute("ALTER TABLE licenses ADD COLUMN delegates TEXT NOT NULL DEFAULT '[]'")
             if "short_code" not in columns:
                 db.execute("ALTER TABLE licenses ADD COLUMN short_code TEXT NOT NULL DEFAULT ''")
+            if "update_token" not in columns:
+                db.execute("ALTER TABLE licenses ADD COLUMN update_token TEXT NOT NULL DEFAULT ''")
+            for row in db.execute("SELECT id FROM licenses WHERE update_token=''").fetchall():
+                db.execute("UPDATE licenses SET update_token=? WHERE id=?", (new_update_token(), row["id"]))
 
     PRICE_MIGRATION = "license_prices_v1"
 
@@ -529,7 +560,14 @@ class LicenseManager:
         if revoked:
             return {**info, **revoked, "allowed": []}, payload
         today = self.today()
-        start, expires = parse_day(payload.get("start"), today), parse_day(payload.get("expires"), today)
+        try:
+            start = parse_day(payload.get("start"), today)
+            expires = parse_day(payload.get("expires"), None)
+        except LicenseError as error:
+            return {**info, "state": "invalid", "allowed": [], "message": str(error)}, payload
+        if expires is None:
+            return {**info, "state": "invalid", "allowed": [],
+                    "message": "Key thiếu ngày hết hạn hợp lệ."}, payload
         if today < start:
             return {**info, "state": "not_started", "allowed": [],
                     "message": f"Bản quyền bắt đầu từ {start:%d/%m/%Y}."}, payload
@@ -614,8 +652,19 @@ class LicenseManager:
         payload = verify(token, self.trusted)
         if payload.get("devices") and machine_code() not in payload["devices"]:
             raise LicenseError("Key không cấp cho máy này. Gửi mã máy của máy này cho người bán.")
+        if parse_day(payload.get("expires"), None) is None:
+            raise LicenseError("Key thiếu ngày hết hạn hợp lệ.")
+        now = self.clock()
         self.store.save_setting("license_token", re.sub(r"\s+", "", token))
-        self.store.save_setting("license_activated_at", self.clock())
+        # Chỉ ghi thời điểm kích hoạt lần đầu cho mỗi license_id: kích hoạt lại cùng key khi mất mạng KHÔNG reset hạn offline.
+        activations = dict(self.store.setting("license_activations", {}) or {})
+        lic_id = str(payload.get("id") or "")
+        if lic_id and lic_id not in activations:
+            activations[lic_id] = now
+            self.store.save_setting("license_activations", activations)
+            self.store.save_setting("license_activated_at", now)
+        elif not lic_id and not self.store.setting("license_activated_at"):
+            self.store.save_setting("license_activated_at", now)
         if self.revocation_url():
             self.check_revocations()
         return self.status()
@@ -640,8 +689,12 @@ class LicenseManager:
             return {"state": "revoked", "message": "Bản quyền này đã bị thu hồi. Liên hệ người bán."}
         if ids & set(payload.get("chain_ids") or []):
             return {"state": "revoked", "message": "Đại lý cấp key cho bạn đã bị thu hồi. Liên hệ người bán."}
-        reference = max(float(state.get("ok_at") or 0), float(self.store.setting("license_activated_at", 0) or 0))
-        if self.clock() - reference > GRACE_DAYS * 86400:
+        activations = self.store.setting("license_activations", {}) or {}
+        lic_id = str(payload.get("id") or "")
+        first_activated = float(activations.get(lic_id) or self.store.setting("license_activated_at", 0) or 0)
+        ok_at = float(state.get("ok_at") or 0)
+        reference = max(ok_at, first_activated)
+        if not reference or self.clock() - reference > GRACE_DAYS * 86400:
             return {"state": "offline",
                     "message": f"Cần kết nối mạng để kiểm tra bản quyền (quá {GRACE_DAYS} ngày chưa kiểm tra được). "
                                "Kết nối mạng rồi bấm “Kiểm tra lại”."}
@@ -681,7 +734,8 @@ class LicenseManager:
 
     def check_update(self):
         """Tải key mới nhất của tài khoản này (Super Admin vừa gia hạn / đổi role / đổi quyền) và thay key cũ.
-        Key mới phải đúng chữ ký, cùng mã bản quyền, cấp sau key hiện tại và cho phép máy này. Trả về thông báo hoặc None."""
+        Key mới dùng kênh v2 (utok bí mật 256-bit, tách biệt khỏi license_id). Key cũ chưa có utok thử kênh v1 một lần
+        để tự nâng cấp sang key mới có utok."""
         from cryptography.fernet import Fernet, InvalidToken
         token = self.store.setting("license_token")
         r = self.revocation
@@ -691,7 +745,11 @@ class LicenseManager:
             current = verify(token, self.trusted)
         except LicenseError:
             return None
-        path, key = update_secret(current.get("id"))
+        utok = str(current.get("utok") or "").strip()
+        try:
+            path, key = update_channel_secret(utok) if utok else legacy_update_secret(current.get("id"))
+        except LicenseError:
+            return None
         try:
             code, raw = self.http("GET", f"https://raw.githubusercontent.com/{r['repo']}/{r['branch']}/{path}?t={int(self.clock())}",
                                   {"Cache-Control": "no-cache"}, None)
@@ -704,6 +762,8 @@ class LicenseManager:
         if payload.get("id") != current.get("id") or int(payload.get("issued") or 0) <= int(current.get("issued") or 0):
             return None
         if payload.get("devices") and machine_code() not in payload["devices"]:
+            return None
+        if parse_day(payload.get("expires"), None) is None:
             return None
         self.store.save_setting("license_token", re.sub(r"\s+", "", fresh))
         self.store.save_setting("license_updated_at", self.clock())
@@ -776,12 +836,16 @@ class LicenseManager:
                        (license_id, self.clock(), action, detail[:500]))
 
     def issue(self, db, row, context):
-        payload = {"v": 1, "kid": key_id(public_from_private(context["raw"])), "id": row["id"], "name": row["name"],
+        update_token = (row["update_token"] if "update_token" in row.keys() else "") or ""
+        if not update_token:
+            update_token = new_update_token()
+            db.execute("UPDATE licenses SET update_token=? WHERE id=?", (update_token, row["id"]))
+        payload = {"v": 2, "kid": key_id(public_from_private(context["raw"])), "id": row["id"], "name": row["name"],
                    "email": row["email"], "role": row["role"], "permissions": json.loads(row["permissions"]),
                    "plan": row["plan"], "start": row["start"], "expires": row["expires"],
                    "devices": split_devices(json.loads(row["devices"]))[0],
                    "delegates": split_devices(json.loads(row["devices"]))[1],
-                   "quota": row["quota"], "issued": int(self.clock())}
+                   "quota": row["quota"], "issued": int(self.clock()), "utok": update_token}
         if context["chain"]:
             payload["chain"] = context["chain"]
         if context["mode"] == "root":
@@ -833,10 +897,11 @@ class LicenseManager:
                 self.check_limits(context["limits"], record["role"], record["permissions"], expires, "create")
                 license_id = uuid.uuid4().hex[:16]
                 db.execute("""INSERT INTO licenses(id,name,email,role,permissions,plan,start,expires,devices,delegates,
-                              quota,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                              quota,update_token,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                            (license_id, record["name"], record["email"], record["role"],
                             json.dumps(record["permissions"]), plan, start.isoformat(), expires.isoformat(),
-                            json.dumps(record["devices"]), json.dumps(record["delegates"]), record["quota"], now, now))
+                            json.dumps(record["devices"]), json.dumps(record["delegates"]), record["quota"],
+                            new_update_token(), now, now))
                 db.execute("""INSERT INTO license_events(license_id,at,action,plan,expires,amount,actor,detail)
                               VALUES(?,?,?,?,?,?,?,?)""", (license_id, now, "create", plan, expires.isoformat(),
                                                            self.amount(data.get("amount"), plan), self.actor(context),
@@ -883,13 +948,19 @@ class LicenseManager:
     def set_locked(self, license_id, locked):
         context = self.require_issuer()
         with self.store.connect() as db:
-            row = db.execute("SELECT name FROM licenses WHERE id=?", (license_id,)).fetchone()
+            row = db.execute("SELECT name,short_code,update_token FROM licenses WHERE id=?", (license_id,)).fetchone()
             if not row:
                 raise LicenseError("Không tìm thấy tài khoản.")
             db.execute("UPDATE licenses SET locked=?,updated=? WHERE id=?", (int(bool(locked)), self.clock(), license_id))
             db.execute("INSERT INTO license_events(license_id,at,action,actor,detail) VALUES(?,?,?,?,?)",
                        (license_id, self.clock(), "lock" if locked else "unlock", self.actor(context),
                         ("Khóa " if locked else "Mở khóa ") + row["name"]))
+        if locked and context["mode"] == "root":
+            # Khi khóa tài khoản: xóa mọi bản sao mã hóa của key trên kho công khai (cả v2, mã ngắn và v1 cũ)
+            self.remove_short(row["short_code"])
+            if row["update_token"]:
+                self.remove_file(update_channel_secret(row["update_token"])[0])
+            self.remove_file(legacy_update_secret(license_id)[0])
         return self.account(license_id), self.after_change(context)
 
     def delete_account(self, license_id):
@@ -897,10 +968,10 @@ class LicenseManager:
         context = self.require_issuer()
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT name,short_code FROM licenses WHERE id=?", (license_id,)).fetchone()
+            row = db.execute("SELECT name,short_code,update_token FROM licenses WHERE id=?", (license_id,)).fetchone()
             if not row:
                 raise LicenseError("Không tìm thấy tài khoản.")
-            short = row["short_code"]
+            short, utok = row["short_code"], row["update_token"]
             db.execute("DELETE FROM licenses WHERE id=?", (license_id,))
             if context["mode"] == "root":
                 db.execute("INSERT OR REPLACE INTO license_revoked(id,name,at) VALUES(?,?,?)",
@@ -908,8 +979,34 @@ class LicenseManager:
             db.execute("INSERT INTO license_events(license_id,at,action,actor,detail) VALUES(?,?,?,?,?)",
                        (license_id, self.clock(), "delete", self.actor(context), "Xóa " + row["name"]))
         self.remove_short(short)
-        self.remove_file(update_secret(license_id)[0])
+        if utok:
+            self.remove_file(update_channel_secret(utok)[0])
+        self.remove_file(legacy_update_secret(license_id)[0])
         return self.after_change(context)
+
+    def rotate_update_token(self, license_id, rotate_short=True):
+        """Xoay vòng update_token (và mã ngắn) của một tài khoản: xóa file cũ trên kho công khai, cấp key mới và đăng lên kênh mới."""
+        context = self.require_root()
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM licenses WHERE id=?", (license_id,)).fetchone()
+            if not row:
+                raise LicenseError("Không tìm thấy tài khoản.")
+            old_short, old_utok = row["short_code"], row["update_token"]
+            fresh_utok = new_update_token()
+            fresh_short = new_short_code() if rotate_short else old_short
+            db.execute("UPDATE licenses SET update_token=?,short_code=?,updated=? WHERE id=?",
+                       (fresh_utok, fresh_short, self.clock(), license_id))
+            db.execute("INSERT INTO license_events(license_id,at,action,actor,detail) VALUES(?,?,?,?,?)",
+                       (license_id, self.clock(), "rotate", self.actor(context), f"Xoay vòng khóa kênh cập nhật của {row['name']}"))
+            updated_row = db.execute("SELECT * FROM licenses WHERE id=?", (license_id,)).fetchone()
+            token = self.issue(db, updated_row, context)
+        if old_utok:
+            self.remove_file(update_channel_secret(old_utok)[0])
+        self.remove_file(legacy_update_secret(license_id)[0])
+        if rotate_short and old_short:
+            self.remove_short(old_short)
+        return self.account(license_id), token, self.share_code(license_id, token)
 
     # ---- đăng danh sách thu hồi (máy Super Admin) ------------------------------------------------------------------
     @property
@@ -1051,24 +1148,26 @@ class LicenseManager:
         return {"ok": True}
 
     def share_code(self, license_id, token):
-        """Máy Super Admin có token GitHub: đăng key đã mã hóa, trả {"code", "error"} (mã giữ nguyên khi cấp lại key)."""
+        """Máy Super Admin có token GitHub: đăng key đã mã hóa, trả {"code", "error"} (mã giữ nguyên khi cấp lại key).
+        Kênh tự cập nhật dùng update_token bí mật 256-bit (v2), KHÔNG dùng license_id công khai."""
         from cryptography.fernet import Fernet
         context = self.issuer_context()
         publisher = self.publisher_token()
         if not context or context["mode"] != "root" or not publisher or not self.revocation_url():
             return {"code": "", "error": "Mã ngắn chỉ tạo trên máy Super Admin đã lưu token GitHub. Gửi key đầy đủ."}
         with self.store.connect() as db:
-            row = db.execute("SELECT short_code FROM licenses WHERE id=?", (license_id,)).fetchone()
+            row = db.execute("SELECT short_code,update_token FROM licenses WHERE id=?", (license_id,)).fetchone()
             code = (row["short_code"] if row else "") or new_short_code()
-            db.execute("UPDATE licenses SET short_code=? WHERE id=?", (code, license_id))
+            utok = (row["update_token"] if row else "") or new_update_token()
+            db.execute("UPDATE licenses SET short_code=?,update_token=? WHERE id=?", (code, utok, license_id))
         path, key = short_secret(code)
         try:
             self.push_path(publisher, self.revocation, path, Fernet(key).encrypt(token.encode()).decode(),
                            "Cập nhật key bản quyền (mã hóa)")
-            # kênh tự cập nhật: máy khách đang dùng key cũ của tài khoản này tự tải key mới (gia hạn, đổi role, quyền…)
-            upath, ukey = update_secret(license_id)
+            # kênh tự cập nhật v2: dùng utok bí mật 256-bit nằm trong payload đã ký, tách khỏi license_id công khai
+            upath, ukey = update_channel_secret(utok)
             self.push_path(publisher, self.revocation, upath, Fernet(ukey).encrypt(token.encode()).decode(),
-                           "Cập nhật key bản quyền (mã hóa)")
+                           "Cập nhật key bản quyền v2 (mã hóa)")
         except (OSError, LicenseError) as error:
             return {"code": "", "error": "Chưa đăng được mã ngắn: " + (str(error)[:200] or "không kết nối được GitHub") +
                     ". Gửi key đầy đủ."}

@@ -1,0 +1,8 @@
+# Thư viện phát triển, kiểm thử tự động và quét bảo mật (không đóng gói vào bản phát hành).
+-r requirements-app.txt
+playwright>=1.45,<2  # kiểm thử trình duyệt (tests/test_*_browser.py)
+pytest>=8,<10
+coverage>=7,<8
+ruff>=0.8
+bandit>=1.7
+vulture>=2.11

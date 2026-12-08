@@ -174,6 +174,8 @@ class Registry:
             CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, actor TEXT, action TEXT,
                 target TEXT, detail TEXT);
         """)
+        from ..db_schema import ensure_version
+        ensure_version(db, "skill_registry", 1, "Skill Center registry schema")
         return db
 
     @contextmanager
@@ -269,15 +271,16 @@ class Registry:
         """Bật / tắt bản đang dùng (Published ↔ Disabled). Disabled: lần đồng bộ sau gỡ bản sao do tool tạo."""
         if state not in ("Published", "Disabled"):
             raise RegistryError("Bản đang dùng chỉ có thể Published hoặc Disabled.")
-        folder = self.live_folder(skill_id)
-        data, errors = mf.read(folder)
-        if errors:
-            raise RegistryError("; ".join(errors))
-        data["state"] = state
-        mf.write(folder, data)
-        self.audit(actor, "state", skill_id, state)
-        self.scan(actor)
-        return data
+        with self.lock:
+            folder = self.live_folder(skill_id)
+            data, errors = mf.read(folder)
+            if errors:
+                raise RegistryError("; ".join(errors))
+            data["state"] = state
+            mf.write(folder, data)
+            self.audit(actor, "state", skill_id, state)
+            self.scan(actor)
+            return data
 
     # ---- phiên bản ----
     def snapshot(self, skill_id, version, note, actor):
@@ -503,34 +506,39 @@ class Registry:
 
     def publish(self, candidate_id, actor, note=""):
         """Phát hành bản đã duyệt: chụp bản đang dùng → thay bằng ứng viên → tăng phiên bản → ghi changelog."""
-        row = self.candidate(candidate_id)
-        if row["state"] != "Approved":
-            raise RegistryError("Chỉ phát hành bản đã duyệt (Approved).")
-        if row["current_sha"] != row["approved_sha"]:
-            raise RegistryError("Bản đã thay đổi sau khi duyệt: kiểm thử và duyệt lại.")
-        folder = self.candidate_folder(candidate_id)
-        live = self.live_folder(row["skill_id"])
-        if row["base_sha"] and live.is_dir() and tree_hash(live) != row["base_sha"]:
-            raise RegistryError("Bản đang dùng đã thay đổi sau khi tạo ứng viên này (có người / AI sửa): tạo ứng viên mới từ bản hiện tại.")
-        data, _ = mf.read(folder)
-        if live.is_dir():
-            current, _ = mf.read(live)
-            self.snapshot(row["skill_id"], current["version"], "Chụp trước khi phát hành", actor)
-            version = mf.bump(current["version"], "minor" if row["source"] in ("import", "edit") else "patch")
-        else:
-            version = data.get("version") or "1.0.0"
-        message = note or row["note"] or "Phát hành bản ứng viên"
-        self._replace_live(live, folder)
-        data.update(version=version, state="Published")
-        data["changelog"] = (data.get("changelog") or []) + [{"version": version, "date": time.strftime("%Y-%m-%d %H:%M"),
-                                                              "note": redact(message)[:600], "by": actor}]
-        mf.write(live, data)
-        self._changelog_md(row["skill_id"], version, message, actor)
-        self._state(candidate_id, "Published", actor)
-        self.snapshot(row["skill_id"], version, message, actor)
-        self.audit(actor, "publish", row["skill_id"], f"{version} · {message}")
-        self.scan(actor)
-        return {"skill_id": row["skill_id"], "version": version}
+        with self.lock:
+            row = self.candidate(candidate_id)
+            if row["state"] != "Approved":
+                raise RegistryError("Chỉ phát hành bản đã duyệt (Approved).")
+            if row["current_sha"] != row["approved_sha"]:
+                raise RegistryError("Bản đã thay đổi sau khi duyệt: kiểm thử và duyệt lại.")
+            folder = self.candidate_folder(candidate_id)
+            live = self.live_folder(row["skill_id"])
+            if row["base_sha"] and live.is_dir() and tree_hash(live) != row["base_sha"]:
+                raise RegistryError("Bản đang dùng đã thay đổi sau khi tạo ứng viên này (có người / AI sửa): tạo ứng viên mới từ bản hiện tại.")
+            data, _ = mf.read(folder)
+            if live.is_dir():
+                current, _ = mf.read(live)
+                if row["base_version"] and current.get("version") != row["base_version"]:
+                    raise RegistryError("Manifest bản đang dùng đã thay đổi phiên bản sau khi tạo ứng viên này: tạo ứng viên mới để tránh ghi đè.")
+                self.snapshot(row["skill_id"], current["version"], "Chụp trước khi phát hành", actor)
+                version = mf.bump(current["version"], "minor" if row["source"] in ("import", "edit") else "patch")
+                # Giữ nguyên lịch sử changelog của bản đang dùng để không mất nhật ký phiên bản cũ
+                data["changelog"] = list(current.get("changelog") or [])
+            else:
+                version = data.get("version") or "1.0.0"
+            message = note or row["note"] or "Phát hành bản ứng viên"
+            self._replace_live(live, folder)
+            data.update(version=version, state="Published")
+            data["changelog"] = (data.get("changelog") or []) + [{"version": version, "date": time.strftime("%Y-%m-%d %H:%M"),
+                                                                  "note": redact(message)[:600], "by": actor}]
+            mf.write(live, data)
+            self._changelog_md(row["skill_id"], version, message, actor)
+            self._state(candidate_id, "Published", actor)
+            self.snapshot(row["skill_id"], version, message, actor)
+            self.audit(actor, "publish", row["skill_id"], f"{version} · {message}")
+            self.scan(actor)
+            return {"skill_id": row["skill_id"], "version": version}
 
     def tests(self, limit=100):
         with self.connect() as db:

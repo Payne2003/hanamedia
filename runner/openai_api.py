@@ -92,7 +92,7 @@ class OpenAIAPISession:
             raise OpenAIAPIError("Tên model ChatGPT API không hợp lệ.")
         self.key, self.model, self.reasoning, self.max_output = key, model, reasoning, max_output
         self.rpm = int(rpm or 0)  # giới hạn yêu cầu/phút người dùng đặt (0 = không giãn cách)
-        self.history, self.pending = [], []
+        self.history, self.pending, self.pending_files = [], [], []
         self.debug_path = self.take_now = self.account_seen = None
         self.closed = False
 
@@ -105,7 +105,7 @@ class OpenAIAPISession:
             self.delegate.close()
 
     def new_chat(self):
-        self.history, self.pending = [], []
+        self.history, self.pending, self.pending_files = [], [], []
         if self.delegate is not None:
             self.delegate.new_chat()
 
@@ -122,9 +122,12 @@ class OpenAIAPISession:
         return ""
 
     def attach_images(self, files, status, stop, email=""):
+        if self.delegate is not None:
+            return self.delegate.attach_images(files, status, stop, email)
         videos = [f for f in files if str(f).lower().endswith((".mp4", ".mov", ".webm", ".mkv"))]
         if videos:
             raise OpenAIAPIError("ChatGPT API không xem được video. Phân tích video bằng Gemini.")
+        self.pending_files.extend(files)
         self.pending += [{"type": "input_image", "image_url": f"data:{mime};base64,{data}", "detail": "low"}
                          for mime, data in image_parts(files)]
 
@@ -142,14 +145,24 @@ class OpenAIAPISession:
         except HTTPFailure as error:
             if not (self.fallback and error.code in (402, 429) and OUT_OF_CREDIT.search(error.detail)):
                 raise
-            # OpenAI hết tiền / hết hạn mức: chuyển sang Gemini API, mang theo hội thoại đã có, chạy tiếp.
+            # OpenAI hết tiền / hết hạn mức: chuyển sang Gemini API, mang theo hội thoại và ảnh đính kèm đang chờ.
             status("ChatGPT API hết tiền hoặc hết hạn mức · chuyển sang Gemini API (miễn phí) chạy tiếp…")
             self.delegate = self.fallback()
             self.delegate.history = [{"role": "user" if m["role"] == "user" else "model",
                                       "parts": [{"text": c.get("text", "")} for c in m["content"] if c.get("text")]}
                                      for m in self.history]
+            if self.pending_files:
+                self.delegate.attach_images(self.pending_files, status, stop, email)
+            elif self.pending:
+                # Dự phòng khi có ảnh đính kèm trực tiếp dạng data URL mà không qua pending_files
+                for part in self.pending:
+                    url = str(part.get("image_url") or "")
+                    if url.startswith("data:") and ";base64," in url:
+                        mime, b64data = url[5:].split(";base64,", 1)
+                        self.delegate.pending.append({"inlineData": {"mimeType": mime, "data": b64data}})
+            self.pending, self.pending_files = [], []
             return self.delegate.ask(text, status, stop, email, timeout, label)
-        self.pending = []
+        self.pending, self.pending_files = [], []
         answer = "\n".join(c.get("text", "") for item in response.get("output") or [] if item.get("type") == "message"
                            for c in item.get("content") or [] if c.get("type") == "output_text")
         if not answer.strip():

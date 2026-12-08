@@ -550,17 +550,41 @@ class Engine:
         if browser is None:
             proxy = {"proxy": self.muse_proxy} if self.muse_proxy else {}
             browser = MuseBrowser(self.data / "profiles" / account["id"], target, headless, phase, **proxy)
-            if self.attach_router(browser):
-                browser.router.acquire()  # tab đầu tiên: đăng nhập trên tab này
-            with self.lock:
-                self.browsers[account["id"]] = browser
-            browser.phase = phase
+            router_acquired = False
             try:
+                if self.attach_router(browser):
+                    browser.router.acquire()  # tab đầu tiên: đăng nhập trên tab này
+                    router_acquired = True
+                browser.phase = phase
                 browser.login(account)
                 browser.just_logged_in = True
+            except Exception:
+                if router_acquired and getattr(browser, "router", None) is not None:
+                    try:
+                        browser.router.release()
+                    except Exception:
+                        pass
+                    router_acquired = False
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+                raise
             finally:
-                if getattr(browser, "router", None) is not None:
-                    browser.router.release()  # session() gắn lại tab này cho tác vụ
+                if router_acquired and getattr(browser, "router", None) is not None:
+                    try:
+                        browser.router.release()  # session() gắn lại tab này cho tác vụ
+                    except Exception:
+                        pass
+            with self.lock:
+                if self.closing:
+                    should_close = True
+                else:
+                    self.browsers[account["id"]] = browser
+                    should_close = False
+            if should_close:
+                browser.close()
+                raise MuseFailure("Bộ chạy đang tắt.")
             return browser
         if getattr(browser, "router", None) is not None:
             return browser  # nhiều tab: session() tự kiểm tra phiên trên tab của tác vụ
@@ -570,13 +594,23 @@ class Engine:
             ready = browser.session_ready()
         except Exception:
             ready = False
-        if not ready:
-            browser.login(account)  # mở lại muse.ai; nếu phiên hết hạn thì đi qua bước OTP như lần đầu
-        elif hasattr(browser, "new_chat"):
-            self.store.phase(job["id"], "Mở cuộc trò chuyện Muse mới")
-            browser.new_chat()  # mỗi prompt một cuộc trò chuyện riêng (đăng nhập ở trên cũng đã mở trang mới)
-            if not browser.session_ready():
-                browser.login(account)
+        try:
+            if not ready:
+                browser.login(account)  # mở lại muse.ai; nếu phiên hết hạn thì đi qua bước OTP như lần đầu
+            elif hasattr(browser, "new_chat"):
+                self.store.phase(job["id"], "Mở cuộc trò chuyện Muse mới")
+                browser.new_chat()  # mỗi prompt một cuộc trò chuyện riêng (đăng nhập ở trên cũng đã mở trang mới)
+                if not browser.session_ready():
+                    browser.login(account)
+        except Exception:
+            with self.lock:
+                if self.browsers.get(account["id"]) is browser:
+                    self.browsers.pop(account["id"])
+            try:
+                browser.close()
+            except Exception:
+                pass
+            raise
         return browser
 
     def work(self, job, account, headless, folder, automatic):
@@ -1233,7 +1267,17 @@ class Engine:
             browsers = list(self.browsers.values())
             self.browsers.clear()
         for browser in browsers:
-            browser.close()
+            try:
+                browser.close()
+            except Exception:
+                pass
+        try:
+            self.awake.set(False)
+        except Exception:
+            pass
         if self.muse_proxy_bridge:
-            self.muse_proxy_bridge.close()
+            try:
+                self.muse_proxy_bridge.close()
+            except Exception:
+                pass
             self.muse_proxy_bridge = None

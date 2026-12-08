@@ -91,7 +91,7 @@ def frame_times(pack, video, stop=None):
     if isinstance(saved, dict) and saved.get("video") == signature and saved.get("times"):
         return saved["times"]
     times = framelib.frame_pts(video, stop)
-    if times:
+    if times and not (stop is not None and stop.is_set()):
         write_json(cache, {"video": signature, "times": times})
     return times
 
@@ -167,7 +167,7 @@ def read_requests(pack, shots):
 def cache_key(request, video):
     payload = json.dumps([request["scene"], request["from"], request["to"], request["frames"], request["crop"],
                           video_signature(video)], sort_keys=True)
-    return hashlib.sha1(payload.encode()).hexdigest()[:12]
+    return hashlib.sha1(payload.encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 def run_request(pack, video, request, shots, times, stop=None):
@@ -177,8 +177,10 @@ def run_request(pack, video, request, shots, times, stop=None):
     key = cache_key(request, video)
     folder = pack / "review" / key
     manifest = read_json(folder / "index.json")
-    if manifest and all((folder / f["file"]).is_file() for f in manifest.get("frames", [])):
-        return dict(request, status="done", reused=True, dir=f"review/{key}", frames=manifest["frames"],
+    cached_frames = manifest.get("frames") if isinstance(manifest, dict) else None
+    if (isinstance(manifest, dict) and manifest.get("complete", True) and cached_frames
+            and all((folder / f["file"]).is_file() for f in cached_frames)):
+        return dict(request, status="done", reused=True, dir=f"review/{key}", frames=cached_frames,
                     note=" ".join(request["notes"] + manifest.get("notes", [])))
     chosen = framelib.pick_range(times, start, end, request["from"], request["to"], request["frames"])
     notes = list(request["notes"])
@@ -186,12 +188,15 @@ def run_request(pack, video, request, shots, times, stop=None):
         return dict(request, status="error", reused=False, frames=[],
                     note=" ".join(notes + [f"Không có khung hình nào trong {request['from']:g}–{request['to']:g}s của cảnh {request['scene']}."]))
     if folder.exists():
+        (folder / "index.json").unlink(missing_ok=True)
         for old in folder.glob("*.jpg"):
             old.unlink(missing_ok=True)
     folder.mkdir(parents=True, exist_ok=True)
     out = []
+    cancelled = False
     for position, moment in enumerate(chosen, 1):
         if stop is not None and stop.is_set():
+            cancelled = True
             break
         target = folder / f"f{position:02d}_t{moment:08.3f}.jpg"
         real = framelib.extract(video, moment, target, width=REVIEW_WIDTH, crop=request["crop"], quality=2, fit="width")
@@ -204,8 +209,15 @@ def run_request(pack, video, request, shots, times, stop=None):
             continue
         framelib.label(target, f"C{request['scene']} · {clock(real)} · {position}/{len(chosen)}", size=max(18, REVIEW_WIDTH // 40))
         out.append({"file": target.name, "time": round(real, 3), "index": position, "scene": request["scene"]})
-    write_json(folder / "index.json", {"scene": request["scene"], "from": request["from"], "to": request["to"],
-                                       "crop": request["crop"], "frames": out, "notes": notes[len(request["notes"]):]})
+    if cancelled:
+        # Không ghi index.json khi bị hủy giữa chừng để lần chạy sau trích đủ khung (tránh đầu độc cache).
+        (folder / "index.json").unlink(missing_ok=True)
+        return dict(request, status="cancelled", reused=False, dir=f"review/{key}", frames=[],
+                    note=" ".join(notes + ["Đã hủy giữa chừng khi đang trích khung hình."]))
+    if out:
+        write_json(folder / "index.json", {"complete": True, "scene": request["scene"], "from": request["from"],
+                                           "to": request["to"], "crop": request["crop"], "frames": out,
+                                           "notes": notes[len(request["notes"]):]})
     status = "done" if out else "error"
     return dict(request, status=status, reused=False, dir=f"review/{key}", frames=out, note=" ".join(notes))
 
@@ -222,6 +234,8 @@ def process(pack, stop=None):
     results = []
     accepted = 0
     for request in requests:
+        if stop is not None and stop.is_set():
+            return None
         if request["status"] == "invalid":
             results.append(dict(request, frames=[], reused=False))
             continue
@@ -233,6 +247,8 @@ def process(pack, stop=None):
         results.append(run_request(pack, video, request, shots, times, stop) if times else
                        dict(request, status="error", frames=[], reused=False,
                             note="Không đọc được mốc khung hình của video gốc (file còn trong input/ không?)."))
+    if stop is not None and stop.is_set():
+        return None
     status = {"updated": int(time.time()), "request_sig": request_signature(pack),
               "limits": {"requests": MAX_REQUESTS, "frames": MAX_FRAMES, "seconds": MAX_SPAN}, "requests": results}
     write_json(pack / STATUS_FILE, status)

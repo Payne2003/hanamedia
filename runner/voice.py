@@ -358,6 +358,7 @@ class EngineWorker:
     def __init__(self, studio, index):
         self.studio, self.index = studio, index
         self.proc = None
+        self._log = None
         self.info = {"ready": False, "device": "", "error": ""}
         self.responses = {}
         self.cond = threading.Condition()
@@ -370,6 +371,14 @@ class EngineWorker:
     def start(self):
         with self.lock:  # trang AI Voice nạp sẵn + hàng đợi có thể gọi cùng lúc
             self._start()
+
+    def _close_log(self):
+        handle, self._log = self._log, None
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
 
     def _start(self):
         studio = self.studio
@@ -386,20 +395,26 @@ class EngineWorker:
         for key in ("ckpt", "vocab", "device"):
             if config[key]:
                 args += [f"--{key}", config[key]]
+        self._close_log()
         log = open(studio.engine_dir / "worker.log", "a", encoding="utf-8", errors="replace")
-        log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} luồng {self.index + 1}: đang nạp mô hình {config['model']} "
-                  f"{config['ckpt']}\n")
-        log.flush()
-        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
-        # F5-TTS (pydub) và bộ nhận dạng lời mẫu (transformers) gọi chương trình tên "ffmpeg": đưa bản ffmpeg có sẵn của tool
-        # vào thư mục bin riêng với đúng tên đó rồi đặt lên đầu PATH của engine.
-        ffmpeg_bin = studio.ensure_ffmpeg()
-        if ffmpeg_bin:
-            env["PATH"] = str(ffmpeg_bin.parent) + os.pathsep + env.get("PATH", "")
-            env["FFMPEG_BINARY"] = env["IMAGEIO_FFMPEG_EXE"] = str(ffmpeg_bin)
-            args += ["--ffmpeg", str(ffmpeg_bin)]
-        self.proc = studio.popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8",
-                                 errors="replace", cwd=str(studio.engine_dir), env=env, creationflags=FLAGS)
+        self._log = log
+        try:
+            log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} luồng {self.index + 1}: đang nạp mô hình {config['model']} "
+                      f"{config['ckpt']}\n")
+            log.flush()
+            env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+            # F5-TTS (pydub) và bộ nhận dạng lời mẫu (transformers) gọi chương trình tên "ffmpeg": đưa bản ffmpeg có sẵn của tool
+            # vào thư mục bin riêng với đúng tên đó rồi đặt lên đầu PATH của engine.
+            ffmpeg_bin = studio.ensure_ffmpeg()
+            if ffmpeg_bin:
+                env["PATH"] = str(ffmpeg_bin.parent) + os.pathsep + env.get("PATH", "")
+                env["FFMPEG_BINARY"] = env["IMAGEIO_FFMPEG_EXE"] = str(ffmpeg_bin)
+                args += ["--ffmpeg", str(ffmpeg_bin)]
+            self.proc = studio.popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8",
+                                     errors="replace", cwd=str(studio.engine_dir), env=env, creationflags=FLAGS)
+        except Exception:
+            self._close_log()
+            raise
         self.info = {"ready": False, "device": "", "error": "", "loading": True}
         threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
         deadline = time.time() + 1800  # lần đầu tải checkpoint (~1,3 GB) có thể lâu
@@ -432,12 +447,27 @@ class EngineWorker:
 
     def stop(self):
         proc, self.proc = self.proc, None
-        if proc and proc.poll() is None:
+        if proc:
             try:
-                proc.stdin.close()
-                proc.wait(5)
-            except (OSError, subprocess.SubprocessError):
-                proc.kill()
+                if proc.stdin and not proc.stdin.closed:
+                    proc.stdin.close()
+            except OSError:
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.wait(5)
+                except (OSError, subprocess.SubprocessError):
+                    proc.kill()
+                    try:
+                        proc.wait(2)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+            try:
+                if proc.stdout and not proc.stdout.closed:
+                    proc.stdout.close()
+            except OSError:
+                pass
+        self._close_log()
         self.info = {"ready": False, "device": "", "error": ""}
 
     def request(self, payload, timeout, slow):
@@ -1022,24 +1052,32 @@ class VoiceStudio:
         return self.public(job)
 
     def export_group(self, group):
-        """Zip mọi file đã xong của một dự án: 001_ten.mp3, 002_…"""
+        """Zip mọi file đã xong của một dự án: 001_ten.mp3, 002_… (tránh trùng tên giữa các dự án hoặc dòng trùng tên)."""
         import zipfile
         if not re.fullmatch(r"[a-f0-9]{12}", str(group or "")):
             raise VoiceError("Dự án không hợp lệ.")
         jobs = sorted((j for j in self.jobs() if j.get("group") == group and j["status"] == "done" and j.get("output")),
-                      key=lambda j: j.get("index", 0))
+                      key=lambda j: (j.get("index", 0), j.get("created", 0), j["id"]))
         if not jobs:
             raise VoiceError("Dự án chưa có file nào xong.")
         target = self.root / "exports"
         target.mkdir(exist_ok=True)
         title = re.sub(r"[^\w\- ]+", "", jobs[0].get("group_title") or "du-an", flags=re.UNICODE).strip()[:50] or "du-an"
-        path = target / f"{title}.zip"
+        path = target / f"{title}_{group[:6]}.zip"
+        seen = set()
         with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
             for job in jobs:
                 file = self.jobs_dir / job["id"] / job["output"]
                 if file.is_file():
                     name = re.sub(r"[^\w\- ]+", "", job["title"], flags=re.UNICODE).strip()[:40] or "dong"
-                    z.write(file, f"{job.get('index', 0):03d}_{name}{file.suffix}")
+                    stem = f"{job.get('index', 0):03d}_{name}"
+                    arcname = f"{stem}{file.suffix}"
+                    suffix_num = 2
+                    while arcname.lower() in seen:
+                        arcname = f"{stem}_{suffix_num}{file.suffix}"
+                        suffix_num += 1
+                    seen.add(arcname.lower())
+                    z.write(file, arcname)
         return path
 
     def retry(self, job_id, again=False):
@@ -1076,6 +1114,7 @@ class VoiceStudio:
             shutil.rmtree(self.jobs_dir / job["id"], ignore_errors=True)
         title = re.sub(r"[^\w\- ]+", "", jobs[0].get("group_title") or "", flags=re.UNICODE).strip()[:50]
         if title:
+            (self.root / "exports" / f"{title}_{group[:6]}.zip").unlink(missing_ok=True)
             (self.root / "exports" / f"{title}.zip").unlink(missing_ok=True)
         return len(jobs)
 

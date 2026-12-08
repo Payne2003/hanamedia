@@ -15,7 +15,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
-from runner import content
+from runner import authz, content
 from runner.gemini_web import GeminiWebRunner
 from runner import gemini_api, openai_api
 from runner.support_chat import SupportChat
@@ -25,7 +25,6 @@ from runner.flow import default_chrome_profile
 from runner.gemini_web import chrome_executable, login_url
 from runner.profiles import SharedProfile
 from runner.engine import Engine
-from runner.claude_web import claude_runner
 from runner.characters import NeedsConfirm
 from runner.media import MediaError, MediaInUse
 from runner import license as licensing
@@ -70,7 +69,7 @@ def open_folder(folder):
     return False
 
 
-ROOT = resource_root()  # web/ (trong bản cài đặt: bên trong gói app)
+ROOT = resource_root()  # tài nguyên đóng gói cùng app (hanaqt/assets…)
 DATA = data_root()      # mã nguồn: data/ cạnh app.py; bản cài đặt: %LOCALAPPDATA%\HanaMedia\data
 
 
@@ -151,8 +150,7 @@ class AppServer(ThreadingHTTPServer):
         """Agent Phân tích xin xem kỹ cảnh khó (review_request.json trong input/<ten>_pack/): trích ảnh liên tiếp từ video gốc
         và ghi review_status.json ngay (vài giây một lần), người dùng không phải cắt ảnh hay sao chép kết quả."""
         from runner import scene_review
-        while True:
-            time.sleep(3)
+        while not self._stop.wait(3):
             try:
                 scene_review.scan(self.workflows.home)
             except Exception:
@@ -161,8 +159,7 @@ class AppServer(ThreadingHTTPServer):
     def narration_auto_loop(self):
         """Thoại phim tự động: bài thoại mới → AI Voice đọc ngay → đọc xong → ghép vào video (chạy nền, 15 giây một lần)."""
         from runner import narration
-        while True:
-            time.sleep(15)
+        while not self._stop.wait(15):
             try:
                 auto = self.narration_auto_settings()
                 if not auto.get("enabled") or not auto.get("profile"):
@@ -249,7 +246,7 @@ class AppServer(ThreadingHTTPServer):
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.secret = secrets.token_urlsafe(32)
         self.folder_lock = threading.Lock()
-        self.character_jobs = {}  # mã việc phân tích nhân vật -> (dự án, Scene ID theo thứ tự đã gửi)
+        self._stop = threading.Event()
         if store.setting("gemini_api_key"):  # Chế độ Gemini API đã bỏ: không giữ khóa API cũ trên máy.
             store.save_setting("gemini_api_key", "")
         self.data_dir = Path(store.path).parent
@@ -282,7 +279,7 @@ class AppServer(ThreadingHTTPServer):
         self.proxy_store = ProxyStoreClient(store, self.key_vault, self.proxy_profiles,
                                             lambda: store.setting("license_token") or None)
         self.gemini_web.api_session = lambda: self.api_session("gemini")
-        # Chatbot hỗ trợ khách: FAQ trước, rồi Gemini (khóa của chủ tool, giới hạn lượt/ngày), hết lượt → Zalo.
+        # Chatbot hỗ trợ khách: FAQ trước, rồi AI Gateway/env (giới hạn lượt/ngày), hết lượt → Zalo.
         self.support = SupportChat(store, allowed=lambda: self.license.allows("create_jobs"))
         from runner import claude_bridge as _bridge
         from runner.workflows import Workflows
@@ -300,12 +297,11 @@ class AppServer(ThreadingHTTPServer):
                                       store.setting("claude_folder") or _bridge.default_folder(), name, slug))
         from runner.voice import VoiceStudio
         self.voice = VoiceStudio(self.data_dir)  # AI Voice (F5-TTS trên máy) — chỉ máy Super Admin dùng
-        threading.Thread(target=self.narration_auto_loop, daemon=True).start()
-        threading.Thread(target=self.review_loop, daemon=True).start()
+        threading.Thread(target=self.narration_auto_loop, name="narration-auto", daemon=True).start()
+        threading.Thread(target=self.review_loop, name="scene-review", daemon=True).start()
         threading.Thread(target=self.refresh_skills, args=(self.workflows.home,), name="skill-refresh", daemon=True).start()
         self.chatgpt_web = chatgpt_runner(self.data_dir / "profiles" / "chatgpt-web")
         self.chatgpt_web.api_session = lambda: self.api_session("chatgpt")
-        self.claude_web = claude_runner(self.data_dir / "profiles" / "claude-web")
         # Tài khoản chung: Gemini, ChatGPT, Flow dùng một hồ sơ Chrome (đăng nhập Google một lần).
         self.shared = SharedProfile(self.data_dir)
         self.gemini_web.gate = self.chatgpt_web.gate = self.shared
@@ -324,11 +320,11 @@ class AppServer(ThreadingHTTPServer):
     def license_watch(self):
         """Máy khách: tải danh sách thu hồi khi mở app rồi mỗi giờ (lỗi mạng thì thử lại sau 10 phút).
         Cùng luồng: kiểm tra bản cập nhật app khi mở app rồi mỗi 6 giờ (chỉ kiểm tra, không tự cài)."""
-        stop = threading.Event()
-        stop.wait(3)
+        if self._stop.wait(3):
+            return
         self.updater.clean_old()  # bộ cài của lần cập nhật trước (đã cài xong)
         last_beat = 0
-        while True:
+        while not self._stop.is_set():
             try:
                 if self.license.needs_check():
                     self.license.check_revocations()
@@ -351,7 +347,7 @@ class AppServer(ThreadingHTTPServer):
                     self.updater.check()
             except Exception:
                 pass
-            stop.wait(60)
+            self._stop.wait(60)
 
     def log_report(self, lines=300):
         """Nhật ký lỗi để người dùng sao chép gửi hỗ trợ: phiên bản, cấu hình máy, phần cuối runner.log và update.log.
@@ -380,12 +376,16 @@ class AppServer(ThreadingHTTPServer):
             return db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0] > 0
 
     def exit_for_update(self):
-        """Bộ cài đã chạy: đóng Chrome của tool rồi tắt app để bộ cài chép đè (bộ cài tự mở lại app)."""
-        for close in (self.engine.close_browsers, self.gemini_web.close, self.chatgpt_web.close, self.claude_web.close):
-            try:
-                close()
-            except Exception:
-                pass
+        """Bộ cài đã chạy: đóng Chrome & worker của tool rồi tắt app để bộ cài chép đè (bộ cài tự mở lại app)."""
+        self._stop.set()
+        for close in (self.engine.close_browsers, self.gemini_web.close, self.chatgpt_web.close,
+                      getattr(getattr(self, "veo", None), "pause", None),
+                      getattr(getattr(self, "voice", None), "stop_worker", None)):
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
         os._exit(0)
 
     def apply_shared(self, enabled):
@@ -454,11 +454,26 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_file(image, "image/jpeg", "inline", image.name, "private, max-age=3600")
 
     def send_file(self, file, content_type, disposition="inline", filename=None, cache_control="private, max-age=60"):
-        """Gửi file (hỗ trợ Range cho video). filename được làm sạch và mã hóa RFC 5987 (chống chèn header)."""
+        """Gửi file (hỗ trợ Range cho video, xử lý đúng file rỗng 0 byte). filename được làm sạch và mã hóa RFC 5987."""
         size = file.stat().st_size
-        start, end, code = 0, size - 1, 200
         range_header = self.headers.get("Range")
-        if range_header and size:
+        if size == 0:
+            if range_header:
+                self.send_response(416)
+                self.send_header("Content-Range", "bytes */0")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.headers_out(200, content_type, 0, cache_control)
+            self.send_header("Accept-Ranges", "bytes")
+            if filename:
+                safe = re.sub(r'[\x00-\x1f\x7f"\\/;]', "", filename).strip() or "media"
+                ascii_name = safe.encode("ascii", "ignore").decode() or "media"
+                self.send_header("Content-Disposition", f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe)}")
+            self.end_headers()
+            return
+        start, end, code = 0, size - 1, 200
+        if range_header:
             match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
             if not match or not any(match.groups()):
                 return self.reply({"error": "Range không hợp lệ."}, 416)
@@ -467,7 +482,10 @@ class Handler(BaseHTTPRequestHandler):
                 start = int(first)
                 end = min(int(last), size - 1) if last else size - 1
             else:
-                start = max(0, size - int(last))
+                suffix_len = int(last)
+                if suffix_len == 0:
+                    return self.reply({"error": "Range vượt quá file."}, 416)
+                start = max(0, size - suffix_len)
             if start >= size or start > end:
                 return self.reply({"error": "Range vượt quá file."}, 416)
             code = 206
@@ -526,7 +544,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def media_mutate(self, method, path):
-        """PATCH/DELETE /api/media/item/<id>, POST /api/media/{upload,delete-batch,open-folder}."""
+        """PATCH/DELETE /api/media/item/<id>, POST /api/media/{upload,delete-batch,restore,open-folder}."""
         media = self.server.store.media
         try:
             if method == "POST" and path == "/api/media/upload":
@@ -560,6 +578,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"ok": True, **media.delete([match.group(1)], body.get("confirmed") is True)})
             if method == "POST" and path == "/api/media/delete-batch":
                 return self.reply({"ok": True, **media.delete(body.get("ids"), body.get("confirmed") is True)})
+            if method == "POST" and path == "/api/media/restore":
+                return self.reply({"ok": True, **media.restore(body.get("ids"))})
             if method == "POST" and path == "/api/media/open-folder":
                 media.root.mkdir(parents=True, exist_ok=True)
                 if not open_folder(media.root):
@@ -575,33 +595,13 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return self.reply({"error": "Không ghi được file vào thư mục dữ liệu. Kiểm tra dung lượng ổ đĩa và quyền ghi."}, 500)
 
-    # Bản quyền: chạy video / tải media cần quyền tương ứng còn hạn. Xem dữ liệu, cài đặt, kích hoạt luôn được phép.
-    JOB_PATHS = {"/api/jobs", "/api/start", "/api/jobs/update", "/api/jobs/apply-settings", "/api/jobs/rerun", "/api/retry",
-                 "/api/jobs/fetch", "/api/login", "/api/accounts/check", "/api/accounts/check-all",
-                 "/api/veo/enqueue", "/api/veo/start", "/api/veo/retry"}
-    MEDIA_PATHS = {"/api/media/upload", "/api/media/delete-batch", "/api/image-upload"}
-
     def required_permission(self, method, path):
-        if method in ("PATCH", "DELETE") and path.startswith("/api/media/item/"):
-            return "upload_media"
-        if path in self.MEDIA_PATHS:
-            return "upload_media"
-        if method == "POST" and path.startswith("/api/muse-training/"):
-            return "create_jobs"  # gửi tin nhắn huấn luyện lên Muse bằng tài khoản của máy này
-        if method == "POST" and path.startswith("/api/references/"):
-            return "create_jobs"  # tạo ảnh qua Muse (tốn lượt), duyệt / gán ảnh vào prompt
-        if path in self.JOB_PATHS or path.startswith("/api/content/") and path not in (
-                "/api/content/web-settings", "/api/content/web-stop"):
-            return "create_jobs"
-        return None
+        return authz.required_permission(method, path)
 
     def license_blocked(self, method, path):
-        """Trả về True (và đã trả lời 403) nếu bản quyền không cho thao tác này."""
-        permission = self.required_permission(method, path)
-        if not permission:
-            return False
+        """Trả về True (và đã trả lời 403) nếu phân quyền / bản quyền tập trung từ chối thao tác này (HIGH-05)."""
         try:
-            self.server.license.check(permission)
+            authz.authorize(self.server.license, method, path, is_owner=self.is_owner())
         except PermissionError as error:
             self.reply({"error": str(error), "license": True}, 403)
             return True
@@ -639,6 +639,9 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("confirm") is not True:
                     raise licensing.LicenseError("Cần xác nhận.")
                 return self.reply({"ok": True, "revocation": manager.delete_account(str(body.get("id")))})
+            if path == "/api/license/rotate":
+                account, token, short = manager.rotate_update_token(str(body.get("id")), body.get("rotate_short", True) is not False)
+                return self.reply({"ok": True, "account": account, "key": token, "short": short})
             if path == "/api/license/publisher":
                 return self.reply({"ok": True, "revocation": manager.set_publisher_token(body.get("token"))})
             if path == "/api/license/publish":
@@ -844,40 +847,8 @@ class Handler(BaseHTTPRequestHandler):
                 job = db.execute("SELECT output FROM jobs WHERE id=? AND status='done'", (job_id,)).fetchone()
             if not job or not job["output"] or not Path(job["output"]).is_file():
                 return self.reply({"error": "File video không còn trong thư mục đã lưu."}, 404)
-            file = Path(job["output"])
-            size = file.stat().st_size
-            start, end, code = 0, size - 1, 200
-            range_header = self.headers.get("Range")
-            if range_header:
-                match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
-                if not match or not any(match.groups()):
-                    return self.reply({"error": "Range không hợp lệ."}, 416)
-                first, last = match.groups()
-                if first:
-                    start = int(first)
-                    end = min(int(last), size - 1) if last else size - 1
-                else:
-                    start = max(0, size - int(last))
-                if start >= size or start > end:
-                    return self.reply({"error": "Range vượt quá file."}, 416)
-                code = 206
-            self.headers_out(code, "video/mp4", end - start + 1)
-            self.send_header("Accept-Ranges", "bytes")
-            if code == 206:
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             disposition = "attachment" if path.startswith("/api/video/") else "inline"
-            self.send_header("Content-Disposition", f'{disposition}; filename="{job_id[:12]}.mp4"')
-            self.end_headers()
-            try:
-                with file.open("rb") as f:
-                    f.seek(start)
-                    remaining = end - start + 1
-                    while remaining and (chunk := f.read(min(1024 * 256, remaining))):
-                        self.wfile.write(chunk)
-                        remaining -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                pass
-            return
+            return self.send_file(Path(job["output"]), "video/mp4", disposition, f"{job_id[:12]}.mp4", cache_control="no-store")
         return self.reply({"error": "Không tìm thấy."}, 404)
 
     def pick_videos(self):
@@ -1027,6 +998,12 @@ class Handler(BaseHTTPRequestHandler):
     def skill_action(self, path, body):
         """POST /api/skills/<thao tác>: AI Skill Center. Quyền kiểm ở SkillCenter.handle (phía backend)."""
         action = path[len("/api/skills/"):]
+        from runner.skillcenter.center import NEEDS
+        if (not self.is_owner() and self.server.license.enforced()
+                and NEEDS.get(action) not in (None, "view")):
+            st = self.server.license.status()
+            if st.get("state") not in ("active", "expiring", "owner", "not_enforced"):
+                return self.reply({"error": st.get("message") or "Cần bản quyền đang hiệu lực để thực hiện thao tác này.", "license": True}, 403)
         try:
             return self.reply(self.server.skills.handle(action, body, self.skill_role(), self.skill_grants()))
         except PermissionError as error:
@@ -1062,6 +1039,8 @@ class Handler(BaseHTTPRequestHandler):
         from runner.workflows import WorkflowError
         flows = self.server.workflows
         slug = str(body.get("slug") or "")
+        if path == "/api/workflows/outline-run" and not slug:
+            slug = "kich-ban"
         limited = not self.is_owner()
         if limited:
             # máy khách: chạy / theo dõi / gửi yêu cầu thay đổi cho workflow được phép (Động vật hoang dã, Kịch bản theo sườn
@@ -1705,19 +1684,18 @@ class Handler(BaseHTTPRequestHandler):
                 engine.login(body["id"])
             elif path == "/api/jobs":
                 count = len(body["prompts"]) if isinstance(body.get("prompts"), list) else 0
-                before = len(store.snapshot()["jobs"])
                 try:
                     reserved = self.server.license.reserve_jobs(count)
                 except PermissionError as error:
                     return self.reply({"error": str(error), "license": True}, 403)
                 try:
-                    store.enqueue(body["prompts"], body["cost"], body["batch"],
-                                  body.get("images"), body.get("mode", "text"), body.get("sources"),
-                                  body.get("scene_ids"), body.get("options"), body.get("append"), body.get("more") is True)
+                    inserted = store.enqueue(body["prompts"], body["cost"], body["batch"],
+                                             body.get("images"), body.get("mode", "text"), body.get("sources"),
+                                             body.get("scene_ids"), body.get("options"), body.get("append"), body.get("more") is True)
                 except Exception:
                     self.server.license.refund_jobs(reserved, count)
                     raise
-                if len(store.snapshot()["jobs"]) == before:  # gửi lại cùng mã yêu cầu: không tính quota lần nữa
+                if inserted == 0:  # gửi lại cùng mã yêu cầu: không tính quota lần nữa
                     self.server.license.refund_jobs(reserved, count)
                 engine.changed.set()
             elif path == "/api/jobs/update":
@@ -1748,31 +1726,24 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Giao diện không hợp lệ.")
                 store.save_setting("theme", body["theme"])
             elif path == "/api/settings/muse-proxy":
-                from runner.muse import validate_proxy
-                import uuid
-                from urllib.parse import urlparse
+                from runner.proxy_profiles import ProxyError, apply_shared, parse_proxy
                 raw = body.get("proxy", "")
                 if not isinstance(raw, str):
                     raise ValueError("Địa chỉ proxy không hợp lệ.")
                 raw = raw.strip()
-                record = None
-                parts = raw.split(":")
-                if len(parts) == 4 and "://" not in raw:
-                    host, port, username, password = parts
-                    proxy = validate_proxy("http://" + host + ":" + port)
-                    if not username or not password or any(ord(c) < 33 or ord(c) > 126 for c in username + password):
-                        raise ValueError("Tên đăng nhập hoặc mật khẩu proxy không hợp lệ.")
-                    record = {"endpoint": proxy, "username": username, "password": password}
+                if not raw:
+                    apply_shared(store, self.server.key_vault, "", "", "")
                 else:
-                    proxy = validate_proxy(raw)
-                    old_record = self.server.key_vault.muse_proxy()
-                    if old_record.get("endpoint") == proxy:
-                        record = old_record
-                if record and urlparse(proxy).scheme != "http":
-                    raise ValueError("Proxy có tên đăng nhập cần dùng HTTP.")
-                self.server.key_vault.save_muse_proxy(record)
-                store.save_setting("muse_proxy", proxy)
-                store.save_setting("muse_proxy_revision", uuid.uuid4().hex)
+                    try:
+                        proxy, username, password = parse_proxy(raw)
+                    except ProxyError as error:
+                        raise ValueError(str(error)) from None
+                    if not username:
+                        old_record = self.server.key_vault.muse_proxy() or {}
+                        if old_record.get("endpoint") == proxy:
+                            username = old_record.get("username", "")
+                            password = old_record.get("password", "")
+                    apply_shared(store, self.server.key_vault, proxy, username, password)
             elif path.startswith("/api/proxy-store/"):
                 return self.proxy_store_post(path[len("/api/proxy-store/"):], body)
             elif path.startswith("/api/proxies/"):
@@ -1997,6 +1968,9 @@ def start_runner(port=8765):
 def stop_runner(server, engine, instance, wait=None):
     """Dừng nhận tác vụ mới, đợi tác vụ đang chạy (tối đa `wait` giây; None = đợi hết), đóng mọi Chrome."""
     import time
+    stop_event = getattr(server, "_stop", None)
+    if stop_event is not None:
+        stop_event.set()
     threads = engine.shutdown()
     deadline = None if wait is None else time.monotonic() + wait
     try:
@@ -2005,12 +1979,26 @@ def stop_runner(server, engine, instance, wait=None):
     except KeyboardInterrupt:
         pass
     finally:
+        for svc_name, method in (("veo", "stop"), ("autorun", "stop"), ("voice", "stop")):
+            svc = getattr(server, svc_name, None)
+            fn = getattr(svc, method, None) if svc is not None else None
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
         engine.close_browsers()
-        server.gemini_web.close()
-        server.chatgpt_web.close()
-        server.claude_web.close()
-        server.server_close()
-        instance.close()
+        for attr in ("gemini_web", "chatgpt_web"):
+            runner_obj = getattr(server, attr, None)
+            if runner_obj is not None:
+                try:
+                    runner_obj.close()
+                except Exception:
+                    pass
+        try:
+            server.server_close()
+        finally:
+            instance.close()
 
 
 def main():
@@ -2020,23 +2008,25 @@ def main():
             index = sys.argv.index(flag)
             return folder_picker.main(sys.argv[index + 1] if len(sys.argv) > index + 1 else None, video=flag == "--pick-video",
                                       plugin=flag == "--pick-plugin", multi="--multi" in sys.argv)
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="HanaMedia / Reelix Studio")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--no-open", action="store_true")
+    parser.add_argument("--server-only", "--no-open", dest="server_only", action="store_true",
+                        help="Chỉ chạy máy chủ backend nội bộ (không mở giao diện Desktop PySide6).")
     args = parser.parse_args()
+    if not args.server_only:
+        import desktop
+        return desktop.main(port=args.port)
     try:
         server, engine, instance = start_runner(args.port)
     except RuntimeError as error:
         print(error)
         return 1
     except OSError:
-        print("Không mở được bộ chạy. Có thể tool đã mở; kiểm tra http://127.0.0.1:8765")
+        print("Không mở được bộ chạy. Có thể tool đã mở; kiểm tra cổng cục bộ hoặc đóng cửa sổ cũ.")
         return 1
-    print(f"Reelix {APP_VERSION}: " + server.origin)
+    print(f"HanaMedia {APP_VERSION} backend: " + server.origin)
     print("Dữ liệu: " + str(DATA))
-    print("Giữ cửa sổ này mở khi đang tạo video. Ctrl+C: dừng nhận thêm và đợi tác vụ đang chạy.")
-    if not args.no_open:
-        webbrowser.open(server.origin)
+    print("Chế độ backend nội bộ (--server-only). Ctrl+C: dừng nhận thêm và đợi tác vụ đang chạy.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

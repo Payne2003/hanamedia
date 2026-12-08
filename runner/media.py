@@ -294,28 +294,88 @@ class MediaLibrary:
             raise MediaError("File không còn trên máy (đã bị xóa hoặc di chuyển bên ngoài tool).")
         return path, row["mime_type"], row
 
+    @staticmethod
+    def _table_exists(db, name):
+        return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+    @staticmethod
+    def _json_tokens(raw):
+        try:
+            data = json.loads(raw or "[]")
+        except (TypeError, ValueError):
+            return []
+        return [t for t in data if isinstance(t, str) and MEDIA_ID.fullmatch(t)] if isinstance(data, list) else []
+
     def usage(self, db, media_ids):
-        """{media_id: {"running": n, "jobs": [...], "characters": [...]}} cho các ảnh đang được dùng."""
+        """{media_id: {"running": n, "jobs": [...], "characters": [...], "scenes": [...], "tasks": [...], "settings": [...]}}
+        cho mọi ảnh đang được dùng bởi prompt, nhân vật, ảnh cảnh (scene_refs), tác vụ tham chiếu/QC hoặc thanh hỗ trợ."""
         wanted = set(media_ids)
         result = {}
-        for job in db.execute("SELECT id,ordinal,status,images,scene_id FROM jobs WHERE images!='[]'"):
-            try:
-                tokens = set(json.loads(job["images"] or "[]")) & wanted
-            except (TypeError, ValueError):
-                continue
-            for token in tokens:
-                entry = result.setdefault(token, {"running": 0, "jobs": [], "characters": []})
+        if not wanted:
+            return result
+
+        def slot(token):
+            return result.setdefault(token, {"running": 0, "jobs": [], "characters": [], "scenes": [], "tasks": [], "settings": []})
+
+        job_cols = {r["name"] for r in db.execute("PRAGMA table_info(jobs)")}
+        sel_cols = "id,ordinal,status,images,scene_id" + (",ref_images" if "ref_images" in job_cols else "")
+        for job in db.execute(f"SELECT {sel_cols} FROM jobs"):
+            found = set(self._json_tokens(job["images"]))
+            if "ref_images" in job_cols:
+                found.update(self._json_tokens(job["ref_images"]))
+            for token in found & wanted:
+                entry = slot(token)
                 entry["jobs"].append({"id": job["id"], "name": f"Prompt {job['ordinal'] + 1}", "status": job["status"],
                                       "scene_id": job["scene_id"]})
                 if job["status"] == "running":
                     entry["running"] += 1
-        if wanted:
-            marks = ",".join("?" * len(wanted))
+
+        marks = ",".join("?" * len(wanted))
+        wanted_list = list(wanted)
+        if self._table_exists(db, "character_assets") and self._table_exists(db, "characters"):
             for asset in db.execute(f"""SELECT a.image_token,c.id,c.name FROM character_assets a
                                         JOIN characters c ON c.id=a.character_id WHERE a.image_token IN ({marks})""",
-                                    list(wanted)):
-                entry = result.setdefault(asset["image_token"], {"running": 0, "jobs": [], "characters": []})
-                entry["characters"].append({"id": asset["id"], "name": asset["name"]})
+                                    wanted_list):
+                slot(asset["image_token"])["characters"].append({"id": asset["id"], "name": asset["name"]})
+
+        if self._table_exists(db, "scene_refs") and self._table_exists(db, "scenes"):
+            for ref in db.execute(f"""SELECT r.id,r.image_token,r.status,s.id AS scene_id,s.ordinal,s.code
+                                      FROM scene_refs r LEFT JOIN scenes s ON s.id=r.scene_id
+                                      WHERE r.image_token IN ({marks})""", wanted_list):
+                label = ref["code"] or (f"Cảnh {ref['ordinal'] + 1}" if ref["ordinal"] is not None else ref["scene_id"])
+                slot(ref["image_token"])["scenes"].append({"id": ref["id"], "scene_id": ref["scene_id"],
+                                                          "name": label, "status": ref["status"]})
+
+        if self._table_exists(db, "reference_tasks"):
+            for task in db.execute("SELECT id,kind,target_id,status,inputs,result_token FROM reference_tasks"):
+                task_tokens = set(self._json_tokens(task["inputs"]))
+                if task["result_token"] and MEDIA_ID.fullmatch(str(task["result_token"])):
+                    task_tokens.add(task["result_token"])
+                for token in task_tokens & wanted:
+                    entry = slot(token)
+                    entry["tasks"].append({"id": task["id"], "kind": task["kind"], "target_id": task["target_id"],
+                                           "status": task["status"]})
+                    if task["status"] in ("waiting", "running"):
+                        entry["running"] += 1
+
+        if self._table_exists(db, "reference_qc"):
+            for qc in db.execute(f"SELECT id,kind,target_id,image_token,status FROM reference_qc WHERE image_token IN ({marks})",
+                                 wanted_list):
+                entry = slot(qc["image_token"])
+                entry["tasks"].append({"id": qc["id"], "kind": "qc:" + str(qc["kind"]), "target_id": qc["target_id"],
+                                       "status": qc["status"]})
+                if qc["status"] in ("pending", "running"):
+                    entry["running"] += 1
+
+        if self._table_exists(db, "settings"):
+            support = db.execute("SELECT value FROM settings WHERE key='support_bar'").fetchone()
+            if support:
+                try:
+                    qr = (json.loads(support[0]) or {}).get("qr")
+                except (TypeError, ValueError):
+                    qr = None
+                if qr in wanted:
+                    slot(qr)["settings"].append({"key": "support_bar", "name": "Ảnh QR thanh hỗ trợ"})
         return result
 
     def public(self, row, usage=None):
@@ -328,6 +388,7 @@ class MediaLibrary:
             "updated_at": row["updated_at"], "linked_character_id": row["linked_character_id"],
             "linked_job_id": row["linked_job_id"], "linked_scene_id": row["linked_scene_id"],
             "used_by_jobs": len(usage.get("jobs", [])), "used_by_characters": len(usage.get("characters", [])),
+            "used_by_scenes": len(usage.get("scenes", [])), "used_by_tasks": len(usage.get("tasks", [])),
             "running": usage.get("running", 0), "available": self.path(row) is not None,
         }
 
@@ -336,7 +397,11 @@ class MediaLibrary:
         with self.store.connect() as db:
             usage = self.usage(db, [media_id]).get(media_id, {})
         item = self.public(row, usage)
-        item["jobs"], item["characters"] = usage.get("jobs", []), usage.get("characters", [])
+        item["jobs"] = usage.get("jobs", [])
+        item["characters"] = usage.get("characters", [])
+        item["scenes"] = usage.get("scenes", [])
+        item["tasks"] = usage.get("tasks", [])
+        item["settings"] = usage.get("settings", [])
         return item
 
     def list(self, media_type=None, category=None, query="", source=None, limit=2000):
@@ -389,19 +454,39 @@ class MediaLibrary:
 
     # ---- xóa -----------------------------------------------------------------------------------------------------
     def referenced(self, db):
-        """Token ảnh mà hệ thống còn dùng ngoài thư viện (prompt, nhân vật, thư viện ảnh cũ)."""
+        """Mọi token ảnh hệ thống còn tham chiếu (jobs.images, jobs.ref_images, character_assets, scene_refs,
+        reference_tasks, reference_qc, support_bar)."""
         tokens = set()
-        for row in db.execute("SELECT images FROM jobs WHERE images!='[]'"):
-            try:
-                tokens.update(json.loads(row["images"] or "[]"))
-            except (TypeError, ValueError):
-                continue
+        job_cols = {r["name"] for r in db.execute("PRAGMA table_info(jobs)")}
+        sel_cols = "images" + (",ref_images" if "ref_images" in job_cols else "")
+        for row in db.execute(f"SELECT {sel_cols} FROM jobs"):
+            tokens.update(self._json_tokens(row["images"]))
+            if "ref_images" in job_cols:
+                tokens.update(self._json_tokens(row["ref_images"]))
         tokens.update(self.store.characters.referenced_tokens(db))
+        if self._table_exists(db, "scene_refs"):
+            tokens.update(r["image_token"] for r in db.execute("SELECT image_token FROM scene_refs") if r["image_token"])
+        if self._table_exists(db, "reference_tasks"):
+            for r in db.execute("SELECT inputs,result_token FROM reference_tasks"):
+                tokens.update(self._json_tokens(r["inputs"]))
+                if r["result_token"]:
+                    tokens.add(r["result_token"])
+        if self._table_exists(db, "reference_qc"):
+            tokens.update(r["image_token"] for r in db.execute("SELECT image_token FROM reference_qc") if r["image_token"])
+        if self._table_exists(db, "settings"):
+            support = db.execute("SELECT value FROM settings WHERE key='support_bar'").fetchone()
+            if support:
+                try:
+                    qr = (json.loads(support[0]) or {}).get("qr")
+                    if qr:
+                        tokens.add(qr)
+                except (TypeError, ValueError):
+                    pass
         return tokens
 
     def delete(self, media_ids, confirmed=False):
-        """Xóa khỏi thư viện. Từ chối ảnh mà tác vụ đang chạy dùng. Ảnh còn được prompt/nhân vật dùng cần confirmed=True;
-        khi đó chỉ ẩn khỏi thư viện và giữ file. Video do tool tạo: chỉ bỏ khỏi thư viện, KHÔNG xóa file kết quả."""
+        """Xóa khỏi thư viện. Từ chối ảnh đang được tác vụ chạy sử dụng. Ảnh còn được prompt / nhân vật / ảnh cảnh /
+        Reference Studio dùng cần confirmed=True; khi đó chỉ ẩn (soft delete) và GIỮ nguyên file để tránh mất dữ liệu."""
         if (not isinstance(media_ids, list) or not 1 <= len(media_ids) <= 500 or
                 any(not isinstance(item, str) or not MEDIA_ID.fullmatch(item) for item in media_ids)):
             raise MediaError("Chọn từ 1 đến 500 media hợp lệ để xóa.")
@@ -420,28 +505,61 @@ class MediaLibrary:
                                  ". Đợi tác vụ xong rồi thử lại.")
             dependent = {row["media_id"]: usage[row["media_id"]] for row in rows if row["media_id"] in usage}
             if dependent and not confirmed:
-                raise MediaInUse(f"{len(dependent)} ảnh đang được prompt hoặc nhân vật dùng. Ảnh sẽ chỉ bị ẩn khỏi thư viện, "
-                                 "file được giữ để prompt/nhân vật không bị mất ảnh.", dependent)
+                raise MediaInUse(f"{len(dependent)} ảnh đang được prompt, nhân vật hoặc cảnh tham chiếu dùng. "
+                                 "Ảnh sẽ chỉ bị ẩn khỏi thư viện, file được giữ nguyên để không mất dữ liệu.", dependent)
+            all_referenced = self.referenced(db)
             removed = hidden = 0
             for row in rows:
                 in_data = not row["storage_root"]
-                if row["media_type"] == "image" and in_data and row["media_id"] not in dependent:
+                still_used = row["media_id"] in dependent or row["media_id"] in all_referenced
+                if row["media_type"] == "image" and in_data and not still_used:
                     db.execute("DELETE FROM media WHERE media_id=?", (row["media_id"],))
                     db.execute("DELETE FROM image_library WHERE token=?", (row["media_id"],))
                     path = self.path(row)
                     if path:
                         files.append(path)
                     removed += 1
-                else:  # còn được dùng, hoặc là file kết quả ngoài thư mục dữ liệu: chỉ ẩn, không xóa file
+                else:  # còn được dùng, hoặc là file kết quả ngoài thư mục dữ liệu: chỉ ẩn (soft delete), không xóa file
                     db.execute("UPDATE media SET hidden=1,updated_at=? WHERE media_id=?", (time.time(), row["media_id"]))
-                    db.execute("DELETE FROM image_library WHERE token=?", (row["media_id"],))  # file do prompt/nhân vật giữ
+                    db.execute("DELETE FROM image_library WHERE token=?", (row["media_id"],))
                     hidden += 1
         for path in files:
             path.unlink(missing_ok=True)
         return {"deleted": removed, "hidden": hidden}
 
+    def restore(self, media_ids):
+        """Khôi phục các media đã ẩn (soft delete) nếu file vẫn còn trên đĩa."""
+        if (not isinstance(media_ids, list) or not 1 <= len(media_ids) <= 500 or
+                any(not isinstance(item, str) or not MEDIA_ID.fullmatch(item) for item in media_ids)):
+            raise MediaError("Chọn từ 1 đến 500 media hợp lệ để khôi phục.")
+        media_ids = list(dict.fromkeys(media_ids))
+        restored = 0
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            marks = ",".join("?" * len(media_ids))
+            rows = db.execute(f"SELECT * FROM media WHERE media_id IN ({marks}) AND hidden=1", media_ids).fetchall()
+            now = time.time()
+            for row in rows:
+                if self.path(row) is not None:
+                    db.execute("UPDATE media SET hidden=0,updated_at=? WHERE media_id=?", (now, row["media_id"]))
+                    restored += 1
+        return {"restored": restored}
+
+    def integrity_check(self):
+        """Kiểm tra tính toàn vẹn giữa bảng media, tham chiếu và file thực tế trên đĩa."""
+        missing_files, dangling_refs = [], []
+        with self.store.connect() as db:
+            rows = db.execute("SELECT * FROM media WHERE hidden=0").fetchall()
+            for row in rows:
+                if self.path(row) is None:
+                    missing_files.append({"id": row["media_id"], "name": row["display_name"], "path": row["relative_path"]})
+            for token in sorted(self.referenced(db)):
+                if MEDIA_ID.fullmatch(str(token)) and not self.store.image_file(token):
+                    dangling_refs.append(token)
+        return {"ok": not missing_files and not dangling_refs, "missing_files": missing_files, "dangling_refs": dangling_refs}
+
     def purge_hidden(self):
-        """Khi khởi động: ảnh đã ẩn mà không còn ai dùng thì xóa hẳn bản ghi và file."""
+        """Khi khởi động: ảnh đã ẩn mà không còn bất kỳ bảng nào tham chiếu mới xóa hẳn bản ghi và file."""
         files = []
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")

@@ -365,10 +365,12 @@ class AgentsPage(Page):
             bool(c.get("review_required")) and r.get("script_review") != "Approved" and str(r.get("file") or "").lower().endswith(".json"))
 
     def poll_claude(self):
-        if self.claude_busy or not self.api.ready:
+        if self.claude_busy or not self.api.ready or getattr(self, "_polling_claude", False):
             return
+        self._polling_claude = True
 
         def ok(r):
+            self._polling_claude = False
             self.claude = r
             self.render_claude()
             self.show_notice(r.get("notices") or [])
@@ -378,7 +380,10 @@ class AgentsPage(Page):
                     if (not item.get("imported") and not item.get("folder_imported") and not item.get("error")
                             and not item.get("review_pending") and not self.blocked(item) and now - float(item.get("updated") or 0) > 40):
                         self.claude_import(item["path"], item.get("signature"), auto=True)
-        self._async(lambda: self.api.post("/api/claude/status", {}), ok, lambda _e: None)
+
+        def fail(_e):
+            self._polling_claude = False
+        self._async(lambda: self.api.post("/api/claude/status", {}), ok, fail)
 
     def render_claude(self):
         c = self.claude
@@ -683,13 +688,18 @@ class AgentsPage(Page):
                           ("conductor", n("conductor")), ("studio", n("studio")), ("done", "Hoàn tất")])
 
     def poll_agents(self):
-        if not self.visible_now or not self.api.ready:
+        if not self.visible_now or not self.api.ready or getattr(self, "_polling_agents", False):
             return
+        self._polling_agents = True
 
         def ok(r):
+            self._polling_agents = False
             self.board = r.get("board") or []
             self.render_agents()
-        self._async(lambda: self.api.post("/api/claude/board", {"workflow": self.wf["slug"]}), ok, lambda _e: None)
+
+        def fail(_e):
+            self._polling_agents = False
+        self._async(lambda: self.api.post("/api/claude/board", {"workflow": self.wf["slug"]}), ok, fail)
         if self.wf["owner"]:
             self.poll_workflow()
 

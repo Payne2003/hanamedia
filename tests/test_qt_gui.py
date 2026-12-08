@@ -47,7 +47,7 @@ SMOKE = textwrap.dedent(r'''
     stray = StrayWindows()
     qapp.installEventFilter(stray)
     w = None
-    w = MainWindow(client, "HANA MEDIA test", os.path.join(sys.argv[1], "web", "logo.png"))
+    w = MainWindow(client, "HANA MEDIA test", os.path.join(sys.argv[1], "hanaqt", "assets", "logo.png"))
     w.resize(1500, 950); w.show()
     keys = list(w.pages)
     def step(i=0):
@@ -118,6 +118,7 @@ class StudioImageAssignments(unittest.TestCase):
         self.assertEqual(page.prompt_images[0]["prompt"], "a")
 
 
+@unittest.skipUnless(HAS_QT, "chưa cài PySide6")
 class QtWidgetsLayout(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -248,6 +249,7 @@ class QtSmoke(unittest.TestCase):
             self.assertIn(key, pages)
 
 
+@unittest.skipUnless(HAS_QT, "chưa cài PySide6")
 class StudioFixedImagesApplyToQueue(unittest.TestCase):
     """Chọn / bỏ ảnh nhân vật cố định ở Studio: gọi API áp cho prompt đang chờ (chỉ ảnh), báo rõ prompt vượt 10 ảnh."""
 

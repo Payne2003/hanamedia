@@ -70,7 +70,7 @@ class RefCard(QFrame):
         self.setMinimumWidth(200)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
-    def show(self, title, state, sub, token, caption="", actions=(), qc=("", "muted")):
+    def set_card(self, title, state, sub, token, caption="", actions=(), qc=("", "muted")):
         sig = (title, tuple(state), sub, token, caption, tuple(qc), tuple((a[0], a[2]) for a in actions))
         if sig == getattr(self, "_sig", None) and not self.isHidden():
             return  # không đổi gì: không dựng lại nút / ảnh (trang làm mới mỗi 3 giây)
@@ -135,7 +135,7 @@ class CardGrid(QWidget):
             card.hide()
             self.cards.append(card)
         for card, item in zip(self.cards, items):
-            card.show(**item)
+            card.set_card(**item)
         for card in self.cards[len(items):]:
             card.hide()
         self.count = len(items)

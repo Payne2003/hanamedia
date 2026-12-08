@@ -161,10 +161,18 @@ INSTALL = {
 }
 
 
+def _safe_title(title):
+    return re.sub(r'["&|<>^%\r\n]+', " ", str(title or "HanaMedia")).strip()[:80] or "HanaMedia"
+
+
 def open_terminal(command, title="HanaMedia"):
     """Mở một cửa sổ dòng lệnh thấy được để chủ máy theo dõi / nhập (đăng nhập, cài đặt)."""
+    import shlex
+    safe_title = _safe_title(title)
     if WINDOWS:
-        subprocess.Popen(f'start "{title}" cmd /k {command}', shell=True)
+        new_console = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+        # Không dùng shell=True: mở cmd.exe trực tiếp trong cửa sổ console mới để tránh command injection qua `start`.
+        subprocess.Popen(["cmd.exe", "/k", f"title {safe_title} & {command}"], creationflags=new_console)
     elif sys.platform == "darwin":
         script = command.replace("\\", "\\\\").replace('"', '\\"')
         subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "{script}"',
@@ -184,19 +192,22 @@ def install(what):
 
 
 def login(name):
+    import shlex
     path = find(name)
     if not path:
         raise ValueError(f"Máy chưa có {'Claude Code' if name == 'claude' else 'Codex'}. Bấm Cài trước.")
-    quoted = f'"{path}"' if " " in path else path
-    open_terminal(f"{quoted} auth login" if name == "claude" else f"{quoted} login", "HanaMedia - dang nhap")
+    args = [path, "auth", "login"] if name == "claude" else [path, "login"]
+    cmd = subprocess.list2cmdline(args) if WINDOWS else shlex.join(args)
+    open_terminal(cmd, "HanaMedia - dang nhap")
 
 
 def watch_log(path, title="HanaMedia - Claude / Codex dang chay"):
     """Cửa sổ dòng lệnh hiện trực tiếp nhật ký lần chạy (Claude / Codex vẫn chạy nền, cửa sổ chỉ để xem)."""
+    import shlex
     path = str(path)
     if WINDOWS:
         safe = path.replace("'", "''")
         open_terminal(f"powershell -NoProfile -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
                       f"Get-Content -LiteralPath '{safe}' -Wait -Encoding UTF8\"", title)
     else:
-        open_terminal("tail -n +1 -f '" + path.replace("'", "'\\''") + "'", title)
+        open_terminal(f"tail -n +1 -f {shlex.quote(path)}", title)

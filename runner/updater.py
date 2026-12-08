@@ -280,13 +280,29 @@ class Updater:
         threading.Thread(target=self.install_worker, daemon=True).start()
         return self.status()
 
+    def verify_signature(self, name, digest_hex, sig_text):
+        """Xác minh chữ ký số Ed25519 tùy chọn nếu bản phát hành đính kèm và có khóa gốc tin cậy."""
+        if not sig_text:
+            return None
+        from . import license as licensing
+        from . import license_trust
+        trusted = {licensing.key_id(licensing.unb64(k)): licensing.unb64(k) for k in license_trust.TRUSTED_KEYS}
+        if not trusted:
+            return None
+        payload = licensing.verify(sig_text, trusted)
+        if payload.get("asset") != name or str(payload.get("sha256") or "").lower() != digest_hex.lower():
+            raise ValueError("Chữ ký số bản phát hành không khớp bộ cài. Đã hủy cập nhật.")
+        return payload
+
     def download(self):
         """Tải bộ cài: tải tiếp phần dở khi mạng rớt, thử lại; không được thì nhờ curl.exe của Windows.
-        Bộ cài chỉ được chạy khi khớp kích thước và mã SHA-256 GitHub công bố."""
+        BẮT BUỘC có mã SHA-256 hợp lệ từ bản phát hành và khớp 100% trước khi cho phép chạy bộ cài."""
         asset = self.asset
         name, size = str(asset["name"]), int(asset.get("size") or 0)
         digest = str(asset.get("digest") or "")
         expected = digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else ""
+        if not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise ValueError("Bản phát hành thiếu mã kiểm tra SHA-256 hợp lệ. Đã dừng cập nhật để đảm bảo an toàn.")
         self.dir.mkdir(parents=True, exist_ok=True)
         target, part = self.dir / name, self.dir / (name + ".part")
         part.unlink(missing_ok=True)
@@ -303,9 +319,6 @@ class Updater:
             if wait:
                 self.sleep(wait)
         else:
-            if not expected:
-                part.unlink(missing_ok=True)
-                raise ValueError("Không tải được bộ cài (mạng/VPN). Tắt VPN hoặc đợi mạng ổn định rồi bấm Cập nhật lại.")
             try:
                 self.set(progress=0)
                 self.log("Tải bằng curl.exe của Windows.")
@@ -323,9 +336,12 @@ class Updater:
         with open(part, "rb") as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 hasher.update(chunk)
-        if expected and hasher.hexdigest() != expected:
+        actual = hasher.hexdigest().lower()
+        if actual != expected:
             part.unlink(missing_ok=True)
-            raise ValueError("Bộ cài tải về không khớp mã kiểm tra của GitHub. Đã hủy, không cài.")
+            raise ValueError("Bộ cài tải về không khớp mã kiểm tra SHA-256 của GitHub. Đã hủy, không cài.")
+        if asset.get("signature"):
+            self.verify_signature(name, actual, str(asset["signature"]))
         os.replace(part, target)
         return target
 

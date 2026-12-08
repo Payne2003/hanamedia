@@ -84,17 +84,18 @@ class MediaCard(QFrame):
         if not item.get("available"):
             self.art.set("status", status_icon="alert", status_text="File không còn trên máy", caption=caption)
         elif image:
-            px = self.page.thumbs.get(item["id"])
-            self.art.set("image" if px else "status", status_icon="image", status_text="Đang tải ảnh…", caption=caption, badge=badge, pixmap=px)
-            if not px:
-                self.page.thumb(item["id"])
+            path = f"/api/media/item/{item['id']}/thumbnail"
+            self._poster = path
+            self.art.set("status", status_icon="image", status_text="Đang tải ảnh…", caption=caption, badge=badge)
+            load_pixmap(self.page.api, path, lambda px, p=path: self._poster == p and self.art.set_pixmap(px))
         else:
             self.art.set("video", seed=item["id"], caption=caption, badge=badge, play=True)
             path = f"/api/media/item/{item['id']}/thumbnail"  # ảnh bìa = khung hình thật của video
             self._poster = path
             load_pixmap(self.page.api, path, lambda px, p=path: self._poster == p and self.art.set_pixmap(px))
         self.name.setText(str(item.get("display_name") or ""))
-        used = int(item.get("used_by_jobs") or 0) + int(item.get("used_by_characters") or 0)
+        used = (int(item.get("used_by_jobs") or 0) + int(item.get("used_by_characters") or 0)
+                + int(item.get("used_by_scenes") or 0) + int(item.get("used_by_tasks") or 0))
         tags = [CATEGORIES.get(item.get("category"), "") if image else "Video", SOURCES.get(item.get("source_type"), "")]
         if item.get("running"):
             tags.append("Đang chạy")
@@ -382,11 +383,17 @@ class MediaPage(Page):
         def handled(result):
             if result.get("needs_confirm"):
                 deps = list(result["dependencies"].values())
-                jobs = {j.get("name") for d in deps for j in d.get("jobs", [])}
-                chars = {c.get("name") for d in deps for c in d.get("characters", [])}
-                detail = "\n".join(x for x in (f"Prompt: {', '.join(sorted(jobs)[:8])}" if jobs else "",
-                                                f"Nhân vật: {', '.join(sorted(chars)[:8])}" if chars else "") if x)
-                if not confirm(self, f"{result['error']}\n\n{detail}\n\nVẫn bỏ khỏi thư viện?"):
+                jobs = {j.get("name") for d in deps for j in d.get("jobs", []) if j.get("name")}
+                chars = {c.get("name") for d in deps for c in d.get("characters", []) if c.get("name")}
+                scenes = {s.get("name") for d in deps for s in d.get("scenes", []) if s.get("name")}
+                tasks = {t.get("name") for d in deps for t in d.get("reference_tasks", []) if t.get("name")}
+                detail = "\n".join(x for x in (
+                    f"Prompt: {', '.join(sorted(jobs)[:8])}" if jobs else "",
+                    f"Nhân vật: {', '.join(sorted(chars)[:8])}" if chars else "",
+                    f"Cảnh (Reference Studio): {', '.join(sorted(scenes)[:8])}" if scenes else "",
+                    f"Tác vụ tạo ảnh: {', '.join(sorted(tasks)[:8])}" if tasks else "",
+                ) if x)
+                if not confirm(self, f"{result['error']}\n\n{detail}\n\nVẫn ẩn khỏi thư viện (file gốc sẽ được giữ an toàn cho nơi đang dùng)?"):
                     return
                 return self.call(lambda: self.api.post("/api/media/delete-batch", {"ids": ids, "confirmed": True}), done, refresh=False)
             done(result)

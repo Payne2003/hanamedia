@@ -453,15 +453,14 @@ class VideoReview:
             phase = f"Agent duyệt: ĐẠT {report['score']}/100"
         elif action == "retry":
             attempt = (job["review_retries"] or 0) + 1
-            with self.store.connect() as db:
-                db.execute("UPDATE jobs SET review_retries=? WHERE id=?", (attempt, job["id"]))
             try:
                 self.store.rerun(job["id"])
             except ValueError:
                 return
             with self.store.connect() as db:
-                db.execute("UPDATE jobs SET phase=?,updated=? WHERE id=? AND status='waiting'",
-                           (f"Agent yêu cầu tạo lại ({attempt}/{config['max_retries']}): {self.reason(report)[:120]}", now, job["id"]))
+                db.execute("UPDATE jobs SET review_retries=?,phase=?,updated=? WHERE id=? AND status='waiting'",
+                           (attempt, f"Agent yêu cầu tạo lại ({attempt}/{config['max_retries']}): {self.reason(report)[:120]}",
+                            now, job["id"]))
             return
         else:
             phase = (f"Agent: CHƯA ĐẠT {report['score']}/100 — {self.reason(report)[:120]}"

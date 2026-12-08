@@ -354,6 +354,11 @@ class VoicePage(Page):
     def on_hide(self):
         super().on_hide()
         self.timer.stop()
+        if self._player is not None:
+            try:
+                self._player.stop()
+            except Exception:
+                pass
 
     def open_group(self, group):
         self.group = group
@@ -369,10 +374,19 @@ class VoicePage(Page):
         return run_async(lambda: self.api.post(path, body), finished, lambda e: self.toast(e, True))
 
     def load(self):
+        if getattr(self, "_loading", False):
+            return
+        self._loading = True
+
         def got(d):
+            self._loading = False
             self.data = d
             self.render()
-        run_async(lambda: self.api.post("/api/voice/status", {}), got, lambda e: self.engine_text.setText(str(e)))
+
+        def fail(e):
+            self._loading = False
+            self.engine_text.setText(str(e))
+        run_async(lambda: self.api.post("/api/voice/status", {}), got, fail)
 
     # ------------------------------------------------------------------ cài đặt
     def save_va(self):
@@ -393,8 +407,12 @@ class VoicePage(Page):
     def render_controls(self):
         v = self.va
         for k, (s, lab, _text, _name) in self.sliders.items():
+            val = v.get(k)
+            if val is None:
+                val = VA_DEFAULT[k]
+                v[k] = val
             s.blockSignals(True)
-            s.set_real(v[k])
+            s.set_real(val)
             s.blockSignals(False)
             lab.setText({"speed": f"{float(v['speed']):.2f}×", "nfe": str(int(v["nfe"])), "gap": f"{float(v['gap']):.2f} giây",
                          "music_volume": f"{round(float(v['music_volume']) * 100)}%"}[k])
@@ -426,7 +444,8 @@ class VoicePage(Page):
     def load_presets(self):
         def got(r):
             self.presets, self.sounds = r.get("presets") or [], r.get("sounds") or []
-            keep = self.preset.currentData()
+            keep = getattr(self, "_select_preset_id", None) or self.preset.currentData()
+            self._select_preset_id = None
             self.preset.clear()
             self.preset.addItem("— Chọn mẫu —", "")
             for p in self.presets:
@@ -445,9 +464,16 @@ class VoicePage(Page):
         p = next((x for x in self.presets if x.get("id") == self.preset.currentData()), None)
         if not p:
             return
-        self.va.update(speed=p.get("speed"), nfe=p.get("nfe"), gap=p.get("gap"), format=p.get("format"), split=p.get("split") or self.va["split"],
-                       music_id=p.get("music_id") or "", music_volume=p.get("music_volume") if p.get("music_volume") is not None else .12,
-                       normalize=p.get("normalize") is not False)
+        self.va.update(
+            speed=p.get("speed") if p.get("speed") is not None else VA_DEFAULT["speed"],
+            nfe=p.get("nfe") if p.get("nfe") is not None else VA_DEFAULT["nfe"],
+            gap=p.get("gap") if p.get("gap") is not None else VA_DEFAULT["gap"],
+            format=p.get("format") or VA_DEFAULT["format"],
+            split=p.get("split") or self.va["split"],
+            music_id=p.get("music_id") or "",
+            music_volume=p.get("music_volume") if p.get("music_volume") is not None else VA_DEFAULT["music_volume"],
+            normalize=p.get("normalize") is not False,
+        )
         if p.get("voice") and any(v.get("id") == p["voice"] for v in (self.data or {}).get("profiles") or []):
             self.va["voice"] = p["voice"]
         self.save_va()
@@ -467,9 +493,8 @@ class VoicePage(Page):
         def done(r):
             self.presets = r.get("presets") or []
             saved = next((p for p in self.presets if p.get("name") == name), None)
+            self._select_preset_id = saved.get("id") if saved else None
             self.load_presets()
-            if saved:
-                QTimer.singleShot(400, lambda: self.preset.setCurrentIndex(max(0, self.preset.findData(saved.get("id")))))
         self._post("/api/voice/save-preset", body, done, "Đã lưu mẫu cài đặt.")
 
     def delete_preset(self):

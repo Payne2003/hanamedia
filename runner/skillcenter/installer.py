@@ -83,9 +83,12 @@ def environment(which=shutil.which, run=subprocess.run, check_login=True):
 
 # ---- nhập an toàn ----
 def _check_member(info):
-    name = info.filename.replace("\\", "/")
+    raw = str(info.filename or "")
+    if "\x00" in raw:
+        raise InstallError(f"Đường dẫn không an toàn trong zip: {raw!r}")
+    name = raw.replace("\\", "/")
     path = PurePosixPath(name)
-    if name.startswith("/") or (len(name) > 1 and name[1] == ":") or ".." in path.parts:
+    if not name or name.startswith("/") or (len(name) > 1 and name[1] == ":") or ".." in path.parts:
         raise InstallError(f"Đường dẫn không an toàn trong zip: {name}")
     mode = info.external_attr >> 16
     if stat.S_ISLNK(mode):
@@ -100,7 +103,7 @@ def _check_member(info):
 
 
 def safe_extract(zip_path, dest):
-    """Giải nén có kiểm tra: không thoát thư mục đích, không symlink, giới hạn số file / dung lượng / tỉ lệ nén."""
+    """Giải nén có kiểm tra: không thoát thư mục đích, không symlink, giới hạn số file / dung lượng thực / tỉ lệ nén."""
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     root = dest.resolve()
@@ -108,6 +111,7 @@ def safe_extract(zip_path, dest):
         archive = zipfile.ZipFile(zip_path)
     except (zipfile.BadZipFile, OSError) as error:
         raise InstallError(f"Không mở được file zip: {error}") from None
+    total_written = 0
     with archive:
         members = archive.infolist()
         if len(members) > MAX_FILES:
@@ -129,8 +133,13 @@ def safe_extract(zip_path, dest):
                     if not chunk:
                         break
                     written += len(chunk)
+                    total_written += len(chunk)
                     if written > MAX_FILE:
                         raise InstallError(f"File quá lớn trong zip: {name}")
+                    if total_written > MAX_TOTAL:
+                        raise InstallError("Zip giải nén ra quá lớn.")
+                    if info.compress_size > 0 and written > 65536 and written / info.compress_size > MAX_RATIO:
+                        raise InstallError(f"Tỉ lệ nén bất thường (nghi zip bomb): {name}")
                     out.write(chunk)
     return dest
 

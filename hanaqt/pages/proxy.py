@@ -311,16 +311,42 @@ class CheckoutDialog(QDialog):
         ll.addWidget(field("Số lượng", self.qty))
         ll.addWidget(label("Phương thức thanh toán", "fieldLabel", wrap=False))
         self.methods = []
-        for key, text, enabled in (("sandbox", "Cổng SANDBOX (minh họa, không trừ tiền thật)", page.sandbox),
-                                   ("bank", "Chuyển khoản ngân hàng — chưa kết nối", False),
-                                   ("wallet", "Ví điện tử (MoMo / VNPay) — chưa kết nối", False)):
-            r = QRadioButton(text)
-            r.setEnabled(enabled)
-            r.setProperty("method", key)
+        raw_methods = list(getattr(page, "payment_methods", None) or [])
+        if not raw_methods:
+            raw_methods = [
+                {"id": "sandbox", "name": "Cổng SANDBOX (minh họa, không trừ tiền thật)",
+                 "mode": "sandbox", "status": "available" if page.sandbox else "disabled", "enabled": bool(page.sandbox)},
+                {"id": "bank", "name": "Chuyển khoản ngân hàng", "mode": "production", "status": "unconfigured", "enabled": False},
+                {"id": "wallet", "name": "Ví điện tử (MoMo / VNPay)", "mode": "production", "status": "unconfigured", "enabled": False},
+            ]
+        status_note = {"available": "", "unconfigured": " — chưa cấu hình", "disabled": " — tạm vô hiệu hóa"}
+        first_enabled = None
+        for item in raw_methods:
+            mode = str(item.get("mode") or ("sandbox" if page.sandbox else "production"))
+            st_key = str(item.get("status") or ("available" if item.get("enabled") else "unconfigured"))
+            is_enabled = bool(item.get("enabled")) and st_key == "available"
+            # Không bao giờ bật phương thức production khi máy chủ chưa xác nhận live_payments
+            if mode == "production" and not getattr(page, "live_payments", False):
+                is_enabled = False
+                if st_key == "available":
+                    st_key = "unconfigured"
+            badge = "[SANDBOX] " if mode == "sandbox" else "[PRODUCTION] "
+            suffix = status_note.get(st_key, "")
+            r = QRadioButton(f"{badge}{item.get('name') or item.get('id')}{suffix}")
+            r.setEnabled(is_enabled)
+            r.setProperty("method", str(item.get("id") or ""))
+            r.setProperty("mode", mode)
+            r.setProperty("status", st_key)
+            r.toggled.connect(self._summary)
             self.methods.append(r)
             ll.addWidget(r)
-        if self.methods[0].isEnabled():
-            self.methods[0].setChecked(True)
+            if is_enabled and first_enabled is None:
+                first_enabled = r
+        if first_enabled is not None:
+            first_enabled.setChecked(True)
+        else:
+            ll.addWidget(note("Chưa có phương thức thanh toán khả dụng trên máy chủ này. Liên hệ quản trị để cấu hình cổng thanh toán.",
+                              "warn", "alert"))
         self.email = QLineEdit()
         self.email.setPlaceholderText("Proxy được bàn giao ngay trong app (Proxy của tôi)")
         self.email.setEnabled(False)
@@ -381,9 +407,9 @@ class CheckoutDialog(QDialog):
         self.kv_qty.value.setText(str(qty))
         self.kv_time.value.setText(f"{self.product.get('duration_days', 30)} ngày")
         self.kv_total.value.setText(money(unit * qty) if unit else "—")
-        method = any(m.isChecked() for m in self.methods)
+        method = any(m.isEnabled() and m.isChecked() for m in self.methods)
         self.go.setEnabled(self.order is None and self.terms.isChecked() and method)
-        self.go.setToolTip("" if method else "Chưa có cổng thanh toán nào được kết nối.")
+        self.go.setToolTip("" if method else "Chưa có phương thức thanh toán khả dụng.")
 
     def create(self):
         items = [{"sku": self.product.get("sku"), "quantity": self.qty.value()}] if not self.renew else None
@@ -426,6 +452,7 @@ class CheckoutDialog(QDialog):
             text, kind = STATUS.get(status, (status, "muted"))
             self.done_note.text.setText(f"Đơn {order.get('id')}: {text}.")
             self.done_note.setProperty("kind", kind if kind != "muted" else "warn")
+            self.done_note.style().unpolish(self.done_note)
             self.done_note.style().polish(self.done_note)
             self.done_note.setVisible(True)
         self.page.orders_dirty = True
@@ -562,6 +589,8 @@ class ProxyPage(Page):
         self.tab = "store"
         self.store_state = {}
         self.sandbox = True
+        self.live_payments = False
+        self.payment_methods = []
         self.products = []
         self.mine = {"items": []}
         self.orders = []
@@ -726,6 +755,8 @@ class ProxyPage(Page):
         def ok(res):
             self.products = res.get("products") or []
             self.sandbox = bool(res.get("sandbox"))
+            self.live_payments = bool(res.get("live_payments"))
+            self.payment_methods = list(res.get("payment_methods") or [])
             self.render_config()
             self._fill_filters()
             self.render_store()

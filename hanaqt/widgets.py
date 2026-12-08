@@ -506,16 +506,24 @@ def table(headers, stretch_col=None):
 
 def fill(t, rows):
     """rows: list các list giá trị (str hoặc QWidget)."""
-    t.setRowCount(len(rows))
-    for r, values in enumerate(rows):
-        for c, value in enumerate(values):
-            if isinstance(value, QWidget):
-                t.setCellWidget(r, c, value)
-            else:
-                item = QTableWidgetItem("" if value is None else str(value))
-                item.setToolTip(item.text() if len(item.text()) > 40 else "")
-                t.setItem(r, c, item)
-    t.resizeRowsToContents()
+    sorting = t.isSortingEnabled()
+    t.setSortingEnabled(False)
+    try:
+        t.setRowCount(len(rows))
+        for r, values in enumerate(rows):
+            for c, value in enumerate(values):
+                if isinstance(value, QWidget):
+                    t.setItem(r, c, None)
+                    t.setCellWidget(r, c, value)
+                else:
+                    if t.cellWidget(r, c) is not None:
+                        t.removeCellWidget(r, c)
+                    item = QTableWidgetItem("" if value is None else str(value))
+                    item.setToolTip(item.text() if len(item.text()) > 40 else "")
+                    t.setItem(r, c, item)
+        t.resizeRowsToContents()
+    finally:
+        t.setSortingEnabled(sorting)
 
 
 class Toast(QFrame):

@@ -520,6 +520,10 @@ class LicensePage(Page):
         else:
             account = self._find(self.editing)
             self.fill_form(account) if account else self.fill_form(None)
+        pending_key = getattr(self, "_pending_key", None)
+        if pending_key:
+            self._pending_key = None
+            self._show_key(*pending_key)
 
     def _revocation(self, r, scope):
         root = scope.get("mode") == "root"
@@ -559,7 +563,12 @@ class LicensePage(Page):
             self.clients_timer.start()
 
     def load_clients(self):
+        if getattr(self, "_loading_clients", False):
+            return
+        self._loading_clients = True
+
         def done(r):
+            self._loading_clients = False
             rows = r.get("clients") or []
             online = sum(1 for c in rows if c.get("online"))
             self.clients_chip.setText(f"{online} online / {len(rows)} máy")
@@ -572,7 +581,11 @@ class LicensePage(Page):
                                        str(c.get("machine") or "").split(".")[0], c.get("ver") or "", c.get("os") or "",
                                        CLIENT_STATES.get(c.get("state"), c.get("state") or "") + (f"\nđến {dmy(c['expires'])}" if c.get("expires") else ""),
                                        f"{c.get('running') or 0} đang chạy · {c.get('waiting') or 0} chờ", when(c.get("seen"))] for c in rows])
-        run_async(lambda: self.api.post("/api/license/clients", {}), done, lambda e: self.clients_text.setText(str(e)))
+
+        def fail(e):
+            self._loading_clients = False
+            self.clients_text.setText(str(e))
+        run_async(lambda: self.api.post("/api/license/clients", {}), done, fail)
 
     # ---- bảng tài khoản ----
     def _find(self, account_id):
@@ -761,8 +774,8 @@ class LicensePage(Page):
 
         def done(r):
             self.editing = r["account"]["id"] if old else None
+            self._pending_key = (r.get("key"), r["account"].get("name"), r.get("short"))
             self.load()
-            QTimer.singleShot(400, lambda: self._show_key(r.get("key"), r["account"].get("name"), r.get("short")))
             short = r.get("short") or {}
             self.toast(("Đã lưu. Máy khách tự nhận thay đổi trong khoảng 5 phút (hoặc khi mở lại app), không cần gửi key mới."
                         if short.get("code") else f"Đã lưu và tạo key mới. {short.get('error') or ''} Gửi key mới cho khách.")
@@ -786,8 +799,8 @@ class LicensePage(Page):
 
         def done(r):
             self.editing = r["account"]["id"]
+            self._pending_key = (r.get("key"), r["account"].get("name"), r.get("short"))
             self.load()
-            QTimer.singleShot(400, lambda: self._show_key(r.get("key"), r["account"].get("name"), r.get("short")))
             short = r.get("short") or {}
             self.toast(f"Đã gia hạn tới {dmy(r['account'].get('expires'))}. " + (
                 "Máy khách tự cập nhật trong khoảng 5 phút (hoặc khi mở lại app)." if short.get("code") else
@@ -875,5 +888,14 @@ class LicensePage(Page):
             self.load()
 
     def _poll_beacon(self):
-        run_async(lambda: self.api.post("/api/license/beacon-status", {}),
-                  lambda r: self._show_beacon((r or {}).get("job") or {}), lambda e: None)
+        if getattr(self, "_polling_beacon", False):
+            return
+        self._polling_beacon = True
+
+        def done(r):
+            self._polling_beacon = False
+            self._show_beacon((r or {}).get("job") or {})
+
+        def fail(_e):
+            self._polling_beacon = False
+        run_async(lambda: self.api.post("/api/license/beacon-status", {}), done, fail)

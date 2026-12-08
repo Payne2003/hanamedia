@@ -54,7 +54,20 @@ class TabRouter:
                 self.current = want
             result = self.original(command, params)
             if command == CLOSE:
+                closed = want or self.current
+                if closed:
+                    self.busy.discard(closed)
+                    self.free = [h for h in self.free if h != closed]
+                    if getattr(self.local, "handle", None) == closed:
+                        self.local.handle = None
+                    if getattr(self.local, "acquired", None) == closed:
+                        self.local.acquired = None
                 self.current = None
+            elif command == QUIT:
+                self.current = None
+                self.busy.clear()
+                self.free.clear()
+                self.local.handle = self.local.acquired = None
             return result
 
     def acquire(self):

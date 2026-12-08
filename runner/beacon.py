@@ -48,15 +48,31 @@ def seal(public_b64, data):
     return "HB1." + b64(eph_pub + nonce + sealed)
 
 
+MAX_BEACON_BYTES = 16 * 1024
+MAX_COLLECT_LINES = 5000
+MAX_COLLECT_BODY = 4 * 1024 * 1024
+
+
 def unseal(private_raw, text):
+    from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    if not str(text).startswith("HB1."):
+    raw_text = str(text or "")
+    if not raw_text.startswith("HB1.") or len(raw_text) > MAX_BEACON_BYTES:
         raise ValueError("not a beacon")
-    raw = unb64(str(text)[4:])
+    raw = unb64(raw_text[4:])
+    if len(raw) < 32 + 12 + 16:
+        raise ValueError("beacon payload too short")
     eph_pub, nonce, sealed = raw[:32], raw[32:44], raw[44:]
-    shared = X25519PrivateKey.from_private_bytes(private_raw).exchange(X25519PublicKey.from_public_bytes(eph_pub))
-    return json.loads(AESGCM(_derive(shared)).decrypt(nonce, sealed, INFO))
+    try:
+        shared = X25519PrivateKey.from_private_bytes(private_raw).exchange(X25519PublicKey.from_public_bytes(eph_pub))
+        plain = AESGCM(_derive(shared)).decrypt(nonce, sealed, INFO)
+    except InvalidTag:
+        raise ValueError("invalid beacon authentication tag") from None
+    data = json.loads(plain)
+    if not isinstance(data, dict):
+        raise ValueError("beacon payload must be an object")
+    return data
 
 
 class BeaconKeys:
@@ -123,26 +139,59 @@ def send(http, beacon, data, timeout=10):
     return 200 <= code < 300
 
 
+def _sanitize_row(data, seen):
+    """Chuẩn hóa và giới hạn các trường của nhịp tim đã giải mã."""
+    return {
+        "v": int(data.get("v") or 1),
+        "at": int(data.get("at") or 0),
+        "seen": int(seen or 0),
+        "id": str(data.get("id") or "")[:64],
+        "name": str(data.get("name") or "")[:80],
+        "machine": str(data.get("machine") or "")[:64],
+        "ver": str(data.get("ver") or "")[:40],
+        "os": str(data.get("os") or "")[:40],
+        "state": str(data.get("state") or "")[:32],
+        "expires": str(data.get("expires") or "")[:32],
+        "role": str(data.get("role") or "")[:32],
+        "running": max(0, int(data.get("running") or 0)),
+        "waiting": max(0, int(data.get("waiting") or 0)),
+    }
+
+
 def collect(http, keys_data, since="12h", timeout=20):
     """Máy Super Admin: tải các nhịp tim gần đây từ trạm, giải mã, gộp theo (mã bản quyền, mã máy) — bản mới nhất."""
+    import logging
+    from cryptography.exceptions import InvalidTag
     url = f"{keys_data['relay']}/{keys_data['topic']}/json?poll=1&since={since}"
     code, body = http("GET", url, {"Accept": "application/x-ndjson"}, None, timeout)
     if code != 200:
         raise OSError(f"Trạm chuyển tin trả mã {code}.")
+    if len(body or b"") > MAX_COLLECT_BODY:
+        body = body[:MAX_COLLECT_BODY]
     private = unb64(keys_data["private"])
     latest = {}
-    for line in body.decode("utf-8", "replace").splitlines():
+    dropped = 0
+    for line in (body or b"").decode("utf-8", "replace").splitlines()[:MAX_COLLECT_LINES]:
+        if not line.strip() or len(line) > MAX_BEACON_BYTES * 2:
+            continue
         try:
             event = json.loads(line)
-            if event.get("event") != "message":
+            if not isinstance(event, dict) or event.get("event") != "message":
                 continue
             data = unseal(private, event.get("message", ""))
-        except (ValueError, KeyError, TypeError):
-            continue  # tin rác / không phải của mình / sai khóa: bỏ qua
-        data["seen"] = int(event.get("time") or data.get("at") or 0)
-        key = (str(data.get("id")), str(data.get("machine")))
-        if key not in latest or data["seen"] >= latest[key]["seen"]:
-            latest[key] = data
+            seen = int(event.get("time") or data.get("at") or 0)
+            clean = _sanitize_row(data, seen)
+        except (ValueError, KeyError, TypeError, InvalidTag):
+            dropped += 1
+            continue  # tin rác / giả mạo / sai khóa: bỏ qua an toàn, không làm sập toàn bộ bảng
+        if not clean["id"] or not clean["machine"]:
+            dropped += 1
+            continue
+        key = (clean["id"], clean["machine"])
+        if key not in latest or clean["seen"] >= latest[key]["seen"]:
+            latest[key] = clean
+    if dropped:
+        logging.getLogger("hanamedia.beacon").warning("Beacon collect: bỏ qua %d bản tin không hợp lệ.", dropped)
     now = time.time()
     rows = []
     for data in latest.values():
