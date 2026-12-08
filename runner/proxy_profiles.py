@@ -1,8 +1,8 @@
 """Proxy của tôi: danh sách proxy cục bộ (tự nhập, đã mua ở Proxy Store, chuyển từ cấu hình cũ) + kiểm tra + áp dụng.
 
-Ngữ nghĩa giữ nguyên như Cài đặt › Proxy cho Muse: app dùng MỘT proxy chung cho Chrome Muse, ghi ở 3 khóa
-`muse_proxy` (Store), `_muse_proxy` (KeyVault) và `muse_proxy_revision`; engine chỉ nạp lúc mở app, nên áp dụng xong phải
-đóng / mở lại app. Không gán proxy theo nick, không tự xoay IP.
+Ngữ nghĩa: proxy chung cho Chrome Muse ghi ở 3 khóa `muse_proxy` (Store), `_muse_proxy` (KeyVault) và
+`muse_proxy_revision` (áp dụng cho các tài khoản để chế độ "Mặc định"). Ngoài ra mỗi tài khoản Muse có thể chọn
+một proxy riêng từ danh sách này hoặc nhập proxy riêng trong mục Tài khoản Muse. Không tự xoay IP.
 
 Bí mật: mật khẩu proxy nằm trong KeyVault (`_proxy_profiles`, đã mã hóa). Danh sách công khai chỉ có endpoint + tên đăng
 nhập đã che; mật khẩu không bao giờ đi ra JSON, log hay tham số Chrome.
@@ -273,6 +273,25 @@ class ProxyProfiles:
             self._save_meta(items)
             return current["id"]
 
+    def resolve_profile(self, pid):
+        """Trả về thông tin proxy (gồm username/password từ KeyVault) cho một profile ID dùng nội bộ ở Engine."""
+        with self.lock:
+            item = next((i for i in self._meta() if i["id"] == pid), None)
+            if not item:
+                return None
+            secret = self._secrets().get(pid, {})
+            expired = bool(item.get("expires") and float(item["expires"]) < self.clock())
+            revoked = bool(item.get("revoked"))
+            return {
+                "id": item["id"],
+                "name": item.get("name") or item["endpoint"],
+                "endpoint": item["endpoint"],
+                "username": secret.get("username", ""),
+                "password": secret.get("password", ""),
+                "expired": expired,
+                "revoked": revoked,
+            }
+
     def delete(self, pid):
         with self.lock:
             items, secrets = self._meta(), self._secrets()
@@ -282,6 +301,12 @@ class ProxyProfiles:
             endpoint, username = self.configured()
             if endpoint and self._matches(item, secrets, endpoint, username):
                 raise ProxyError("Proxy đang được chọn cho Muse. Chọn proxy khác hoặc «Dùng kết nối hệ thống» trước khi xóa.")
+            # Chặn xóa nếu đang được gắn riêng cho một hoặc nhiều tài khoản Muse
+            if hasattr(self.store, "accounts_using_proxy_profile"):
+                in_use = self.store.accounts_using_proxy_profile(pid)
+                if in_use:
+                    names = ", ".join(in_use[:3]) + (f" (+{len(in_use) - 3})" if len(in_use) > 3 else "")
+                    raise ProxyError(f"Proxy đang được gắn cho tài khoản Muse ({names}). Đổi proxy của tài khoản trước khi xóa.")
             self._save_meta([i for i in items if i["id"] != pid])
             if secrets.pop(pid, None) is not None:
                 self.vault.save_private_record(SECRETS, secrets)

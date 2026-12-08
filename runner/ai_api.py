@@ -116,6 +116,34 @@ class KeyVault:
                 records.pop('_muse_proxy', None)
             private_write(self.path, self.crypt(json.dumps(records).encode()))
 
+    def account_proxies(self):
+        """Bản đồ account_id -> {endpoint, username, password} (đã mã hóa trong KeyVault, không bao giờ ra API)."""
+        with self.lock:
+            data = self.read().get('_account_proxies', {})
+            return dict(data) if isinstance(data, dict) else {}
+
+    def account_proxy(self, account_id):
+        with self.lock:
+            item = self.account_proxies().get(str(account_id or ''))
+            return dict(item) if isinstance(item, dict) else {}
+
+    def save_account_proxy(self, account_id, record):
+        account_id = str(account_id or '')
+        if not account_id:
+            return
+        with self.lock:
+            records = self.read()
+            per_acc = dict(records.get('_account_proxies') or {})
+            if record:
+                per_acc[account_id] = record
+            else:
+                per_acc.pop(account_id, None)
+            if per_acc:
+                records['_account_proxies'] = per_acc
+            else:
+                records.pop('_account_proxies', None)
+            private_write(self.path, self.crypt(json.dumps(records).encode()))
+
     def gateway(self, public=False):
         with self.lock:record=self.read().get('_gateway',{})
         if public:return dict(url=record.get('url',''),configured=bool(record.get('url') and record.get('token')))

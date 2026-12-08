@@ -66,14 +66,22 @@ def status_of(a):
     return text, STATE_KIND.get(a.get("state"), "muted")
 
 
+PROXY_MODES_UI = [
+    ("default", "Mặc định (dùng proxy chung của Muse / mạng máy)"),
+    ("direct", "Trực tiếp (không dùng proxy)"),
+    ("profile", "Chọn từ Proxy của tôi / Proxy đã mua"),
+    ("custom", "Nhập proxy riêng cho tài khoản này"),
+]
+
+
 class AccountDialog(QDialog):
-    """Chi tiết một tài khoản: bật/tắt, credit dự kiến, chế độ chat, số tab, kiểm tra phiên, bỏ chặn, xóa."""
+    """Chi tiết một tài khoản: bật/tắt, credit dự kiến, chế độ chat, số tab, proxy riêng, kiểm tra phiên, bỏ chặn, xóa."""
 
     def __init__(self, page, a):
         super().__init__(page)
         self.page, self.a = page, a
         self.setWindowTitle("Tài khoản Muse")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(520)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
         lay.setSpacing(10)
@@ -98,11 +106,45 @@ class AccountDialog(QDialog):
         for n in range(1, 6):
             self.threads.addItem(f"{n} tab", n)
         self.threads.setCurrentIndex(max(0, self.threads.findData(int(a.get("threads") or 1))))
-        for w in (self.enabled, self.budget, self.chat, self.threads):
+
+        # Proxy riêng cho từng tài khoản Muse
+        self.proxy_mode = QComboBox()
+        for v, t in PROXY_MODES_UI:
+            self.proxy_mode.addItem(t, v)
+        cur_mode = a.get("proxy_mode") or "default"
+        self.proxy_mode.setCurrentIndex(max(0, self.proxy_mode.findData(cur_mode)))
+        self.proxy_profile = QComboBox()
+        self._populate_profiles(getattr(page, "proxy_profiles", None) or [], a.get("proxy_profile_id") or "")
+        self.proxy_input = QLineEdit()
+        self.proxy_input.setPlaceholderText("IP:port:user:pass hoặc http://host:port hoặc socks5://host:port")
+        cur_custom_ep = a.get("proxy_endpoint") or "" if cur_mode == "custom" else ""
+        cur_custom_user = a.get("proxy_username") or "" if cur_mode == "custom" else ""
+        self.proxy_custom_info = label(
+            (f"Đang dùng: {cur_custom_ep}" + (f" · tài khoản {cur_custom_user}" if cur_custom_user else "")
+             + " (để trống ô trên nếu giữ nguyên).") if cur_custom_ep else
+            "Mật khẩu proxy được mã hóa trong KeyVault; không lưu dạng rõ.", "small")
+        self.proxy_profile_wrap = field("Proxy trong «Proxy của tôi»", self.proxy_profile)
+        custom_box = QWidget()
+        cbl = QVBoxLayout(custom_box)
+        cbl.setContentsMargins(0, 0, 0, 0)
+        cbl.setSpacing(4)
+        cbl.addWidget(field("Địa chỉ proxy riêng", self.proxy_input))
+        cbl.addWidget(self.proxy_custom_info)
+        self.proxy_custom_wrap = custom_box
+
+        for w in (self.enabled, self.budget, self.chat, self.threads,
+                  self.proxy_mode, self.proxy_profile, self.proxy_input):
             w.setEnabled(not locked)
         lay.addWidget(switch_row("Bật tài khoản", self.enabled))
         lay.addWidget(field("Credit dự kiến", self.budget))
         lay.addWidget(row(field("Chế độ chat", self.chat), field("Số tab", self.threads), stretch_end=False))
+        lay.addWidget(field("Proxy riêng của tài khoản", self.proxy_mode))
+        lay.addWidget(self.proxy_profile_wrap)
+        lay.addWidget(self.proxy_custom_wrap)
+        lay.addWidget(label("Đổi proxy sẽ đóng Chrome đang rảnh của tài khoản này và áp dụng ngay ở lần mở kế tiếp.", "small"))
+        self.proxy_mode.currentIndexChanged.connect(self._sync_proxy_fields)
+        self._sync_proxy_fields()
+
         if locked:
             lay.addWidget(note("Tài khoản đang chạy / đăng nhập: chưa sửa được, đợi xong tác vụ.", "warn", "alert"))
         acts = [button("Đăng nhập", primary=True, icon="user", slot=lambda: (self.page.login(a), self.accept())),
@@ -116,8 +158,45 @@ class AccountDialog(QDialog):
         save.setEnabled(not locked)
         lay.addWidget(row(None, button("Đóng", slot=self.reject), save, stretch_end=False))
 
+        # Tải mới danh sách Proxy của tôi ở nền để luôn cập nhật (kể cả proxy vừa mua)
+        if getattr(page, "api", None) and getattr(page.api, "ready", True):
+            run_async(lambda: page.api.get("/api/proxy/profiles"),
+                      lambda data: self._populate_profiles((data or {}).get("items") or [], a.get("proxy_profile_id") or ""),
+                      lambda _e: None)
+
+    def _populate_profiles(self, items, selected_id=""):
+        current_selected = self.proxy_profile.currentData() or selected_id
+        self.proxy_profile.clear()
+        if not items:
+            self.proxy_profile.addItem("Chưa có proxy trong «Proxy của tôi»", "")
+            return
+        for item in items:
+            ep = str(item.get("endpoint") or "").split("://", 1)[-1]
+            user = f" · {item['username']}" if item.get("username") else ""
+            tag = " [Hết hạn]" if item.get("status") == "expired" else ""
+            self.proxy_profile.addItem(f"{item.get('name') or ep} ({ep}{user}){tag}", item.get("id") or "")
+        idx = self.proxy_profile.findData(current_selected)
+        if idx >= 0:
+            self.proxy_profile.setCurrentIndex(idx)
+
+    def _sync_proxy_fields(self):
+        mode = self.proxy_mode.currentData() or "default"
+        self.proxy_profile_wrap.setVisible(mode == "profile")
+        self.proxy_custom_wrap.setVisible(mode == "custom")
+
     def save(self):
-        self.page.save(self.a, self.enabled.isChecked(), self.budget.value(), self.chat.currentData(), self.threads.currentData())
+        mode = self.proxy_mode.currentData() or "default"
+        pid = self.proxy_profile.currentData() or "" if mode == "profile" else ""
+        raw = self.proxy_input.text().strip() if mode == "custom" else ""
+        if mode == "profile" and not pid:
+            self.page.toast("Chưa chọn proxy trong danh sách «Proxy của tôi».", True)
+            return
+        if mode == "custom" and not raw and not (self.a.get("proxy_mode") == "custom" and self.a.get("proxy_endpoint")):
+            self.page.toast("Nhập địa chỉ proxy riêng (IP:port:user:pass hoặc http://host:port).", True)
+            return
+        self.page.save(self.a, self.enabled.isChecked(), self.budget.value(),
+                       self.chat.currentData(), self.threads.currentData(),
+                       proxy_mode=mode, proxy_profile_id=pid, proxy_raw=raw)
         self.accept()
 
 
@@ -232,10 +311,13 @@ class AccountsPage(Page):
     def __init__(self, window):
         super().__init__(window)
         self._sig = None
+        self._shown_accounts = []
         self.accounts = []
+        self.proxy_profiles = []
+        self._loading_proxies = False
         lay = scroll_page(self)
         lay.addWidget(page_header("Muse / Account management", "Tài khoản Muse",
-                                  "Mỗi tài khoản có phiên Chrome riêng · Không lưu mật khẩu."))
+                                  "Mỗi tài khoản có phiên Chrome & proxy riêng · Không lưu mật khẩu."))
         self.st_total = StatCard("users", "Tổng tài khoản", "0")
         self.st_ready = StatCard("check", "Sẵn sàng", "0")
         self.st_busy = StatCard("zap", "Đang bận", "0")
@@ -251,12 +333,13 @@ class AccountsPage(Page):
         lay.addWidget(row(self.search, button("Kiểm tra tất cả", icon="refresh", slot=self.check_all),
                           button("Huấn luyện Muse", primary=True, icon="sparkles", slot=self.open_training), None, stretch_end=False))
 
-        self.table = table(["EMAIL", "TRẠNG THÁI", "CREDIT DỰ KIẾN", "CHẾ ĐỘ CHAT", "TAB", "THAO TÁC"], stretch_col=0)
+        self.table = table(["EMAIL", "TRẠNG THÁI", "PROXY", "CREDIT DỰ KIẾN", "CHẾ ĐỘ CHAT", "TAB", "THAO TÁC"], stretch_col=0)
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
         self.table.verticalHeader().setDefaultSectionSize(54)
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.table.setMinimumHeight(240)
+        self.table.cellDoubleClicked.connect(self._row_double_clicked)
         lay.addWidget(self.table)
         self.empty = note("Chưa có tài khoản Muse nào. Thêm email ở khung bên dưới.", "accent", "users")
         lay.addWidget(self.empty)
@@ -277,7 +360,7 @@ class AccountsPage(Page):
         bottom.addWidget(add, 1)
         safe, sl = section("Nhắc nhở an toàn")
         sl.addWidget(note("Bấm Đăng nhập để mở Chrome riêng của tài khoản; tool điền email, bạn tự nhập mã OTP trên Muse. "
-                          "App không lưu mật khẩu hay mã OTP.", "muted", "shield"))
+                          "Bấm Chi tiết (hoặc bấm đúp dòng tài khoản) để gắn proxy riêng cho từng nick trước khi chạy.", "muted", "shield"))
         self.kv_check = kv_row("Phiên kiểm tra")
         self.kv_credit = kv_row("Credit sử dụng", label("Chỉ số dự kiến", "kvValue", wrap=False))
         self.kv_data = kv_row("Dữ liệu", label("Lưu cục bộ", "kvValue", wrap=False))
@@ -286,6 +369,28 @@ class AccountsPage(Page):
         bottom.addWidget(safe, 1)
         lay.addLayout(bottom)
         lay.addStretch(1)
+
+    def on_show(self):
+        super().on_show()
+        self._load_proxy_profiles()
+
+    def _load_proxy_profiles(self):
+        if self._loading_proxies or not getattr(self.api, "ready", True):
+            return
+        self._loading_proxies = True
+
+        def done(data):
+            self._loading_proxies = False
+            self.proxy_profiles = (data or {}).get("items") or []
+
+        def fail(_e):
+            self._loading_proxies = False
+
+        run_async(lambda: self.api.get("/api/proxy/profiles"), done, fail)
+
+    def _row_double_clicked(self, row_idx, _col):
+        if 0 <= row_idx < len(self._shown_accounts):
+            self.open_detail(self._shown_accounts[row_idx])
 
     def on_state(self, state):
         super().on_state(state)
@@ -308,7 +413,9 @@ class AccountsPage(Page):
             return
         q = self.search.text().strip().lower()
         shown = [a for a in accounts if not q or q in str(a.get("email") or "").lower()]
+        self._shown_accounts = shown
         sig = repr([(a.get("id"), a.get("state"), a.get("health"), a.get("enabled"), a.get("budget"), a.get("chat_mode"),
+                     a.get("threads"), a.get("proxy_mode"), a.get("proxy_profile_id"), a.get("proxy_endpoint"), a.get("proxy_label"),
                      a.get("last_checked"), a.get("jobs_assigned"), a.get("jobs_completed"), a.get("jobs_failed"),
                      a.get("video_blocked"), a.get("detail"), a.get("last_error")) for a in shown])
         if sig == self._sig:
@@ -325,19 +432,27 @@ class AccountsPage(Page):
             needs_login = h in ("LOGIN_REQUIRED", "EXPIRED") or a.get("state") in ("new", "attention")
             needs_check = h in ("UNKNOWN", "NETWORK_ERROR")
             free = a.get("state") not in LOCKED + ("checking",)
+            detail_btn = button("Chi tiết", icon="chevron-right", slot=lambda _=False, a=a: self.open_detail(a))
+            detail_btn.setProperty("small", True)
+            detail_btn.setToolTip("Cấu hình proxy riêng, credit, chế độ chat, số tab của tài khoản này.")
             if needs_login and free:
-                act = button("Đăng nhập", primary=True, icon="user", slot=lambda _=False, a=a: self.login(a))
-                act.setToolTip("Mở Chrome của tài khoản này, điền email; bạn tự nhập mã OTP trên cửa sổ Muse.")
+                primary_btn = button("Đăng nhập", primary=True, icon="user", slot=lambda _=False, a=a: self.login(a))
+                primary_btn.setProperty("small", True)
+                primary_btn.setToolTip("Mở Chrome của tài khoản này, điền email; bạn tự nhập mã OTP trên cửa sổ Muse.")
+                act_cell = row(primary_btn, detail_btn, stretch_end=False)
             elif needs_check and free:
-                act = button("Kiểm tra", icon="refresh", slot=lambda _=False, a=a: self.check(a))
-                act.setToolTip("Kiểm tra lại phiên Muse của tài khoản này.")
+                primary_btn = button("Kiểm tra", icon="refresh", slot=lambda _=False, a=a: self.check(a))
+                primary_btn.setProperty("small", True)
+                primary_btn.setToolTip("Kiểm tra lại phiên Muse của tài khoản này.")
+                act_cell = row(primary_btn, detail_btn, stretch_end=False)
             else:
-                act = button("Chi tiết", icon="chevron-right", slot=lambda _=False, a=a: self.open_detail(a))
-            act.setProperty("small", True)
+                act_cell = _cell(detail_btn)
             budget = a.get("budget")
             credit = "—" if budget in (None, "") else f"{float(budget):g}"
-            rows.append([a.get("email", ""), _cell(pill), credit, dict(CHAT).get(a.get("chat_mode") or "auto", "Tự động"),
-                         str(int(a.get("threads") or 1)), _cell(act)])
+            proxy_text = str(a.get("proxy_label") or "Mặc định")
+            rows.append([a.get("email", ""), _cell(pill), proxy_text, credit,
+                         dict(CHAT).get(a.get("chat_mode") or "auto", "Tự động"),
+                         str(int(a.get("threads") or 1)), act_cell])
         fill(self.table, rows)
         for r_, a in enumerate(shown):
             item = self.table.item(r_, 0)
@@ -345,8 +460,13 @@ class AccountsPage(Page):
                 f = item.font()
                 f.setBold(True)
                 item.setFont(f)
+            p_item = self.table.item(r_, 2)
+            if p_item:
+                tip = " · ".join(x for x in (a.get("proxy_name"), a.get("proxy_endpoint"), a.get("proxy_username")) if x)
+                if tip:
+                    p_item.setToolTip(tip)
         hh = self.table.horizontalHeader()
-        for col, width in ((1, 190), (2, 130), (3, 130), (4, 70), (5, 140)):
+        for col, width in ((1, 175), (2, 175), (3, 110), (4, 120), (5, 58), (6, 200)):
             hh.setSectionResizeMode(col, hh.ResizeMode.Fixed)
             self.table.setColumnWidth(col, width)
         for i in range(len(rows)):
@@ -370,9 +490,12 @@ class AccountsPage(Page):
                              + (f" · {r['invalid_count']} email sai: {', '.join(r.get('invalid') or [])}" if r.get("invalid_count") else ""))
         self.post("/api/accounts", body, done=lambda _r: self.email.clear(), ok_message=msg)
 
-    def save(self, a, enabled, budget, chat, threads, done=None):
-        self.post("/api/accounts/update", {"id": a["id"], "enabled": enabled, "budget": budget, "chat_mode": chat, "threads": threads},
-                  done=done, ok_message="Đã lưu credit dự kiến, chế độ chat và số tab.")
+    def save(self, a, enabled, budget, chat, threads, done=None, proxy_mode=None, proxy_profile_id="", proxy_raw=""):
+        payload = {"id": a["id"], "enabled": enabled, "budget": budget, "chat_mode": chat, "threads": threads}
+        if proxy_mode is not None:
+            payload.update(proxy_mode=proxy_mode, proxy_profile_id=proxy_profile_id, proxy_raw=proxy_raw)
+        self.post("/api/accounts/update", payload,
+                  done=done, ok_message="Đã lưu cấu hình & proxy của tài khoản.")
 
     def login(self, a):
         self.post("/api/login", {"id": a["id"]}, ok_message="Đang mở Chrome của tài khoản. Nhập mã OTP trực tiếp trên cửa sổ Muse "

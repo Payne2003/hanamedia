@@ -64,3 +64,141 @@ class AuthenticatedProxyTests(unittest.TestCase):
                 bridge.close()
                 server.shutdown()
                 thread.join()
+
+
+class PerAccountMuseProxyTests(unittest.TestCase):
+    def test_engine_resolves_default_direct_profile_and_custom_proxies_independently(self):
+        import json
+        from runner.ai_api import KeyVault
+        from runner.engine import Engine
+        from runner.muse import MuseFailure
+        from runner.proxy_profiles import ProxyError, ProxyProfiles
+        from runner.store import Store
+
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root)
+            store = Store(data / 'studio.sqlite3')
+            vault = KeyVault(data)
+            profiles = ProxyProfiles(store, vault)
+            store.save_setting('muse_proxy', 'http://10.0.0.1:8080')
+            pid = profiles.save({'name': 'SG Proxy', 'proxy': '10.0.0.2:8080:sguser:sg:pass'})
+
+            store.add_account('default@example.com', '', 1000)
+            store.add_account('direct@example.com', '', 1000)
+            store.add_account('prof@example.com', '', 1000)
+            store.add_account('custom@example.com', '', 1000)
+            by_email = {a['email']: a['id'] for a in store.snapshot()['accounts']}
+
+            store.configure_account(by_email['direct@example.com'], True, 1000, proxy_mode='direct')
+            store.configure_account(by_email['prof@example.com'], True, 1000, proxy_mode='profile', proxy_profile_id=pid)
+            store.configure_account(by_email['custom@example.com'], True, 1000, proxy_mode='custom', proxy_endpoint='http://10.0.0.3:9090')
+            vault.save_account_proxy(by_email['custom@example.com'], {
+                'endpoint': 'http://10.0.0.3:9090', 'username': 'alice', 'password': 'secret:pw'
+            })
+
+            # Deleting a proxy profile currently attached to an account must be blocked
+            with self.assertRaises(ProxyError):
+                profiles.delete(pid)
+
+            eng = Engine(store, data)
+            try:
+                self.assertEqual(eng.proxy_for_account(by_email['default@example.com']), 'http://10.0.0.1:8080')
+                self.assertEqual(eng.proxy_for_account(by_email['direct@example.com']), '')
+
+                prof_url = eng.proxy_for_account(by_email['prof@example.com'])
+                cust_url = eng.proxy_for_account(by_email['custom@example.com'])
+                self.assertTrue(prof_url.startswith('http://127.0.0.1:'))
+                self.assertTrue(cust_url.startswith('http://127.0.0.1:'))
+                self.assertNotEqual(prof_url, cust_url)
+                self.assertNotIn('secret:pw', cust_url)
+                self.assertNotIn('sg:pass', prof_url)
+
+                # Snapshot must never contain plaintext proxy passwords
+                snap_json = json.dumps(store.snapshot())
+                self.assertNotIn('secret:pw', snap_json)
+                self.assertNotIn('sg:pass', snap_json)
+
+                # Expired/revoked profile raises MuseFailure
+                items = store.setting('proxy_profiles', [])
+                items[0]['expires'] = 1.0
+                store.save_setting('proxy_profiles', items)
+                with self.assertRaises(MuseFailure):
+                    eng.proxy_for_account(by_email['prof@example.com'])
+
+                # Removing custom account cleans up bridge & KeyVault secret
+                eng.remove_account(by_email['custom@example.com'])
+                self.assertNotIn(by_email['custom@example.com'], eng.account_proxy_bridges)
+                self.assertEqual(vault.account_proxy(by_email['custom@example.com']), {})
+            finally:
+                eng.shutdown()
+                eng.close_browsers()
+                self.assertEqual(eng.account_proxy_bridges, {})
+
+    def test_http_api_updates_and_masks_per_account_proxy_and_resets_idle_browser(self):
+        import json
+        import threading
+        import urllib.request
+        import app as backend
+        from runner import paths
+
+        with tempfile.TemporaryDirectory() as root:
+            srv_dir = Path(root) / 'srv'
+            with patch.object(backend, 'DATA', srv_dir), patch.object(paths, 'data_root', return_value=srv_dir):
+                server, engine, instance = backend.start_runner(0)
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    def req(method, path, body=None):
+                        headers = {'Origin': server.origin, 'X-Runner-Key': server.secret}
+                        data = None
+                        if body is not None:
+                            data = json.dumps(body).encode('utf-8')
+                            headers['Content-Type'] = 'application/json'
+                        r = urllib.request.Request(server.origin + path, data=data, headers=headers, method=method)
+                        with urllib.request.urlopen(r, timeout=5) as resp:
+                            return json.loads(resp.read().decode('utf-8'))
+
+                    req('POST', '/api/accounts', {'email': 'nick1@example.com', 'mailbox': '', 'budget': 5000})
+                    acc = req('GET', '/api/state')['accounts'][0]
+                    self.assertEqual(acc['proxy_mode'], 'default')
+
+                    closed = []
+                    class FakeBrowser:
+                        def close(self):
+                            closed.append(True)
+                    engine.browsers[acc['id']] = FakeBrowser()
+
+                    req('POST', '/api/accounts/update', {
+                        'id': acc['id'], 'enabled': True, 'budget': 5000, 'threads': 1, 'chat_mode': 'auto',
+                        'proxy_mode': 'custom', 'proxy_raw': '45.10.20.30:8080:myuser:super:secret'
+                    })
+                    self.assertEqual(len(closed), 1)
+                    self.assertNotIn(acc['id'], engine.browsers)
+
+                    state = req('GET', '/api/state')
+                    raw_state = json.dumps(state)
+                    self.assertNotIn('super:secret', raw_state)
+                    updated = state['accounts'][0]
+                    self.assertEqual(updated['proxy_mode'], 'custom')
+                    self.assertEqual(updated['proxy_endpoint'], 'http://45.10.20.30:8080')
+                    self.assertTrue(updated['proxy_auth'])
+                    self.assertIn('45.10.20.30:8080', updated['proxy_label'])
+
+                    # Updating budget without re-entering proxy_raw preserves existing custom proxy & secret
+                    req('POST', '/api/accounts/update', {
+                        'id': acc['id'], 'enabled': True, 'budget': 7500, 'threads': 2, 'chat_mode': 'main',
+                        'proxy_mode': 'custom', 'proxy_raw': ''
+                    })
+                    cred = server.key_vault.account_proxy(acc['id'])
+                    self.assertEqual(cred.get('password'), 'super:secret')
+
+                    # Switching to direct clears KeyVault secret
+                    req('POST', '/api/accounts/update', {
+                        'id': acc['id'], 'enabled': True, 'budget': 7500, 'threads': 2, 'chat_mode': 'main',
+                        'proxy_mode': 'direct'
+                    })
+                    self.assertEqual(server.key_vault.account_proxy(acc['id']), {})
+                    self.assertEqual(req('GET', '/api/state')['accounts'][0]['proxy_label'], 'Trực tiếp')
+                finally:
+                    server.shutdown()
+                    backend.stop_runner(server, engine, instance, wait=5)
+

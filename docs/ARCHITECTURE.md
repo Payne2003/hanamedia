@@ -70,7 +70,7 @@ Tất cả cơ sở dữ liệu SQLite chính đều chạy chế độ **WAL (`
 
 | Cơ sở dữ liệu | Component | Phiên bản hiện tại | Bảo vệ & Toàn vẹn |
 |---|---|---|---|
-| `data/studio.sqlite3` | `studio` | `v2` | Chống mở ngược phiên bản cũ hơn (downgrade guard); `Store.integrity(full=True)` chạy `PRAGMA integrity_check` + `PRAGMA foreign_key_check`; bảng `jobs`, `accounts`, `media_items`, `characters`, `character_assets`, `scenes`, `scene_refs`, `reference_tasks`, `reference_qc`, `settings`, `license_activations`, `schema_versions`. |
+| `data/studio.sqlite3` | `studio` | `v3` | Chống mở ngược phiên bản cũ hơn (downgrade guard); `Store.integrity(full=True)` chạy `PRAGMA integrity_check` + `PRAGMA foreign_key_check`; bảng `jobs`, `accounts` (kèm cấu hình proxy riêng từng tài khoản), `media_items`, `characters`, `character_assets`, `scenes`, `scene_refs`, `reference_tasks`, `reference_qc`, `settings`, `license_activations`, `schema_versions`. |
 | `data/skillcenter/registry.sqlite3` | `skill_registry` | `v1` | Khóa luồng `self.lock` cho `publish()` / `set_live_state()`, kiểm tra lệch `base_version` trước khi ghi đè live skill, bảo toàn `changelog`. |
 | `data/skillcenter/workflow.sqlite3` | `skill_workflow` | `v1` | Lan truyền trạng thái `Failed` / `Cancelled` -> `Blocked` theo vòng lặp điểm bất động trên đồ thị phụ thuộc. |
 | `proxy_store.sqlite3` | Proxy Store | Managed | `SAVEPOINT` atomic fulfillment, unique constraint trên `idempotency_key` và webhook `event_id`, mật khẩu proxy mã hóa Fernet (`secret_enc`). |
