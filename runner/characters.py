@@ -66,7 +66,7 @@ def migrate(db):
 
 
 CHARACTER_STATUSES = ("draft", "generating", "review", "approved")
-ASSET_ORIGINS = ("flow", "upload", "library", "muse")
+ASSET_ORIGINS = ("flow", "upload", "library", "muse", "google")
 TASK_ACTIVE = ("waiting", "running")
 ID = re.compile(r"[a-f0-9]{32}")
 

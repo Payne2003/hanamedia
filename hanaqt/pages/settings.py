@@ -3,16 +3,14 @@
 Ô API key là kiểu mật khẩu; key KHÔNG BAO GIỜ được đọc lại từ backend (backend chỉ trả configured/source).
 """
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QRadioButton, QSpinBox, QVBoxLayout)
+from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QSpinBox, QVBoxLayout)
 
 from runner.paths import DISPLAY_NAME
 from .. import icons
 from ..api import run_async
 from ..base import Page, scroll_page
 from ..widgets import Pill, Segmented, Switch, button, colors, field, kv_row, label, note, page_header, row, section
-
-THINKING = [("", "Mặc định"), ("low", "Thấp"), ("medium", "Trung bình"), ("high", "Cao")]
 
 
 def secret_input(placeholder):
@@ -27,14 +25,8 @@ class SettingsPage(Page):
     key = "settings"
     title = "Cài đặt"
 
-    def _retired(self, box):
-        """Thẻ đã bỏ khỏi giao diện: vẫn giữ widget (ẩn, có cha) để phần đọc trạng thái không lỗi; khóa đã lưu không bị xóa."""
-        box.setParent(self)
-        box.hide()
-
     def __init__(self, window):
         super().__init__(window)
-        self.models = []
         self.veo = {}
         lay = scroll_page(self)
         lay.addWidget(page_header("Administration", "Cài đặt", "Kết nối AI, tài khoản, lưu trữ, hiệu năng và giao diện.",
@@ -92,7 +84,7 @@ class SettingsPage(Page):
         tl.addWidget(self.muse_pill)
         bl.addWidget(tile)
         self.proxy = QLineEdit()
-        self.proxy.setPlaceholderText("http://host:cổng hoặc http://user:mật-khẩu@host:cổng (để trống = kết nối hệ thống)")
+        self.proxy.setPlaceholderText("IP:cổng:user:mật-khẩu hoặc http://host:cổng (để trống = kết nối hệ thống)")
         self.proxy_status = label("", "small")
         bl.addWidget(field("Proxy cho Muse", self.proxy))
         bl.addWidget(row(button("Quản lý tài khoản", icon="users", slot=lambda: self.window.show_page("accounts")),
@@ -102,58 +94,6 @@ class SettingsPage(Page):
         bl.addWidget(self.proxy_status)
         bl.addStretch(1)
         grid.addWidget(box, 0, 1)
-
-        # ---- Gemini API ----
-        self.gemini_badge = Pill("", "muted")
-        box, bl = section("Gemini API", self.gemini_badge)
-        self.gemini_key = secret_input("Dán API key Gemini")
-        self.gemini_state = label("", "small")
-        self.gemini_model = QComboBox()
-        self.gemini_model.activated.connect(lambda _i: self.save_api("gemini", {"model": self.gemini_model.currentData()},
-                                                                      "Đã chọn model " + str(self.gemini_model.currentData())))
-        self.gemini_thinking = QComboBox()
-        for v, t in THINKING:
-            self.gemini_thinking.addItem(t, v)
-        self.gemini_thinking.activated.connect(lambda _i: self.save_api("gemini", {"thinking": self.gemini_thinking.currentData()},
-                                                                         "Đã lưu mức suy nghĩ."))
-        self.gemini_rpm = QSpinBox()
-        self.gemini_rpm.setRange(0, 1000)
-        self.gemini_rpm.setSpecialValueText("Không giới hạn")
-        self.gemini_rpm.editingFinished.connect(self._save_rpm)
-        bl.addWidget(field("API key", self.gemini_key))
-        bl.addWidget(self.gemini_state)
-        bl.addWidget(row(field("Model", self.gemini_model), field("Mức suy nghĩ", self.gemini_thinking),
-                         field("Yêu cầu / phút", self.gemini_rpm), stretch_end=False))
-        self.gemini_test = button("Kiểm tra key", slot=self.test_api)
-        self.gemini_models_btn = button("Tải model", icon="refresh", slot=lambda: self.load_models(False))
-        self.gemini_remove = button("Xóa API key", danger=True, slot=lambda: self.save_api(
-            "gemini", {"remove": True, "mode": "web"}, "Đã xóa API key."))
-        bl.addWidget(row(button("Lưu API key", primary=True, icon="check", slot=self.save_key), self.gemini_test, self.gemini_models_btn,
-                         self.gemini_remove))
-        bl.addWidget(row(button("Cách lấy API key", icon="link", slot=lambda: self.post("/api/gemini-api/key-page", {}, refresh=False))))
-        bl.addStretch(1)
-        self._retired(box)  # người dùng yêu cầu bỏ thẻ Gemini API khỏi giao diện
-
-        # ---- Viết prompt tiếng Anh ----
-        self.chatgpt_badge = Pill("", "muted")
-        box, bl = section("Viết prompt tiếng Anh", self.chatgpt_badge)
-        self.provider_group = QButtonGroup(self)
-        self.p_openai = QRadioButton("ChatGPT")
-        self.p_gemini = QRadioButton("Gemini API")
-        for r, v in ((self.p_openai, "openai"), (self.p_gemini, "gemini")):
-            self.provider_group.addButton(r)
-            r.clicked.connect(lambda _=False, v=v: self.set_provider(v))
-        bl.addWidget(row(self.p_openai, self.p_gemini))
-        self.chatgpt_model = QLineEdit()
-        self.chatgpt_model.setMaxLength(40)
-        self.chatgpt_model.editingFinished.connect(
-            lambda: self.post("/api/content/chatgpt-settings", {"model": self.chatgpt_model.text().strip()}))
-        bl.addWidget(field("Model ChatGPT trên web", self.chatgpt_model))
-        bl.addWidget(row(button("Đăng nhập ChatGPT (mở Chrome)", icon="link", slot=lambda: self.post(
-            "/api/content/web-login", {"engine": "chatgpt"},
-            ok_message="Đã mở Chrome. Đăng nhập ChatGPT, thấy ô nhắn tin thì đóng hẳn cửa sổ đó."))))
-        bl.addStretch(1)
-        self._retired(box)  # người dùng yêu cầu bỏ thẻ Viết prompt tiếng Anh khỏi giao diện
 
         # ---- Thư mục + hiệu năng ----
         box, bl = section("Thư mục & hiệu năng")
@@ -292,8 +232,6 @@ class SettingsPage(Page):
     def on_show(self):
         super().on_show()
         run_async(lambda: self.api.get("/api/veo"), self._got_veo, lambda _e: None)
-        if self.state and (self.state.get("content") or {}).get("api", {}).get("configured"):
-            self.load_models(True)
         if self.state:
             self.render(force=True)
 
@@ -308,34 +246,6 @@ class SettingsPage(Page):
     def render(self, force=False):
         s = self.state or {}
         self.render_review(force)
-        content = s.get("content") or {}
-        g = content.get("api") or {}
-        self.gemini_badge.set(f"Đang dùng · {g.get('model')}" if g.get("mode") == "api" else "Đã có key" if g.get("configured")
-                              else "Chưa có API key", "ok" if g.get("configured") else "muted")
-        self.gemini_state.setText(("✓ Đang dùng khóa từ biến môi trường" if g.get("source") == "environment" else
-                                   "✓ Đã lưu API key (mã hóa trên máy)") if g.get("configured") else "Chưa có API key")
-        for w in (self.gemini_test, self.gemini_models_btn, self.gemini_model):
-            w.setEnabled(bool(g.get("configured")))
-        self.gemini_remove.setVisible(bool(g.get("configured")))
-        options = list(self.models)
-        if g.get("model") and not any(m.get("id") == g.get("model") for m in options):
-            options.insert(0, {"id": g.get("model"), "name": g.get("model")})
-        if force or not self._keep(self.gemini_model):
-            self.gemini_model.clear()
-            for m in options:
-                self.gemini_model.addItem(m.get("name") + (f" · {m['id']}" if m.get("name") != m.get("id") else ""), m.get("id"))
-            self.gemini_model.setCurrentIndex(max(0, self.gemini_model.findData(g.get("model"))))
-        if force or not self._keep(self.gemini_thinking):
-            self.gemini_thinking.setCurrentIndex(max(0, self.gemini_thinking.findData(g.get("thinking") or "")))
-        if force or not self._keep(self.gemini_rpm):
-            self.gemini_rpm.setValue(int(g.get("rpm") or 0))
-        chat = content.get("chatgpt_api") or {}
-        gem = chat.get("provider") == "gemini"
-        (self.p_gemini if gem else self.p_openai).setChecked(True)
-        self.chatgpt_badge.set(("Gemini API" if g.get("configured") else "Chưa có API key Gemini") if gem else "ChatGPT",
-                               "warn" if gem and not g.get("configured") else "accent")
-        if force or not self._keep(self.chatgpt_model):
-            self.chatgpt_model.setText((content.get("chatgpt") or {}).get("model") or "")
         if force or not self._keep(self.proxy):
             self.proxy.setText(s.get("muse_proxy") or "")
         self.proxy_status.setText("Đã lưu. Đóng và mở lại ứng dụng để áp dụng." if s.get("muse_proxy_pending") else
@@ -428,42 +338,6 @@ class SettingsPage(Page):
         self.call(lambda: self.api.post("/api/veo/settings", body),
                   lambda _r: (self.veo_key.clear(), run_async(lambda: self.api.get("/api/veo"), self._got_veo)),
                   "Đã xóa khóa Google đã lưu.", refresh=False)
-
-    # ---- Gemini ----
-    def save_api(self, engine, body, message=None):
-        self.post(f"/api/{engine}-api/settings", body, ok_message=message)
-
-    def save_key(self):
-        value = self.gemini_key.text().strip()
-        if not value:
-            return self.toast("Dán API key trước.", True)
-        self.gemini_key.clear()  # không giữ key trong ô sau khi gửi
-        self.post("/api/gemini-api/settings", {"key": value, "mode": "api"}, done=lambda _r: self.load_models(True),
-                  ok_message="Đã lưu API key. Phân tích video sẽ dùng Gemini API.")
-
-    def _save_rpm(self):
-        v = self.gemini_rpm.value()
-        self.save_api("gemini", {"rpm": v}, f"Tool sẽ gửi tối đa {v} yêu cầu mỗi phút." if v else "Không giới hạn số yêu cầu mỗi phút.")
-
-    def test_api(self):
-        self.gemini_state.setText("Đang gửi câu hỏi thử…")
-        self.post("/api/gemini-api/test", {}, ok_message=lambda r: f"API key hoạt động · model {r.get('model')} trả lời: {r.get('answer')}")
-
-    def load_models(self, quiet):
-        def done(r):
-            self.models = r.get("models") or []
-            self.render(force=True)
-            if not quiet:
-                self.toast(f"API key dùng được {len(self.models)} model.")
-        run_async(lambda: self.api.post("/api/gemini-api/models", {}), done, (lambda _e: None) if quiet else (lambda e: self.toast(e, True)))
-
-    def set_provider(self, value):
-        g = ((self.state or {}).get("content") or {}).get("api") or {}
-        if value == "gemini" and not g.get("configured"):
-            self.render(force=True)
-            return self.toast("Nhập API key Gemini ở thẻ Gemini API trước.", True)
-        self.post("/api/chatgpt-api/settings", {"provider": value}, ok_message=(
-            "Viết và kiểm duyệt prompt sẽ dùng Gemini API." if value == "gemini" else "Viết và kiểm duyệt prompt sẽ dùng ChatGPT."))
 
     # ---- khác ----
     def save_proxy(self):

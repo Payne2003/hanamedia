@@ -1,6 +1,7 @@
 """Integration: nhận diện trạng thái trang Gemini (giao diện có khung "đang suy nghĩ") trên Chromium thật.
 Bỏ qua nếu máy không có Playwright + Chromium."""
 import glob
+import shutil
 import unittest
 
 from runner.gemini_web import JS_CHECK, JS_STATE
@@ -9,7 +10,12 @@ try:
     from playwright.sync_api import sync_playwright
 except ImportError:  # pragma: no cover
     sync_playwright = None
-CHROME = (sorted(glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")) or [None])[-1]
+CHROME = (
+    (sorted(glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")) or [None])[-1]
+    or shutil.which("chromium")
+    or shutil.which("chromium-browser")
+    or shutil.which("google-chrome")
+)
 
 THINKING = """<model-response><div class="response-container-content has-thoughts"><div class="response-content">
 <thinking-overlay><thinking-dots-animation><div class="thinking-dots-animation"><svg width="28" height="28"></svg></div>
@@ -52,7 +58,6 @@ class GeminiStateTests(unittest.TestCase):
         state = self.state(STREAMING)
         self.assertEqual((state["busy"], state["done"]), (True, False))
 
-
     def test_field_with_old_prompt_left_over_is_not_accepted(self):
         new = "Yêu cầu mới\nVideo con hổ\nViết đủ cảnh"
         with sync_playwright() as p:
@@ -67,10 +72,6 @@ class GeminiStateTests(unittest.TestCase):
                 self.assertFalse(check("Yêu cầu CŨ về con gấu nâu, kịch bản 40 cảnh cũ…\n" + new)["ok"])  # chữ cũ còn sót
             finally:
                 browser.close()
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 PAGE = """<div id="chips"></div><div id="box" contenteditable="true" role="textbox">x</div><script>
@@ -109,3 +110,7 @@ class FileDropTests(unittest.TestCase):
 
     def test_page_that_ignores_drop_is_detected(self):
         self.assertEqual(self.deliver("paste", "drop"), ("sent", False))
+
+
+if __name__ == "__main__":
+    unittest.main()

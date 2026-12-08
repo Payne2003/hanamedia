@@ -1093,7 +1093,18 @@ class StudioPage(Page):
 
     # ---- Veo ----
     def load_veo(self):
-        run_async(lambda: self.api.get("/api/veo"), self._got_veo, lambda e: self.shown.setText(str(e)))
+        if getattr(self, "_loading_veo", False):
+            return
+        self._loading_veo = True
+
+        def done(data):
+            self._loading_veo = False
+            self._got_veo(data)
+
+        def fail(e):
+            self._loading_veo = False
+            self.shown.setText(str(e))
+        run_async(lambda: self.api.get("/api/veo"), done, fail)
 
     def _got_veo(self, data):
         self.veo = data or {"jobs": []}
@@ -1335,10 +1346,13 @@ class StudioPage(Page):
         if not ids:
             return self.toast("Chọn ít nhất một prompt không chạy để xóa.", True)
         if self.provider == "veo":
+            if not confirm(self, f"Xóa {len(ids)} prompt Veo đã chọn khỏi hàng đợi?"):
+                return
             def work():
                 for i in ids:
                     self.api.post("/api/veo/delete", {"id": i})
-            return self.call(work, lambda _r: (self.selected.clear(), self.load_veo()), refresh=False)
+            return self.call(work, lambda _r: (self.selected.clear(), self.load_veo()),
+                             ok_message=f"Đã xóa {len(ids)} prompt Veo khỏi hàng đợi.", refresh=False)
         if not confirm(self, f"Xóa {len(ids)} prompt đã chọn khỏi hàng đợi? File video đã tải sẽ được giữ nguyên trong thư mục lưu."):
             return
         self.post("/api/jobs/delete", {"ids": ids}, done=lambda _r: self.selected.clear(),
@@ -1518,6 +1532,7 @@ class PromptStudio(QWidget):
     def load(self, job):
         self.job = job
         self.images = list(job.get("images") or [])
+        self.keep_images.setChecked(True)
         status = job.get("status")
         text = STATUS.get(status, status)
         d = job.get("details") or {}
@@ -1668,9 +1683,10 @@ class PromptStudio(QWidget):
             return self.page.toast("Prompt không được để trống.", True)
         details = dict(self.job.get("details") or {})
         details.update(camera=self.camera.text(), setting=self.setting.toPlainText(), action=self.action.toPlainText())
+        chosen_images = list(self.images) if self.keep_images.isChecked() else []
         body = {"id": self.job["id"], "prompt": self.prompt.toPlainText(), "details": details,
-                "images": self.images if self.keep_images.isChecked() else [],
-                "mode": "image" if self.job.get("generation_mode") == "image" else "text",
+                "images": chosen_images,
+                "mode": "image" if chosen_images else "text",
                 "account_id": self.account.currentData() or None,
                 "video": {"aspect": self.aspect.currentData(), "duration": float(self.duration.currentData() or 0),
                           "resolution": self.resolution.currentData()}}

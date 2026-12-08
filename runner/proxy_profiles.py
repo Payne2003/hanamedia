@@ -39,24 +39,40 @@ def check_url():
     return url
 
 
+def redact_proxy_text(text, username="", password=""):
+    """Che thông tin đăng nhập proxy trong thông báo lỗi / nhật ký (cả scheme://user:pass@host và IP:port:user:pass)."""
+    out = str(text or "")
+    out = re.sub(r"(https?|socks5)://([^:@/\s]+):([^@/\s]+)@", r"\1://***:***@", out, flags=re.I)
+    out = re.sub(r"\b((?:\d{1,3}\.){3}\d{1,3}:\d{2,5}):([^:\s]+):(\S+)", r"\1:***:***", out)
+    if password:
+        out = out.replace(password, "•••")
+    if username:
+        out = out.replace(username, mask(username))
+    return out
+
+
 def parse_proxy(raw):
-    """'IP:port:user:pass' (HTTP có xác thực) hoặc http://host:port / https://host:port / socks5://host:port.
-    Trả (endpoint, username, password) — cùng quy tắc với Cài đặt › Proxy cho Muse."""
+    """Nhận thống nhất định dạng proxy của app (đồng bộ frontend / backend / Chrome bridge):
+    - 'IP:port:user:pass' (HTTP có xác thực; mật khẩu có thể chứa ':')
+    - 'http://host:port' / 'https://host:port' / 'socks5://host:port' (không nhúng user:pass vào URL)
+    Trả (endpoint_không_mật_khẩu, username, password)."""
     if not isinstance(raw, str):
         raise ProxyError("Địa chỉ proxy không hợp lệ.")
     raw = raw.strip()
     if not raw:
         raise ProxyError("Nhập proxy dạng IP:port:user:pass hoặc http://host:port.")
-    parts = raw.split(":")
-    if len(parts) == 4 and "://" not in raw:
-        host, port, username, password = parts
-        try:
-            endpoint = validate_proxy("http://" + host + ":" + port)
-        except ValueError as error:
-            raise ProxyError(str(error)) from None
-        if not username or not password or any(ord(c) < 33 or ord(c) > 126 for c in username + password):
-            raise ProxyError("Tên đăng nhập hoặc mật khẩu proxy không hợp lệ.")
-        return endpoint, username, password
+    if "://" not in raw:
+        parts = raw.split(":", 3)
+        if len(parts) == 4:
+            host, port, username, password = parts
+            try:
+                endpoint = validate_proxy(f"http://{host}:{port}")
+            except ValueError as error:
+                raise ProxyError(str(error)) from None
+            if not username or not password or any(ord(c) < 33 or ord(c) > 126 for c in username + password):
+                raise ProxyError("Tên đăng nhập hoặc mật khẩu proxy không hợp lệ.")
+            return endpoint, username, password
+        raise ProxyError("Địa chỉ proxy không hợp lệ. Dùng dạng IP:port:user:pass hoặc http://host:port.")
     try:
         return validate_proxy(raw), "", ""
     except ValueError as error:
@@ -101,9 +117,7 @@ def http_check(endpoint, username, password, url=None, timeout=CHECK_TIMEOUT):
         return {"ok": False, "ms": None, "status": error.code, "error": message}
     except (urllib.error.URLError, OSError, ValueError) as error:
         reason = getattr(error, "reason", error)
-        text = str(reason)
-        if username:
-            text = text.replace(password, "•••").replace(username, mask(username))
+        text = redact_proxy_text(reason, username, password)
         return {"ok": False, "ms": None, "status": None, "error": ("Không kết nối được qua proxy: " + text)[:200]}
 
 

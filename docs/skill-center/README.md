@@ -9,7 +9,7 @@ Menu **AI Skill Center** (thanh bên trái) quản lý kỹ năng (Skill) cho Cl
 | Dev | vai trò *admin* | [dev.md](dev.md) |
 | Super Admin | máy chủ sở hữu (giữ khóa ký gốc) | [super-admin.md](super-admin.md) |
 
-Tài khoản hết hạn / chưa kích hoạt = **Viewer** (chỉ xem). Quyền được kiểm ở **backend** cho mọi thao tác `/api/skills/*`; giao diện chỉ khóa nút cho dễ nhìn.
+Tài khoản hết hạn / chưa kích hoạt = **Viewer** (chỉ xem). Quyền được kiểm tập trung ở **backend** (`runner/authz.py` + `app.py`) cho mọi thao tác `/api/skills/*` và `/api/claude/*`; giao diện chỉ khóa nút cho dễ nhìn.
 
 ## Vòng đời một kỹ năng
 
@@ -20,7 +20,8 @@ Nháp (Draft) → Đang kiểm thử (Testing) → Đã duyệt (Approved) → �
 
 - Bản đang dùng nằm ở `workflows/<workflow>/skills/<tên>/` (`SKILL.md` + `skill.json`). Bản nháp nằm riêng ở `skillcenter/staging/` — **không bao giờ sửa thẳng bản đang dùng**.
 - Duyệt cần một lần **kiểm thử đạt trên đúng nội dung hiện tại**; sửa sau khi kiểm thử phải kiểm thử lại.
-- Phát hành chỉ khi bản đang dùng chưa bị ai đổi kể từ lúc tạo nháp (tránh ghi đè lẫn nhau). Mỗi lần phát hành / khôi phục đều chụp phiên bản vào `skillcenter/versions/` và ghi changelog.
+- Phát hành có khóa đồng thời (`RLock`) và kiểm tra cả `base_sha` lẫn `base_version` của `skill.json`: nếu bản đang dùng hoặc manifest đã thay đổi kể từ lúc tạo nháp, phát hành bị từ chối để tránh ghi đè. Nhập ZIP kiểm tra cả đường dẫn (chống ZIP Slip, NUL byte, symlink) lẫn tổng dung lượng giải nén thực (chống ZIP Bomb).
+- Workflow Builder tự động chuyển các việc `Pending` sang `Blocked` khi việc phụ thuộc chuyển sang `Failed`, `Cancelled` hoặc `Blocked`.
 - Đồng bộ chép sang `.claude/skills`, `.agents/skills` (trong thư mục HanaMedia) và `~/.codex/skills`. Bản ở đó mà người dùng **đã sửa tay** (hoặc có sẵn từ trước, khác bản nguồn) **không bị ghi đè** — hiện thành *xung đột* để Super Admin chọn: giữ bản sửa tay (ghim), dùng bản nguồn (có sao lưu), hoặc đưa bản sửa tay thành bản nháp.
 - Kỹ năng cũ có trước Skill Center được chuyển vào sổ với trạng thái **Đang dùng, v1.0.0** (không bắt duyệt lại để workflow cũ chạy như trước).
 

@@ -219,8 +219,16 @@ class Store:
         from .muse_training import MuseTraining
         self.training = MuseTraining(self)
         self.media = MediaLibrary(self)
+        with self.connect() as db:
+            from .db_schema import ensure_version
+            ensure_version(db, "studio", 2, "HanaMedia Studio schema (jobs, accounts, media, characters, references, review)")
         self.cleanup_images()
         self.media.purge_hidden()
+
+    def integrity(self, full=False):
+        from .db_schema import integrity_check
+        with self.connect() as db:
+            return integrity_check(db, full=full)
 
     @contextmanager
     def connect(self):
@@ -508,6 +516,8 @@ class Store:
                 previous = db.execute("SELECT prompt,cost,images,generation_mode,ref_images FROM jobs WHERE batch=? ORDER BY ordinal",
                                       (batch,)).fetchall()
             if previous:
+                if len(previous) != len(prompts):
+                    raise ValueError("Mã yêu cầu đã được dùng cho nội dung khác.")
                 # Ảnh Auto Mapper (Reference Studio) gắn sau khi nhập không làm lệch so sánh khi gửi lại cùng nhóm.
                 mapped = [set(json.loads(row["ref_images"] or "[]")) for row in previous]
                 previous_images = [
@@ -515,7 +525,7 @@ class Store:
                     for n, row in enumerate(previous)
                 ]
                 current_images = [[self._image_digest(token) for token in group if token not in mapped[n]]
-                                  if n < len(mapped) else [] for n, group in enumerate(images)]
+                                  for n, group in enumerate(images)]
                 if ([(r["prompt"], r["cost"], "image" if mapped[n] else r["generation_mode"]) for n, r in enumerate(previous)] !=
                         [(p.strip(), cost, "image" if mapped[n] else modes[n]) for n, p in enumerate(prompts)]
                         or previous_images != current_images):
@@ -523,7 +533,7 @@ class Store:
                 if append is not None:  # gửi lại nhóm đã có (vd nhóm cuối không còn prompt mới): chỉ cập nhật cờ ghép
                     db.execute("UPDATE batch_options SET stitch_status=? WHERE batch=? AND stitch_status IN ('','hold')",
                                ("hold" if more else "", batch))
-                return
+                return 0
             # Thư mục dự án: video lưu thành <thư mục lưu>/<Tên dự án>/Cảnh 01.mp4. Nhóm sau của CÙNG lượt dùng lại tên đã
             # đặt; không nhập tên thì tự đặt theo ngày giờ để các lượt không trộn vào nhau.
             if not options["folder"]:
@@ -559,6 +569,7 @@ class Store:
         if mapped:  # prompt thuộc dự án bật Reference Studio: gắn ngay ảnh cảnh + Master đã duyệt
             self.references.map_apply()
         self.plan_waiting()
+        return len(prompts)
 
     def reprompt(self, batch, ordinal, prompt):
         """Kiểm duyệt sửa lại prompt sau khi đã đưa vào Studio: thay chữ của prompt còn Chờ (giữ ảnh, tài khoản, cài đặt).
@@ -685,17 +696,14 @@ class Store:
         if not self.image_dir.is_dir():
             return
         with self.connect() as db:
-            referenced = {token for row in db.execute("SELECT images FROM jobs")
-                          for token in json.loads(row["images"] or "[]")}
+            db.execute("BEGIN IMMEDIATE")
+            referenced = self.media.referenced(db)
             referenced.update(row["token"] for row in db.execute("SELECT token FROM image_library"))
-            referenced.update(self.characters.referenced_tokens(db))
             referenced.update(row[0] for row in db.execute("SELECT media_id FROM media WHERE hidden=0"))
-            support = db.execute("SELECT value FROM settings WHERE key='support_bar'").fetchone()
-        if support:
-            referenced.add((json.loads(support[0]) or {}).get("qr"))  # ảnh QR của thanh hỗ trợ
-        for path in self.image_dir.iterdir():
-            if path.is_file() and path.stem not in referenced and re.fullmatch(r"[a-f0-9]{32}", path.stem):
-                path.unlink()
+            to_delete = [path for path in self.image_dir.iterdir()
+                         if path.is_file() and path.stem not in referenced and re.fullmatch(r"[a-f0-9]{32}", path.stem)]
+        for path in to_delete:
+            path.unlink(missing_ok=True)
 
     def delete_jobs(self, job_ids):
         if (not isinstance(job_ids, list) or not 1 <= len(job_ids) <= 2000 or
@@ -714,11 +722,9 @@ class Store:
                 raise ValueError("Không thể xóa prompt đang chạy. Đợi tác vụ kết thúc rồi thử lại.")
             tokens = {token for row in rows for token in json.loads(row["images"] or "[]")}
             db.executemany("DELETE FROM jobs WHERE id=?", [(job_id,) for job_id in job_ids])
-            remaining = {token for row in db.execute("SELECT images FROM jobs")
-                         for token in json.loads(row["images"] or "[]")}
+            remaining = self.media.referenced(db)
             remaining.update(row["token"] for row in db.execute("SELECT token FROM image_library"))
             remaining.update(row[0] for row in db.execute("SELECT media_id FROM media WHERE hidden=0"))
-            remaining.update(self.characters.referenced_tokens(db))
         for token in tokens - remaining:
             image = self.image_file(token)
             if image:

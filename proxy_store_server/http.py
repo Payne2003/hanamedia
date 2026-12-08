@@ -38,11 +38,61 @@ class RateLimit:
 
 class StoreApp:
     """Gói cấu hình cho handler: service, tokens, khóa license tin cậy, SHA-256 token seller, môi trường."""
-    def __init__(self, service, tokens, trusted_keys, admin_sha256, sandbox=True, rate=None):
+    def __init__(self, service, tokens, trusted_keys, admin_sha256, sandbox=True, rate=None,
+                 trusted_proxies=("127.0.0.1", "::1"), revoked_ids=None):
         self.service, self.tokens, self.trusted_keys, self.admin_sha256 = service, tokens, trusted_keys, admin_sha256
         self.sandbox = sandbox
         self.rate = rate or RateLimit()
         self.auth_rate = RateLimit(per_minute=10)
+        self.trusted_proxies = self._parse_trusted_proxies(trusted_proxies)
+        self.revoked_ids = revoked_ids
+
+    @staticmethod
+    def _parse_trusted_proxies(entries):
+        import ipaddress
+        nets = []
+        for raw in entries or ():
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            try:
+                nets.append(ipaddress.ip_network(text, strict=False))
+            except ValueError:
+                continue
+        return tuple(nets)
+
+    def is_trusted_proxy(self, ip_text):
+        import ipaddress
+        try:
+            addr = ipaddress.ip_address(str(ip_text or "").strip())
+        except ValueError:
+            return False
+        return any(addr in net for net in self.trusted_proxies)
+
+    def current_revoked(self):
+        if callable(self.revoked_ids):
+            try:
+                return set(self.revoked_ids())
+            except Exception:
+                return set()
+        return set(self.revoked_ids or ())
+
+    def payment_methods(self):
+        """Danh sách phương thức thanh toán rõ ràng: tách biệt Sandbox / Production, khả dụng / chưa cấu hình / tạm khóa."""
+        live = bool(getattr(self.service.gateway, "live", False))
+        methods = []
+        if self.sandbox and not live:
+            methods.append({"id": "sandbox", "name": "Cổng SANDBOX (minh họa, không trừ tiền thật)",
+                            "mode": "sandbox", "status": "available", "enabled": True})
+        if live:
+            methods.append({"id": str(getattr(self.service.gateway, "name", "live")),
+                            "name": f"Cổng thanh toán {getattr(self.service.gateway, 'name', 'Production')}",
+                            "mode": "production", "status": "available", "enabled": True})
+        methods.append({"id": "bank", "name": "Chuyển khoản ngân hàng",
+                        "mode": "production", "status": "unconfigured", "enabled": False})
+        methods.append({"id": "wallet", "name": "Ví điện tử (MoMo / VNPay)",
+                        "mode": "production", "status": "unconfigured", "enabled": False})
+        return methods
 
     def server(self, host="127.0.0.1", port=8790):
         app = self
@@ -62,7 +112,29 @@ class StoreHandler(BaseHTTPRequestHandler):
 
     # ---- tiện ích ----
     def _client(self):
-        return self.client_address[0]
+        """Nhận diện IP thật của client: CHỈ tin X-Forwarded-For / X-Real-IP khi kết nối đến từ reverse proxy tin cậy
+        (ví dụ Caddy trên 127.0.0.1). Duyệt X-Forwarded-For từ phải sang trái để chống client giả mạo header."""
+        import ipaddress
+        peer = str(self.client_address[0] or "")
+        if not self.store.is_trusted_proxy(peer):
+            return peer
+        xff = self.headers.get("X-Forwarded-For") or ""
+        if xff:
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            for candidate in reversed(parts):
+                try:
+                    addr = ipaddress.ip_address(candidate)
+                except ValueError:
+                    continue
+                if not self.store.is_trusted_proxy(str(addr)):
+                    return str(addr)
+        real_ip = (self.headers.get("X-Real-IP") or "").strip()
+        if real_ip:
+            try:
+                return str(ipaddress.ip_address(real_ip))
+            except ValueError:
+                pass
+        return peer
 
     def _send(self, code, data, content_type="application/json; charset=utf-8"):
         body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
@@ -101,6 +173,11 @@ class StoreHandler(BaseHTTPRequestHandler):
         data = self.store.tokens.verify(token)
         if data.get("scope") != scope:
             raise AuthError("Không đủ quyền.")
+        if scope == "customer":
+            sub = str(data.get("sub") or "")
+            lic_id = sub[4:] if sub.startswith("lic:") else sub
+            if lic_id and lic_id in self.store.current_revoked():
+                raise AuthError("Key bản quyền đã bị thu hồi.")
         return data
 
     # ---- định tuyến ----
@@ -131,14 +208,18 @@ class StoreHandler(BaseHTTPRequestHandler):
     def _route(self, method, path, query):
         svc = self.store.service
         if method == "GET" and path == "/v1/health":
-            return self._send(200, {"ok": True, "sandbox": self.store.sandbox, "live_payments": bool(svc.gateway.live)})
+            return self._send(200, {"ok": True, "sandbox": self.store.sandbox, "live_payments": bool(svc.gateway.live),
+                                    "payment_methods": self.store.payment_methods()})
         if method == "GET" and path == "/v1/catalog":
-            return self._send(200, {"ok": True, "products": svc.catalog(), "sandbox": self.store.sandbox})
+            return self._send(200, {"ok": True, "products": svc.catalog(), "sandbox": self.store.sandbox,
+                                    "live_payments": bool(svc.gateway.live),
+                                    "payment_methods": self.store.payment_methods()})
         if method == "POST" and path == "/v1/auth/license":
             if not self.store.auth_rate.allow("lic:" + self._client()):
                 return self._error(429, "Thử đăng nhập quá nhiều lần.")
             body = self._json()
-            license_id, name = license_identity(str(body.get("license") or ""), self.store.trusted_keys)
+            license_id, name = license_identity(str(body.get("license") or ""), self.store.trusted_keys,
+                                                revoked_ids=self.store.current_revoked)
             customer = "lic:" + license_id
             svc.ensure_customer(customer, name)
             return self._send(200, {"ok": True, "token": self.store.tokens.issue(customer, "customer", name),

@@ -372,7 +372,7 @@ def _hash(scene: dict) -> str:
     import hashlib
     key = json.dumps({k: scene.get(k) for k in ("veo_prompt", "dialogue", "reference_images")}, sort_keys=True,
                      ensure_ascii=False)
-    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def new_token() -> str:

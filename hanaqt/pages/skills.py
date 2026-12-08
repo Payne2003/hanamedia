@@ -325,6 +325,7 @@ class SkillsPage(Page):
         self.tab = key
         if self.tab != "library":
             self.ui["candidate"] = ""
+        self.set_actions()
         self.render()
 
     def _auto(self):
@@ -344,6 +345,7 @@ class SkillsPage(Page):
             self.render()
 
         def fail(e):
+            self.set_actions()
             w, lay = self.page()
             lay.addWidget(label(str(e), "error"))
             lay.addStretch(1)
@@ -363,6 +365,7 @@ class SkillsPage(Page):
             if tab != self.tab:
                 return self.render()
             self.f = {}
+            self.set_actions()
             w = builder(data)
             pos = self.area.verticalScrollBar().value() if quiet else 0
             self._set_body(w)
@@ -371,8 +374,11 @@ class SkillsPage(Page):
 
         def fail(e):
             self._loading = False
+            if tab != self.tab:
+                return self.render()
             if quiet:
                 return
+            self.set_actions()
             w, lay = self.page()
             lay.addWidget(label(str(e), "error"))
             lay.addStretch(1)
@@ -615,8 +621,11 @@ class SkillsPage(Page):
         if not self.ui["skill"] and skills:
             self.ui["skill"] = skills[0].get("id") or ""
         if self.ui["candidate"]:
-            data["candidate"] = self.c("candidate", {"id": self.ui["candidate"]})
-        elif self.ui["skill"]:
+            try:
+                data["candidate"] = self.c("candidate", {"id": self.ui["candidate"]})
+            except Exception:  # noqa: BLE001 — bản nháp đã bị xóa hoặc không tồn tại
+                self.ui["candidate"] = ""
+        if "candidate" not in data and self.ui["skill"]:
             try:
                 data["skill"] = self.c("skill", {"id": self.ui["skill"]})
             except Exception:  # noqa: BLE001 — kỹ năng đã bị gỡ
@@ -754,6 +763,190 @@ class SkillsPage(Page):
                                (st(cnd.get("state")), STATE_KIND.get(cnd.get("state"), "muted")))
                 lay.addWidget(self.tile_button(t, lambda i=cnd.get("id"): self._pick_candidate(i)))
         lay.addWidget(state_btn)
+
+    def _candidate_new(self, sid, note_text=None):
+        """Tạo bản nháp mới từ kỹ năng đang dùng (không sửa thẳng bản live)."""
+        if not sid:
+            return
+        if not self.can("edit_draft"):
+            self.toast(NO_PERM, True)
+            return
+
+        def create(text):
+            clean = (text or "").strip() or "Sửa kỹ năng"
+            self.run(
+                lambda: self.c("candidate-new", {"id": sid, "note": clean}),
+                "Đã tạo bản nháp kỹ năng.",
+                lambda r: (self.ui.update(skill=sid, candidate=str((r or {}).get("id") or "")), self.load()),
+            )
+
+        if note_text is not None:
+            create(note_text)
+            return
+        note_in = line("Sửa kỹ năng", "Mô tả ngắn lý do chỉnh sửa bản nháp...")
+        self.form_dialog("Tạo bản nháp kỹ năng", [("Ghi chú bản nháp", note_in)], "Tạo bản nháp",
+                         lambda: create(note_in.text()),
+                         intro=f"Bản nháp được sao chép từ {sid} sang khu chờ để chỉnh sửa, kiểm thử và duyệt trước khi phát hành.")
+
+    def _skill_state(self, sid, state):
+        """Bật (Published) hoặc Tắt (Disabled) một kỹ năng đang dùng (chỉ Super Admin / quyền publish)."""
+        if not sid or state not in ("Published", "Disabled"):
+            return
+        if not self.can("publish"):
+            self.toast(NO_PERM, True)
+            return
+        action_label = "tắt" if state == "Disabled" else "bật lại"
+        msg = (f"Bạn có chắc muốn tắt kỹ năng «{sid}»? Lần đồng bộ tiếp theo sẽ gỡ bản sao của kỹ năng này khỏi Claude Code / Codex."
+               if state == "Disabled" else
+               f"Bạn có chắc muốn bật lại kỹ năng «{sid}» về trạng thái Published và đồng bộ sang engine?")
+        if not confirm(self, msg, f"Xác nhận {action_label} kỹ năng"):
+            return
+        self.run(
+            lambda: self.c("skill-state", {"id": sid, "state": state}),
+            f"Đã {action_label} kỹ năng {sid}.",
+            lambda _r: self.load(),
+        )
+
+    def candidate_view(self, lay, cnd):
+        """Xem, sửa, kiểm thử, duyệt / từ chối và phát hành một bản ứng viên kỹ năng."""
+        cid = str(cnd.get("id") or "")
+        sid = str(cnd.get("skill_id") or self.ui.get("skill") or "")
+        state = str(cnd.get("state") or "Draft")
+        editable = state in ("Draft", "Testing") and self.can("edit_draft")
+        tests = cnd.get("tests") or []
+        latest_sim = next((t for t in tests if t.get("kind") == "simulated"), None)
+        latest_eng = next((t for t in tests if t.get("kind") == "engine" and t.get("sha") == cnd.get("current_sha")), None)
+        changed_since_test = bool(cnd.get("changed_since_test"))
+        sim_passed = bool(latest_sim and latest_sim.get("ok") and latest_sim.get("sha") == cnd.get("current_sha") and not changed_since_test)
+        eng_failed = bool(latest_eng and not latest_eng.get("ok"))
+
+        back = button("← Quay lại kỹ năng", slot=lambda: (self.ui.update(skill=sid, candidate=""), self.render(quiet=True)))
+        lay.addWidget(row(back, None, Pill(f"{st(state)} ({state})", STATE_KIND.get(state, "muted")), stretch_end=False))
+        lay.addWidget(label(f"Bản ứng viên · {sid}", "h3"))
+        if cnd.get("note"):
+            lay.addWidget(label(str(cnd["note"]), "muted"))
+
+        for k, v in (("Mã bản nháp", cid), ("Nguồn", cnd.get("source") or "edit"),
+                     ("Phiên bản gốc", cnd.get("base_version") or "mới"), ("Cập nhật", when(cnd.get("updated")) or "—")):
+            lay.addWidget(kv_row(k, label(str(v), "kvValue", wrap=False)))
+            lay.addWidget(hline())
+
+        if changed_since_test:
+            lay.addWidget(note("Bản nháp đã thay đổi sau lần kiểm thử gần nhất. Cần chạy kiểm thử lại trước khi duyệt.", "warn", "alert"))
+
+        # Chỉnh sửa SKILL.md / skill.json
+        files = {
+            "SKILL.md": str(cnd.get("skill_md") or ""),
+            "skill.json": json.dumps(cnd.get("manifest") or {}, ensure_ascii=False, indent=2),
+        }
+        active_file = {"name": self.ui.get("cand_file") if self.ui.get("cand_file") in files else "SKILL.md"}
+        file_seg = Segmented([("SKILL.md", "SKILL.md"), ("skill.json", "skill.json")], active_file["name"])
+        editor = textedit(files[active_file["name"]], height=220, readonly=not editable)
+        editor.setObjectName("log")
+        self.f["candidate_editor"] = editor
+        self.f["candidate_file"] = file_seg
+
+        def switch_file(name):
+            if name not in files:
+                return
+            files[active_file["name"]] = editor.toPlainText()
+            active_file["name"] = name
+            self.ui["cand_file"] = name
+            editor.setPlainText(files[name])
+
+        file_seg.changed.connect(switch_file)
+        lay.addWidget(row(label("NỘI DUNG BẢN NHÁP", "groupLabel", wrap=False), None, file_seg, stretch_end=False))
+        lay.addWidget(editor)
+
+        def save_draft():
+            current_name = active_file["name"]
+            content = editor.toPlainText()
+            if current_name == "skill.json":
+                try:
+                    json.loads(content)
+                except ValueError as err:
+                    self.toast(f"skill.json không phải JSON hợp lệ: {err}", True)
+                    return
+            self.run(
+                lambda: self.c("candidate-save", {"id": cid, "file": current_name, "text": content}),
+                f"Đã lưu {current_name} cho bản nháp.",
+                lambda _r: self.render(quiet=True),
+            )
+
+        def run_test():
+            self.run(
+                lambda: self.c("candidate-test", {"id": cid}),
+                lambda r: ("Kiểm thử tĩnh/giả lập ĐẠT." if ((r or {}).get("tests") or [{}])[0].get("ok")
+                           else "Kiểm thử tĩnh/giả lập CHƯA ĐẠT — xem chi tiết bên dưới."),
+                lambda _r: self.load(),
+            )
+
+        def do_approve():
+            self.run(
+                lambda: self.c("approve", {"id": cid}),
+                "Đã duyệt bản ứng viên (Approved).",
+                lambda _r: self.load(),
+            )
+
+        def do_reject():
+            reason = line("", "Lý do từ chối bản ứng viên...")
+            self.form_dialog(
+                "Từ chối bản ứng viên",
+                [("Lý do từ chối", reason)],
+                "Xác nhận từ chối",
+                lambda: self.run(
+                    lambda: self.c("reject", {"id": cid, "note": reason.text().strip()}),
+                    "Đã từ chối bản ứng viên.",
+                    lambda _r: self.load(),
+                ),
+                intro=f"Đánh dấu bản ứng viên {cid} ({sid}) là Bị loại (Rejected).",
+            )
+
+        def do_publish():
+            rel_note = line(str(cnd.get("note") or ""), "Ghi chú phát hành cho CHANGELOG...")
+            self.form_dialog(
+                "Phát hành kỹ năng",
+                [("Ghi chú phát hành", rel_note)],
+                "Phát hành ngay",
+                lambda: self.run(
+                    lambda: self.c("publish", {"id": cid, "note": rel_note.text().strip()}),
+                    lambda r: f"Đã phát hành {sid} v{(r or {}).get('version', '')} và đồng bộ ({sync_count((r or {}).get('sync'))}).",
+                    lambda _r: (self.ui.update(skill=sid, candidate=""), self.load()),
+                ),
+                intro=f"Bản live hiện tại của {sid} sẽ được chụp snapshot lưu lịch sử trước khi thay bằng bản ứng viên này.",
+            )
+
+        save_btn = self.pbtn("Lưu bản nháp", "edit_draft", save_draft, enabled=state in ("Draft", "Testing"), primary=editable)
+        test_btn = self.pbtn("Kiểm thử", "test_skill", run_test, enabled=state in ("Draft", "Testing", "Approved"))
+        approve_btn = self.pbtn("Duyệt", "approve", do_approve, enabled=state == "Testing" and sim_passed and not eng_failed)
+        reject_btn = self.pbtn("Từ chối", "approve", do_reject, enabled=state not in ("Published", "Rejected"), danger=True)
+        publish_btn = self.pbtn("Phát hành", "publish", do_publish, enabled=state == "Approved", primary=state == "Approved")
+        lay.addWidget(row(save_btn, test_btn, approve_btn, reject_btn, publish_btn))
+
+        # Kết quả kiểm thử gần nhất
+        lay.addWidget(label("KẾT QUẢ KIỂM THỬ", "groupLabel", wrap=False))
+        lay.addWidget(label(SIM_NOTE, "small"))
+        if latest_sim:
+            res = latest_sim.get("result") or {}
+            checks = res.get("checks") or []
+            ok_flag = bool(latest_sim.get("ok"))
+            lay.addWidget(row(Pill("Đạt" if ok_flag else "Chưa đạt", "ok" if ok_flag else "danger"),
+                              label(when(latest_sim.get("created")), "small")))
+            lines = []
+            for chk in checks:
+                mark = "✔" if chk.get("ok") else "✖"
+                detail = f" — {chk.get('detail')}" if chk.get("detail") else ""
+                lines.append(f"{mark} {chk.get('name') or chk.get('check') or ''}{detail}")
+            if lines:
+                lay.addWidget(self.mono("\n".join(lines), height=110))
+        else:
+            lay.addWidget(label("Chưa chạy kiểm thử cho bản nháp này.", "muted"))
+
+        # Diff so với bản đang dùng
+        diff_text = str(cnd.get("diff") or "").strip()
+        diff_box = self.mono(diff_text or "(Không có thay đổi so với bản đang dùng.)", height=140)
+        lay.addWidget(self.collapsible("So sánh thay đổi (Diff với bản live)", diff_box, opened=bool(diff_text)))
+        lay.addWidget(diff_box)
 
     # ------------------------------------------------------------------ 3. Cài đặt & đồng bộ
     def load_installer(self):

@@ -1,5 +1,5 @@
-# Thêm cho bản app Windows (cửa sổ app + đóng gói). Bản chạy bằng mã nguồn chỉ cần requirements.txt.
+# Thêm cho bản đóng gói app Windows/macOS (PyInstaller + tạo icon).
+# Bản chạy từ mã nguồn chỉ cần requirements.txt (đã gồm PySide6 và certifi).
 -r requirements.txt
-PySide6>=6.6,<7  # giao diện mặc định (hanaqt/)
 pyinstaller>=6.10,<7
 pillow>=10  # packaging/make_icons.py: đổi logo

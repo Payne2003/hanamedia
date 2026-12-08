@@ -35,7 +35,13 @@ def config_from_env(env=os.environ):
     database = Database(env.get("HANA_STORE_DB", "data/proxy_store.sqlite3"))
     gateway = MockGateway(env.get("HANA_STORE_SANDBOX_SECRET", ""), base_url=env.get("HANA_STORE_PUBLIC_URL", ""))
     service = StoreService(database, gateway, Fernet(env["HANA_STORE_SECRET_KEY"].encode()))
-    return StoreApp(service, Tokens(env["HANA_STORE_TOKEN_SECRET"]), trusted, env["HANA_STORE_ADMIN_TOKEN_SHA256"], sandbox=True)
+    raw_proxies = env.get("HANA_STORE_TRUSTED_PROXIES", "127.0.0.1,::1")
+    trusted_proxies = tuple(p.strip() for p in raw_proxies.split(",") if p.strip())
+    rev_file = env.get("HANA_STORE_REVOCATIONS_FILE", "").strip()
+    from .auth import load_revoked_from_file
+    revoked_provider = (lambda: load_revoked_from_file(rev_file, trusted)) if rev_file else None
+    return StoreApp(service, Tokens(env["HANA_STORE_TOKEN_SECRET"]), trusted, env["HANA_STORE_ADMIN_TOKEN_SHA256"],
+                    sandbox=True, trusted_proxies=trusted_proxies, revoked_ids=revoked_provider)
 
 
 def main():

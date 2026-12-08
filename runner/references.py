@@ -95,7 +95,7 @@ def new_id():
 
 
 def digest(*parts):
-    return hashlib.sha1("\x1f".join(str(p) for p in parts).encode("utf-8")).hexdigest()
+    return hashlib.sha1("\x1f".join(str(p) for p in parts).encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 def scene_code(value):
@@ -459,7 +459,7 @@ class ReferenceStudio:
     # ================= Ảnh cảnh =================
     def add_scene_ref(self, scene_id, token, origin="upload", prompt="", approve=False, task_id=None):
         check_id(scene_id, "Cảnh")
-        if origin not in ("muse", "workflow", "upload", "library"):
+        if origin not in ("muse", "flow", "google", "workflow", "upload", "library"):
             raise ValueError("Nguồn ảnh không hợp lệ.")
         if not self.token_ok(token):
             raise ValueError("Ảnh không còn tồn tại hoặc không hợp lệ.")
@@ -912,8 +912,9 @@ class ReferenceStudio:
         qc = self.qc.settings()["enabled"]
         # Bật Agent QC: không duyệt ngay; QC đạt mới tự duyệt (dự án bật tự duyệt). QC lỗi → giữ làm ứng viên.
         approve_now = auto and not qc
+        origin = task["engine"] if task["engine"] in ("muse", "flow", "google") else "muse"
         if task["kind"] == "character":
-            ref = registry.add_asset(task["target_id"], token, "muse", task["prompt"])
+            ref = registry.add_asset(task["target_id"], token, origin, task["prompt"])
             status = "candidate"
             if approve_now:
                 try:
@@ -922,7 +923,7 @@ class ReferenceStudio:
                 except ValueError:
                     pass
         else:
-            ref = self.add_scene_ref(task["target_id"], token, "muse", task["prompt"], task_id=task_id)
+            ref = self.add_scene_ref(task["target_id"], token, origin, task["prompt"], task_id=task_id)
             status = "candidate"
             if approve_now:
                 try:

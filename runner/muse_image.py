@@ -129,11 +129,22 @@ def read_image(browser, src, files_before):
             return base64.b64decode(src.split(",", 1)[1], validate=False)
         except Exception:
             pass
+    prev_timeout = None
     try:
+        try:
+            prev_timeout = browser.driver.timeouts.script
+        except Exception:
+            prev_timeout = 30
         browser.driver.set_script_timeout(90)
         result = browser.driver.execute_async_script(JS_FETCH, src) or {}
     except Exception as error:
         result = {"ok": False, "error": str(error)}
+    finally:
+        if prev_timeout is not None:
+            try:
+                browser.driver.set_script_timeout(prev_timeout)
+            except Exception:
+                pass
     if result.get("ok") and result.get("data"):
         try:
             return base64.b64decode(result["data"])
@@ -170,6 +181,7 @@ def read_image(browser, src, files_before):
 
 def collect_image(browser, marker, before, timeout=600):
     """Chờ ảnh MỚI trong phần trả lời của tin nhắn có dấu nhận dạng `marker`, đợi ảnh ổn định rồi trả về bytes."""
+    timeout = max(1, int(timeout or 600))
     until = time.monotonic() + timeout
     files_before = set(browser.downloads.iterdir())
     last_reply, reply_since, answered, stable, previous = None, time.monotonic(), 0, 0, None
@@ -215,7 +227,8 @@ def collect_image(browser, marker, before, timeout=600):
                               + " (đã gửi yêu cầu, không tự gửi lại).")
         time.sleep(3)
     _debug(browser)
-    raise MuseFailure(f"Chưa thấy ảnh Muse trả về sau {timeout // 60} phút. Không gửi lại; mở cuộc trò chuyện Muse để xem. "
+    waited = f"{timeout // 60} phút" if timeout >= 60 else f"{timeout} giây"
+    raise MuseFailure(f"Chưa thấy ảnh Muse trả về sau {waited}. Không gửi lại; mở cuộc trò chuyện Muse để xem. "
                       "Đã lưu data/logs/muse-image-debug.html.", pending=True)
 
 

@@ -68,7 +68,7 @@ def self_check():
         raw = Ed25519PrivateKey.generate().private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
                                                           serialization.NoEncryption())
         public = licensing.public_from_private(raw)
-        token = licensing.sign(raw, {"kid": licensing.key_id(public), "id": "self-check"})
+        token = licensing.sign(raw, {"kid": licensing.key_id(public), "id": "self-check", "expires": "2099-12-31"})
         licensing.verify(token, {licensing.key_id(public): public})
         import tkinter  # noqa: F401  hộp chọn thư mục
         from PySide6.QtWidgets import QApplication  # noqa: F401  giao diện mặc định (PySide6)
@@ -89,14 +89,23 @@ def self_check():
 PICK_FLAGS = ("--pick-folder", "--pick-video", "--pick-plugin")  # phải khớp với app.main()
 
 
-def main():
+def main(port=8765):
     if "--self-check" in sys.argv:
         return self_check()
     if any(flag in sys.argv for flag in PICK_FLAGS):  # hộp chọn thư mục / video / plugin (tiến trình riêng)
         import app
         return app.main()
+    server_only = "--server-only" in sys.argv
+    if not server_only:
+        try:
+            from hanaqt.app import run as run_qt
+        except Exception as error:  # noqa: BLE001 - thiếu PySide6 / thư viện hệ thống
+            hint = ("Chạy lại CAI_DAT_WINDOWS.cmd để cài đủ thư viện (PySide6, certifi, selenium)."
+                    if not getattr(sys, "frozen", False) else "Cài lại bản mới nhất từ trang tải về.")
+            message(f"Không mở được giao diện {DISPLAY_NAME}:\n{error}\n\n{hint}")
+            return 1
     import app
-    from runner.paths import data_root, frozen, import_old_data
+    from runner.paths import data_root, frozen, import_old_data, resource_root
     from runner.version import APP_VERSION
 
     if frozen():
@@ -105,30 +114,29 @@ def main():
             message(f"Đã chép dữ liệu cũ từ:\n{source}\n\nTài khoản, hàng đợi và các Chrome đã đăng nhập được giữ nguyên.\n"
                     f"Dữ liệu mới nằm ở:\n{data_root()}")
     try:
-        server, engine, instance = app.start_runner()
+        server, engine, instance = app.start_runner(port)
     except RuntimeError as error:
         message(str(error))
         return 1
     except OSError:
         message("Không mở được bộ chạy. Kiểm tra quyền ghi thư mục dữ liệu:\n" + str(data_root()))
         return 1
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, daemon=True, name="http-server").start()
     title = f"{DISPLAY_NAME} {APP_VERSION}"
     try:
-        if "--server-only" in sys.argv:
+        if server_only:
             print(f"{title}: {server.origin} · dữ liệu {data_root()} · Ctrl+C để tắt")
             threading.Event().wait()
-        try:
-            from hanaqt.app import run as run_qt
-        except Exception as error:  # noqa: BLE001 - thiếu PySide6 / thư viện hệ thống
-            message(f"Không mở được giao diện {DISPLAY_NAME}:\n{error}\n\nCài lại bản mới nhất từ trang tải về.")
-            return 1
-        from runner.paths import resource_root
-        icon = resource_root() / "hanaqt" / "assets" / "logo.png"
-        run_qt(server.origin, title, str(icon) if icon.exists() else None)
+        else:
+            icon = resource_root() / "hanaqt" / "assets" / "logo.png"
+            run_qt(server.origin, title, str(icon) if icon.exists() else None)
     except KeyboardInterrupt:
         pass
     finally:
+        try:
+            server.shutdown()
+        except Exception:
+            pass
         app.stop_runner(server, engine, instance, wait=5)
     return 0
 

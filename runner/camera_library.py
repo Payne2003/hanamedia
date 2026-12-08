@@ -150,7 +150,7 @@ def pick(scene_number, text, seconds=10, avoid=(), extra=(), count=3):
             candidates = [a for a in pool if a["group"] == group and "general" in a["kinds"] and fresh(a)]
         if not candidates:
             candidates = [a for a in pool if a["group"] == group] or pool
-        seed = hashlib.sha1(f"{scene_number}|{slot}|{text}".encode("utf-8")).digest()
+        seed = hashlib.sha1(f"{scene_number}|{slot}|{text}".encode("utf-8"), usedforsecurity=False).digest()
         chosen.append(candidates[int.from_bytes(seed[:4], "big") % len(candidates)])
     return chosen
 

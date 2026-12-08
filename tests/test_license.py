@@ -454,7 +454,9 @@ class RevocationTests(unittest.TestCase):
         self.assertEqual((status["state"], status["role"], status["expires"]), ("active", "manager", "2027-12-31"))
         self.assertNotEqual(self.customer.store.setting("license_token"), old)
         self.assertIsNone(self.customer.check_update())  # đã là key mới nhất: không đổi nữa
-        stored = [text for (branch, name), text in self.github.files.items() if name.startswith("keys/u-")]
+        # CRITICAL-02: kênh cập nhật dùng keys/v2-<hash(update_token)>, không bao giờ dùng keys/u-<hash(license_id)>
+        self.assertFalse(any(name.startswith("keys/u-") for _, name in self.github.files))
+        stored = [text for (branch, name), text in self.github.files.items() if name.startswith("keys/v2-")]
         self.assertEqual(len(stored), 1)
         self.assertNotIn("Khách", stored[0])  # trên kho chỉ có bản mã hóa
         # Key của tài khoản khác không bao giờ thay key của khách này
@@ -462,7 +464,7 @@ class RevocationTests(unittest.TestCase):
         self.give(self.root_m, other)
         self.assertIsNone(other.check_update())
         self.root_m.delete_account(account["id"])
-        self.assertFalse(any(name.startswith("keys/u-") and account["id"] in name for _, name in self.github.files))
+        self.assertFalse(any(name.startswith("keys/v2-") for _, name in self.github.files))
 
     def test_online_clients_board(self):
         from runner import beacon
@@ -566,6 +568,99 @@ class RevocationTests(unittest.TestCase):
         self.github.offline = False
         self.customer.check_revocations()
         self.assertEqual(self.customer.status()["state"], "active")
+
+    def test_critical02_public_license_id_cannot_decrypt_update_channel_and_lock_scrubs(self):
+        from cryptography.fernet import Fernet, InvalidToken
+        from runner.license import legacy_update_secret
+        self.root_m.set_publisher_token(TOKEN)
+        account, _ = self.give(self.root_m, self.customer)
+        token = self.customer.store.setting("license_token")
+        self.root_m.share_code(account["id"], token)
+        # Không bao giờ xuất file keys/u-* suy từ license_id công khai
+        self.assertFalse(any(name.startswith("keys/u-") for _, name in self.github.files))
+        v2_files = [(name, text) for (_, name), text in self.github.files.items() if name.startswith("keys/v2-")]
+        self.assertEqual(len(v2_files), 1)
+        # Kẻ tấn công chỉ biết license_id công khai không thể giải mã blob keys/v2-*
+        _, legacy_key = legacy_update_secret(account["id"])
+        with self.assertRaises(InvalidToken):
+            Fernet(legacy_key).decrypt(v2_files[0][1].strip().encode())
+        # Xoay vòng update_token xóa kênh cũ và phát hành kênh mới
+        _acc, _new_tok, rotated_short = self.root_m.rotate_update_token(account["id"])
+        self.assertEqual(rotated_short["error"], "")
+        v2_after = [name for (_, name) in self.github.files if name.startswith("keys/v2-")]
+        self.assertEqual(len(v2_after), 1)
+        self.assertNotEqual(v2_after[0], v2_files[0][0])
+        # Khóa tài khoản phải xóa toàn bộ file keys/* của tài khoản đó
+        self.root_m.set_locked(account["id"], True)
+        self.assertFalse(any(name.startswith("keys/") for _, name in self.github.files))
+
+    def test_high08_empty_or_invalid_expires_rejected(self):
+        from runner.license import verify
+        # Token không có expires hoặc expires rỗng phải bị từ chối ở cả verify() lẫn license_status()
+        raw_root = self.root_m.issuer_context()["raw"]
+        kid = self.customer_kid()
+        bad_empty = sign(raw_root, {"kid": kid, "id": "bad-empty-exp", "role": "user", "expires": ""})
+        bad_missing = sign(raw_root, {"kid": kid, "id": "bad-no-exp", "role": "user"})
+        for bad in (bad_empty, bad_missing):
+            with self.assertRaises(LicenseError):
+                verify(bad, {kid: unb64(self.public)})
+            self.customer.store.save_setting("license_token", bad)
+            self.assertEqual(self.customer.status()["state"], "invalid")
+
+    def test_high10_beacon_invalid_tag_and_oversized_messages_do_not_crash_collection(self):
+        from runner import beacon
+        self.root_m.set_publisher_token(TOKEN)
+        self.give(self.root_m, self.customer)
+        self.clock.advance(60)
+        self.root_m.enable_beacon()
+        self.customer.check_revocations()
+        target, payload = self.customer.beacon_target()
+        self.assertIsNotNone(target)
+        # Gửi 1 nhịp tim hợp lệ
+        self.assertTrue(beacon.send(self.github, target, beacon.heartbeat(payload, "AAAA-BBBB-CCCC-DDDD", "1.1.200",
+                                                                          {"running": 1, "waiting": 0}, "active")))
+        # Chèn bản tin giả mạo đúng prefix HB1 nhưng sai ciphertext/tag (gây InvalidTag) + bản tin quá kích thước
+        valid_msg = self.github.relay[target["topic"]][0]
+        prefix, blob = valid_msg.split(".", 1)
+        flipped = ("A" if blob[-1] != "A" else "B")
+        tampered = f"{prefix}.{blob[:-1]}{flipped}"
+        self.github.relay[target["topic"]].append(tampered)
+        self.github.relay[target["topic"]].append("HB1." + ("A" * 5000))
+        board = self.root_m.clients()
+        self.assertEqual(board["error"], "")
+        self.assertEqual(len(board["clients"]), 1)
+        self.assertEqual(board["clients"][0]["machine"], "AAAA-BBBB-CCCC-DDDD")
+
+    def test_high11_reactivating_offline_does_not_reset_grace_window(self):
+        account, status = self.give(self.root_m, self.customer)
+        token = self.customer.store.setting("license_token")
+        self.assertEqual(status["state"], "active")
+        self.github.offline = True
+        # Sau 4 ngày offline -> bị chặn offline
+        self.clock.day = date(2026, 1, 5)
+        self.assertEqual(self.customer.status()["state"], "offline")
+        # Kích hoạt lại chính key đó khi vẫn offline -> KHÔNG được reset grace 3 ngày!
+        reactivated = self.customer.activate(token)
+        self.assertEqual(reactivated["state"], "offline")
+        self.assertEqual(self.customer.status()["state"], "offline")
+        # Có mạng trở lại -> kiểm tra thu hồi thành công -> mở lại active
+        self.github.offline = False
+        self.customer.check_revocations()
+        self.assertEqual(self.customer.status()["state"], "active")
+
+    def test_med_b10_machine_code_fallback_without_os_uname(self):
+        from runner import license as lic
+        old_cache = lic._MACHINE
+        lic._MACHINE = None
+        try:
+            with unittest.mock.patch.object(lic, "os", wraps=lic.os) as mock_os, \
+                 unittest.mock.patch.object(lic.Path, "read_text", side_effect=OSError("no machine-id")):
+                mock_os.name = "posix"
+                mock_os.environ = {}
+                code = lic.machine_code()
+                self.assertRegex(code, r"^[0-9A-F]{4}(-[0-9A-F]{4}){3}$")
+        finally:
+            lic._MACHINE = old_cache
 
     def test_forged_old_or_deleted_lists_are_rejected(self):
         self.root_m.set_publisher_token(TOKEN)

@@ -369,14 +369,27 @@ class MainWindow(QMainWindow):
                 print("render", page.key, error, file=sys.stderr)
 
     def load_features(self):
-        run_async(lambda: self.api.post("/api/features", {}), self._got_features, lambda _e: None)
+        if getattr(self, "_loading_features", False):
+            return
+        self._loading_features = True
+
+        def done(features):
+            self._loading_features = False
+            self._got_features(features)
+
+        def fail(_e):
+            self._loading_features = False
+        run_async(lambda: self.api.post("/api/features", {}), done, fail)
 
     def _got_features(self, features):
         self.features = features or {}
-        self.nav_buttons["voice"].setVisible(bool(self.features.get("ai_voice")))
-        self.nav_buttons["references"].setVisible(bool(self.features.get("reference_studio")))
-        if not self.features.get("reference_studio") and self.stack.currentWidget() is self.pages.get("references"):
-            self.show_page("studio")
+        gated = (("voice", "ai_voice"), ("references", "reference_studio"))
+        for page_key, flag in gated:
+            allowed = bool(self.features.get(flag))
+            if page_key in self.nav_buttons:
+                self.nav_buttons[page_key].setVisible(allowed)
+            if not allowed and self.stack.currentWidget() is self.pages.get(page_key):
+                self.show_page("studio")
         for page in self.pages.values():
             if hasattr(page, "on_features"):
                 page.on_features(self.features)
@@ -394,13 +407,14 @@ class MainWindow(QMainWindow):
         self._set_banner(self.license_banner, (not ok) or l.get("state") == "expiring", f"🔑 {l.get('message') or ''}")
         if not l.get("enforced"):
             return
-        # Key vừa được tự cập nhật (Super Admin đổi role / quyền): báo và tải lại trang đang mở để quyền mới có hiệu lực ngay.
+        # Key vừa được tự cập nhật (Super Admin đổi role / quyền): báo và tải lại trang + quyền tính năng ngay.
         mark = (l.get("updated_at"), l.get("update_note") or "")
         if self._last_note is None:
             self._last_note = mark
         elif mark[0] and mark != self._last_note:
             self._last_note = mark
             self.toast("🔑 " + (mark[1] or "Đã cập nhật bản quyền."))
+            self.load_features()
             if self.current is not None:
                 QTimer.singleShot(0, self.current.on_show)
         if l.get("state") in ("missing", "invalid", "wrong_device") and not self._gate_shown:
@@ -408,18 +422,39 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: self._license_gate(l))
 
     def _license_gate(self, l):
-        """Máy chưa kích hoạt / key sai: hiện mã máy và ô nhập mã kích hoạt (như #licenseGate)."""
+        """Máy chưa kích hoạt / key sai: hiện mã máy (không tự ghi đè clipboard) và ô nhập mã kích hoạt."""
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox
         machine = l.get("request_code") or l.get("machine") or "…"
         phone = (self.state or {}).get("support", {}).get("phone")
         head = f"Chào mừng đến {DISPLAY_NAME}" if l.get("state") == "missing" else "Cần kích hoạt lại"
         reason = ("Máy này chưa được kích hoạt." if l.get("state") == "missing" else (l.get("message") or ""))
-        QApplication.clipboard().setText(machine)
-        key, ok = QInputDialog.getText(
-            self, head, f"{reason}\nGửi mã máy (đã sao chép vào clipboard) cho người bán "
-            f"{'qua Zalo / SĐT ' + phone if phone else 'qua Zalo / Messenger'}:\n\n{machine}\n\nDán mã kích hoạt:",
-            QLineEdit.Normal)
-        if ok and key.strip():
-            self.pages["license"].activate(key.strip())
+        dlg = QDialog(self)
+        dlg.setWindowTitle(head)
+        dlg.setMinimumWidth(460)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+        info = QLabel(f"{reason}\nGửi mã máy bên dưới cho người bán "
+                      f"{'qua Zalo / SĐT ' + phone if phone else 'qua Zalo / Messenger'}:")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        m_row = QHBoxLayout()
+        m_edit = QLineEdit(machine)
+        m_edit.setReadOnly(True)
+        copy_btn = button("Sao chép mã máy", icon="copy",
+                          slot=lambda: (QApplication.clipboard().setText(machine), self.toast("Đã sao chép mã máy.")))
+        m_row.addWidget(m_edit, 1)
+        m_row.addWidget(copy_btn)
+        lay.addLayout(m_row)
+        lay.addWidget(QLabel("Dán mã kích hoạt:"))
+        key_edit = QLineEdit()
+        key_edit.setPlaceholderText("HANA-XXXX-XXXX-XXXX hoặc HANA1.…")
+        lay.addWidget(key_edit)
+        box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        box.accepted.connect(dlg.accept)
+        box.rejected.connect(dlg.reject)
+        lay.addWidget(box)
+        if dlg.exec() == QDialog.Accepted and key_edit.text().strip():
+            self.pages["license"].activate(key_edit.text().strip())
 
     def _render_update(self, state):
         u = state.get("update") or {}
@@ -449,6 +484,12 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.timer.stop()
+        self.feature_timer.stop()
+        if self.current is not None:
+            try:
+                self.current.on_hide()
+            except Exception:
+                pass
         event.accept()
 
 

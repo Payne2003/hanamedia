@@ -3,8 +3,7 @@
 Baseline: `main` @ a4484320. Trước phân hệ này app chỉ có **một proxy Muse dùng chung** (Cài đặt › Proxy cho Muse):
 `muse_proxy` (endpoint, trong Store), `_muse_proxy` (username/password, trong KeyVault đã mã hóa), `muse_proxy_revision`;
 engine nạp proxy MỘT lần lúc khởi động (`runner/engine.py`), proxy có mật khẩu đi qua `ProxyBridge` 127.0.0.1 (chỉ HTTP).
-Không có bán hàng, kho, đơn, thanh toán. GUI đang duy trì: **PySide6 native (`hanaqt/`)**; bản web (`web/`) giữ làm đường lui,
-không thêm Proxy Store vào web.
+Không có bán hàng, kho, đơn, thanh toán. GUI hiện tại là **PySide6 native (`hanaqt/`)** (bản Web UI cũ `web/` đã được loại bỏ).
 
 ## Kiến trúc
 
@@ -18,11 +17,12 @@ HanaMedia (Qt)  ──loopback──►  app.py (127.0.0.1, Host/Origin/X-Runner
 ```
 
 * `app.py` KHÔNG mở ra Internet, không nhận webhook. Webhook thanh toán chỉ đến **Proxy Store Server** (`proxy_store_server/`),
-  một dịch vụ riêng chạy trên máy chủ của chủ cửa hàng (HTTPS do reverse proxy cấp).
+  một dịch vụ riêng chạy trên máy chủ của chủ cửa hàng (HTTPS do reverse proxy cấp). Reverse proxy tin cậy khai báo qua
+  `HANA_STORE_TRUSTED_PROXIES` (mặc định `127.0.0.1,::1`) để rate limit nhận diện đúng IP khách, không bị giả mạo `X-Forwarded-For`.
 * Server là nguồn duy nhất cho giá, tồn kho, trạng thái đơn, ngày hết hạn. Client chỉ gửi `sku`, `quantity`, khóa idempotency.
-* Định danh khách: client gửi key bản quyền (đã ký Ed25519 bởi Super Admin, vốn có sẵn trên máy khách) tới `POST /v1/auth/license`;
-  server kiểm chữ ký bằng khóa công khai cấu hình sẵn → cấp token phiên có hạn (HMAC, scope `customer`). Không gửi khóa ký,
-  OTP hay mật khẩu. Token lưu trong KeyVault.
+* Định danh khách: client gửi key bản quyền (đã ký Ed25519 bởi Super Admin, bắt buộc có ngày hết hạn ISO hợp lệ và chưa bị thu hồi)
+  tới `POST /v1/auth/license`; server kiểm chữ ký + danh sách thu hồi (`HANA_STORE_REVOCATIONS_FILE`) → cấp token phiên có hạn
+  (HMAC, scope `customer`). Không gửi khóa ký, OTP hay mật khẩu. Token lưu trong KeyVault.
 * Seller/admin: token riêng do chủ cửa hàng tạo trên server (`HANA_STORE_ADMIN_TOKEN_SHA256`), scope `seller`. Super Admin cục bộ
   KHÔNG tự động là seller. Tab «Quản trị bán hàng» chỉ hiện khi `GET /v1/me` trả `seller`; mọi API seller kiểm lại token.
 
@@ -37,13 +37,12 @@ payments(id, order_id, provider, provider_ref, amount_vnd, currency, status, cre
 entitlements(id, order_id, customer_id, stock_item_id UNIQUE, sku, starts, expires, status)
 audit_events(id, at, actor, action, target, detail đã che)
 
-Trạng thái đơn: CREATED → PAYMENT_PENDING → PAID → FULFILLING → DELIVERED; nhánh EXPIRED, CANCELLED, PAYMENT_REVIEW,
-FULFILLMENT_FAILED, REFUND_PENDING, REFUNDED. Giữ kho nguyên tử (UPDATE … WHERE status='available' trong BEGIN IMMEDIATE),
-hết hạn giữ kho thì nhả. Webhook: kiểm chữ ký HMAC, dedupe `event_id`, kiểm amount/currency/merchant/order; trả tiền muộn
-sau khi đơn hết hạn → PAYMENT_REVIEW (không cấp trùng).
+Trạng thái đơn: `pending_payment` → `paid` → `fulfilled`; nhánh `expired`, `cancelled`, `paid_pending_fulfillment`, `payment_review`.
+Giao hàng (`_fulfill`) chạy nguyên tử trong `SAVEPOINT` + kiểm đếm idempotent: thiếu kho sẽ rollback hoàn toàn (không giao hàng một phần)
+và chuyển `paid_pending_fulfillment` để retry an toàn khi đã bổ sung kho. Webhook: kiểm chữ ký HMAC, dedupe `event_id`, kiểm amount/currency/order.
 
-Cổng thanh toán: `MockGateway` (sandbox, có nhãn rõ, chỉ bật khi `HANA_STORE_ENV=sandbox`). Cổng thật: **BLOCKED** cho tới khi
-chủ cửa hàng chọn nhà cung cấp và đưa tài liệu + khóa; adapter viết theo tài liệu chính thức của cổng đó.
+Cổng thanh toán: API `/v1/health` và `/v1/catalog` trả rõ danh sách `payment_methods` phân tách **Sandbox** (`sandbox_mock`) và
+**Production** (`available` / `unconfigured` / `disabled`). Cổng thật không bao giờ tự bật nếu chưa cấu hình hợp lệ và kiểm chứng bằng sandbox.
 
 ## Cục bộ (client)
 

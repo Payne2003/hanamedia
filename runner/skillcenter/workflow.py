@@ -60,6 +60,8 @@ class WorkflowBoard:
                 source TEXT, target TEXT, note TEXT);
             CREATE INDEX IF NOT EXISTS items_project ON items(project);
         """)
+        from ..db_schema import ensure_version
+        ensure_version(db, "skill_workflow", 1, "Skill Center workflow board schema")
         return db
 
     @contextmanager
@@ -176,14 +178,24 @@ class WorkflowBoard:
         """Pending → Ready khi mọi việc phụ thuộc đã Completed; → Blocked khi một việc phụ thuộc Failed / Cancelled."""
         with self.lock, self.connect() as db:
             rows = {r["id"]: self._row(r) for r in db.execute("SELECT * FROM items WHERE project=?", (project,))}
-            for item in rows.values():
-                if item["state"] != "Pending":
-                    continue
-                deps = [rows[d] for d in item["depends"] if d in rows]
-                if any(d["state"] in ("Cancelled",) for d in deps):
-                    self._move(db, item, "Blocked", "system", "Việc phụ thuộc đã bị hủy")
-                elif all(d["state"] == "Completed" for d in deps):
-                    self._move(db, item, "Ready", "system", "Đủ điều kiện chạy")
+            changed = True
+            while changed:
+                changed = False
+                for item in rows.values():
+                    if item["state"] != "Pending":
+                        continue
+                    deps = [rows[d] for d in item["depends"] if d in rows]
+                    if any(d["state"] in ("Failed", "Cancelled", "Blocked") for d in deps):
+                        reason = ("Việc phụ thuộc đã bị hủy" if any(d["state"] == "Cancelled" for d in deps)
+                                  else "Việc phụ thuộc bị lỗi" if any(d["state"] == "Failed" for d in deps)
+                                  else "Việc phụ thuộc đang bị chặn")
+                        self._move(db, item, "Blocked", "system", reason)
+                        item["state"] = "Blocked"
+                        changed = True
+                    elif all(d["state"] == "Completed" for d in deps):
+                        self._move(db, item, "Ready", "system", "Đủ điều kiện chạy")
+                        item["state"] = "Ready"
+                        changed = True
 
     def transition(self, item_id, target, actor, note=""):
         item = self.item(item_id)

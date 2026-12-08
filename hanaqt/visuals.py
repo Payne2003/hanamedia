@@ -32,7 +32,7 @@ _IMAGE_POOL.setMaxThreadCount(3)  # tải ảnh không chiếm hết luồng c�
 
 
 def seed_index(seed, n=len(SCENES)):
-    return int(hashlib.md5(str(seed).encode()).hexdigest()[:6], 16) % n
+    return int(hashlib.md5(str(seed).encode(), usedforsecurity=False).hexdigest()[:6], 16) % n
 
 
 def decode_image(data, max_side=THUMB_SIDE):

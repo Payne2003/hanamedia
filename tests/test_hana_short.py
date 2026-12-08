@@ -46,7 +46,7 @@ def script(extra_claim=None):
             "character_bible": "Vietnamese woman, late 20s, shoulder-length black hair, white blouse", "scenes": sc}
 
 
-class Base(unittest.TestCase):
+class _BaseMixin:
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="hana_test_"))
@@ -83,7 +83,7 @@ class Base(unittest.TestCase):
         return job
 
 
-class FlowStateMachineTests(Base):
+class FlowStateMachineTests(_BaseMixin, unittest.TestCase):
     def test_claim_presubmit_unknown_never_resent(self):
         job = self.new_job("flowsm")
         t = flow.claim_task(self.cfg, "flowsm")["task"]
@@ -150,7 +150,7 @@ class FakeDriver:
         return {"ok": True, "result": res[name]}
 
 
-class VeoDriverTests(Base):
+class VeoDriverTests(_BaseMixin, unittest.TestCase):
     def test_selenium_sequence_and_unknown_submit(self):
         from runner.hana_short.veo import FlowVeo, Stop
         self.cfg["_downloads"] = str(self.tmp / "dl")
