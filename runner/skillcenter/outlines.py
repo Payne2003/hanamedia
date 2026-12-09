@@ -128,12 +128,10 @@ def check_script(outline, data):
         duration = _number(scene.get("duration"), 0.1, 600)
         if not str(scene.get("prompt") or "").strip():
             errors.append(f"Cảnh {number} thiếu prompt.")
-        if duration is None:
-            errors.append(f"Cảnh {number} thiếu số giây.")
         if act is None or not 1 <= act <= len(acts):
             errors.append(f"Cảnh {number} không ghi hồi (act) hợp lệ.")
-        elif duration:
-            totals[act - 1] += duration
+        else:
+            totals[act - 1] += duration if duration is not None else 8.0
     total = sum(totals)
     report = []
     for index, act in enumerate(acts):

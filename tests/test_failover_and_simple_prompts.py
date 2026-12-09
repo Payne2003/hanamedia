@@ -276,6 +276,93 @@ class SimplePromptWorkspaceAndReviewTests(unittest.TestCase):
             server.server_close()
             thread.join()
 
+    def test_end_to_end_review_edit_approve_to_studio_queue_without_extra_fields(self):
+        """Duyệt kịch bản -> chỉnh sửa -> duyệt -> /api/claude/read -> /api/jobs -> claim chạy ngay, kể cả sửa lại lần 2."""
+        import http.client
+        from runner.skillcenter.outlines import check_script, clean
+
+        ref_dir = self.out / "anh-tham-chieu"
+        ref_dir.mkdir(parents=True)
+        (ref_dir / "hero.png").write_bytes(PNG)
+        file = self.out / "hanamedia_demo.json"
+        # Chỉ có prompt + ảnh tham chiếu (thiếu sạch duration, title, camera, description, dialogue, act, characters)
+        file.write_text(json.dumps({
+            "acts": [{"scenes": [
+                {"description": "A fox leaping over snow."},
+                {"prompt": ["Fox lands softly.", "Looks at camera."], "images": ["anh-tham-chieu/hero.png"]},
+            ]}]
+        }), encoding="utf-8")
+
+        # Outlines check_script cũng không báo lỗi thiếu số giây
+        outline, _ = clean({"name": "Test", "acts": [{"title": "Hồi 1", "share": 100}]})
+        rep = check_script(outline, {"scenes": [{"scene": 1, "act": 1, "prompt": "Fox running."}]})
+        self.assertTrue(rep["ok"], rep)
+
+        store = Store(self.root / "studio.sqlite3")
+        store.save_setting("claude_folder", str(self.home))
+        store.add_account("a@tuan89.site", "", 10)
+        engine = mock.MagicMock()
+        engine.data = self.root
+        server = app_mod.AppServer(0, store, engine)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with mock.patch.object(app_mod.Handler, "skill_role", lambda _h: "content"):
+                def post(path, payload):
+                    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+                    conn.request("POST", path, body=json.dumps(payload), headers={
+                        "Content-Type": "application/json",
+                        "Origin": server.origin,
+                        "X-Runner-Key": server.secret,
+                    })
+                    resp = conn.getresponse()
+                    data = json.loads(resp.read().decode("utf-8"))
+                    conn.close()
+                    return resp.status, data
+
+                # 1. Mở duyệt, duyệt ngay mà không bị báo thiếu trường
+                st, view = post("/api/skills/review-open", {"file": str(file)})
+                self.assertEqual(st, 200, view)
+                self.assertEqual(view["blocking"], 0)
+                st, app_res = post("/api/skills/review-approve", {"file": str(file)})
+                self.assertEqual(st, 200, app_res)
+
+                # 2. Đọc & đẩy thẳng vào Hàng đợi Studio
+                st, read1 = post("/api/claude/read", {"path": str(file)})
+                self.assertEqual(st, 200, read1)
+                self.assertEqual(len(read1["prompts"]), 2)
+                self.assertEqual(len(read1["images"][1]), 1)
+                st, enq1 = post("/api/jobs", {
+                    "prompts": read1["prompts"], "cost": 1, "mode": "text", "batch": read1["batch"],
+                    "images": read1["images"], "options": {"folder": read1["name"]},
+                })
+                self.assertEqual(st, 200, enq1)
+
+                # 3. Sửa prompt trong Duyệt kịch bản, duyệt lại và đẩy tiếp vào Hàng đợi (không bị trùng batch_id cũ!)
+                st, saved = post("/api/skills/review-save", {
+                    "file": str(file),
+                    "scenes": [{"scene": 1, "prompt": "Edited fox prompt.", "images": read1["images"][1]}],
+                })
+                self.assertEqual(st, 200, saved)
+                st, app2 = post("/api/skills/review-approve", {"file": str(file)})
+                self.assertEqual(st, 200, app2)
+                st, read2 = post("/api/claude/read", {"path": str(file)})
+                self.assertEqual(st, 200, read2)
+                self.assertNotEqual(read2["batch"], read1["batch"])
+                st, enq2 = post("/api/jobs", {
+                    "prompts": read2["prompts"], "cost": 1, "mode": "text", "batch": read2["batch"],
+                    "images": read2["images"], "options": {"folder": read2["name"]},
+                })
+                self.assertEqual(st, 200, enq2)
+
+                # 4. Hàng đợi nhận việc chạy được ngay (không bị chặn vì thiếu trường hay thiếu ảnh)
+                claimed = store.claim(1)
+                self.assertIsNotNone(claimed)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
 
 class SimplePromptGuiTests(unittest.TestCase):
     @classmethod

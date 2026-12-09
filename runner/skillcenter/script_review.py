@@ -99,6 +99,15 @@ class ScriptReview:
         state = self._state(path)
         return state["state"] if state else ""
 
+    def approved_file(self, file):
+        """Đường dẫn bản đã duyệt (_review/approved.json) nếu kết quả đã duyệt và file tồn tại, ngược lại None."""
+        path = Path(file)
+        state = self._state(path) if path.suffix.lower() == ".json" else None
+        approved = self.review_dir(path) / "approved.json"
+        if state and state.get("state") == "Approved" and approved.is_file():
+            return approved
+        return None
+
     def require(self, path, state, actor="system"):
         """Bắt buộc duyệt kết quả này (vd kịch bản viết theo sườn): tạo bản duyệt ở trạng thái Reviewing nếu chưa có."""
         if not self._state(path):

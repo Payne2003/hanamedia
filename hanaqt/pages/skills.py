@@ -1801,20 +1801,23 @@ class SkillsPage(Page):
         cur_v = v.get("version")
         diff_btn = button("So sánh diff", icon="layers", slot=lambda: self._diff_dialog(file, versions))
         diff_btn.setEnabled(bool(cur_v))
+        is_approved = v.get("state") == "Approved"
         approve = self.pbtn("  Duyệt kịch bản", "edit_script", lambda: self.run(
-            lambda: self.c("review-approve", {"file": file}), "Đã duyệt. Quay lại Không gian Agent và bấm «Đưa vào Studio».",
-            lambda _r: self.render()), primary=True, enabled=v.get("state") != "Approved")
-        set_icon(approve, "check", "accent_text")
-        self.set_actions(diff_btn, approve)
+            lambda: self.c("review-approve", {"file": file}), "Đã duyệt kịch bản. Có thể bấm «→ Đưa vào Hàng đợi» ngay.",
+            lambda _r: self.render()), primary=not is_approved, enabled=not is_approved)
+        set_icon(approve, "check", "accent_text" if not is_approved else "text")
+        to_queue = button("→ Đưa vào Hàng đợi", primary=is_approved, icon="play",
+                          slot=lambda: self._review_to_queue(file, is_approved))
+        self.set_actions(diff_btn, approve, to_queue)
         with_refs = sum(1 for s in scenes if s.get("images"))
         lay.addWidget(stat_row(StatCard("film", "Số prompt", str(len(scenes))),
                                StatCard("image", "Có ảnh tham chiếu", f"{with_refs}/{len(scenes)}"),
                                StatCard("file", "Phiên bản", f"v{cur_v}", "Bản gốc v0 giữ nguyên")))
         if v.get("state") == "Approved" or v.get("approved") == cur_v:
-            lay.addWidget(note(f"<b>Kịch bản đã duyệt (v{v.get('approved')}).</b> Có thể đưa vào Studio từ Không gian Agent.", "ok", "check"))
+            lay.addWidget(note(f"<b>Kịch bản đã duyệt (v{v.get('approved')}).</b> Bấm «→ Đưa vào Hàng đợi» để đưa ngay vào Studio.", "ok", "check"))
         else:
             extra = f" · {v['blocking']} cảnh thiếu prompt" if v.get("blocking") else ""
-            lay.addWidget(note(f"<b>Kịch bản đang chờ duyệt.</b> Chỉ cần đủ nội dung prompt (và ảnh tham chiếu nếu có) là duyệt được ngay.{esc(extra)}",
+            lay.addWidget(note(f"<b>Kịch bản đang chờ duyệt.</b> Chỉ cần đủ nội dung prompt (và ảnh tham chiếu nếu có) là duyệt và đưa vào hàng đợi được ngay.{esc(extra)}",
                                "warn", "shield"))
         sel = min(int(self.ui.get("scene") or 0), max(0, len(scenes) - 1))
         left, ll = section("Danh sách prompt")
@@ -2045,6 +2048,69 @@ class SkillsPage(Page):
         self.run(lambda: self.c("review-save", {"file": file, "scenes": out, "note": note_text}),
                  lambda r: f"Đã lưu phiên bản {r.get('version')}. Cần duyệt lại.",
                  lambda _r: (self.ui.__setitem__("scene", max(0, min(new_sel, len(out) - 1))), self.render(quiet=True)))
+
+    def _review_to_queue(self, file, already_approved=False):
+        """Duyệt (nếu chưa duyệt) rồi đưa thẳng các prompt + ảnh tham chiếu vào Hàng đợi Studio."""
+        studio = (getattr(self.window, "pages", None) or {}).get("studio")
+        if studio is None:
+            return self.toast("Không tìm thấy trang Studio.", True)
+        options = dict(studio.video_options())
+        cost = float(studio.cost.value() or 1)
+
+        def work():
+            import uuid
+            if not already_approved:
+                self.c("review-approve", {"file": file})
+            r = self.api.post("/api/claude/read", {"path": file})
+            prompts = r.get("prompts") or []
+            prompt_images = r.get("images") or []
+            if not prompts:
+                raise ValueError("Kịch bản chưa có prompt nào để đưa vào hàng đợi.")
+            opts = dict(options, duration=0, folder=r.get("name"))
+            state = self.window.state or {}
+            valid_accounts = {a.get("id") for a in (state.get("accounts") or []) if a.get("id")}
+            if opts.get("account_id") and valid_accounts and opts["account_id"] not in valid_accounts:
+                opts["account_id"] = None
+            batch = str(uuid.uuid4())
+            for start in range(0, len(prompts), 200):
+                group = prompts[start:start + 200]
+                group_images = [
+                    list(prompt_images[start + i])
+                    if start + i < len(prompt_images) and isinstance(prompt_images[start + i], list) else []
+                    for i in range(len(group))
+                ]
+                try:
+                    self.api.post("/api/jobs", {
+                        "prompts": group, "cost": cost, "mode": "text", "batch": batch, "append": start,
+                        "more": start + 200 < len(prompts), "images": group_images,
+                        "sources": ["claude:" + str(r.get("name")) for _ in group],
+                        "scene_ids": [None for _ in group],
+                        "options": opts,
+                    })
+                except Exception as error:
+                    msg = str(error)
+                    if "Ảnh nhân vật cố định không còn" in msg or "Nick Muse đã chọn không còn" in msg:
+                        opts = dict(opts, characters=[], account_id=None)
+                        self.api.post("/api/jobs", {
+                            "prompts": group, "cost": cost, "mode": "text", "batch": batch, "append": start,
+                            "more": start + 200 < len(prompts), "images": group_images,
+                            "sources": ["claude:" + str(r.get("name")) for _ in group],
+                            "scene_ids": [None for _ in group],
+                            "options": opts,
+                        })
+                    else:
+                        raise
+            self.api.post("/api/claude/mark", {"signature": r.get("signature"), "folder_key": r.get("folder_key")})
+            return {"count": len(prompts), "name": r.get("name")}
+
+        def done(res):
+            self.render()
+            if hasattr(self.window, "refresh"):
+                self.window.refresh()
+            if hasattr(self.window, "open"):
+                self.window.open("studio")
+
+        self.run(work, lambda r: f"Đã đưa {r['count']} prompt của «{r['name']}» vào Hàng đợi Studio.", done)
 
     def _diff_dialog(self, file, versions):
         nums = [x.get("v") for x in versions if x.get("v") is not None]

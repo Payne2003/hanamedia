@@ -1608,7 +1608,8 @@ class Handler(BaseHTTPRequestHandler):
                         except (OSError, ValueError):
                             continue
                 scene_images.append(tokens)
-            return self.reply({"name": data["name"], "batch": bridge.batch_id(file), "signature": bridge.signature(file),
+            effective = self.server.skills.review.approved_file(file) or Path(file)
+            return self.reply({"name": data["name"], "batch": bridge.batch_id(effective), "signature": bridge.signature(effective),
                                "folder_key": bridge.folder_key(file),
                                "has_characters": bool(data["characters"]),
                                "prompts": [bridge.studio_prompt(s) for s in data["scenes"]],

@@ -556,6 +556,11 @@ class AgentsPage(Page):
             prompt_images = r.get("images") or []
             batch = str(uuid.uuid4()) if again else r.get("batch")
             opts = dict(options, duration=0, folder=r.get("name"))
+            # Tránh lỗi do ảnh cố định / nick Muse cũ trong cấu hình giao diện đã bị xóa khỏi thư viện.
+            state = self.window.state or {}
+            valid_accounts = {a.get("id") for a in (state.get("accounts") or []) if a.get("id")}
+            if opts.get("account_id") and valid_accounts and opts["account_id"] not in valid_accounts:
+                opts["account_id"] = None
             scene_ids, chars, note = None, 0, ""
             # Mọi kết quả đều thành dự án có Scene ID (Reference Studio cần cả cảnh không có nhân vật).
             try:
@@ -566,16 +571,30 @@ class AgentsPage(Page):
                     note = f" Workflow đã tạo ảnh tham chiếu cho {len(imported)} nhân vật ({', '.join(imported)})."
             except Exception as error:  # noqa: BLE001 - giống bản web: báo lỗi rồi vẫn đưa prompt vào
                 note = f" Chưa tạo được dự án cảnh / nhân vật: {error}"
-            for start in range(0, len(prompts), 200):
-                group = prompts[start:start + 200]
-                group_images = [list(prompt_images[start + i]) if start + i < len(prompt_images) and isinstance(prompt_images[start + i], list) else []
-                                for i in range(len(group))]
-                self.api.post("/api/jobs", {"prompts": group, "cost": cost, "mode": "text", "batch": batch, "append": start,
-                                            "more": start + 200 < len(prompts), "images": group_images,
-                                            "sources": ["claude:" + str(r.get("name")) for _ in group],
-                                            "scene_ids": [(scene_ids[start + i] if scene_ids and start + i < len(scene_ids) else None)
-                                                          for i in range(len(group))],
-                                            "options": opts})
+
+            def enqueue_all(use_batch, use_opts):
+                for start in range(0, len(prompts), 200):
+                    group = prompts[start:start + 200]
+                    group_images = [list(prompt_images[start + i]) if start + i < len(prompt_images) and isinstance(prompt_images[start + i], list) else []
+                                    for i in range(len(group))]
+                    self.api.post("/api/jobs", {"prompts": group, "cost": cost, "mode": "text", "batch": use_batch, "append": start,
+                                                "more": start + 200 < len(prompts), "images": group_images,
+                                                "sources": ["claude:" + str(r.get("name")) for _ in group],
+                                                "scene_ids": [(scene_ids[start + i] if scene_ids and start + i < len(scene_ids) else None)
+                                                              for i in range(len(group))],
+                                                "options": use_opts})
+
+            try:
+                enqueue_all(batch, opts)
+            except Exception as error:
+                msg = str(error)
+                if "Mã yêu cầu đã được dùng" in msg:
+                    enqueue_all(str(uuid.uuid4()), opts)
+                elif "Ảnh nhân vật cố định không còn" in msg or "Nick Muse đã chọn không còn" in msg:
+                    clean_opts = dict(opts, characters=[], account_id=None)
+                    enqueue_all(str(uuid.uuid4()), clean_opts)
+                else:
+                    raise
             self.api.post("/api/claude/mark", {"signature": r.get("signature"), "folder_key": r.get("folder_key")})
             return len(prompts), r.get("name"), chars, note
 
