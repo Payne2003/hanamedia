@@ -1592,10 +1592,28 @@ class Handler(BaseHTTPRequestHandler):
             if not bridge.inside(folder, file):
                 raise ValueError("File kết quả không nằm trong thư mục output của HanaMedia.")
             data = self.server.skills.review.import_data(file, self.server.skills.review_required())  # bản đã duyệt
-            return self.reply({"name": data["name"], "batch": bridge.batch_id(file), "signature": bridge.signature(file),
+            scene_images = []
+            for scene in data["scenes"]:
+                tokens = []
+                for kind, ref in bridge.resolve_scene_images(file, scene.get("images"), folder):
+                    if kind == "token":
+                        if store.image_file(ref) and ref not in tokens:
+                            tokens.append(ref)
+                    else:
+                        try:
+                            item, _dup = store.media.add_image(ref.read_bytes(), ref.name, source="imported", strict=False)
+                            tok = item["id"]
+                            if tok not in tokens:
+                                tokens.append(tok)
+                        except (OSError, ValueError):
+                            continue
+                scene_images.append(tokens)
+            effective = self.server.skills.review.approved_file(file) or Path(file)
+            return self.reply({"name": data["name"], "batch": bridge.batch_id(effective), "signature": bridge.signature(effective),
                                "folder_key": bridge.folder_key(file),
                                "has_characters": bool(data["characters"]),
                                "prompts": [bridge.studio_prompt(s) for s in data["scenes"]],
+                               "images": scene_images,
                                "scenes": [s["scene"] for s in data["scenes"]]})
         if path == "/api/claude/characters":
             # Kết quả có danh sách nhân vật (workflow Universal): tạo nhân vật + cảnh trong Character Master và trả Scene ID

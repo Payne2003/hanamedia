@@ -5,10 +5,11 @@ Kiểm thử ở đây là kiểm tra tĩnh / giả lập, không phải kết q
 """
 import html
 import json
+import re
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame, QSizePolicy,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMenu, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTextEdit, QToolButton,
                                QVBoxLayout, QWidget)
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
 from .. import icons
 from ..api import run_async
 from ..base import Page
+from ..visuals import ImagePicker, SceneArt, load_pixmap
 from ..widgets import (DropZone, Pill, Segmented, StatCard, Switch, button, card, colors, confirm, field, fill, hline, kv_row, label,
                        note, page_header, row, section, set_icon, stat_row, switch_row, table)
 
@@ -1799,47 +1801,44 @@ class SkillsPage(Page):
         cur_v = v.get("version")
         diff_btn = button("So sánh diff", icon="layers", slot=lambda: self._diff_dialog(file, versions))
         diff_btn.setEnabled(bool(cur_v))
+        is_approved = v.get("state") == "Approved"
         approve = self.pbtn("  Duyệt kịch bản", "edit_script", lambda: self.run(
-            lambda: self.c("review-approve", {"file": file}), "Đã duyệt. Quay lại Không gian Agent và bấm «Đưa vào Studio».",
-            lambda _r: self.render()), primary=True, enabled=v.get("state") != "Approved")
-        set_icon(approve, "check", "accent_text")
-        self.set_actions(diff_btn, approve)
-        secs = sum(float(s.get("duration") or 0) for s in scenes)
-        lay.addWidget(stat_row(StatCard("film", "Số cảnh", str(len(scenes))), StatCard("clock", "Thời lượng", f"{fmt_num(secs)}s"),
+            lambda: self.c("review-approve", {"file": file}), "Đã duyệt kịch bản. Có thể bấm «→ Đưa vào Hàng đợi» ngay.",
+            lambda _r: self.render()), primary=not is_approved, enabled=not is_approved)
+        set_icon(approve, "check", "accent_text" if not is_approved else "text")
+        to_queue = button("→ Đưa vào Hàng đợi", primary=is_approved, icon="play",
+                          slot=lambda: self._review_to_queue(file, is_approved))
+        self.set_actions(diff_btn, approve, to_queue)
+        with_refs = sum(1 for s in scenes if s.get("images"))
+        lay.addWidget(stat_row(StatCard("film", "Số prompt", str(len(scenes))),
+                               StatCard("image", "Có ảnh tham chiếu", f"{with_refs}/{len(scenes)}"),
                                StatCard("file", "Phiên bản", f"v{cur_v}", "Bản gốc v0 giữ nguyên")))
         if v.get("state") == "Approved" or v.get("approved") == cur_v:
-            lay.addWidget(note(f"<b>Kịch bản đã duyệt (v{v.get('approved')}).</b> Có thể đưa vào Studio từ Không gian Agent.", "ok", "check"))
+            lay.addWidget(note(f"<b>Kịch bản đã duyệt (v{v.get('approved')}).</b> Bấm «→ Đưa vào Hàng đợi» để đưa ngay vào Studio.", "ok", "check"))
         else:
-            extra = f" · {v['blocking']} lỗi chặn duyệt" if v.get("blocking") else ""
-            lay.addWidget(note(f"<b>Kịch bản đang chờ duyệt.</b> Chỉ khi được duyệt theo yêu cầu, nội dung mới có thể nhập vào Studio.{esc(extra)}",
+            extra = f" · {v['blocking']} cảnh thiếu prompt" if v.get("blocking") else ""
+            lay.addWidget(note(f"<b>Kịch bản đang chờ duyệt.</b> Chỉ cần đủ nội dung prompt (và ảnh tham chiếu nếu có) là duyệt và đưa vào hàng đợi được ngay.{esc(extra)}",
                                "warn", "shield"))
         sel = min(int(self.ui.get("scene") or 0), max(0, len(scenes) - 1))
-        left, ll = section("Cảnh trong kịch bản")
+        left, ll = section("Danh sách prompt")
         rows = []
         for s in scenes:
             probs = s.get("problems") or {}
-            qc = Pill("Cần sửa", "warn") if probs.get("blocking") else (Pill("Chờ", "muted") if probs.get("warnings") else Pill("Đạt", "ok"))
+            qc = Pill("Thiếu prompt", "warn") if probs.get("blocking") else Pill("Đạt", "ok")
             qc.setToolTip(" · ".join((probs.get("blocking") or []) + (probs.get("warnings") or [])))
-            rows.append([f"{int(s.get('scene') or 0):03d}", s.get("title") or "", f"{fmt_num(s.get('duration'))}s" if s.get("duration") else "—",
-                         s.get("camera") or "—", qc])
+            prompt_text = " ".join(str(s.get("prompt") or "").split())
+            snippet = (prompt_text[:90] + "…") if len(prompt_text) > 90 else (prompt_text or "(Chưa có prompt)")
+            img_count = len(s.get("images") or [])
+            rows.append([f"{int(s.get('scene') or 0):03d}", snippet, f"{img_count} ảnh" if img_count else "—", qc])
         if rows:
-            ll.addWidget(self.dtable(["SCENE", "TIÊU ĐỀ", "GIÂY", "CAMERA", "QC"], rows, {0: 68, 2: 64, 3: 150, 4: 96}, stretch=1,
-                                     select=lambda r: (self.ui.__setitem__("scene", r), self.render(quiet=True)), selected=sel, max_rows=12))
+            ll.addWidget(self.dtable(["CẢNH", "PROMPT", "ẢNH THAM CHIẾU", "TRẠNG THÁI"], rows,
+                                     {0: 68, 2: 120, 3: 108}, stretch=1,
+                                     select=lambda r: (self.ui.__setitem__("scene", r), self.render(quiet=True)),
+                                     selected=sel, max_rows=12))
         else:
-            ll.addWidget(label("Bản duyệt chưa có cảnh.", "muted"))
-        acts_box, al = section("Tổng quan theo hồi")
-        a = v.get("acts") or {}
-        for r in a.get("rows") or []:
-            al.addWidget(kv_row(f"Hồi {r['act']}" if r.get("act") not in (None, "", "—") else "Chưa gán hồi",
-                                label(f"{fmt_num(r.get('seconds'))}s" + (f" · {r['title']}" if r.get("title") else ""), "kvValue", wrap=False)))
-            al.addWidget(hline())
-        if not a.get("rows"):
-            al.addWidget(label("Chưa chia hồi.", "muted"))
-        for msg, kind in ((" · ".join(a.get("errors") or []), "danger"), (" · ".join(a.get("warnings") or []), "warn")):
-            if msg:
-                al.addWidget(note(esc(msg), kind, "alert"))
-        rv, rvl = section("Yêu cầu sửa cả kịch bản")
-        rv_note = textedit(height=60, placeholder="vd: Hồi 2 ngắn lại còn 3 cảnh, lời thoại tự nhiên hơn")
+            ll.addWidget(label("Bản duyệt chưa có prompt nào.", "muted"))
+        rv, rvl = section("Yêu cầu Agent sửa cả kịch bản")
+        rv_note = textedit(height=60, placeholder="vd: Viết gọn lại các prompt, thêm cảnh kết")
         rv_note.setEnabled(editable)
         rv_engine, rv_chat = engine_combo(), QCheckBox("mở cửa sổ chat")
         rvl.addWidget(rv_note)
@@ -1861,7 +1860,7 @@ class SkillsPage(Page):
         lc = QVBoxLayout(leftcol)
         lc.setContentsMargins(0, 0, 0, 0)
         lc.setSpacing(14)
-        for x in (left, acts_box, rv):
+        for x in (left, rv):
             lc.addWidget(x)
         lc.addStretch(1)
 
@@ -1872,30 +1871,102 @@ class SkillsPage(Page):
         if scenes:
             s = scenes[sel]
             probs = s.get("problems") or {}
-            state = "Cần sửa" if probs.get("blocking") else ("Chờ" if probs.get("warnings") else "Đạt")
+            state = "Thiếu prompt" if probs.get("blocking") else "Đạt"
             ed, el = section(f"Cảnh {int(s.get('scene') or 0):03d} · {state}")
-            dur = QDoubleSpinBox()
-            dur.setRange(0, 100000)
-            dur.setSingleStep(0.5)
-            dur.setSuffix(" giây")
-            dur.setValue(float(s["duration"]) if s.get("duration") not in (None, "") else 0)
-            fields = {"title": line(s.get("title")), "duration": dur, "camera": line(s.get("camera")),
-                      "description": textedit(s.get("description"), 110), "dialogue": textedit(s.get("dialogue"), 50),
-                      "prompt": textedit(s.get("prompt"), 70)}
-            for k, wdg in fields.items():
-                if isinstance(wdg, (QLineEdit, QPlainTextEdit)):
-                    wdg.setReadOnly(not editable)
-                else:
-                    wdg.setEnabled(editable)
-            el.addWidget(field("Tiêu đề", fields["title"]))
-            el.addWidget(row(field("Thời lượng", fields["duration"]), field("Máy quay", fields["camera"]), stretch_end=False))
-            el.addWidget(field("Nội dung cảnh", fields["description"]))
+            prompt_edit = textedit(s.get("prompt"), 160, placeholder="Nhập nội dung prompt cho cảnh này…")
+            prompt_edit.setReadOnly(not editable)
+            el.addWidget(field("Prompt", prompt_edit))
+
+            scene_images = list(s.get("images") or [])
+            ref_host = QWidget()
+            ref_grid = QGridLayout(ref_host)
+            ref_grid.setContentsMargins(0, 0, 0, 0)
+            ref_grid.setSpacing(8)
+            ref_title = label("", "small")
+
+            def render_scene_refs():
+                while ref_grid.count():
+                    item = ref_grid.takeAt(0)
+                    if item.widget():
+                        item.widget().deleteLater()
+                ref_title.setText(f"Ảnh tham chiếu ({len(scene_images)}/10)" if scene_images else "Ảnh tham chiếu (không bắt buộc)")
+                if not scene_images:
+                    ref_grid.addWidget(label("Chưa gắn ảnh tham chiếu cho cảnh này.", "muted"), 0, 0)
+                    return
+                cols = 3
+                for idx, entry in enumerate(scene_images):
+                    tile = QFrame()
+                    tile.setObjectName("refTile")
+                    tile.setFixedHeight(88)
+                    tl = QVBoxLayout(tile)
+                    tl.setContentsMargins(0, 0, 0, 0)
+                    art = SceneArt(88, radius=8, round_bottom=True)
+                    is_token = bool(re.fullmatch(r"[a-f0-9]{32}", str(entry)))
+                    short_name = f"Ảnh {idx + 1}" if is_token else str(entry).replace("\\", "/").split("/")[-1][:24]
+                    art.set("art", seed=str(entry), caption=short_name)
+                    if is_token:
+                        load_pixmap(self.api, f"/api/library/image/{entry}", art.set_pixmap)
+                    tl.addWidget(art)
+                    if editable:
+                        rm = QToolButton(art)
+                        rm.setObjectName("refRemove")
+                        set_icon(rm, "x", "text", size=12)
+                        rm.move(6, 6)
+                        rm.setToolTip("Bỏ ảnh này")
+                        rm.clicked.connect(lambda _=False, ref=entry: (scene_images.remove(ref) if ref in scene_images else None, render_scene_refs()))
+                    ref_grid.addWidget(tile, idx // cols, idx % cols)
+
+            def pick_library_ref():
+                if len(scene_images) >= 10:
+                    return self.toast("Mỗi cảnh tối đa 10 ảnh tham chiếu.", True)
+                dlg = ImagePicker(self, self.api, "Chọn ảnh tham chiếu cho cảnh", exclude=scene_images)
+
+                def chosen(picked):
+                    if len(scene_images) + len(picked) > 10:
+                        return self.toast("Mỗi cảnh tối đa 10 ảnh tham chiếu.", True)
+                    for item in picked:
+                        tok = item.get("token")
+                        if tok and tok not in scene_images:
+                            scene_images.append(tok)
+                    render_scene_refs()
+                dlg.picked.connect(chosen)
+                dlg.exec()
+
+            def upload_file_ref():
+                if len(scene_images) >= 10:
+                    return self.toast("Mỗi cảnh tối đa 10 ảnh tham chiếu.", True)
+                img_path, _ = QFileDialog.getOpenFileName(self, "Chọn ảnh tham chiếu", "", "Ảnh (*.png *.jpg *.jpeg *.webp)")
+                if not img_path:
+                    return
+                try:
+                    with open(img_path, "rb") as f:
+                        raw_bytes = f.read(10_000_001)
+                except OSError as error:
+                    return self.toast(str(error), True)
+                if len(raw_bytes) > 10_000_000:
+                    return self.toast("Ảnh phải có dung lượng tối đa 10 MB.", True)
+
+                def done(image):
+                    tok = image.get("token")
+                    if tok and tok not in scene_images:
+                        scene_images.append(tok)
+                    render_scene_refs()
+                run_async(lambda: self.api.post("/api/image-upload", raw=raw_bytes,
+                                                headers={"Content-Type": "application/octet-stream"}),
+                          done, lambda e: self.toast(e, True))
+
+            lib_ref_btn = button("Chọn từ thư viện", icon="image", slot=pick_library_ref)
+            up_ref_btn = button("Tải ảnh từ máy", icon="upload", slot=upload_file_ref)
+            lib_ref_btn.setEnabled(editable)
+            up_ref_btn.setEnabled(editable)
+            el.addWidget(row(ref_title, None, lib_ref_btn, up_ref_btn, stretch_end=False))
+            el.addWidget(ref_host)
+            render_scene_refs()
+
             more = QWidget()
             ml = QVBoxLayout(more)
             ml.setContentsMargins(0, 0, 0, 0)
             ml.setSpacing(8)
-            ml.addWidget(field("Lời thoại", fields["dialogue"]))
-            ml.addWidget(field("Prompt (gửi nền tảng tạo video)", fields["prompt"]))
             rw_engine, rw_chat, rw_note = engine_combo(), QCheckBox("cửa sổ chat"), line(placeholder="Ghi chú cho Agent / cho phiên bản")
             ml.addWidget(row(field("Engine viết lại", rw_engine), field("Ghi chú", rw_note), stretch_end=False))
             ml.addWidget(rw_chat)
@@ -1903,11 +1974,11 @@ class SkillsPage(Page):
                              button("↓ Xuống", slot=lambda: self._scene_save(file, scenes, sel, None, 1, rw_note.text())),
                              self.pbtn("Xóa cảnh", "edit_script", lambda: self._scene_save(file, scenes, sel, None, 0, rw_note.text(), drop=True),
                                        danger=True)))
-            el.addWidget(self.collapsible("Lời thoại, prompt và thứ tự cảnh", more))
+            el.addWidget(self.collapsible("Thứ tự cảnh & viết lại bằng Agent", more))
             el.addWidget(more)
             qc = (probs.get("blocking") or []) + (probs.get("warnings") or [])
             if qc:
-                el.addWidget(note("QC: " + esc(" · ".join(qc)), "warn", "alert"))
+                el.addWidget(note("Lưu ý: " + esc(" · ".join(qc)), "warn", "alert"))
 
             def rewrite():
                 n = s.get("scene")
@@ -1923,7 +1994,8 @@ class SkillsPage(Page):
             rw = self.pbtn("Viết lại cảnh", "edit_script", rewrite, enabled=self.can("run_workflow"))
             set_icon(rw, "sparkles", "text")
             sv = self.pbtn("  Lưu chỉnh sửa", "edit_script",
-                           lambda: self._scene_save(file, scenes, sel, fields, 0, rw_note.text()), primary=True)
+                           lambda: self._scene_save(file, scenes, sel, {"prompt": prompt_edit, "images": list(scene_images)}, 0, rw_note.text()),
+                           primary=True)
             set_icon(sv, "check", "accent_text")
             el.addWidget(row(rw, sv))
             rc.addWidget(ed)
@@ -1948,7 +2020,7 @@ class SkillsPage(Page):
         return w
 
     def _scene_save(self, file, scenes, sel, fields, step, note_text, drop=False):
-        """Lưu phiên bản mới: sửa cảnh đang chọn (fields), đổi chỗ (step ±1) hoặc bỏ cảnh (drop). Chỉ ghi trường thật sự đổi."""
+        """Lưu phiên bản mới: sửa prompt và ảnh tham chiếu của cảnh đang chọn, đổi chỗ (step ±1) hoặc bỏ cảnh (drop)."""
         order = list(range(len(scenes)))
         if drop:
             if not confirm(self, "Xóa cảnh này khỏi bản duyệt? (tạo phiên bản mới)"):
@@ -1965,20 +2037,80 @@ class SkillsPage(Page):
             sc = dict(orig, _from=i, scene=n + 1)
             if fields is not None and i == sel:
                 for k, wdg in fields.items():
-                    before = orig.get(k)
-                    if k == "duration":
-                        val = wdg.value()
-                        if abs(val - (float(before) if before not in (None, "") else 0.0)) > 1e-9:
-                            sc[k] = val if val else None
-                    else:
-                        val = wdg.toPlainText() if isinstance(wdg, QPlainTextEdit) else wdg.text()
-                        if str(before if before is not None else "") != val:
-                            sc[k] = val
+                    if k == "images":
+                        sc["images"] = list(wdg) if isinstance(wdg, list) else []
+                    elif isinstance(wdg, QPlainTextEdit):
+                        sc[k] = wdg.toPlainText()
+                    elif isinstance(wdg, QLineEdit):
+                        sc[k] = wdg.text()
             out.append(sc)
         new_sel = sel if not step else sel + step
         self.run(lambda: self.c("review-save", {"file": file, "scenes": out, "note": note_text}),
                  lambda r: f"Đã lưu phiên bản {r.get('version')}. Cần duyệt lại.",
                  lambda _r: (self.ui.__setitem__("scene", max(0, min(new_sel, len(out) - 1))), self.render(quiet=True)))
+
+    def _review_to_queue(self, file, already_approved=False):
+        """Duyệt (nếu chưa duyệt) rồi đưa thẳng các prompt + ảnh tham chiếu vào Hàng đợi Studio."""
+        studio = (getattr(self.window, "pages", None) or {}).get("studio")
+        if studio is None:
+            return self.toast("Không tìm thấy trang Studio.", True)
+        options = dict(studio.video_options())
+        cost = float(studio.cost.value() or 1)
+
+        def work():
+            import uuid
+            if not already_approved:
+                self.c("review-approve", {"file": file})
+            r = self.api.post("/api/claude/read", {"path": file})
+            prompts = r.get("prompts") or []
+            prompt_images = r.get("images") or []
+            if not prompts:
+                raise ValueError("Kịch bản chưa có prompt nào để đưa vào hàng đợi.")
+            opts = dict(options, duration=0, folder=r.get("name"))
+            state = self.window.state or {}
+            valid_accounts = {a.get("id") for a in (state.get("accounts") or []) if a.get("id")}
+            if opts.get("account_id") and valid_accounts and opts["account_id"] not in valid_accounts:
+                opts["account_id"] = None
+            batch = str(uuid.uuid4())
+            for start in range(0, len(prompts), 200):
+                group = prompts[start:start + 200]
+                group_images = [
+                    list(prompt_images[start + i])
+                    if start + i < len(prompt_images) and isinstance(prompt_images[start + i], list) else []
+                    for i in range(len(group))
+                ]
+                try:
+                    self.api.post("/api/jobs", {
+                        "prompts": group, "cost": cost, "mode": "text", "batch": batch, "append": start,
+                        "more": start + 200 < len(prompts), "images": group_images,
+                        "sources": ["claude:" + str(r.get("name")) for _ in group],
+                        "scene_ids": [None for _ in group],
+                        "options": opts,
+                    })
+                except Exception as error:
+                    msg = str(error)
+                    if "Ảnh nhân vật cố định không còn" in msg or "Nick Muse đã chọn không còn" in msg:
+                        opts = dict(opts, characters=[], account_id=None)
+                        self.api.post("/api/jobs", {
+                            "prompts": group, "cost": cost, "mode": "text", "batch": batch, "append": start,
+                            "more": start + 200 < len(prompts), "images": group_images,
+                            "sources": ["claude:" + str(r.get("name")) for _ in group],
+                            "scene_ids": [None for _ in group],
+                            "options": opts,
+                        })
+                    else:
+                        raise
+            self.api.post("/api/claude/mark", {"signature": r.get("signature"), "folder_key": r.get("folder_key")})
+            return {"count": len(prompts), "name": r.get("name")}
+
+        def done(res):
+            self.render()
+            if hasattr(self.window, "refresh"):
+                self.window.refresh()
+            if hasattr(self.window, "open"):
+                self.window.open("studio")
+
+        self.run(work, lambda r: f"Đã đưa {r['count']} prompt của «{r['name']}» vào Hàng đợi Studio.", done)
 
     def _diff_dialog(self, file, versions):
         nums = [x.get("v") for x in versions if x.get("v") is not None]

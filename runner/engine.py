@@ -744,10 +744,14 @@ class Engine:
             kind = getattr(error, "kind", "") if known else ""
             if kind == "quota":
                 # Hết hạn mức: tạm dừng tài khoản tới ngày đặt lại, chia prompt của nó cho tài khoản khác; Muse không tạo
-                # video nên chạy lại prompt này ở tài khoản khác (không tính lượt).
+                # video nên chuyển ngay sang tài khoản khác còn chạy được (chờ nếu đang bận), không còn thì mới đánh lỗi.
                 self.store.mark_limited(account["id"], getattr(error, "until", 0), str(error))
-                if self.store.requeue_failed(job["id"], "tài khoản trước hết hạn mức", refund=True, limit=10**6):
+                if self.store.failover_to_other_account(job["id"], account["id"], "tài khoản trước hết hạn mức",
+                                                        account_state="limited", refund=True):
+                    self.changed.set()
                     return
+                self.store.finish(job["id"], error=message, account_state="limited")
+                return
             if known and getattr(error, "unsent", False) and self.store.requeue_unsent(job["id"], str(error), "ready",
                                                                                       count=False):
                 return
@@ -755,20 +759,36 @@ class Engine:
                 # Muse lỗi máy chủ liên tục ở cùng tài khoản (thường là hạn mức ẩn / tài khoản bị giới hạn tạm thời):
                 # sau SERVER_STREAK lần liền nhau thì cho tài khoản nghỉ SERVER_REST giây, chia prompt cho tài khoản khác.
                 streak = self.server_streak[account["id"]] = self.server_streak.get(account["id"], 0) + 1
+                limited = False
                 if streak >= SERVER_STREAK:
                     self.server_streak[account["id"]] = 0
+                    limited = True
                     self.store.mark_limited(account["id"], time.time() + SERVER_REST,
                                             f"Muse lỗi máy chủ {streak} lần liền ở tài khoản này (thường do giới hạn tạm thời "
                                             f"của tài khoản). Tạm nghỉ {SERVER_REST // 3600} giờ, prompt chuyển sang tài khoản khác.")
-                if self.store.requeue_failed(job["id"], "Muse báo lỗi máy chủ, không tạo video"):
+                if self.store.failover_to_other_account(
+                        job["id"], account["id"], "Muse lỗi máy chủ, không tạo video",
+                        account_state="limited" if limited else "ready", refund=True):
+                    self.changed.set()
                     return
-            if known and getattr(error, "pending", False) and automatic and self.store.requeue_failed(
-                    job["id"], "Muse quá lâu không trả video; gửi lại (có thể bằng tài khoản khác)", refund=False, limit=1):
-                return  # vẫn giữ địa chỉ cuộc trò chuyện cũ trong nhật ký; lần chạy mới mở cuộc trò chuyện mới
+                if not limited and self.store.requeue_failed(job["id"], "Muse báo lỗi máy chủ, không tạo video"):
+                    self.changed.set()
+                    return
+            if known and getattr(error, "pending", False) and automatic:
+                if self.store.failover_to_other_account(
+                        job["id"], account["id"], "Muse quá lâu không trả video; chuyển tài khoản khác",
+                        account_state="ready", refund=False):
+                    self.changed.set()
+                    return
+                if self.store.requeue_failed(
+                        job["id"], "Muse quá lâu không trả video; gửi lại (có thể bằng tài khoản khác)", refund=False, limit=1):
+                    self.changed.set()
+                    return  # vẫn giữ địa chỉ cuộc trò chuyện cũ trong nhật ký; lần chạy mới mở cuộc trò chuyện mới
             if known and getattr(error, "region", False):
                 # Muse không tạo video cho tài khoản này ở khu vực của nó: chuyển prompt (và mọi prompt đang chờ) sang
                 # tài khoản khác; không giao prompt cho tài khoản này nữa.
                 if self.store.reassign_blocked(job["id"], account["id"]):
+                    self.changed.set()
                     return
                 self.store.set_video_blocked(account["id"])
             dead = not known and any(t in f"{type(error).__name__} {error}" for t in (
@@ -803,6 +823,14 @@ class Engine:
                 return
             # Chrome tắt ngang SAU khi đã gửi: mở Chrome mới, vào lại đúng cuộc trò chuyện, tải video (không gửi lại).
             if not known and automatic and not alive and self.recover_after_crash(job, account, headless, target, folder):
+                return
+            # Nếu còn tài khoản Muse khác chạy được (kể cả đang bận — tác vụ sẽ xếp hàng chờ tài khoản đó):
+            # KHÔNG đánh lỗi mà đổi sang tài khoản đó; chỉ đánh lỗi khi đã hết mọi tài khoản chạy được.
+            refund_cost = (known and not getattr(error, "pending", False)) or not bool(
+                self.store.job_state(job["id"]).get("submitted"))
+            if self.store.failover_to_other_account(
+                    job["id"], account["id"], message, account_state=account_state, refund=refund_cost):
+                self.changed.set()
                 return
             self.store.finish(job["id"], error=message, account_state=account_state)
             if account_state == "ready" and self.store.failing_streak(account["id"]):

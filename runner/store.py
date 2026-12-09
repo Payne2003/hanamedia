@@ -191,6 +191,8 @@ class Store:
                 "auto_retries": "INTEGER NOT NULL DEFAULT 0",
                 # Thư mục dự án (tên người dùng đặt) bên trong thư mục lưu; trống = lưu thẳng vào thư mục lưu.
                 "folder": "TEXT NOT NULL DEFAULT ''",
+                # Danh sách account_id đã thử tạo video cho prompt này nhưng thất bại (tránh chuyển vòng lại đúng nick lỗi).
+                "failed_accounts": "TEXT NOT NULL DEFAULT '[]'",
                 **JOB_COLUMNS,  # scene_id, images_origin (Character Master)
                 **JOB_REF_COLUMNS,  # ref_images, ref_state, ref_note (Reference Studio)
             }
@@ -227,7 +229,7 @@ class Store:
         self.media = MediaLibrary(self)
         with self.connect() as db:
             from .db_schema import ensure_version
-            ensure_version(db, "studio", 3, "HanaMedia Studio schema (jobs, accounts+per-account proxy, media, characters, references, review)")
+            ensure_version(db, "studio", 4, "HanaMedia Studio schema (jobs+failover, accounts+per-account proxy, media, characters, references, review)")
         self.cleanup_images()
         self.media.purge_hidden()
 
@@ -837,10 +839,19 @@ class Store:
         return [dict(row, current=row["batch"] == current) for row in rows]
 
     @staticmethod
-    def steal_for_idle(db, room, blocked, batch):
+    def _failed_accounts(raw):
+        try:
+            items = json.loads(raw or "[]")
+        except (TypeError, ValueError):
+            return []
+        return list(dict.fromkeys(str(item) for item in items if isinstance(item, str) and item))
+
+    @classmethod
+    def steal_for_idle(cls, db, room, blocked, batch):
         """Tài khoản sẵn sàng (đã đăng nhập, còn credit) mà không còn prompt nào của mình thì KHÔNG đứng chờ: nhận một prompt
         đang chờ của tài khoản đang bận (lấy từ cuối hàng của tài khoản ôm nhiều prompt nhất). Prompt người dùng tự chọn nick
-        (assigned_manual) và prompt bị chặn thiếu ảnh nhân vật không bị lấy. Trả True nếu đã chuyển được một prompt."""
+        (assigned_manual), prompt từng lỗi trên chính tài khoản này (failed_accounts), và prompt bị chặn thiếu ảnh nhân vật
+        không bị lấy. Trả True nếu đã chuyển được một prompt."""
         if not room:
             return False
         scope = " AND j.batch=?" if batch else ""
@@ -850,10 +861,11 @@ class Store:
             AND a.state IN ('new','ready') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status='waiting'
             AND j.assigned_account_id=a.id{scope}) ORDER BY a.last_used, a.rowid""", extra).fetchall()
         for account in idle:
-            job = db.execute(f"""SELECT j.id FROM jobs j WHERE j.status='waiting' AND j.assigned_manual=0
+            candidates = db.execute(f"""SELECT j.id, j.failed_accounts FROM jobs j WHERE j.status='waiting' AND j.assigned_manual=0
                 AND j.assigned_account_id IS NOT NULL AND j.assigned_account_id!=? AND j.cost<=?{scope}{guard}
                 ORDER BY (SELECT count(*) FROM jobs w WHERE w.status='waiting' AND w.assigned_account_id=j.assigned_account_id) DESC,
-                j.created DESC, j.rowid DESC LIMIT 1""", [account["id"], account["budget"] + 0.000001, *extra, *blocked]).fetchone()
+                j.created DESC, j.rowid DESC""", [account["id"], account["budget"] + 0.000001, *extra, *blocked]).fetchall()
+            job = next((row for row in candidates if account["id"] not in cls._failed_accounts(row["failed_accounts"])), None)
             if job:
                 db.execute("UPDATE jobs SET assigned_account_id=? WHERE id=?", (account["id"], job["id"]))
                 return True
@@ -968,13 +980,14 @@ class Store:
                     counts[account_id] += 1
                     budgets[account_id] -= row["cost"]
             unassigned = db.execute(
-                "SELECT id,cost FROM jobs WHERE status='waiting' AND assigned_account_id IS NULL ORDER BY created,rowid"
+                "SELECT id,cost,failed_accounts FROM jobs WHERE status='waiting' AND assigned_account_id IS NULL ORDER BY created,rowid"
             ).fetchall()
             for job in unassigned:
+                failed = set(self._failed_accounts(job["failed_accounts"]))
                 choices = [account for account in accounts
-                           if budgets[account["id"]] + 0.000001 >= job["cost"]]
+                           if account["id"] not in failed and budgets[account["id"]] + 0.000001 >= job["cost"]]
                 if not choices:
-                    break
+                    continue
                 account = min(choices, key=lambda item: (counts[item["id"]], item["rowid"]))
                 db.execute("UPDATE jobs SET assigned_account_id=? WHERE id=?",
                            (account["id"], job["id"]))
@@ -982,12 +995,15 @@ class Store:
                 counts[account["id"]] += 1
             # Tài khoản VỪA sẵn sàng (thêm mới, đăng nhập lại, kiểm tra xong, hết giới hạn) nhận ngay phần prompt đang chờ
             # của tài khoản đang ôm nhiều hơn, kể cả khi đang chạy. Tài khoản chạy xong phần mình thì vẫn CHỜ như cũ (không
-            # lấy prompt của tài khoản khác). Prompt người dùng tự chọn nick (assigned_manual) giữ nguyên.
+            # lấy prompt của tài khoản khác). Prompt người dùng tự chọn nick (assigned_manual) hoặc từng lỗi trên tài khoản
+            # nhận (failed_accounts) giữ nguyên.
             moved = 0
             for receiver in [a for a in accounts if a["id"] in set(fresh or ())]:
                 movable = {a["id"]: [dict(row) for row in db.execute(
-                    """SELECT id,cost FROM jobs WHERE status='waiting' AND assigned_manual=0 AND assigned_account_id=?
-                       ORDER BY created DESC,rowid DESC""", (a["id"],))] for a in accounts if a["id"] != receiver["id"]}
+                    """SELECT id,cost,failed_accounts FROM jobs WHERE status='waiting' AND assigned_manual=0 AND assigned_account_id=?
+                       ORDER BY created DESC,rowid DESC""", (a["id"],))
+                    if receiver["id"] not in self._failed_accounts(row["failed_accounts"])]
+                    for a in accounts if a["id"] != receiver["id"]}
                 while True:
                     donors = [a for a in accounts if movable.get(a["id"])]
                     if not donors:
@@ -1131,7 +1147,7 @@ class Store:
                 account = db.execute("SELECT enabled FROM accounts WHERE id=?", (account_id,)).fetchone()
                 if not account:
                     raise ValueError("Tài khoản đã chọn không còn trong danh sách.")
-            db.execute("UPDATE jobs SET prompt=?,details=?,images=?,generation_mode=?,assigned_account_id=?,assigned_manual=?,images_origin=?,updated=? WHERE id=?",
+            db.execute("UPDATE jobs SET prompt=?,details=?,images=?,generation_mode=?,assigned_account_id=?,assigned_manual=?,images_origin=?,failed_accounts='[]',updated=? WHERE id=?",
                        (prompt.strip(), json.dumps(details, ensure_ascii=False), json.dumps(images), mode,
                         account_id or None, int(bool(account_id)), origin, time.time(), job_id))
             if video:
@@ -1234,7 +1250,8 @@ class Store:
             if row["status"] == "error" and row["submitted"] and not confirmed:
                 raise ValueError("Prompt này có thể đã được gửi lên Muse. Kiểm tra Muse trước; xác nhận để vẫn chạy lại.")
             db.execute("""UPDATE jobs SET status='waiting',phase='Đợi tài khoản',progress=0,error='',account_id=NULL,
-                          submitted=0,output=NULL,source_url='',post_status='',upscaled_output=NULL,updated=? WHERE id=?""",
+                          assigned_account_id=NULL,submitted=0,auto_retries=0,failed_accounts='[]',output=NULL,
+                          source_url='',post_status='',upscaled_output=NULL,updated=? WHERE id=?""",
                        (time.time(), job_id))
             # Cảnh chạy lại: video ghép (nếu có) sẽ được ghép lại khi lượt đó xong hết.
             db.execute("""UPDATE batch_options SET stitch_status='',stitch_error='' WHERE stitch=1
@@ -1325,6 +1342,70 @@ class Store:
         with self.connect() as db:
             return db.execute("SELECT 1 FROM jobs WHERE status='waiting' LIMIT 1").fetchone() is not None
 
+    def failover_to_other_account(self, job_id, failed_account_id, note, account_state="ready", refund=True):
+        """Muse lỗi không tạo được video ở `failed_account_id`: nếu còn tài khoản khác chạy được (kể cả đang bận —
+        tác vụ sẽ xếp hàng chờ tài khoản đó), KHÔNG đánh lỗi mà chuyển prompt sang tài khoản đó và ghi lại tài khoản
+        vừa lỗi vào `failed_accounts` để không xoay vòng lại. Trả về False nếu không còn tài khoản nào chạy được
+        (để bộ chạy đánh lỗi như yêu cầu)."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            job = db.execute("SELECT * FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone()
+            if not job:
+                return False
+            tried = self._failed_accounts(job["failed_accounts"])
+            if failed_account_id and failed_account_id not in tried:
+                tried.append(failed_account_id)
+            tried_set = set(tried)
+            accounts = [dict(row) for row in db.execute(
+                """SELECT id,budget,rowid FROM accounts
+                   WHERE enabled=1 AND video_blocked=0 AND state IN ('new','ready','busy','checking')
+                   ORDER BY rowid""")]
+            candidates = [acc for acc in accounts
+                          if acc["id"] not in tried_set and acc["budget"] + 0.000001 >= job["cost"]]
+            if not candidates:
+                return False
+            candidate_ids = {acc["id"] for acc in candidates}
+            counts = {acc_id: 0 for acc_id in candidate_ids}
+            budgets = {acc["id"]: acc["budget"] for acc in candidates}
+            for row in db.execute(
+                    """SELECT account_id,COUNT(*) AS count FROM jobs
+                       WHERE status='running' AND account_id IS NOT NULL GROUP BY account_id"""):
+                if row["account_id"] in counts:
+                    counts[row["account_id"]] += row["count"]
+            for row in db.execute(
+                    """SELECT assigned_account_id,cost FROM jobs
+                       WHERE status='waiting' AND assigned_account_id IS NOT NULL"""):
+                acc_id = row["assigned_account_id"]
+                if acc_id in counts:
+                    counts[acc_id] += 1
+                    budgets[acc_id] -= row["cost"]
+            preferred = [acc for acc in candidates if budgets[acc["id"]] + 0.000001 >= job["cost"]]
+            target = min(preferred or candidates, key=lambda item: (counts[item["id"]], item["rowid"]))
+            if refund and failed_account_id:
+                db.execute("UPDATE accounts SET budget=budget+? WHERE id=?", (job["cost"], failed_account_id))
+            if failed_account_id:
+                next_state = account_after(db, failed_account_id, account_state, job_id)
+                if next_state == "attention":
+                    db.execute("UPDATE accounts SET state='attention',detail=? WHERE id=?",
+                               (str(note or "")[:300], failed_account_id))
+                    db.execute("UPDATE jobs SET assigned_account_id=NULL,assigned_manual=0 WHERE status='waiting' AND assigned_account_id=?",
+                               (failed_account_id,))
+                elif next_state == "limited":
+                    db.execute("UPDATE accounts SET state='limited' WHERE id=?", (failed_account_id,))
+                elif next_state == "ready":
+                    db.execute("UPDATE accounts SET state='ready',detail='' WHERE id=? AND state='busy'",
+                               (failed_account_id,))
+                else:
+                    db.execute("UPDATE accounts SET state=? WHERE id=?", (next_state, failed_account_id))
+            reason = str(note or "Muse lỗi không tạo được video").strip()
+            phase = f"Đổi sang tài khoản khác chờ chạy: {reason}"[:300]
+            db.execute("""UPDATE jobs SET status='waiting',phase=?,progress=0,error='',account_id=NULL,
+                          assigned_account_id=?,assigned_manual=0,submitted=0,source_url='',failed_accounts=?,updated=?
+                          WHERE id=?""",
+                       (phase, target["id"], json.dumps(tried), time.time(), job_id))
+        self.plan_waiting()
+        return True
+
     def reassign_blocked(self, job_id, account_id):
         """Muse báo tài khoản không dùng được tạo video ở khu vực của nó: Muse KHÔNG tạo video nên đưa tác vụ về hàng
         đợi cho tài khoản khác (kể cả prompt người dùng đã chọn tài khoản này), trả lại credit dự kiến, chia lại mọi prompt
@@ -1335,17 +1416,26 @@ class Store:
             db.execute("UPDATE jobs SET assigned_account_id=NULL,assigned_manual=0 WHERE status='waiting' AND assigned_account_id=?",
                        (account_id,))
             job = db.execute("SELECT * FROM jobs WHERE id=? AND status='running'", (job_id,)).fetchone()
-            other = db.execute("SELECT 1 FROM accounts WHERE id!=? AND enabled=1 AND video_blocked=0 LIMIT 1",
-                               (account_id,)).fetchone()
-            if not job or not other:
+            if not job:
+                return False
+            tried = self._failed_accounts(job["failed_accounts"])
+            if account_id not in tried:
+                tried.append(account_id)
+            others = db.execute(
+                """SELECT id FROM accounts WHERE id!=? AND enabled=1 AND video_blocked=0
+                   AND state IN ('new','ready','busy','checking') AND budget+0.000001>=? ORDER BY rowid""",
+                (account_id, job["cost"])).fetchall()
+            other = next((row for row in others if row["id"] not in set(tried)), None)
+            if not other:
                 return False
             state = account_after(db, account_id, "ready", job_id)
             db.execute("UPDATE accounts SET budget=budget+?,state=?,detail=? WHERE id=?",
                        (job["cost"], state, "Muse chặn tạo video ở khu vực của tài khoản này; đã chuyển prompt sang tài khoản khác.",
                         account_id))
-            db.execute("""UPDATE jobs SET status='waiting',phase=?,progress=0,error='',account_id=NULL,assigned_account_id=NULL,
-                          assigned_manual=0,submitted=0,source_url='',updated=? WHERE id=?""",
-                       ("Tài khoản trước bị Muse chặn tạo video ở khu vực; chuyển sang tài khoản khác", time.time(), job_id))
+            db.execute("""UPDATE jobs SET status='waiting',phase=?,progress=0,error='',account_id=NULL,assigned_account_id=?,
+                          assigned_manual=0,submitted=0,source_url='',failed_accounts=?,updated=? WHERE id=?""",
+                       ("Tài khoản trước bị Muse chặn tạo video ở khu vực; chuyển sang tài khoản khác",
+                        other["id"], json.dumps(tried), time.time(), job_id))
         self.plan_waiting()
         return True
 
@@ -1399,10 +1489,13 @@ class Store:
 
     def retry(self, job_id):
         with self.connect() as db:
-            cursor = db.execute("UPDATE jobs SET status='waiting',phase='Đợi tài khoản',progress=0,error='',account_id=NULL,updated=? WHERE id=? AND status='error' AND submitted=0",
+            cursor = db.execute("""UPDATE jobs SET status='waiting',phase='Đợi tài khoản',progress=0,error='',account_id=NULL,
+                                   assigned_account_id=NULL,auto_retries=0,failed_accounts='[]',updated=?
+                                   WHERE id=? AND status='error' AND submitted=0""",
                                 (time.time(), job_id))
             if cursor.rowcount != 1:
                 raise ValueError("Chỉ thử lại tác vụ chắc chắn chưa gửi. Tác vụ đã gửi cần kiểm tra trên Muse trước.")
+        self.plan_waiting()
 
     # ---- hậu kỳ: nâng độ phân giải, ghép video --------------------------------------------------------------------
     def post_pending(self):

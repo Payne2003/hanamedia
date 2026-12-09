@@ -17,7 +17,7 @@ from pathlib import Path
 from .. import simple_prompt
 from .security import redact
 
-EDITABLE = ("scene", "act", "title", "duration", "description", "dialogue", "camera", "characters", "prompt", "note", "route")
+EDITABLE = ("scene", "prompt", "images", "act", "title", "duration", "description", "dialogue", "camera", "characters", "note", "route")
 MAX_SCENES = 300
 MAX_FIELD = 6000
 
@@ -35,24 +35,14 @@ def _number(value):
 
 
 def scene_problems(scene):
-    """Lỗi của một cảnh: chặn duyệt (blocking) hoặc chỉ cảnh báo (warnings, theo kiểm tra prompt sẵn có của tool)."""
+    """Lỗi của một cảnh: chỉ thiếu prompt mới chặn duyệt (không bắt buộc số giây hay các trường phụ khác)."""
     blocking, warnings = [], []
     prompt = " ".join(str(scene.get("prompt") or "").split())
     if not prompt:
         blocking.append("Thiếu prompt.")
     duration = _number(scene.get("duration"))
-    if duration is None:
-        blocking.append("Thiếu số giây.")
-    elif duration > 10:
+    if duration is not None and duration > 10:
         warnings.append("Dài hơn 10 giây (một clip thường tối đa 8–10 giây).")
-    if prompt:
-        if not simple_prompt.is_simple(prompt):  # kiểu đơn giản (tiếng Anh, «1. … 2. …») là kiểu chuẩn: không soi theo mẫu cũ
-            warnings += ["Nên viết kiểu đơn giản: " + "; ".join(simple_prompt.problems(prompt)) + "."]
-            try:
-                from ..content import qc_problems
-                warnings += [str(p) for p in qc_problems(prompt, duration) if "tiếng Việt" not in str(p)][:5]
-            except Exception:
-                pass
     return {"blocking": blocking, "warnings": warnings}
 
 
@@ -93,19 +83,30 @@ class ScriptReview:
     @staticmethod
     def _load(path):
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+            raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             raise ReviewError(f"{Path(path).name} không đọc được (có thể Agent đang ghi dở).") from None
-        if not isinstance(data, dict) or not isinstance(data.get("scenes"), list):
-            raise ReviewError(f"{Path(path).name} thiếu danh sách scenes.")
-        from ..claude_bridge import normalize_scene  # Agent viết tên trường khác (prompt_en, seconds…) vẫn đọc đúng
-        data["scenes"] = [normalize_scene(scene) for scene in data["scenes"]]
+        from ..claude_bridge import normalize_scene, scene_list_from_json
+        raw_scenes, info = scene_list_from_json(raw)
+        if raw_scenes is None:
+            raise ReviewError(f"{Path(path).name} thiếu danh sách scenes/prompts.")
+        data = dict(info) if isinstance(info, dict) else {}
+        data["scenes"] = [normalize_scene(scene) for scene in raw_scenes if isinstance(scene, (dict, str))]
         return data
 
     def status(self, file):
         path = Path(file)
         state = self._state(path)
         return state["state"] if state else ""
+
+    def approved_file(self, file):
+        """Đường dẫn bản đã duyệt (_review/approved.json) nếu kết quả đã duyệt và file tồn tại, ngược lại None."""
+        path = Path(file)
+        state = self._state(path) if path.suffix.lower() == ".json" else None
+        approved = self.review_dir(path) / "approved.json"
+        if state and state.get("state") == "Approved" and approved.is_file():
+            return approved
+        return None
 
     def require(self, path, state, actor="system"):
         """Bắt buộc duyệt kết quả này (vd kịch bản viết theo sườn): tạo bản duyệt ở trạng thái Reviewing nếu chưa có."""
@@ -164,6 +165,7 @@ class ScriptReview:
             if isinstance(scene, dict):
                 item = {k: scene.get(k) for k in EDITABLE if k in scene}
                 item.setdefault("scene", index + 1)
+                item.setdefault("images", [])
                 item["problems"] = scene_problems(scene)
                 scenes.append(item)
         return {"file": str(path), "name": path.parent.name, "state": state["state"], "versions": state["versions"],
@@ -209,6 +211,8 @@ class ScriptReview:
 
     @staticmethod
     def _clean_scene(raw, index):
+        if isinstance(raw, str):
+            raw = {"prompt": raw}
         if not isinstance(raw, dict):
             raise ReviewError(f"Cảnh {index + 1} không hợp lệ.")
         out = {}
@@ -218,6 +222,16 @@ class ScriptReview:
             value = raw[key]
             if key == "characters":
                 out[key] = [str(c).strip()[:80] for c in (value if isinstance(value, list) else []) if str(c).strip()][:20]
+            elif key == "images":
+                items = value if isinstance(value, list) else ([value] if isinstance(value, str) else [])
+                cleaned = []
+                for entry in items:
+                    text = re.sub(r"[\x00-\x1f]", "", str(entry or "")).strip()[:400]
+                    if text and text not in cleaned:
+                        cleaned.append(text)
+                    if len(cleaned) >= 10:
+                        break
+                out[key] = cleaned
             elif key == "duration":
                 number = _number(value)
                 if number is not None:
@@ -298,7 +312,7 @@ class ScriptReview:
         view = self.view(path)
         if view["blocking"]:
             bad = [str(s["scene"]) for s in view["scenes"] if s["problems"]["blocking"]]
-            raise ReviewError("Còn cảnh thiếu prompt / số giây: " + ", ".join(bad[:20]) + ". Sửa rồi duyệt lại.")
+            raise ReviewError("Còn cảnh thiếu prompt: " + ", ".join(bad[:20]) + ". Sửa rồi duyệt lại.")
         data = self.version_data(path, view["version"])
         (self.review_dir(path) / "approved.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         state = self._state(path)
@@ -332,12 +346,11 @@ class ScriptReview:
         return out, "\n".join([
             "Bạn là biên kịch của HanaMedia. Viết lại MỘT cảnh trong kịch bản theo ghi chú của người dùng.",
             f"- Kịch bản hiện tại (chỉ đọc): {current}. Cảnh cần viết lại: số {int(scene_number)}.",
-            f"- Ghi chú của người dùng: {redact(note)[:1500] or '(không có — làm cảnh rõ ràng, đúng số giây hơn)'}",
-            "- Giữ đúng mạch các cảnh trước / sau, giữ mã nhân vật, giữ số giây trừ khi ghi chú yêu cầu đổi.",
+            f"- Ghi chú của người dùng: {redact(note)[:1500] or '(không có — viết prompt rõ ràng, tự nhiên hơn)'}",
+            "- Giữ đúng mạch các cảnh trước / sau và giữ danh sách ảnh tham chiếu (images) nếu có.",
             "- " + simple_prompt.SHORT_RULE,
-            f"- Ghi kết quả vào {out} dạng JSON một object: "
-            '{"scene": <số>, "duration": <giây>, "prompt": "...", "dialogue": "...", "camera": "...", "description": "..."} '
-            "(chỉ các trường cần đổi + scene + prompt).",
+            f"- Ghi kết quả vào {out} dạng JSON một object chỉ gồm prompt và ảnh tham chiếu (tùy chọn): "
+            '{"scene": <số>, "prompt": "...", "images": [...]}.',
             "- KHÔNG sửa file nào khác. KHÔNG chạy workflow, KHÔNG tạo video.",
         ])
 
@@ -361,13 +374,11 @@ class ScriptReview:
             lines.append(f"- Sườn kịch bản phải theo (chỉ đọc): {rel(outline)} — giữ đủ các hồi, tỉ lệ thời lượng gần với sườn.")
         lines += [
             f"- YÊU CẦU CỦA NGƯỜI DÙNG: {note}",
-            "- Giữ nguyên những cảnh không liên quan tới yêu cầu. Giữ mã nhân vật. Mỗi cảnh phải có prompt, số giây (duration), "
-            "và act (số hồi) nếu kịch bản có hồi.",
+            "- Giữ nguyên những cảnh không liên quan tới yêu cầu. Mỗi cảnh chỉ cần có trường prompt (và images nếu có ảnh tham chiếu).",
             "- " + simple_prompt.SHORT_RULE,
             f"- Ghi bản sửa vào {out} dạng JSON một object:",
-            '  {"summary": "<trả lời ngắn cho người dùng: đã sửa gì, tóm tắt từng hồi mới (hồi — nội dung — số cảnh — số giây)>",',
-            '   "scenes": [{"scene": 1, "act": 1, "title": "...", "duration": 8, "description": "...", "dialogue": "...", '
-            '"camera": "...", "characters": ["..."], "prompt": "<câu bối cảnh>. 1. ... 2. ... 3. ... 4. ..."}, ...]}',
+            '  {"summary": "<trả lời ngắn cho người dùng: đã sửa gì>",',
+            '   "scenes": [{"scene": 1, "prompt": "<câu bối cảnh>. 1. ... 2. ... 3. ... 4. ...", "images": []}, ...]}',
             "- KHÔNG sửa file nào khác. KHÔNG đưa vào Studio, KHÔNG gửi tác vụ tạo video.",
         ]
         return out, "\n".join(lines)
@@ -380,12 +391,14 @@ class ScriptReview:
             change = json.loads(target.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             raise ReviewError("Agent chưa ghi bản sửa (hoặc ghi sai JSON).") from None
-        scenes = change.get("scenes") if isinstance(change, dict) else None
-        if not isinstance(scenes, list) or not scenes:
+        from ..claude_bridge import normalize_scene, scene_list_from_json
+        raw_scenes, info = scene_list_from_json(change)
+        if not isinstance(raw_scenes, list) or not raw_scenes:
             raise ReviewError("Bản sửa của Agent không có danh sách cảnh.")
-        if not all(isinstance(s, dict) and str(s.get("prompt") or "").strip() for s in scenes):
+        scenes = [normalize_scene(s) for s in raw_scenes if isinstance(s, (dict, str))]
+        if not scenes or not all(isinstance(s, dict) and str(s.get("prompt") or "").strip() for s in scenes):
             raise ReviewError("Bản sửa của Agent có cảnh thiếu prompt — không áp dụng.")
-        summary = redact(str(change.get("summary") or "")).strip()[:4000]
+        summary = redact(str(info.get("summary") or "")).strip()[:4000] if isinstance(info, dict) else ""
         self.save(path, [{k: v for k, v in s.items() if k != "_from"} for s in scenes], actor,
                          ("Agent sửa theo yêu cầu: " + redact(str(note or ""))[:200]).strip())
         state = self._state(path)

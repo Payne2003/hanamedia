@@ -604,20 +604,90 @@ def group_lengths(folder, pattern="groups_*.json"):
     return []
 
 
-PROMPT_KEYS = ("prompt", "prompt_en", "english_prompt", "video_prompt", "muse_prompt", "prompt_text", "final_prompt", "en_prompt")
+PROMPT_KEYS = ("prompt", "prompt_en", "english_prompt", "video_prompt", "muse_prompt", "prompt_text",
+               "final_prompt", "en_prompt", "scene_prompt", "text", "visual_prompt", "veo_prompt",
+               "prompt_vi", "vietnamese_prompt", "script", "noi_dung")
 DURATION_KEYS = ("duration", "seconds", "duration_seconds", "duration_s", "length", "length_seconds", "secs")
 TITLE_KEYS = ("title", "name", "title_vi", "scene_title", "heading")
 TEXT_KEYS = ("description", "description_vi", "summary", "action", "content", "noi_dung")
+IMAGE_KEYS = ("images", "reference_images", "ref_images", "refs", "image", "reference_image", "ref_image", "anh_tham_chieu")
 
 
 def _first(item, keys):
     for key in keys:
         value = item.get(key)
         if isinstance(value, dict):  # vd "prompt": {"en": "...", "vi": "..."}
-            value = value.get("en") or value.get("text") or value.get("prompt") or ""
+            value = value.get("en") or value.get("text") or value.get("prompt") or value.get("vi") or ""
+        elif isinstance(value, list) and all(isinstance(x, str) for x in value):
+            value = " ".join(x.strip() for x in value if x.strip())
         if value not in (None, "", [], {}):
             return value
     return None
+
+
+def _image_entries(value):
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text else []
+    if isinstance(value, dict):
+        for key in ("token", "image", "path", "file", "src"):
+            if isinstance(value.get(key), str) and value[key].strip():
+                return [value[key].strip()]
+        return []
+    if isinstance(value, list):
+        out = []
+        for entry in value:
+            out.extend(_image_entries(entry))
+        return out
+    return []
+
+
+def extract_scene_images(item):
+    """Lấy danh sách ảnh tham chiếu gắn riêng cho từng prompt (tối đa 10 ảnh: token 32 hex hoặc đường dẫn tương đối)."""
+    if not isinstance(item, dict):
+        return []
+    found = []
+    for key in IMAGE_KEYS:
+        if key in item:
+            found.extend(_image_entries(item.get(key)))
+    ref = item.get("scene_ref")
+    if isinstance(ref, dict) and ref.get("image"):
+        found.extend(_image_entries(ref.get("image")))
+    clean = []
+    for entry in found:
+        entry = re.sub(r"[\x00-\x1f]", "", str(entry)).strip()[:400]
+        if entry and entry not in clean:
+            clean.append(entry)
+        if len(clean) >= 10:
+            break
+    return clean
+
+
+def scene_list_from_json(data):
+    """Đọc danh sách prompt từ JSON kết quả: hỗ trợ {"scenes": [...]}, {"prompts": [...]}, mảng trực tiếp [...],
+    hoặc lồng trong data/script/acts."""
+    if isinstance(data, list):
+        return data, {}
+    if isinstance(data, dict):
+        for key in ("scenes", "prompts", "items", "shots"):
+            if isinstance(data.get(key), list):
+                return data[key], data
+        for wrap in ("data", "script", "result"):
+            nested = data.get(wrap)
+            if isinstance(nested, dict):
+                scenes, _ = scene_list_from_json(nested)
+                if scenes is not None:
+                    return scenes, data
+        if isinstance(data.get("acts"), list):
+            flat = []
+            for act in data["acts"]:
+                if isinstance(act, dict):
+                    sub = act.get("scenes") or act.get("prompts")
+                    if isinstance(sub, list):
+                        flat.extend(sub)
+            if flat:
+                return flat, data
+    return None, {}
 
 
 def _range_seconds(value):
@@ -639,16 +709,25 @@ def _range_seconds(value):
 
 
 def normalize_scene(item):
-    """Cảnh Agent viết với tên trường khác (prompt_en, seconds, time "0-8s"…) → thêm đúng trường chuẩn prompt / duration /
-    title / description (giữ nguyên các trường cũ)."""
+    """Cảnh Agent viết với tên trường khác (hoặc chỉ là chuỗi prompt) → chuẩn hóa prompt + ảnh tham chiếu (images),
+    không bắt buộc các trường phụ (duration, title, camera, description…)."""
+    if isinstance(item, str):
+        return {"prompt": item.strip(), "images": []}
     if not isinstance(item, dict):
         return item
     out = dict(item)
+    explicit_empty_prompt = "prompt" in item and isinstance(item.get("prompt"), str) and not item.get("prompt").strip()
     for key, keys in (("prompt", PROMPT_KEYS), ("title", TITLE_KEYS), ("description", TEXT_KEYS)):
-        if not str(out.get(key) or "").strip() or isinstance(out.get(key), dict):
+        if key == "prompt" and explicit_empty_prompt:
+            continue
+        if not str(out.get(key) or "").strip() or isinstance(out.get(key), (dict, list)):
             value = _first(item, keys)
             if value is not None:
                 out[key] = value if isinstance(value, str) else str(value)
+    if not explicit_empty_prompt and not str(out.get("prompt") or "").strip():
+        fallback = _first(item, TEXT_KEYS)
+        if fallback is not None:
+            out["prompt"] = fallback if isinstance(fallback, str) else str(fallback)
     if _number(out.get("duration")) is None:
         value = _first(item, DURATION_KEYS)
         number = _number(value) if value is not None else None
@@ -658,11 +737,15 @@ def normalize_scene(item):
             number = _range_seconds(item.get("time") or item.get("timecode") or item.get("range") or "")
         if number is not None:
             out["duration"] = round(number, 1)
+    images = extract_scene_images(out)
+    if images or "images" in out:
+        out["images"] = images
     return out
 
 
 def parse(path):
-    """Đọc hanamedia_<ten>.json (hoặc Wildlife_Prompts_EN_<ten>.txt). Trả về {name, scenes:[{scene, duration, prompt}], …}."""
+    """Đọc hanamedia_<ten>.json (hoặc Wildlife_Prompts_EN_<ten>.txt). Mỗi prompt chỉ bắt buộc có prompt và tùy chọn
+    ảnh tham chiếu (images). Trả về {name, scenes:[{scene, prompt, images, …}], …}."""
     path = Path(path)
     if path.stat().st_size > MAX_JSON:
         raise BridgeError("File kết quả quá lớn.")
@@ -671,13 +754,14 @@ def parse(path):
     info = {}
     if path.suffix.lower() == ".json":
         try:
-            info = json.loads(raw)
+            loaded = json.loads(raw)
         except ValueError:
             raise BridgeError(f"{path.name} không phải JSON hợp lệ (có thể Claude đang ghi dở).") from None
-        if not isinstance(info, dict) or not isinstance(info.get("scenes"), list):
-            raise BridgeError(f"{path.name} thiếu danh sách scenes.")
-        for index, item in enumerate(info["scenes"][:MAX_SCENES]):
-            if not isinstance(item, dict):
+        raw_scenes, info = scene_list_from_json(loaded)
+        if raw_scenes is None:
+            raise BridgeError(f"{path.name} thiếu danh sách scenes/prompts.")
+        for index, item in enumerate(raw_scenes[:MAX_SCENES]):
+            if not isinstance(item, (dict, str)):
                 continue
             item = normalize_scene(item)
             prompt = " ".join(str(item.get("prompt") or "").split())
@@ -690,8 +774,10 @@ def parse(path):
             scene = item.get("scene")
             codes = item.get("characters") if isinstance(item.get("characters"), list) else []
             ref = item.get("scene_ref") if isinstance(item.get("scene_ref"), dict) else {}
+            images = extract_scene_images(item)
             scenes.append({"scene": scene if isinstance(scene, int) else index + 1,
                            "duration": round(duration, 1) if duration and duration > 0 else None, "prompt": prompt,
+                           "images": images,
                            "characters": [c for c in dict.fromkeys(str(x).strip() for x in codes[:20]) if c],
                            # Reference Studio: mã cảnh ổn định + prompt / ảnh mở đầu riêng của cảnh (không bắt buộc)
                            "scene_code": " ".join(str(item.get("scene_code") or "").split())[:40],
@@ -711,7 +797,8 @@ def parse(path):
         if len(lengths) != len(lines):
             lengths = []
         for index, line in enumerate(lines):
-            scenes.append({"scene": index + 1, "duration": lengths[index] if index < len(lengths) else None, "prompt": line})
+            scenes.append({"scene": index + 1, "duration": lengths[index] if index < len(lengths) else None,
+                           "prompt": line, "images": []})
     if not scenes:
         raise BridgeError(f"{path.name} không có prompt nào.")
     name = path.parent.name
@@ -725,6 +812,40 @@ def parse(path):
 
 
 IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def resolve_scene_images(result_path, items, folder, limit=10):
+    """Giải các mục ảnh tham chiếu của một prompt thành [('token', hex32) | ('path', Path)].
+    Chặn path traversal: đường dẫn file phải nằm trong thư mục HanaMedia, định dạng ảnh hợp lệ, ≤ 10 MB."""
+    root = Path(result_path).parent
+    base = Path(folder).expanduser().resolve()
+    resolved, seen = [], set()
+    for entry in items or []:
+        text = str(entry or "").strip()
+        if not text:
+            continue
+        if re.fullmatch(r"[a-f0-9]{32}", text):
+            key = ("token", text)
+            if key not in seen:
+                seen.add(key)
+                resolved.append(key)
+        else:
+            for candidate in (root / text, root / "anh-tham-chieu" / text, base / text):
+                try:
+                    path = candidate.resolve()
+                    ok = (path.is_file() and path.suffix.lower() in IMAGE_TYPES
+                          and path.is_relative_to(base) and path.stat().st_size <= 10_000_000)
+                except OSError:
+                    ok = False
+                if ok:
+                    key = ("path", path)
+                    if key not in seen:
+                        seen.add(key)
+                        resolved.append(key)
+                    break
+        if len(resolved) >= limit:
+            break
+    return resolved
 
 
 def reference_files(result_path, characters, folder, limit=200):
@@ -812,16 +933,20 @@ def results(folder, imported=None):
         except OSError:
             pass
     for path in result_files(folder):
+        review_state = script_review_state(path)
+        approved = path.parent / "_review" / "approved.json"
+        effective = approved if (review_state == "Approved" and approved.is_file()) else path
         try:
-            data = parse(path)
+            data = parse(effective)
+            data["name"] = path.parent.name
             error = ""
         except (OSError, BridgeError) as problem:
             data, error = {"name": path.parent.name, "scene_count": 0, "duration": None, "cut_source": ""}, str(problem)
-        stat = path.stat()
-        sig = signature(path)
+        stat = effective.stat()
+        sig = signature(effective)
         pending_reviews = review_pending(folder, source_name(path.parent))
         items.append({"name": data["name"], "file": path.name, "path": str(path), "scenes": data["scene_count"],
-                      "review_pending": len(pending_reviews), "script_review": script_review_state(path),
+                      "review_pending": len(pending_reviews), "script_review": review_state,
                       "duration": data.get("duration"), "cut_source": data.get("cut_source", ""), "error": error,
                       "updated": stat.st_mtime, "signature": sig, "folder_key": folder_key(path),
                       "imported": bool(imported.get(sig)), "folder_imported": bool(imported.get(folder_key(path)))})
