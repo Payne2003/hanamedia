@@ -1451,30 +1451,9 @@ class PromptStudio(QWidget):
         self.info = label("", "small")
         ll.addWidget(self.info)
         self.prompt = QPlainTextEdit()
-        self.prompt.setMinimumHeight(120)
-        ll.addWidget(field("Prompt tiếng Anh", self.prompt), 1)
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(10)
-        self.camera = QLineEdit()
-        self.camera.setPlaceholderText("Chưa có trong prompt")
-        self.duration = combo(DURATIONS)
-        self.aspect = combo(ASPECTS)
-        self.resolution = combo(RESOLUTIONS)
-        self.account = QComboBox()
-        grid.addWidget(field("Kiểu góc máy", self.camera), 0, 0)
-        grid.addWidget(field("Thời lượng", self.duration), 0, 1)
-        grid.addWidget(field("Tỉ lệ khung", self.aspect), 1, 0)
-        grid.addWidget(field("Độ phân giải", self.resolution), 1, 1)
-        self.setting = QPlainTextEdit()
-        self.action = QPlainTextEdit()
-        for w in (self.setting, self.action):
-            w.setFixedHeight(76)
-            w.setPlaceholderText("Chưa có trong prompt")
-        grid.addWidget(field("Bối cảnh", self.setting), 2, 0)
-        grid.addWidget(field("Hành động", self.action), 2, 1)
-        grid.addWidget(field("Tài khoản xử lý", self.account), 3, 0, 1, 2)
-        ll.addLayout(grid)
+        self.prompt.setMinimumHeight(260)
+        self.prompt.setPlaceholderText("Nhập nội dung prompt cho cảnh này…")
+        ll.addWidget(field("Prompt", self.prompt), 1)
         foot = QHBoxLayout()
         self.keep_images = QCheckBox("Giữ ảnh tham chiếu")
         self.keep_images.setChecked(True)
@@ -1493,11 +1472,6 @@ class PromptStudio(QWidget):
         self.preview.mouseReleaseEvent = lambda _e: self.play()
         pl.addWidget(self.preview)
         prow = QHBoxLayout()
-        self.p_aspect = Pill("", "muted")
-        self.p_duration = Pill("", "muted")
-        self.p_res = Pill("", "muted")
-        for w in (self.p_aspect, self.p_duration, self.p_res):
-            prow.addWidget(w)
         prow.addStretch(1)
         self.download_btn = button("Tải video", icon="download", slot=self.download)
         prow.addWidget(self.download_btn)
@@ -1535,7 +1509,6 @@ class PromptStudio(QWidget):
         self.keep_images.setChecked(True)
         status = job.get("status")
         text = STATUS.get(status, status)
-        d = job.get("details") or {}
         queued = next((j for j in self.page._jobs() if j.get("id") == job.get("id")), None) if self.page.provider == "muse" else None
         index = (queued or {}).get("_index") or int(job.get("ordinal") or 0) + 1
         scene = scene_label(job, index)
@@ -1551,28 +1524,11 @@ class PromptStudio(QWidget):
         self.info.setText("Prompt đang chạy: chỉ xem, chưa sửa được." if status == "running" else
                           "Đã có video. Tạo lại sẽ tạo video mới; video cũ vẫn giữ trong thư mục lưu." if status == "done" else
                           "Lỗi sau khi đã gửi lên Muse: kiểm tra Muse trước khi chạy lại." if status == "error" and job.get("submitted") else
-                          (job.get("error") or "Có thể sửa prompt rồi lưu."))
+                          (job.get("error") or "Chỉ cần chỉnh prompt và ảnh tham chiếu rồi bấm Lưu thay đổi."))
         self.prompt.setPlainText(job.get("prompt", ""))
-        self.camera.setText(d.get("camera") or "")
-        self.setting.setPlainText(d.get("setting") or "")
-        self.action.setPlainText(d.get("action") or "")
-        dur = str(job.get("duration") or "") if job.get("duration") else ""
-        if dur and self.duration.findData(dur) < 0:
-            self.duration.addItem(f"{dur} giây (theo prompt)", dur)
-        self.duration.setCurrentIndex(max(0, self.duration.findData(dur)))
-        self.aspect.setCurrentIndex(max(0, self.aspect.findData(job.get("aspect") or "")))
-        self.resolution.setCurrentIndex(max(0, self.resolution.findData(job.get("resolution") or "")))
-        self.account.clear()
-        self.account.addItem("Chờ tài khoản (tool tự chia)", "")
-        for i, a in enumerate(accounts):
-            self.account.addItem(f"Tài khoản {i + 1} · {a.get('email')}{'' if a.get('enabled') else ' (đang tắt)'}", a["id"])
-        self.account.setCurrentIndex(max(0, self.account.findData(job.get("assigned_account_id") or "")))
         editable = self.editable()
-        for w in (self.prompt, self.setting, self.action):
-            w.setReadOnly(not editable)
-        for w in (self.camera,):
-            w.setReadOnly(not editable)
-        for w in (self.aspect, self.duration, self.resolution, self.account, self.keep_images, self.save_btn, self.lib_btn):
+        self.prompt.setReadOnly(not editable)
+        for w in (self.keep_images, self.save_btn, self.lib_btn):
             w.setEnabled(editable)
         done = status == "done" and bool(job.get("output"))
         self.preview.set("video", seed=job.get("id"), caption=f"{scene} · {job.get('name') or ''}".strip(" ·"),
@@ -1582,9 +1538,6 @@ class PromptStudio(QWidget):
             load_pixmap(self.api, self._poster, lambda px, p=self._poster: self._poster == p and self.preview.set_pixmap(px))
         elif self.images:
             load_pixmap(self.api, f"/api/library/image/{self.images[0]}", self.preview.set_pixmap)
-        self.p_aspect.set(job.get("aspect") or "", "muted")
-        self.p_duration.set(f"{job['duration']}s" if job.get("duration") else "", "muted")
-        self.p_res.set(job.get("resolution") or "", "muted")
         self.download_btn.setEnabled(done)
         if status == "error" and not job.get("submitted"):
             self.primary.setText("Chạy cảnh")
@@ -1681,15 +1634,11 @@ class PromptStudio(QWidget):
     def save(self):
         if not self.prompt.toPlainText().strip():
             return self.page.toast("Prompt không được để trống.", True)
-        details = dict(self.job.get("details") or {})
-        details.update(camera=self.camera.text(), setting=self.setting.toPlainText(), action=self.action.toPlainText())
         chosen_images = list(self.images) if self.keep_images.isChecked() else []
-        body = {"id": self.job["id"], "prompt": self.prompt.toPlainText(), "details": details,
+        body = {"id": self.job["id"], "prompt": self.prompt.toPlainText(),
                 "images": chosen_images,
                 "mode": "image" if chosen_images else "text",
-                "account_id": self.account.currentData() or None,
-                "video": {"aspect": self.aspect.currentData(), "duration": float(self.duration.currentData() or 0),
-                          "resolution": self.resolution.currentData()}}
+                "account_id": self.job.get("assigned_account_id") if self.job.get("assigned_manual") else None}
         self.page.post("/api/jobs/update", body, done=lambda _r: self.page.open_detail(self.job), ok_message="Đã lưu prompt.")
 
     def primary_action(self):

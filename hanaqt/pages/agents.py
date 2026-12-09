@@ -553,6 +553,7 @@ class AgentsPage(Page):
         def work():
             r = self.api.post("/api/claude/read", {"path": path})
             prompts = r.get("prompts") or []
+            prompt_images = r.get("images") or []
             batch = str(uuid.uuid4()) if again else r.get("batch")
             opts = dict(options, duration=0, folder=r.get("name"))
             scene_ids, chars, note = None, 0, ""
@@ -567,8 +568,10 @@ class AgentsPage(Page):
                 note = f" Chưa tạo được dự án cảnh / nhân vật: {error}"
             for start in range(0, len(prompts), 200):
                 group = prompts[start:start + 200]
+                group_images = [list(prompt_images[start + i]) if start + i < len(prompt_images) and isinstance(prompt_images[start + i], list) else []
+                                for i in range(len(group))]
                 self.api.post("/api/jobs", {"prompts": group, "cost": cost, "mode": "text", "batch": batch, "append": start,
-                                            "more": start + 200 < len(prompts), "images": [[] for _ in group],
+                                            "more": start + 200 < len(prompts), "images": group_images,
                                             "sources": ["claude:" + str(r.get("name")) for _ in group],
                                             "scene_ids": [(scene_ids[start + i] if scene_ids and start + i < len(scene_ids) else None)
                                                           for i in range(len(group))],
