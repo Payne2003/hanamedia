@@ -160,22 +160,20 @@ class FlowTests(unittest.TestCase):
         self.assertEqual((row["status"], row["phase"]), ("done", "Agent duyệt: ĐẠT 86/100"))
         self.assertEqual(self.review.latest()[self.job]["verdict"], "pass")
 
-    def test_fail_requeues_until_limit_then_keeps(self):
-        vr.save_settings(self.store, {"enabled": True, "max_retries": 2})
+    def test_fail_never_moves_done_job_back_to_waiting(self):
+        """Đã Xong là Xong: video chưa đạt chỉ ghi điểm + lý do, kể cả cấu hình cũ còn bật «tự tạo lại»."""
+        self.store.save_setting("video_review", {"enabled": True, "auto_retry": True, "max_retries": 2})
         bad = json.dumps({"verdict": "fail", "score": 40, "issues": [{"severity": "major", "category": "stiff",
                                                                        "description": "báo đứng yên, cứng đơ"}]})
-        for attempt in (1, 2):
-            self.assertEqual(self.cycle(bad)["action"], "retry")
+        for _ in range(3):
+            self.assertEqual(self.cycle(bad)["action"], "keep")
             row = self.row()
-            self.assertEqual((row["status"], row["review_retries"], row["output"]), ("waiting", attempt, None))
-            self.assertIn(f"Agent yêu cầu tạo lại ({attempt}/2)", row["phase"])
+            self.assertEqual((row["status"], row["review_retries"]), ("done", 0))
+            self.assertIsNotNone(row["output"])
+            self.assertIn("CHƯA ĐẠT 40/100", row["phase"])
             self.assertIn("cứng đơ", row["phase"])
-            self.done()  # Muse tạo xong video mới
-        self.assertEqual(self.cycle(bad)["action"], "keep")
-        row = self.row()
-        self.assertEqual(row["status"], "done")
-        self.assertIn("CHƯA ĐẠT 40/100", row["phase"])
-        self.assertTrue(self.clip.exists())  # video cũ không bị xóa
+        self.assertTrue(self.clip.exists())  # video không bị xóa
+        self.assertFalse(vr.settings(self.store)["auto_retry"])
 
     def test_no_auto_retry_and_ai_error_never_requeue(self):
         vr.save_settings(self.store, {"enabled": True, "auto_retry": False})
@@ -220,9 +218,10 @@ class HTTPTests(unittest.TestCase):
         case = ReferenceHTTPTests("test_choose_accounts_via_api")
         case.setUp()
         try:
-            status, data = case.request("POST", "/api/video-review/settings", {"settings": {"enabled": True, "max_retries": 1}})
-            self.assertEqual((status, data["settings"]["enabled"], data["settings"]["max_retries"]), (200, True, 1))
-            self.assertEqual(case.request("GET", "/api/state")[1]["video_review"]["max_retries"], 1)
+            status, data = case.request("POST", "/api/video-review/settings", {"settings": {"enabled": True, "min_score": 75}})
+            self.assertEqual((status, data["settings"]["enabled"], data["settings"]["min_score"]), (200, True, 75))
+            self.assertEqual(case.request("GET", "/api/state")[1]["video_review"]["min_score"], 75)
+            self.assertFalse(data["settings"]["auto_retry"])
             self.assertEqual(case.request("POST", "/api/video-review/settings", {"settings": {"min_score": 500}})[0], 400)
         finally:
             case.tearDown()

@@ -5,8 +5,8 @@
 2. ffmpeg cắt 12 khung có nhãn giây; AI có thị giác (Claude Code / Codex trên máy, hoặc Gemini / ChatGPT / Claude qua khóa
    API) phân tích TỪNG khung: số con vật, con nào làm gì, đi hướng nào; rồi kết luận đúng số con, hướng hợp lý, diễn biến
    logic, đủ các tình tiết «1 là … 2 là …» đúng thứ tự, hành động rất nhanh, mạnh, liên tục, không lỗi hình.
-3. Không đạt và bật «Tự tạo lại»: đưa prompt về hàng chờ để Muse tạo lại (tối đa max_retries lần mỗi prompt; video cũ vẫn
-   giữ trong thư mục lưu). Hết lượt thì giữ video tốt nhất hiện có và ghi lý do để người dùng xem.
+3. Không đạt: prompt VẪN Xong (không bao giờ tự đưa về hàng chờ), giữ video và ghi điểm + lý do vào dòng trạng thái để
+   người dùng tự quyết định bấm «Tạo lại».
 Lỗi AI / ffmpeg → báo cáo lỗi, KHÔNG tự gọi lại và KHÔNG tự tạo lại video (tạo lại tốn lượt Muse).
 """
 import json
@@ -34,7 +34,7 @@ CREATE INDEX IF NOT EXISTS video_review_status ON video_review(status);
 CLI_PROVIDERS = ("cli", "claude_cli", "codex_cli")
 API_PROVIDERS = ("gemini", "chatgpt", "claude")
 PROVIDERS = CLI_PROVIDERS + API_PROVIDERS
-DEFAULTS = {"enabled": False, "provider": "cli", "min_score": 70, "auto_retry": True, "max_retries": 2}
+DEFAULTS = {"enabled": False, "provider": "cli", "min_score": 70, "auto_retry": False, "max_retries": 0}
 CATEGORIES = ("intent", "stiff", "repeat", "speed", "anatomy", "count", "direction", "logic", "artifact", "text", "style",
               "other")
 FRAMES = 12         # khung gửi AI (cắt bằng ffmpeg, có nhãn giây thật)
@@ -91,6 +91,7 @@ def settings(store):
     for key, low, high in (("min_score", 0, 100), ("max_retries", 0, 5)):
         if isinstance(value.get(key), int) and not isinstance(value.get(key), bool) and low <= value[key] <= high:
             out[key] = value[key]
+    out["auto_retry"], out["max_retries"] = False, 0  # đã Xong là Xong: không còn tự tạo lại (bản cũ đưa prompt về Chờ)
     return out
 
 
@@ -433,11 +434,8 @@ class VideoReview:
 
     @staticmethod
     def decide(job, report, config):
-        if report["verdict"] == "pass":
-            return "pass"
-        if config["auto_retry"] and (job["review_retries"] or 0) < config["max_retries"]:
-            return "retry"
-        return "keep"
+        # Không bao giờ "retry": prompt đã Xong không được đưa về hàng chờ; người dùng tự bấm «Tạo lại» nếu muốn.
+        return "pass" if report["verdict"] == "pass" else "keep"
 
     @staticmethod
     def reason(report):
@@ -451,19 +449,7 @@ class VideoReview:
         now = time.time()
         if action == "pass":
             phase = f"Agent duyệt: ĐẠT {report['score']}/100"
-        elif action == "retry":
-            attempt = (job["review_retries"] or 0) + 1
-            try:
-                self.store.rerun(job["id"])
-            except ValueError:
-                return
-            with self.store.connect() as db:
-                db.execute("UPDATE jobs SET review_retries=?,phase=?,updated=? WHERE id=? AND status='waiting'",
-                           (attempt, f"Agent yêu cầu tạo lại ({attempt}/{config['max_retries']}): {self.reason(report)[:120]}",
-                            now, job["id"]))
-            return
         else:
-            phase = (f"Agent: CHƯA ĐẠT {report['score']}/100 — {self.reason(report)[:120]}"
-                     + (" (hết lượt tự tạo lại)" if config["auto_retry"] and config["max_retries"] else ""))
+            phase = f"Agent: CHƯA ĐẠT {report['score']}/100 — {self.reason(report)[:120]} (bấm Tạo lại nếu muốn làm lại)"
         with self.store.connect() as db:
             db.execute("UPDATE jobs SET phase=?,updated=? WHERE id=? AND status='done'", (phase, now, job["id"]))
