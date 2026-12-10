@@ -21,14 +21,15 @@ from ..visuals import ImagePicker, SceneArt, load_pixmap
 from ..widgets import (DropZone, Pill, Segmented, StatCard, Switch, button, card, colors, confirm, field, fill, hline, kv_row, label,
                        note, page_header, row, section, set_icon, stat_row, switch_row, table)
 
-TABS = [("overview", "Tổng quan Engine"), ("library", "Thư viện Skill"), ("installer", "Cài đặt & đồng bộ"),
+TABS = [("overview", "Tổng quan Engine"), ("v3", "Skill Engine V3 & GitHub"), ("library", "Thư viện Skill"), ("installer", "Cài đặt & đồng bộ"),
         ("agents", "Phân công Agent"), ("board", "Workflow Builder"), ("outlines", "Sườn kịch bản"), ("reviews", "Duyệt kịch bản"),
         ("logs", "Nhật ký chạy"), ("versions", "Lịch sử phiên bản"), ("testing", "Kiểm thử"), ("errors", "Trung tâm lỗi"),
         ("permissions", "Phân quyền")]
-TAB_ICONS = {"overview": "chart", "library": "box", "installer": "download", "agents": "users", "board": "layers",
+TAB_ICONS = {"overview": "chart", "v3": "sparkles", "library": "box", "installer": "download", "agents": "users", "board": "layers",
              "outlines": "file", "reviews": "check", "logs": "terminal", "versions": "clock", "testing": "shield",
              "errors": "alert", "permissions": "key"}
 TAB_SUB = {"overview": "Tình trạng môi trường, kỹ năng và công việc đang chạy.",
+           "v3": "Skill Engine V3.0 (Progressive Disclosure), Prompt V4.0, Multi-Agent & GitHub Skill Update Engine.",
            "library": "Kỹ năng theo workflow, phiên bản và bản chờ kiểm thử / duyệt.",
            "installer": "Kiểm tra engine, nhập gói kỹ năng an toàn và đồng bộ sang Claude Code / Codex.",
            "agents": "Gán engine và kỹ năng cho từng vai trò agent.",
@@ -2669,3 +2670,345 @@ class SkillsPage(Page):
         self.set_actions(sv)
         lay.addStretch(1)
         return w
+
+    # ------------------------------------------------------------------ 13. Skill Engine V3 & GitHub
+    def load_v3(self):
+        overview = self.c("v3-overview")
+        gh = self.c("v3-github-sources")
+        return {**overview, "sources": gh.get("sources") or [], "proposals": gh.get("proposals") or []}
+
+    def build_v3(self, data):
+        w, lay = self.page()
+        skills = list(data.get("skills") or [])
+        agents = list(data.get("agents") or [])
+        sources = list(data.get("sources") or [])
+        proposals = list(data.get("proposals") or [])
+
+        # Map skill_id -> list of agent roles using it
+        agents_by_skill = {}
+        for ag in agents:
+            for sid in ag.get("available_skills") or []:
+                agents_by_skill.setdefault(sid, []).append(ag.get("role", ""))
+
+        pending_by_skill = {}
+        for prop in proposals:
+            if prop.get("status") in ("pending", "pending_approval"):
+                pending_by_skill[prop.get("skill_id")] = prop
+
+        # Top summary stats
+        lay.addWidget(stat_row(
+            StatCard("box", "Tổng số Skill V3", str(data.get("total_skills", len(skills)))),
+            StatCard("check", "Đang hoạt động", str(data.get("active_skills", 0))),
+            StatCard("alert", "Chưa được dùng", str(data.get("unused_skills", 0))),
+            StatCard("sparkles", "Đề xuất nâng cấp", str(data.get("pending_proposals", 0))),
+        ))
+
+        # Required top action bar buttons
+        btn_check_gh = self.pbtn(
+            "CHECK GITHUB UPDATES",
+            "test_skill",
+            lambda: self.run(
+                lambda: self.c("v3-github-check", {"live": False}),
+                lambda r: f"Đã kiểm tra {r.get('checked_count', 0)} nguồn GitHub ({r.get('changed_count', 0)} thay đổi).",
+                lambda _r: self.render(),
+            ),
+        )
+        btn_update_all = self.pbtn(
+            "UPDATE ALL SKILLS",
+            "publish",
+            lambda: self.run(
+                lambda: self.c("v3-update-all"),
+                lambda r: f"Đã áp dụng {r.get('applied_count', 0)} đề xuất nâng cấp (bỏ qua {r.get('skipped_count', 0)}).",
+                lambda _r: self.render(),
+            ),
+            primary=True,
+        )
+        btn_quality = self.pbtn(
+            "RUN SKILL QUALITY TEST",
+            "test_skill",
+            self._v3_run_quality_test,
+        )
+        btn_rollback = self.pbtn(
+            "ROLLBACK SKILL VERSION",
+            "rollback",
+            lambda: self._v3_rollback_selected(tbl, visible_skills),
+        )
+        self.set_actions(btn_check_gh, btn_quality, btn_rollback, btn_update_all)
+
+        # Search & filter bar
+        box, bl = section("Danh sách Skill V3.0 (Progressive Disclosure L1 / L2 / L3)")
+        q_edit = QLineEdit(self.ui.get("v3_query", ""))
+        q_edit.setPlaceholderText("Tìm Skill theo tên, ID, mô tả hoặc từ khóa kích hoạt...")
+        cat_combo = QComboBox()
+        cats = sorted({str(s.get("category") or "") for s in skills if s.get("category")})
+        cat_combo.addItem("Tất cả danh mục", "")
+        for cat in cats:
+            cat_combo.addItem(cat, cat)
+        cur_cat = self.ui.get("v3_cat", "")
+        if cur_cat in cats:
+            cat_combo.setCurrentIndex(cats.index(cur_cat) + 1)
+
+        btn_import = self.pbtn("Import Skill", "import_skill", self._v3_import_dialog)
+        btn_export = button("Export Skill", slot=lambda: self._v3_export_selected(tbl, visible_skills))
+        btn_preview = button("Preview Skill", slot=lambda: self._v3_preview_selected(tbl, visible_skills))
+        btn_edit = self.pbtn("Edit / Upgrade", "publish", lambda: self._v3_edit_selected(tbl, visible_skills))
+        btn_compare = button("Compare Versions", slot=lambda: self._v3_compare_selected(tbl, visible_skills))
+        btn_toggle = self.pbtn("Enable / Disable", "publish", lambda: self._v3_toggle_selected(tbl, visible_skills))
+        btn_test_one = self.pbtn("Test Skill", "test_skill", lambda: self._v3_test_selected(tbl, visible_skills))
+        bl.addWidget(row(q_edit, cat_combo, btn_preview, btn_edit, btn_test_one, btn_compare, btn_toggle, btn_import, btn_export))
+
+        tbl = table(
+            ["Skill ID", "Tên Skill", "Phiên bản", "Nâng cấp", "Trạng thái", "Điểm chất lượng", "Nguồn GitHub / License", "Agents sử dụng"],
+            stretch_col=1,
+        )
+        tbl.setSelectionBehavior(QAbstractItemView.SelectRows)
+        tbl.setSelectionMode(QAbstractItemView.SingleSelection)
+        visible_skills = []
+
+        def populate():
+            visible_skills.clear()
+            q = q_edit.text().strip().lower()
+            cat = cat_combo.currentData() or ""
+            self.ui["v3_query"] = q
+            self.ui["v3_cat"] = cat
+            rows = []
+            for s in skills:
+                if cat and s.get("category") != cat:
+                    continue
+                hay = f"{s.get('skill_id', '')} {s.get('name', '')} {s.get('description', '')} {s.get('category', '')}".lower()
+                if q and q not in hay:
+                    continue
+                visible_skills.append(s)
+                sid = s["skill_id"]
+                enabled = s.get("enabled", True)
+                prop = pending_by_skill.get(sid)
+                upgrade_txt = f"Có đề xuất ({prop.get('proposal_id', '')})" if prop else "Mới nhất"
+                src_refs = s.get("source_references") or []
+                if src_refs:
+                    first = src_refs[0]
+                    src_txt = f"{first.get('repo', '')}@{str(first.get('commit_sha', ''))[:7]} ({first.get('license', '')})"
+                else:
+                    src_txt = "HanaMedia Native"
+                ag_txt = ", ".join(agents_by_skill.get(sid, [])) or "Chưa gán"
+                score = s.get("quality_score")
+                score_txt = f"{score:.1f}/100" if isinstance(score, (int, float)) else "Chưa chạy test"
+                rows.append([
+                    sid,
+                    s.get("name", sid),
+                    f"v{s.get('version', '3.0.0')}",
+                    upgrade_txt,
+                    "Đang bật" if enabled else "Đã tắt",
+                    score_txt,
+                    src_txt,
+                    ag_txt,
+                ])
+            fill(tbl, rows)
+            for i in range(tbl.rowCount()):
+                tbl.setRowHeight(i, 36)
+            tbl.setMinimumHeight(min(440, tbl.horizontalHeader().height() + 36 * max(4, tbl.rowCount()) + 8))
+
+        q_edit.textChanged.connect(lambda _t: populate())
+        cat_combo.currentIndexChanged.connect(lambda _i: populate())
+        populate()
+        bl.addWidget(tbl)
+        lay.addWidget(box)
+
+        # GitHub Knowledge Source Registry table
+        sbox, sbl = section(f"GitHub Knowledge Source Registry ({len(sources)} nguồn đã xác minh)")
+        stbl = table(["Repository", "Stars", "License", "Commit SHA", "Review Status", "Related Skills"], stretch_col=0)
+        srows = []
+        for src in sources:
+            srows.append([
+                src.get("repo", ""),
+                str(src.get("stars", 0)),
+                str(src.get("license", "")),
+                str(src.get("latest_commit_sha", ""))[:10],
+                str(src.get("review_status", "")),
+                ", ".join(src.get("related_skills") or []),
+            ])
+        fill(stbl, srows)
+        stbl.setMinimumHeight(220)
+        sbl.addWidget(stbl)
+        lay.addWidget(sbox)
+
+        # Prompt Quality Evaluator & V4 Optimizer inline tool
+        pbox, pbl = section("Prompt Quality Evaluator (Thang 100 điểm) & V4.0 Optimizer")
+        p_in = textedit("", height=72, placeholder="Nhập prompt cảnh quay cần chấm điểm hoặc tối ưu theo model mục tiêu...")
+        p_model = QComboBox()
+        for m in ("muse", "veo", "flow", "seedance", "kling", "hailuo", "image_gen"):
+            p_model.addItem(m, m)
+        p_mode = QComboBox()
+        for md in ("text_to_video", "image_to_video", "reference_to_video"):
+            p_mode.addItem(md, md)
+        p_locked = QCheckBox("Khóa prompt (không tự sửa)")
+        p_out = textedit("", height=110, readonly=True, placeholder="Kết quả chấm điểm rubric 100 điểm & prompt sau tối ưu sẽ hiện ở đây...")
+
+        def eval_prompt():
+            txt = p_in.toPlainText().strip()
+            if not txt:
+                self.toast("Nhập prompt cần chấm điểm trước.", True)
+                return
+            self.run(
+                lambda: self.c("v3-evaluate-prompt", {"prompt": txt, "model": p_model.currentData(), "mode": p_mode.currentData(), "locked": p_locked.isChecked()}),
+                lambda r: f"Điểm rubric: {r.get('overall_score', 0)}/100 ({r.get('band', '')}).",
+                lambda r: p_out.setPlainText(json.dumps(r, ensure_ascii=False, indent=2)),
+            )
+
+        def opt_prompt():
+            txt = p_in.toPlainText().strip()
+            if not txt:
+                self.toast("Nhập prompt cần tối ưu trước.", True)
+                return
+            self.run(
+                lambda: self.c("v3-optimize-prompt", {"prompt": txt, "model": p_model.currentData(), "mode": p_mode.currentData(), "locked": p_locked.isChecked()}),
+                lambda r: f"Tối ưu xong: {r.get('evaluation', {}).get('overall_score', 0)}/100.",
+                lambda r: p_out.setPlainText(
+                    f"FINAL PROMPT ({r.get('evaluation', {}).get('overall_score', 0)}/100 — {r.get('evaluation', {}).get('band', '')}):\n"
+                    f"{r.get('final_prompt', '')}\n\n"
+                    f"Revisions: {r.get('revisions', 0)} | Locked preserved: {r.get('locked', False)}"
+                ),
+            )
+
+        pbl.addWidget(p_in)
+        pbl.addWidget(row(label("Model:", "muted", wrap=False), p_model, label("Mode:", "muted", wrap=False), p_mode, p_locked,
+                          button("Chấm điểm 100đ", slot=eval_prompt), button("Tối ưu Prompt V4.0", primary=True, slot=opt_prompt)))
+        pbl.addWidget(p_out)
+        lay.addWidget(pbox)
+        lay.addStretch(1)
+        return w
+
+    def _v3_selected_skill(self, tbl, visible_skills):
+        idx = tbl.currentRow()
+        if idx < 0 or idx >= len(visible_skills):
+            self.toast("Chọn một Skill trong bảng trước.", True)
+            return None
+        return visible_skills[idx]
+
+    def _v3_preview_selected(self, tbl, visible_skills):
+        s = self._v3_selected_skill(tbl, visible_skills)
+        if not s:
+            return
+        sid = s["skill_id"]
+        def show_dlg(res):
+            dlg = QDialog(self)
+            dlg.setWindowTitle(f"Preview Skill V3 — {sid}")
+            dlg.resize(760, 560)
+            dl = QVBoxLayout(dlg)
+            dl.addWidget(label(f"{res.get('name')} (v{res.get('version')}) · {res.get('category')}", "strong"))
+            view = textedit(json.dumps(res, ensure_ascii=False, indent=2), height=460, readonly=True)
+            dl.addWidget(view, 1)
+            dl.addWidget(row(button("Đóng", slot=dlg.accept)))
+            dlg.exec()
+        self.run(lambda: self.c("v3-get", {"skill_id": sid, "level": 3}), None, show_dlg)
+
+    def _v3_edit_selected(self, tbl, visible_skills):
+        s = self._v3_selected_skill(tbl, visible_skills)
+        if not s:
+            return
+        sid = s["skill_id"]
+        def open_editor(res):
+            dlg = QDialog(self)
+            dlg.setWindowTitle(f"Edit / Upgrade Skill — {sid}")
+            dlg.resize(740, 540)
+            dl = QVBoxLayout(dlg)
+            note_in = QLineEdit()
+            note_in.setPlaceholderText("Mô tả thay đổi nghiệp vụ (hệ thống từ chối tăng phiên bản hình thức không có nội dung mới)")
+            inst_in = textedit(res.get("instructions", ""), height=380)
+            dl.addWidget(label("Ghi chú nâng cấp:", "fieldLabel", wrap=False))
+            dl.addWidget(note_in)
+            dl.addWidget(label("Instructions (Markdown):", "fieldLabel", wrap=False))
+            dl.addWidget(inst_in, 1)
+            def save_upgrade():
+                self.run(
+                    lambda: self.c("v3-upgrade", {"skill_id": sid, "updated_fields": {"instructions": inst_in.toPlainText()}, "note": note_in.text().strip() or "Cập nhật hướng dẫn Skill"}),
+                    lambda r: f"Đã nâng cấp {sid} lên v{r.get('version')}.",
+                    lambda _r: (dlg.accept(), self.render()),
+                )
+            dl.addWidget(row(button("Hủy", slot=dlg.reject), button("Lưu & Tăng phiên bản", primary=True, slot=save_upgrade)))
+            dlg.exec()
+        self.run(lambda: self.c("v3-get", {"skill_id": sid, "level": 3}), None, open_editor)
+
+    def _v3_compare_selected(self, tbl, visible_skills):
+        s = self._v3_selected_skill(tbl, visible_skills)
+        if not s:
+            return
+        sid = s["skill_id"]
+        def show_diff(res):
+            dlg = QDialog(self)
+            dlg.setWindowTitle(f"Compare Versions — {sid}")
+            dlg.resize(740, 500)
+            dl = QVBoxLayout(dlg)
+            txt = res.get("diff") or json.dumps(res, ensure_ascii=False, indent=2)
+            dl.addWidget(textedit(txt, height=420, readonly=True), 1)
+            dl.addWidget(row(button("Đóng", slot=dlg.accept)))
+            dlg.exec()
+        self.run(lambda: self.c("v3-compare", {"skill_id": sid}), None, show_diff)
+
+    def _v3_toggle_selected(self, tbl, visible_skills):
+        s = self._v3_selected_skill(tbl, visible_skills)
+        if not s:
+            return
+        nxt = not bool(s.get("enabled", True))
+        self.run(
+            lambda: self.c("v3-toggle", {"skill_id": s["skill_id"], "enabled": nxt}),
+            lambda _r: f"Đã {'bật' if nxt else 'tắt'} kỹ năng {s['skill_id']}.",
+            lambda _r: self.render(),
+        )
+
+    def _v3_test_selected(self, tbl, visible_skills):
+        s = self._v3_selected_skill(tbl, visible_skills)
+        if not s:
+            return
+        self.run(
+            lambda: self.c("v3-test", {"skill_id": s["skill_id"]}),
+            lambda r: f"Test {s['skill_id']}: {r.get('passed', 0)}/{r.get('total', 0)} PASS (điểm {r.get('avg_score', 0)}).",
+            lambda _r: self.render(),
+        )
+
+    def _v3_run_quality_test(self):
+        def show_summary(r):
+            self.toast(f"Quality Test V3: {r.get('passed', 0)}/{r.get('total', 0)} PASS · Điểm TB {r.get('avg_score', 0)}/100.")
+            self.render()
+        self.run(lambda: self.c("v3-test", {}), None, show_summary)
+
+    def _v3_rollback_selected(self, tbl, visible_skills):
+        s = self._v3_selected_skill(tbl, visible_skills)
+        if not s:
+            return
+        if not confirm(self, "Khôi phục phiên bản Skill", f"Khôi phục {s['skill_id']} về phiên bản sao lưu gần nhất?"):
+            return
+        self.run(
+            lambda: self.c("v3-rollback", {"skill_id": s["skill_id"]}),
+            lambda r: f"Đã khôi phục {s['skill_id']} về v{r.get('version')}.",
+            lambda _r: self.render(),
+        )
+
+    def _v3_export_selected(self, tbl, visible_skills):
+        s = self._v3_selected_skill(tbl, visible_skills)
+        if not s:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Xuất Skill JSON", f"{s['skill_id']}.json", "JSON (*.json)")
+        if not path:
+            return
+        def write_out(res):
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(res, fh, ensure_ascii=False, indent=2)
+            self.toast(f"Đã xuất {s['skill_id']} ra {path}.")
+        self.run(lambda: self.c("v3-export", {"skill_id": s["skill_id"]}), None, write_out)
+
+    def _v3_import_dialog(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Nhập Skill V3 JSON", "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                payload = json.load(fh)
+        except (OSError, ValueError) as exc:
+            self.toast(f"Không đọc được file JSON: {exc}", True)
+            return
+        self.run(
+            lambda: self.c("v3-import", {"skill": payload}),
+            lambda r: f"Đã nhập kỹ năng {r.get('skill_id')} (v{r.get('version')}).",
+            lambda _r: self.render(),
+        )
+

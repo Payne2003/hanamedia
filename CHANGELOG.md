@@ -2,7 +2,27 @@
 
 Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chuẩn [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — Per-Account Proxy for Muse Accounts
+## [Unreleased] — Master Skill Engine V3.0, Prompt Engineering V4.0 & AI Video Editing Agent
+
+### Added
+- **Skill Engine V3.0 (`runner/skillcenter/v3/`)**:
+  - Chuẩn Skill 18 trường (`schema.py`) với cơ chế **Progressive Disclosure 3 tầng** (Level 1 Metadata / Level 2 Instructions / Level 3 Resources) và bộ quét bảo mật chống prompt-injection + rò rỉ khóa bí mật (`scan_security`).
+  - **17 kỹ năng V3.0/V4.0 tích hợp sẵn** (`skills_catalog.py`): `video-analysis-v3` (0.5s–8s + shot boundary), `action-analysis-v3` (15 trường + 16 action primitives), `cinematography-v3` (69 thuật ngữ chuẩn), `script-writing-v3` (10 thể loại), `prompt-engineering-v4` (26 chiều, pipeline 10 bước), `continuity-bible-v3` (Global Production Bible 11 mục), 7 Model Skills (`veo`, `flow`, `muse`, `seedance`, `kling`, `hailuo`, `image_gen`), 3 Mode Skills (`text_to_video`, `image_to_video`, `reference_to_video`) và `video-editing-v3`.
+  - **Prompt Quality Evaluator & Optimizer (`prompt_engine.py`)**: thang điểm rubric 100 điểm (10 hạng mục), giới hạn tối đa 2 vòng chỉnh sửa tự động, bảo vệ nguyên vẹn 100% prompt đã khóa hoặc nhập từ ChatGPT.
+  - **Multi-Agent Orchestrator (`orchestrator.py`)**: 14 vai trò Agent chuyên biệt với định tuyến chọn lọc theo loại tác vụ (`TASK_AGENT_ROUTES`).
+  - **GitHub Skill Update Engine (`github_updater.py`)**: danh bạ 24 repository GitHub đã xác minh trực tiếp qua `gh api`, kiểm tra giấy phép SPDX (chặn GPL-3.0), quét bảo mật, diff preview, yêu cầu phê duyệt Super Admin và hỗ trợ rollback tức thời.
+  - **Bộ Benchmark nội bộ 200 prompt** (`benchmark.py`): Legacy `64.07/100` (406 lỗi) → V4.0 **`95.73/100`** (`+31.66` điểm, 200/200 cải thiện, 0 suy giảm).
+  - **Skill Center UI nâng cấp (`hanaqt/pages/skills.py`)**: bổ sung tab **Skill Engine V3 & GitHub** với tìm kiếm/lọc, preview/edit/compare/import/export, bộ chấm điểm & tối ưu prompt inline và 4 nút `CHECK GITHUB UPDATES`, `UPDATE ALL SKILLS`, `RUN SKILL QUALITY TEST`, `ROLLBACK SKILL VERSION`.
+- **AI Video Editing Agent (`runner/editor/` & `hanaqt/pages/editor.py`)**:
+  - Hỗ trợ nhập trực tiếp kịch bản (TXT, MD, JSON, DOCX, Clipboard/ChatGPT), thư mục Video, thư mục Lời thoại có sẵn, thư mục Nhạc nền có sẵn, thư mục SFX và thư mục Xuất — **không bắt buộc TTS hay AI Music**.
+  - `VoiceAnalysisService` (FFmpeg `silencedetect`/`volumedetect`/`ebur128`, cache SHA-256, sidecar SRT/TXT, tùy chọn local Whisper) và `align_script_and_voice` (đối chiếu ngữ nghĩa + phát hiện thiếu/thừa/sai thứ tự).
+  - `MusicAnalysisService` (giải mã PCM 8kHz tính BPM, beat grid, onset, RMS, LUFS, dynamic range, intro/outro, mood suy luận gắn nhãn rõ ràng).
+  - `VideoAssetCatalogService` (FFprobe metadata, shot boundary, PIL dHash phát hiện clip trùng & file lỗi) và `match_videos_to_scenes` (trọng số mặc định 40/20/15/10/10/5, tìm B-roll, đánh dấu `MISSING ASSET` không tốn quota).
+  - `generate_edl` (17 trường EDL, 5 chế độ dựng với Hard Cut mặc định cho Documentary, preset Muse 10s→8s / Flow-Veo 8s / Custom) và `MultitrackTimeline` (7 track `V1–V3`, `A1–A4`, Trim/Split/Replace/Reorder/Delete/Mute/Solo/Volume, Undo/Redo, xuất OTIO JSON).
+  - `mix_timeline_audio` (sidechain ducking nhạc dưới lời thoại + two-pass FFmpeg `loudnorm` `-14 LUFS / -1 dBTP`), `render_timeline_video` (720p–4K, 16:9/9:16/1:1/21:9, H.264/H.265/AAC, dò HW encoder, hủy nền, chống ghi đè file gốc) và `run_video_qc` (QC 4 lớp chặn hoàn thành khi có lỗi CRITICAL).
+  - Trang giao diện Desktop mới **AI Video Editor** (`hanaqt/pages/editor.py`, `/api/editor/*` được bảo vệ bởi `runner/authz.py`).
+
+## [1.1.425] — Per-Account Proxy for Muse Accounts
 
 ### Added
 - **Proxy riêng cho từng tài khoản Muse**: Hỗ trợ gắn proxy độc lập theo từng tài khoản Muse (`default` / `direct` / `profile` từ *Proxy của tôi* hoặc *Proxy đã mua* / `custom` nhập riêng `IP:port:user:pass` hoặc `http://` / `socks5://`).

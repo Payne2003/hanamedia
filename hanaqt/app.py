@@ -12,13 +12,13 @@ from . import icons, theme
 from .api import ApiClient, run_async
 from .widgets import Pill, Toast, button, set_icon, set_theme, themed
 
-NAV = [("SẢN XUẤT", ["studio", "agents", "references", "narration", "voice"]),
+NAV = [("SẢN XUẤT", ["studio", "agents", "editor", "references", "narration", "voice"]),
        ("TÀI NGUYÊN", ["media", "accounts", "proxy", "skills"]),
        ("QUẢN TRỊ", ["license", "settings"])]
-NAV_TITLES = {"studio": "Studio Video Queue", "agents": "Không gian Agent", "references": "Reference Studio", "narration": "Thoại phim", "voice": "AI Voice",
+NAV_TITLES = {"studio": "Studio Video Queue", "agents": "Không gian Agent", "editor": "AI Video Editor", "references": "Reference Studio", "narration": "Thoại phim", "voice": "AI Voice",
               "media": "Thư viện Video & Ảnh", "accounts": "Tài khoản Muse", "proxy": "Proxy Store", "skills": "AI Skill Center",
               "license": "Bản quyền", "settings": "Cài đặt"}
-NAV_ICONS = {"studio": "grid", "agents": "sparkles", "references": "image", "narration": "film", "voice": "mic", "media": "image",
+NAV_ICONS = {"studio": "grid", "agents": "sparkles", "editor": "film", "references": "image", "narration": "film", "voice": "mic", "media": "image",
              "accounts": "users", "proxy": "globe", "skills": "layers", "license": "key", "settings": "settings"}
 
 ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin", "manager": "Manager", "user": "User", "viewer": "Viewer"}
@@ -27,6 +27,7 @@ ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin", "manager": "Manage
 def page_classes():
     from .pages.studio import StudioPage
     from .pages.agents import AgentsPage
+    from .pages.editor import EditorPage
     from .pages.media import MediaPage
     from .pages.accounts import AccountsPage
     from .pages.skills import SkillsPage
@@ -36,7 +37,7 @@ def page_classes():
     from .pages.narration import NarrationPage
     from .pages.proxy import ProxyPage
     from .pages.references import ReferencesPage
-    return [StudioPage, AgentsPage, ReferencesPage, NarrationPage, VoicePage, MediaPage, AccountsPage, ProxyPage, SkillsPage, LicensePage, SettingsPage]
+    return [StudioPage, AgentsPage, EditorPage, ReferencesPage, NarrationPage, VoicePage, MediaPage, AccountsPage, ProxyPage, SkillsPage, LicensePage, SettingsPage]
 
 
 PREFERRED = (1600, 1000)

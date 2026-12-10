@@ -297,6 +297,8 @@ class AppServer(ThreadingHTTPServer):
                                       store.setting("claude_folder") or _bridge.default_folder(), name, slug))
         from runner.voice import VoiceStudio
         self.voice = VoiceStudio(self.data_dir)  # AI Voice (F5-TTS trên máy) — chỉ máy Super Admin dùng
+        from runner.editor import VideoEditorService
+        self.editor = VideoEditorService(self.data_dir)  # AI Video Editor (dựng phim từ kịch bản, video, thoại, nhạc có sẵn)
         threading.Thread(target=self.narration_auto_loop, name="narration-auto", daemon=True).start()
         threading.Thread(target=self.review_loop, name="scene-review", daemon=True).start()
         threading.Thread(target=self.refresh_skills, args=(self.workflows.home,), name="skill-refresh", daemon=True).start()
@@ -831,6 +833,28 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/muse-training":
             return self.reply(self.server.store.training.overview())
+        if path == "/api/editor/capabilities":
+            return self.reply(self.server.editor.capabilities())
+        if path == "/api/editor/projects":
+            return self.reply({"projects": self.server.editor.list_projects(), "capabilities": self.server.editor.capabilities()})
+        editor_proj = re.fullmatch(r"/api/editor/project/([A-Za-z0-9_-]{3,40})", path)
+        if editor_proj:
+            try:
+                return self.reply(self.server.editor.get_project(editor_proj.group(1)))
+            except (KeyError, ValueError) as error:
+                return self.reply({"error": str(error)}, 404)
+        editor_otio = re.fullmatch(r"/api/editor/otio/([A-Za-z0-9_-]{3,40})", path)
+        if editor_otio:
+            try:
+                return self.reply(self.server.editor.export_otio(editor_otio.group(1)))
+            except (KeyError, ValueError) as error:
+                return self.reply({"error": str(error)}, 404)
+        editor_job = re.fullmatch(r"/api/editor/render/([A-Za-z0-9_-]{3,40})", path)
+        if editor_job:
+            try:
+                return self.reply(self.server.editor.get_render_job(editor_job.group(1)))
+            except KeyError as error:
+                return self.reply({"error": str(error)}, 404)
         if path.startswith("/api/references/") and not self.can("reference_studio"):
             return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
@@ -1043,6 +1067,86 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError) as error:
             from runner.skillcenter.security import redact
             return self.reply({"error": redact(str(error))[:800]}, 400)
+
+    def editor_action(self, action, body):
+        """POST /api/editor/<action>: AI Video Editor project, analysis, EDL, timeline, render & QC."""
+        ed = self.server.editor
+        body = body if isinstance(body, dict) else {}
+        try:
+            if action == "create":
+                return self.reply(ed.create_project(str(body.get("name") or "Dự án dựng video AI"), body.get("config")))
+            if action == "scan":
+                return self.reply(ed.scan_and_analyze(
+                    str(body.get("project_id") or ""),
+                    config=body.get("config") if isinstance(body.get("config"), dict) else None,
+                    use_asr=body.get("use_asr", True) is not False,
+                    language=body.get("language") or None,
+                    device=str(body.get("device") or "cpu"),
+                    detect_shots=body.get("detect_shots", True) is not False,
+                ))
+            if action == "plan":
+                return self.reply(ed.build_plan(
+                    str(body.get("project_id") or ""),
+                    mode=body.get("mode") or None,
+                    trim_preset=body.get("trim_preset") or None,
+                    weights=body.get("weights") if isinstance(body.get("weights"), dict) else None,
+                    allow_transitions=bool(body.get("allow_transitions")),
+                    allow_freeze_frame=bool(body.get("allow_freeze_frame")),
+                    allow_speed_adjust=bool(body.get("allow_speed_adjust")),
+                    lock_timeline_duration=bool(body.get("lock_timeline_duration")),
+                    target_project_duration=body.get("target_project_duration"),
+                    original_audio_mode=str(body.get("original_audio_mode") or "mute"),
+                    ducking_db=float(body.get("ducking_db", -12.0)),
+                    music_gain_db=float(body.get("music_gain_db", -16.0)),
+                    allow_reuse=bool(body.get("allow_reuse")),
+                    character_refs=body.get("character_refs") if isinstance(body.get("character_refs"), list) else None,
+                ))
+            if action == "edit":
+                return self.reply(ed.edit_timeline(
+                    str(body.get("project_id") or ""),
+                    str(body.get("op") or body.get("edit_action") or ""),
+                    body.get("payload") if isinstance(body.get("payload"), dict) else body,
+                ))
+            if action == "render":
+                return self.reply(ed.start_background_render(
+                    str(body.get("project_id") or ""),
+                    output_filename=str(body.get("output_filename") or "final_edit.mp4"),
+                    resolution=str(body.get("resolution") or "1080p"),
+                    aspect_ratio=str(body.get("aspect_ratio") or "16:9"),
+                    fps=float(body.get("fps") or 30.0),
+                    codec=str(body.get("codec") or "h264"),
+                    use_hardware=bool(body.get("use_hardware")),
+                    audio_options=body.get("audio_options") if isinstance(body.get("audio_options"), dict) else None,
+                    run_qc_after=body.get("run_qc_after", True) is not False,
+                ))
+            if action == "render-sync":
+                return self.reply(ed.render_sync(
+                    str(body.get("project_id") or ""),
+                    output_filename=str(body.get("output_filename") or "final_edit.mp4"),
+                    resolution=str(body.get("resolution") or "1080p"),
+                    aspect_ratio=str(body.get("aspect_ratio") or "16:9"),
+                    fps=float(body.get("fps") or 30.0),
+                    codec=str(body.get("codec") or "h264"),
+                    use_hardware=bool(body.get("use_hardware")),
+                    audio_options=body.get("audio_options") if isinstance(body.get("audio_options"), dict) else None,
+                    run_qc_after=body.get("run_qc_after", True) is not False,
+                ))
+            if action == "cancel-render":
+                return self.reply(ed.cancel_render_job(str(body.get("job_id") or "")))
+            if action == "qc":
+                from runner.editor.qc import run_video_qc
+                pid = str(body.get("project_id") or "")
+                proj = ed.get_project(pid)
+                out_path = str(body.get("output_path") or proj.get("last_output") or "")
+                if not out_path:
+                    raise ValueError("Chưa có file video xuất để kiểm tra QC.")
+                qc = run_video_qc(out_path, timeline_state=proj.get("timeline"))
+                return self.reply(qc)
+            return self.reply({"error": f"Không có thao tác editor: {action}"}, 404)
+        except KeyError as error:
+            return self.reply({"error": str(error)}, 404)
+        except (ValueError, OSError) as error:
+            return self.reply({"error": str(error)[:800]}, 400)
 
     def outline_run(self, body):
         """Workflow «Kịch bản theo sườn»: viết kịch bản mới bám sườn đã chọn trong thư viện (không cần gửi video).
@@ -2005,6 +2109,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.can("reference_studio"):
                     return self.reply({"error": self.REFERENCE_DENIED}, 403)
                 return self.reference_action(path[len("/api/references/"):], body)
+            elif path.startswith("/api/editor/"):
+                return self.editor_action(path[len("/api/editor/"):], body)
             elif path == "/api/open-folder":
                 folder = store.setting("output_folder")
                 if not folder or not Path(folder).is_dir():
