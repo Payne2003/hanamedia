@@ -174,7 +174,7 @@ def match_videos_to_scenes(
     missing_assets: list[dict[str, Any]] = []
     prev_clip_index: int | None = None
 
-    for scene in alignments:
+    for scene_pos, scene in enumerate(alignments):
         if not usable_clips:
             missing_assets.append({
                 "scene_id": scene["scene_id"],
@@ -244,12 +244,18 @@ def match_videos_to_scenes(
         target_dur = float(scene.get("duration") or 6.0)
         covered_dur = float(best_clip.get("duration") or 0.0)
         broll: list[dict[str, Any]] = []
-        if covered_dur + 0.5 < target_dur and len(candidates) > 1:
+        # Không cho dùng lại clip → chỉ lấy B-roll khi còn dư clip chưa dùng sau khi chừa đủ 1 clip cho mỗi cảnh còn lại
+        scenes_left = len(alignments) - (scene_pos + 1)
+        spare = len([c for c in usable_clips if used_counts.get(c["path"], 0) == 0]) - scenes_left
+        if covered_dur + 0.5 < target_dur and len(candidates) > 1 and (allow_reuse or spare > 0):
             for alt_scored, _alt_idx, alt_clip in candidates[1:]:
-                if covered_dur >= target_dur or len(broll) >= 2:
+                if covered_dur >= target_dur or len(broll) >= 2 or (not allow_reuse and spare <= 0):
                     break
+                if not allow_reuse and used_counts.get(alt_clip["path"], 0) > 0:
+                    continue
                 if alt_scored["total_score"] >= max(0.25, min_score_threshold - 0.05):
                     used_counts[alt_clip["path"]] = used_counts.get(alt_clip["path"], 0) + 1
+                    spare -= 1
                     covered_dur += float(alt_clip.get("duration") or 0.0)
                     broll.append({
                         "clip_path": alt_clip["path"],

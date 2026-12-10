@@ -11,6 +11,7 @@ Cho phép người dùng:
 3. Lập kế hoạch dựng (Edit Decision List) theo 5 chế độ + preset Muse/Flow-Veo/Custom.
 4. Chỉnh sửa thủ công Multitrack Timeline (V1–V3, A1–A4): Trim, Split, Replace, Reorder, Delete, Mute/Solo/Volume, Undo/Redo, xuất OTIO JSON.
 5. Hòa âm tự động (ducking, -14 LUFS two-pass) & Render FFmpeg nền với tiến độ, hủy và báo cáo QC 4 lớp.
+6. Nhờ Agent CLI (Codex / Claude Code) sửa timeline bằng lời: Agent ghi edit_ops.json, app kiểm tra rồi áp (1 bước Undo).
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -50,6 +52,11 @@ class EditorPage(Page):
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(1200)
         self.poll_timer.timeout.connect(self._poll_render)
+        self.agent_timer = QTimer(self)
+        self.agent_timer.setInterval(1500)
+        self.agent_timer.timeout.connect(self._poll_agent)
+        self._agent_busy = False
+        self._agent_last_state = "idle"
 
         lay = scroll_page(self)
         lay.addWidget(page_header(
@@ -154,7 +161,7 @@ class EditorPage(Page):
             self.orig_audio_combo.addItem(title, code)
 
         self.lock_dur_chk = QCheckBox("Khóa tổng thời lượng dự án")
-        self.allow_trans_chk = QCheckBox("Cho phép chuyển cảnh Dissolve")
+        self.allow_trans_chk = QCheckBox("Cho phép chuyển cảnh mờ qua đen")
         self.allow_freeze_chk = QCheckBox("Cho phép Freeze Frame cuối clip")
         self.allow_speed_chk = QCheckBox("Cho phép điều chỉnh tốc độ nhẹ")
         self.allow_reuse_chk = QCheckBox("Cho phép dùng lại clip nếu thiếu")
@@ -204,6 +211,12 @@ class EditorPage(Page):
             button("Split Clip", slot=self._tl_split),
             button("Replace Clip", slot=self._tl_replace),
             button("Ripple Delete", slot=self._tl_delete),
+            button("Cảnh ▲", slot=lambda: self._tl_move_scene(-1)),
+            button("Cảnh ▼", slot=lambda: self._tl_move_scene(1)),
+            button("Xóa cả cảnh", slot=self._tl_delete_scene),
+            button("Mờ qua đen", slot=self._tl_dip),
+        ))
+        bl_tl.addWidget(row(
             button("Undo", slot=lambda: self._tl_op("undo", {})),
             button("Redo", slot=lambda: self._tl_op("redo", {})),
             label("Track:", "muted", wrap=False),
@@ -267,6 +280,44 @@ class EditorPage(Page):
             "shield",
         ))
         lay.addWidget(box_rnd)
+
+        # --- 5. Sửa bằng AI Agent (Codex / Claude Code CLI) ---
+        box_ag, bl_ag = section("5. Sửa video bằng AI Agent (Codex / Claude Code)")
+        bl_ag.addWidget(note(
+            "Gõ yêu cầu bằng lời (vd: «thay clip cảnh 3 bằng cảnh có con hổ, bỏ cảnh 7, nhạc nhỏ lại»). Agent đọc kịch bản, "
+            "thoại, kho video và timeline rồi ghi danh sách thao tác; app kiểm tra và áp lên timeline (bấm Undo để hoàn tác). "
+            "Agent không được sửa file gốc hay tự render.",
+            "muted",
+            "sparkles",
+        ))
+        self.agent_engine_combo = QComboBox()
+        self.agent_engine_combo.addItem("Codex CLI", "codex")
+        self.agent_engine_combo.addItem("Claude Code", "claude")
+        self.agent_auto_chk = QCheckBox("Tự áp dụng khi Agent xong")
+        self.agent_auto_chk.setChecked(True)
+        self.agent_req_in = QPlainTextEdit()
+        self.agent_req_in.setFixedHeight(72)
+        self.agent_req_in.setPlaceholderText("Yêu cầu sửa video cho Agent...")
+        bl_ag.addWidget(self.agent_req_in)
+        bl_ag.addWidget(row(
+            self.agent_engine_combo,
+            self.agent_auto_chk,
+            button("Chạy Agent sửa video", primary=True, slot=self._agent_run),
+            button("Dừng", slot=self._agent_stop),
+            button("Áp dụng đề xuất", slot=self._agent_apply),
+        ))
+        bl_ag.addWidget(row(
+            button("Chép lệnh chạy tay (terminal)", slot=self._agent_copy_command),
+            button("Áp dụng edit_ops.json", slot=self._agent_apply_file),
+        ))
+        self.agent_status_lbl = label("Agent chưa chạy.", "small")
+        bl_ag.addWidget(self.agent_status_lbl)
+        self.agent_log = QPlainTextEdit()
+        self.agent_log.setReadOnly(True)
+        self.agent_log.setFixedHeight(160)
+        self.agent_log.setPlaceholderText("Nhật ký Agent sẽ hiện ở đây...")
+        bl_ag.addWidget(self.agent_log)
+        lay.addWidget(box_ag)
         lay.addStretch(1)
 
     def on_show(self):
@@ -276,6 +327,7 @@ class EditorPage(Page):
     def on_hide(self):
         super().on_hide()
         self.poll_timer.stop()
+        self.agent_timer.stop()
 
     def _pick_dir(self, target_edit: QLineEdit, title: str):
         chosen = QFileDialog.getExistingDirectory(self, title, target_edit.text().strip() or "")
@@ -324,6 +376,8 @@ class EditorPage(Page):
 
     def _fetch_project(self, pid: str):
         run_async(lambda: self.api.get(f"/api/editor/project/{pid}"), self._apply_project, lambda e: self.toast(str(e), True))
+        if pid == self.project_id and not self.agent_timer.isActive():
+            self._poll_agent(force=True)
 
     def _create_project(self):
         name = self.name_in.text().strip() or "Dự án dựng phim AI"
@@ -453,7 +507,7 @@ class EditorPage(Page):
                     Path(c["source"]).name if c.get("source") else "—",
                     f"{c.get('source_in', 0):.2f}→{c.get('source_out', 0):.2f}s",
                     f"{c.get('timeline_in', 0):.2f}→{c.get('timeline_out', 0):.2f}s",
-                    c.get("status", "OK"),
+                    c.get("status", "OK") + (f" · {c['transition']}" if c.get("transition") in ("dip_to_black", "fade_from_black") else ""),
                 ])
         fill(self.tl_table, tl_display)
 
@@ -480,10 +534,61 @@ class EditorPage(Page):
         _tid, clip = self._selected_tl_clip()
         if not clip:
             return
+        cur_in = float(clip.get("source_in") or 0.0)
         cur_out = float(clip.get("source_out") or 5.0)
-        val, ok = QInputDialog.getDouble(self, "Trim Clip Out", "Điểm kết thúc mới (giây):", cur_out, 0.2, 3600.0, 2)
+        new_in, ok = QInputDialog.getDouble(self, "Trim Clip — điểm vào", "Điểm bắt đầu trên file nguồn (giây):", cur_in, 0.0, 3600.0, 2)
+        if not ok:
+            return
+        new_out, ok = QInputDialog.getDouble(self, "Trim Clip — điểm ra", "Điểm kết thúc trên file nguồn (giây):", max(cur_out, new_in + 0.2), new_in + 0.1, 3600.0, 2)
         if ok:
-            self._tl_op("trim", {"clip_id": clip["clip_id"], "source_out": val})
+            self._tl_op("trim", {"clip_id": clip["clip_id"], "source_in": new_in, "source_out": new_out})
+
+    def _scene_order(self) -> list:
+        tracks = (((self.project_data or {}).get("timeline") or {}).get("tracks") or {})
+        items = []
+        for order, tid in enumerate(("V1", "V2")):
+            for c in (tracks.get(tid) or {}).get("clips") or []:
+                items.append((float(c.get("timeline_in") or 0.0), order, str(c.get("scene_id") or "")))
+        seen = []
+        for _t, _o, sid in sorted(items):
+            if sid and sid not in seen:
+                seen.append(sid)
+        return seen
+
+    def _selected_scene(self):
+        _tid, clip = self._selected_tl_clip()
+        if not clip:
+            return ""
+        sid = str(clip.get("scene_id") or "")
+        if not sid or sid not in self._scene_order():
+            self.toast("Clip này không thuộc cảnh nào trên chuỗi hình.", True)
+            return ""
+        return sid
+
+    def _tl_move_scene(self, step: int):
+        sid = self._selected_scene()
+        if not sid:
+            return
+        order = self._scene_order()
+        target = order.index(sid) + step
+        if target < 0 or target >= len(order):
+            return
+        self._tl_op("move_scene", {"scene_id": sid, "index": target})
+
+    def _tl_delete_scene(self):
+        sid = self._selected_scene()
+        if sid:
+            self._tl_op("delete_scene", {"scene_id": sid})
+
+    def _tl_dip(self):
+        tid, clip = self._selected_tl_clip()
+        if not clip:
+            return
+        if tid not in ("V1", "V2"):
+            self.toast("Chọn một clip hình (V1 / V2).", True)
+            return
+        new = "hard_cut" if clip.get("transition") == "dip_to_black" else "dip_to_black"
+        self._tl_op("transition", {"clip_id": clip["clip_id"], "type": new})
 
     def _tl_split(self):
         _tid, clip = self._selected_tl_clip()
@@ -588,3 +693,105 @@ class EditorPage(Page):
                         self.toast(f"QC: {qc.get('status')} ({len(qc.get('critical_issues') or [])} lỗi nghiêm trọng).")),
             lambda e: self.toast(str(e), True),
         )
+
+    # ---- Agent CLI ----
+    def _agent_run(self):
+        if not self.project_id:
+            self.toast("Chưa có dự án.", True)
+            return
+        text = self.agent_req_in.toPlainText().strip()
+        if not text:
+            self.toast("Nhập yêu cầu sửa video cho Agent.", True)
+            return
+        payload = {"project_id": self.project_id, "engine": self.agent_engine_combo.currentData(), "instruction": text,
+                   "auto_apply": self.agent_auto_chk.isChecked()}
+
+        def started(st):
+            self._apply_agent_status(st)
+            self.agent_timer.start()
+        run_async(lambda: self.api.post("/api/editor/agent-run", payload), started, lambda e: self.toast(str(e), True))
+
+    def _agent_stop(self):
+        if self.project_id:
+            run_async(lambda: self.api.post("/api/editor/agent-stop", {"project_id": self.project_id}),
+                      self._apply_agent_status, lambda e: self.toast(str(e), True))
+
+    def _agent_apply(self):
+        if not self.project_id:
+            return
+        run_async(lambda: self.api.post("/api/editor/agent-apply", {"project_id": self.project_id}),
+                  lambda p: (self._apply_project(p), self.toast(f"Đã áp {len(p.get('applied_ops') or [])} thao tác của Agent."),
+                             self._poll_agent(force=True)),
+                  lambda e: self.toast(str(e), True))
+
+    def _agent_apply_file(self):
+        if not self.project_id:
+            return
+        run_async(lambda: self.api.post("/api/editor/agent-apply-file", {"project_id": self.project_id}),
+                  lambda p: (self._apply_project(p), self.toast(f"Đã áp {len(p.get('applied_ops') or [])} thao tác từ edit_ops.json.")),
+                  lambda e: self.toast(str(e), True))
+
+    def _agent_copy_command(self):
+        if not self.project_id:
+            return
+        engine = self.agent_engine_combo.currentData()
+        text = self.agent_req_in.toPlainText().strip()
+
+        def ready(info):
+            cmd = (info.get("commands") or {}).get(engine, "")
+            QGuiApplication.clipboard().setText(cmd)
+            self.agent_log.setPlainText(
+                f"Thư mục Agent: {info.get('workspace')}\n\nĐã chép lệnh — dán vào terminal để chạy:\n{cmd}\n\n"
+                "Chạy xong, bấm «Áp dụng edit_ops.json».")
+            self.toast("Đã chép lệnh chạy Agent.")
+        run_async(lambda: self.api.post("/api/editor/agent-prepare", {"project_id": self.project_id, "instruction": text}),
+                  ready, lambda e: self.toast(str(e), True))
+
+    def _poll_agent(self, force: bool = False):
+        if not self.project_id or self._agent_busy or (not force and not self.visible_now):
+            return
+        self._agent_busy = True
+        pid = self.project_id
+
+        def got(st):
+            self._agent_busy = False
+            was_running = self._agent_last_state == "running"
+            self._apply_agent_status(st)
+            if not st.get("running"):
+                self.agent_timer.stop()
+                if was_running and st.get("state") == "applied":
+                    self._fetch_project(pid)  # chỉ tải lại khi Agent vừa chạy xong (tránh vòng lặp tải ↔ hỏi trạng thái)
+
+        def failed(_e):
+            self._agent_busy = False
+        run_async(lambda: self.api.get(f"/api/editor/agent/{pid}"), got, failed)
+
+    def _apply_agent_status(self, st: dict):
+        if not isinstance(st, dict):
+            return
+        labels = {
+            "idle": "Agent chưa chạy.",
+            "running": "Agent đang làm việc...",
+            "applied": "Đã áp kế hoạch của Agent lên timeline (bấm Undo để hoàn tác).",
+            "proposed": "Agent đã đề xuất — xem bên dưới rồi bấm «Áp dụng đề xuất».",
+            "no_changes": "Agent không đề xuất thay đổi nào.",
+            "stopped": "Đã dừng Agent.",
+            "error": "Agent lỗi.",
+        }
+        state = st.get("state", "idle")
+        self._agent_last_state = state
+        msg = labels.get(state, state)
+        if st.get("error"):
+            msg += f" {st['error']}"
+        self.agent_status_lbl.setText(msg)
+        parts = [st.get("log") or ""]
+        prop = st.get("proposal") or {}
+        if prop:
+            parts.append(f"\n— Đề xuất: {prop.get('summary', '')}")
+            parts.extend(f"  {i}. {json.dumps(op, ensure_ascii=False)}" for i, op in enumerate(prop.get("ops") or [], 1))
+        if st.get("applied"):
+            parts.append("\n— Đã áp: " + "; ".join(st["applied"]))
+        text = "\n".join(p for p in parts if p)
+        if text:
+            self.agent_log.setPlainText(text)
+            self.agent_log.verticalScrollBar().setValue(self.agent_log.verticalScrollBar().maximum())

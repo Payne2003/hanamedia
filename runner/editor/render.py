@@ -91,19 +91,37 @@ def _collect_source_paths(timeline_state: dict[str, Any]) -> set[Path]:
     return sources
 
 
+FADE_SEC = 0.35
+
+
 def _collect_ordered_video_clips(timeline_state: dict[str, Any]) -> list[dict[str, Any]]:
-    """Combine V1 + V2 (B-roll) clips in chronological timeline order."""
+    """Chuỗi hình V1 + V2 (B-roll) theo thứ tự timeline, kèm khoảng trống / cảnh thiếu video thành màn đen giữ chỗ
+    để hình luôn dài đúng bằng timeline → thoại, nhạc đặt theo timeline không bao giờ lệch."""
     tracks = timeline_state.get("tracks") or {}
-    clips: list[dict[str, Any]] = []
+    raw: list[tuple[float, int, int, str, dict[str, Any]]] = []
     for tid in ("V1", "V2"):
         tr = tracks.get(tid) or {}
-        if tr.get("muted"):
-            continue
-        for c in tr.get("clips") or []:
-            if c.get("source") and Path(c["source"]).is_file():
-                clips.append({**c, "_track": tid})
-    clips.sort(key=lambda c: (float(c.get("timeline_in") or 0.0), 0 if c["_track"] == "V1" else 1))
-    return clips
+        for pos, c in enumerate(tr.get("clips") or []):
+            raw.append((float(c.get("timeline_in") or 0.0), 0 if tid == "V1" else 1, pos, tid, c))
+    raw.sort(key=lambda it: (it[0], it[1], it[2]))
+    out: list[dict[str, Any]] = []
+    cursor = 0.0
+    for t_in, _o, _p, tid, c in raw:
+        t_out = float(c.get("timeline_out") or 0.0)
+        if t_out <= cursor + 0.02:
+            continue  # chồng lấn hoàn toàn với đoạn trước
+        if t_in > cursor + 0.04:
+            out.append({"_kind": "black", "_track": "gap", "scene_id": "", "duration": round(t_in - cursor, 3)})
+            cursor = t_in
+        start = max(t_in, cursor)
+        dur = round(t_out - start, 3)
+        muted = bool((tracks.get(tid) or {}).get("muted"))
+        src = str(c.get("source") or "")
+        usable = bool(src) and Path(src).is_file() and not muted
+        out.append({**c, "_kind": "clip" if usable else "black", "_track": tid, "duration": dur,
+                    "_skip_head": round(start - t_in, 3)})
+        cursor = t_out
+    return out
 
 
 def render_timeline_video(
@@ -134,7 +152,7 @@ def render_timeline_video(
     target.parent.mkdir(parents=True, exist_ok=True)
 
     video_clips = _collect_ordered_video_clips(timeline_state)
-    if not video_clips:
+    if not any(c["_kind"] == "clip" for c in video_clips):
         raise ValueError("Timeline không có clip video hợp lệ nào để render (kiểm tra trạng thái MISSING ASSET).")
 
     codec_key = str(codec or "h264").lower()
@@ -147,6 +165,8 @@ def render_timeline_video(
     # Detect upscaling honestly
     max_src_height = 0
     for c in video_clips:
+        if c["_kind"] != "clip":
+            continue
         meta = _probe_video_full(Path(c["source"]))
         max_src_height = max(max_src_height, int(meta.get("height") or 0))
     upscaled = max_src_height > 0 and height > max_src_height
@@ -169,45 +189,64 @@ def render_timeline_video(
         _emit(5.0, "Đang chuẩn bị các đoạn video chuẩn hóa...")
         seg_paths: list[Path] = []
         total_video_dur = 0.0
+        placeholders = 0
         for idx, clip in enumerate(video_clips):
             if cancel_event and cancel_event.is_set():
                 return {"ok": False, "cancelled": True, "error": "Người dùng đã hủy render."}
-            src_in = max(0.0, float(clip.get("source_in") or 0.0))
-            src_out = float(clip.get("source_out") or 0.0)
-            seg_dur = max(0.2, src_out - src_in) if src_out > src_in else max(0.2, float(clip.get("timeline_out", 0)) - float(clip.get("timeline_in", 0)))
-            speed = float(clip.get("speed_factor") or 1.0)
-            freeze = max(0.0, float(clip.get("freeze_tail_sec") or 0.0))
-
-            vf_parts = [
-                f"scale={width}:{height}:force_original_aspect_ratio=decrease",
-                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black",
-                f"fps={target_fps}",
-                "format=yuv420p",
-            ]
-            if abs(speed - 1.0) > 0.01 and 0.5 <= speed <= 2.0:
-                vf_parts.insert(0, f"setpts=PTS/{speed:.3f}")
-            if freeze > 0.05:
-                vf_parts.append(f"tpad=stop_mode=clone:stop_duration={freeze:.3f}")
-
+            out_dur = max(0.04, float(clip["duration"]))
             seg_out = tmp_dir / f"seg_{idx:04d}.mp4"
-            cmd = [
-                exe, "-y", "-hide_banner", "-v", "error",
-                "-ss", f"{src_in:.3f}", "-t", f"{seg_dur:.3f}",
-                "-i", str(clip["source"]),
-                "-an",
-                "-vf", ",".join(vf_parts),
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                "-movflags", "+faststart",
-                str(seg_out),
-            ]
+            nxt = video_clips[idx + 1] if idx + 1 < len(video_clips) else None
+            fades: list[str] = []
+            if clip.get("transition") in ("fade_from_black", "dip_to_black") and out_dur > FADE_SEC * 2:
+                fades.append(f"fade=t=in:st=0:d={FADE_SEC}")
+            if nxt and nxt.get("transition") == "dip_to_black" and out_dur > FADE_SEC * 2:
+                fades.append(f"fade=t=out:st={out_dur - FADE_SEC:.3f}:d={FADE_SEC}")
+            if clip["_kind"] == "black":
+                placeholders += 1 if clip.get("_track") != "gap" else 0
+                cmd = [
+                    exe, "-y", "-hide_banner", "-v", "error",
+                    "-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r={target_fps}",
+                    "-t", f"{out_dur:.3f}", "-vf", "format=yuv420p",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-movflags", "+faststart", str(seg_out),
+                ]
+            else:
+                speed = float(clip.get("speed_factor") or 1.0)
+                speed = speed if 0.5 <= speed <= 2.0 else 1.0
+                src_in = max(0.0, float(clip.get("source_in") or 0.0)) + float(clip.get("_skip_head") or 0.0) * speed
+                src_out = float(clip.get("source_out") or 0.0)
+                freeze = max(0.0, float(clip.get("freeze_tail_sec") or 0.0))
+                read_dur = max(0.1, min(src_out - src_in, max(0.1, out_dur - freeze) * speed)) if src_out > src_in else out_dur * speed
+                vf_parts = [
+                    f"scale={width}:{height}:force_original_aspect_ratio=decrease",
+                    f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black",
+                    f"fps={target_fps}",
+                    "format=yuv420p",
+                ]
+                if abs(speed - 1.0) > 0.01:
+                    vf_parts.insert(0, f"setpts=PTS/{speed:.3f}")
+                # luôn kéo dài khung cuối đủ out_dur (nguồn ngắn hơn dự tính / giữ khung cuối) rồi cắt đúng bằng timeline
+                vf_parts.append(f"tpad=stop_mode=clone:stop_duration={freeze + out_dur:.3f}")
+                vf_parts.extend(fades)
+                cmd = [
+                    exe, "-y", "-hide_banner", "-v", "error",
+                    "-ss", f"{src_in:.3f}", "-t", f"{read_dur:.3f}",
+                    "-i", str(clip["source"]),
+                    "-an",
+                    "-vf", ",".join(vf_parts),
+                    "-t", f"{out_dur:.3f}",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                    "-movflags", "+faststart",
+                    str(seg_out),
+                ]
             res = _run_cancellable(cmd, cancel_event=cancel_event, timeout=300)
             if res.get("cancelled"):
                 return {"ok": False, "cancelled": True, "error": "Người dùng đã hủy render."}
             if res["returncode"] != 0 or not seg_out.is_file():
-                raise RuntimeError(f"Render đoạn {idx + 1} ({Path(clip['source']).name}) thất bại: {res['stderr'][:300]}")
+                name = Path(clip["source"]).name if clip.get("source") else "màn đen giữ chỗ"
+                raise RuntimeError(f"Render đoạn {idx + 1} ({name}) thất bại: {res['stderr'][:300]}")
             seg_paths.append(seg_out)
-            total_video_dur += (seg_dur / speed) + freeze
-            _emit(5.0 + 50.0 * ((idx + 1) / len(video_clips)), f"Đã chuẩn hóa clip {idx + 1}/{len(video_clips)}")
+            total_video_dur += out_dur
+            _emit(5.0 + 50.0 * ((idx + 1) / len(video_clips)), f"Đã chuẩn hóa đoạn {idx + 1}/{len(video_clips)}")
 
         if cancel_event and cancel_event.is_set():
             return {"ok": False, "cancelled": True, "error": "Người dùng đã hủy render."}
@@ -283,6 +322,9 @@ def render_timeline_video(
             "codec": vcodec,
             "upscaled": upscaled,
             "upscale_warning": upscale_warning,
+            "missing_placeholders": placeholders,
+            "missing_warning": (f"{placeholders} đoạn thiếu video được thay bằng màn đen giữ chỗ để thoại không lệch — "
+                                "hãy thay clip cho các cảnh MISSING ASSET rồi render lại.") if placeholders else "",
             "audio_mix": mix_info,
             "output_meta": out_meta,
             "render_seconds": round(time.time() - t0, 2),

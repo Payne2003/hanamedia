@@ -130,7 +130,7 @@ def generate_edl(
         elif edit_mode in ("documentary", "strict_script") or not allow_transitions:
             transition = "hard_cut"
         else:
-            transition = "cross_dissolve_0.3s"
+            transition = "dip_to_black"  # mờ qua đen 0,35s (render hỗ trợ thật)
 
         if not selected:
             t_in = round(timeline_cursor, 3)
@@ -203,6 +203,8 @@ def generate_edl(
                 if allow_freeze_frame:
                     freeze_tail = rem
                     extra_note = f" (giữ khung hình cuối {rem:.1f}s theo cấu hình cho phép)"
+                    last = sub_segments[-1]
+                    sub_segments[-1] = (last[0], last[1], last[2], round(last[3] + rem, 3), last[4], last[5] + extra_note)
         else:
             if remaining > 0.35:
                 if allow_speed_adjust and clip_used / desired_dur >= 0.72:
@@ -215,7 +217,8 @@ def generate_edl(
                     warnings.append(
                         f"{sid}: Lời thoại ({desired_dur:.1f}s) dài hơn video ({clip_used:.1f}s) {remaining:.1f}s — thiếu clip bổ sung."
                     )
-            tl_seg_dur = desired_dur if (speed_factor != 1.0 or freeze_tail > 0) else min(desired_dur, clip_used)
+            # Thời lượng trên timeline phải đúng bằng đoạn hình thật render ra (nguồn / tốc độ + giữ khung cuối)
+            tl_seg_dur = (clip_used / speed_factor) + freeze_tail
             sub_segments.append((selected, src_in, src_out, round(tl_seg_dur, 3), speed_factor, match.get("reason", "") + extra_note))
 
         vo_cursor = float(aln.get("voice_start", 0.0))
