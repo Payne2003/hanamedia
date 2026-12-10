@@ -38,6 +38,14 @@ NEEDS = {
     "review-open": "edit_script", "review-save": "edit_script", "review-revert": "edit_script",
     "review-approve": "edit_script", "review-rewrite": "edit_script", "review-apply-rewrite": "edit_script",
     "review-revise": "edit_script", "review-apply-revise": "edit_script",
+    # Skill Engine V3.0 / Prompt Engineering V4.0 / Multi-Agent / GitHub Updater
+    "v3-overview": "view", "v3-list": "view", "v3-get": "view", "v3-route": "view",
+    "v3-compare": "view", "v3-export": "view", "v3-agents": "view", "v3-github-sources": "view",
+    "v3-evaluate-prompt": "view", "v3-optimize-prompt": "view",
+    "v3-test": "test_skill", "v3-benchmark": "test_skill", "v3-github-check": "test_skill",
+    "v3-import": "import_skill", "v3-github-propose": "edit_draft",
+    "v3-toggle": "publish", "v3-upgrade": "publish", "v3-update-all": "publish",
+    "v3-github-approve": "publish", "v3-rollback": "rollback",
 }
 # thao tác gọi engine (tốn lượt AI) cần thêm quyền chạy
 ENGINE_ACTIONS = ("learning-ai", "outline-extract", "outline-write", "review-rewrite", "review-revise")
@@ -56,6 +64,38 @@ class SkillCenter:
         self.review = ScriptReview(home)
         self.outlines = Outlines(home, self.runner, self.review)
         self._env = (0, None)
+        self._v3_registry = None
+        self._v3_updater = None
+        self._v3_orchestrator = None
+        self._v3_prompt_engine = None
+
+    @property
+    def v3_registry(self):
+        if self._v3_registry is None:
+            from .v3.registry_v3 import SkillRegistryV3
+            self._v3_registry = SkillRegistryV3(self.workflows.home / "skillcenter" / "v3")
+        return self._v3_registry
+
+    @property
+    def v3_updater(self):
+        if self._v3_updater is None:
+            from .v3.github_updater import GitHubSkillUpdater
+            self._v3_updater = GitHubSkillUpdater(self.v3_registry, self.workflows.home / "skillcenter" / "v3")
+        return self._v3_updater
+
+    @property
+    def v3_orchestrator(self):
+        if self._v3_orchestrator is None:
+            from .v3.orchestrator import MultiAgentOrchestrator
+            self._v3_orchestrator = MultiAgentOrchestrator(self.v3_registry)
+        return self._v3_orchestrator
+
+    @property
+    def v3_prompt_engine(self):
+        if self._v3_prompt_engine is None:
+            from .v3.prompt_engine import PromptEngineeringEngine
+            self._v3_prompt_engine = PromptEngineeringEngine()
+        return self._v3_prompt_engine
 
     @property
     def permissions(self):
@@ -419,3 +459,185 @@ class SkillCenter:
 
     def do_review_apply_rewrite(self, body, role):
         return self.review.apply_rewrite(str(body.get("file") or ""), int(body.get("scene") or 0), role)
+
+    # ---- Skill Engine V3.0 / Prompt Engineering V4.0 / Multi-Agent / GitHub Updater ----
+    def do_v3_overview(self, body, role):
+        skills = self.v3_registry.list_skills()
+        agents = self.v3_orchestrator.list_agents()
+        sources = self.v3_updater.list_sources()
+        proposals = self.v3_updater.list_proposals()
+        used_ids = {sid for ag in agents for sid in (ag.get("available_skills") or [])}
+        active = sum(1 for s in skills if s.get("enabled", True))
+        unused = sum(1 for s in skills if s["skill_id"] not in used_ids)
+        return {
+            "total_skills": len(skills),
+            "active_skills": active,
+            "disabled_skills": len(skills) - active,
+            "unused_skills": unused,
+            "agents_count": len(agents),
+            "github_sources_count": len(sources),
+            "pending_proposals": sum(1 for p in proposals if p.get("status") == "pending"),
+            "skills": skills,
+            "agents": agents,
+            "proposals": proposals,
+        }
+
+    def do_v3_list(self, body, role):
+        skills = self.v3_registry.list_skills(
+            query=str(body.get("query") or ""),
+            category=str(body.get("category") or ""),
+            enabled_only=bool(body.get("enabled_only")),
+        )
+        return {"skills": skills, "count": len(skills)}
+
+    def do_v3_get(self, body, role):
+        skill_id = str(body.get("skill_id") or body.get("id") or "")
+        level = int(body.get("level") or 3)
+        data = self.v3_registry.resolve(skill_id, level=max(1, min(3, level)))
+        data["versions"] = self.v3_registry.versions(skill_id)
+        return data
+
+    def do_v3_route(self, body, role):
+        return self.v3_registry.route(
+            str(body.get("task") or ""),
+            model=str(body.get("model") or ""),
+            mode=str(body.get("mode") or ""),
+            include_resources=bool(body.get("include_resources")),
+        )
+
+    def do_v3_toggle(self, body, role):
+        skill_id = str(body.get("skill_id") or body.get("id") or "")
+        enabled = bool(body.get("enabled"))
+        out = self.v3_registry.set_enabled(skill_id, enabled)
+        self.registry.audit(role, "v3-toggle", skill_id, f"enabled={enabled}")
+        return out
+
+    def do_v3_upgrade(self, body, role):
+        skill_id = str(body.get("skill_id") or body.get("id") or "")
+        updated = body.get("updated_fields") if isinstance(body.get("updated_fields"), dict) else {}
+        out = self.v3_registry.upgrade_skill(
+            skill_id,
+            updated,
+            actor=role,
+            note=str(body.get("note") or "Cập nhật kỹ năng V3"),
+            bump_part=str(body.get("bump_part") or "minor"),
+        )
+        self.registry.audit(role, "v3-upgrade", skill_id, out.get("version", ""))
+        return out
+
+    def do_v3_rollback(self, body, role):
+        skill_id = str(body.get("skill_id") or body.get("id") or "")
+        target = body.get("target_version") or body.get("version") or None
+        out = self.v3_registry.rollback(skill_id, target_version=target, actor=role)
+        self.registry.audit(role, "v3-rollback", skill_id, str(target or "previous"))
+        return out
+
+    def do_v3_compare(self, body, role):
+        skill_id = str(body.get("skill_id") or body.get("id") or "")
+        v_idx = int(body.get("version_index", -1))
+        return self.v3_registry.compare_versions(skill_id, version_index=v_idx)
+
+    def do_v3_test(self, body, role):
+        skill_id = body.get("skill_id") or body.get("id") or None
+        return self.v3_registry.run_tests(str(skill_id) if skill_id else None)
+
+    def do_v3_export(self, body, role):
+        skill_id = str(body.get("skill_id") or body.get("id") or "")
+        return self.v3_registry.export_skill(skill_id)
+
+    def do_v3_import(self, body, role):
+        payload = body.get("skill") if isinstance(body.get("skill"), dict) else body
+        out = self.v3_registry.import_skill(payload, actor=role)
+        self.registry.audit(role, "v3-import", out.get("skill_id", ""), out.get("version", ""))
+        return out
+
+    def do_v3_agents(self, body, role):
+        task = str(body.get("task") or "").strip()
+        if task:
+            return {
+                "agents": self.v3_orchestrator.list_agents(),
+                "plan": self.v3_orchestrator.plan_execution(
+                    task,
+                    model=str(body.get("model") or "muse"),
+                    mode=str(body.get("mode") or "text_to_video"),
+                ),
+            }
+        return {"agents": self.v3_orchestrator.list_agents()}
+
+    def do_v3_evaluate_prompt(self, body, role):
+        from .v3.prompt_engine import PromptEvaluator
+        ev = PromptEvaluator()
+        return ev.evaluate(
+            str(body.get("prompt") or ""),
+            model=str(body.get("model") or "muse"),
+            mode=str(body.get("mode") or "text_to_video"),
+            duration=body.get("duration"),
+            aspect=str(body.get("aspect") or "16:9"),
+            reference_count=int(body.get("reference_count") or 0),
+            silent_clip=bool(body.get("silent_clip")),
+            bible=body.get("bible") if isinstance(body.get("bible"), dict) else None,
+            previous_scene=body.get("previous_scene") if isinstance(body.get("previous_scene"), dict) else None,
+            expected_subject=str(body.get("expected_subject") or ""),
+            locked=bool(body.get("locked")),
+            source=str(body.get("source") or "hanamedia"),
+        )
+
+    def do_v3_optimize_prompt(self, body, role):
+        scene = body.get("scene") if isinstance(body.get("scene"), dict) else {"prompt": str(body.get("prompt") or "")}
+        return self.v3_prompt_engine.compose_and_optimize(
+            scene,
+            model=str(body.get("model") or "muse"),
+            mode=str(body.get("mode") or "text_to_video"),
+            bible=body.get("bible") if isinstance(body.get("bible"), dict) else None,
+            previous_scene=body.get("previous_scene") if isinstance(body.get("previous_scene"), dict) else None,
+            reference_count=int(body.get("reference_count") or 0),
+            locked=bool(body.get("locked")),
+            source=str(body.get("source") or "hanamedia"),
+        )
+
+    def do_v3_benchmark(self, body, role):
+        from .v3.benchmark import run_skill_benchmark
+        limit = max(1, min(20, int(body.get("limit_per_category") or 20)))
+        return run_skill_benchmark(limit_per_category=limit)
+
+    def do_v3_github_sources(self, body, role):
+        return {
+            "sources": self.v3_updater.list_sources(),
+            "proposals": self.v3_updater.list_proposals(),
+        }
+
+    def do_v3_github_check(self, body, role):
+        repos = body.get("repos") if isinstance(body.get("repos"), list) else None
+        live = body.get("live", True) is True
+        return self.v3_updater.check_updates(repos=repos, live=live)
+
+    def do_v3_github_propose(self, body, role):
+        rules = body.get("extracted_rules") if isinstance(body.get("extracted_rules"), list) else []
+        return self.v3_updater.propose_upgrade(
+            str(body.get("skill_id") or ""),
+            str(body.get("source_repo") or ""),
+            [str(r) for r in rules],
+            commit_sha=str(body.get("commit_sha") or ""),
+            note=str(body.get("note") or ""),
+        )
+
+    def do_v3_github_approve(self, body, role):
+        out = self.v3_updater.approve_proposal(str(body.get("proposal_id") or ""), actor=role)
+        self.registry.audit(role, "v3-github-approve", str(body.get("proposal_id") or ""), out.get("status", ""))
+        return out
+
+    def do_v3_update_all(self, body, role):
+        """Approve all pending, security-clean, license-valid, non-regressing proposals (never auto-runs unvetted GitHub code)."""
+        applied = []
+        skipped = []
+        for prop in self.v3_updater.list_proposals():
+            if prop.get("status") != "pending":
+                continue
+            try:
+                res = self.v3_updater.approve_proposal(prop["proposal_id"], actor=role)
+                applied.append(res)
+            except ValueError as err:
+                skipped.append({"proposal_id": prop["proposal_id"], "reason": str(err)})
+        self.registry.audit(role, "v3-update-all", f"applied={len(applied)}", f"skipped={len(skipped)}")
+        return {"applied": applied, "skipped": skipped, "applied_count": len(applied), "skipped_count": len(skipped)}
+
