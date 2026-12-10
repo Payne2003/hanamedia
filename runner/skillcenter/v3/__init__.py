@@ -23,6 +23,7 @@ from .skills_catalog import (
     VIDEO_ANALYSIS_INTERVALS,
     builtin_skills_v3,
 )
+from .workflow_bridge import WORKFLOW_SKILL_UPGRADES, sync_v3_skills_to_targets, upgrade_workflow_skills
 
 __all__ = [
     "ACTION_PRIMITIVES",
@@ -48,6 +49,7 @@ __all__ = [
     "SkillV3Error",
     "VERIFIED_GITHUB_SOURCES",
     "VIDEO_ANALYSIS_INTERVALS",
+    "WORKFLOW_SKILL_UPGRADES",
     "build_benchmark_dataset",
     "builtin_skills_v3",
     "level1_metadata",
@@ -56,5 +58,7 @@ __all__ = [
     "render_skill_md",
     "run_skill_benchmark",
     "scan_security",
+    "sync_v3_skills_to_targets",
+    "upgrade_workflow_skills",
     "validate_skill_v3",
 ]

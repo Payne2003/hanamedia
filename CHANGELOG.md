@@ -2,7 +2,15 @@
 
 Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chuẩn [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — Master Skill Engine V3.0, Prompt Engineering V4.0 & AI Video Editing Agent
+## [Unreleased] — Auto-Upgrade Workflow Skills (1.0.0 → 3.0.0/4.0.0) & Auto-Sync V3 to Claude Code / Codex
+
+### Added
+- **Cầu nối nâng cấp kỹ năng Workflow tự động (`runner/skillcenter/v3/workflow_bridge.py`)**:
+  - Tự động nâng cấp toàn bộ kỹ năng đang chạy của các workflow (`Kịch bản theo sườn`, `Thoại phim`, `Universal`, `Wildlife` và workflow tùy chỉnh) từ `1.0.0` lên **`3.0.0`** (phân tích, kịch bản, nhân vật, điều phối, QC) và **`4.0.0`** (viết prompt: `universal-prompt-generator`, `story-outline-writer`, `wildlife-motion-prompt-meta`) ngay khi khách hàng mở app (`Workflows.refresh_all()`).
+  - Tự động sao lưu bản `1.0.0` vào lịch sử phiên bản (`Registry.snapshot`) trước khi ghi để Super Admin có thể xem diff hoặc rollback bất cứ lúc nào.
+  - Tự động xuất và đồng bộ bảo vệ toàn bộ **17 Skill Engine V3.0/V4.0** cùng các skill workflow đã nâng cấp sang `.claude/skills`, `.agents/skills` và `~/.codex/skills` (không ghi đè bản sửa tay của người dùng).
+
+## [1.1.429] — Master Skill Engine V3.0, Prompt Engineering V4.0 & AI Video Editing Agent
 
 ### Added
 - **Skill Engine V3.0 (`runner/skillcenter/v3/`)**:

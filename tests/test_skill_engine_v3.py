@@ -315,6 +315,73 @@ class SkillCenterV3RBACAndUITests(unittest.TestCase):
             self.assertIn(required_btn, texts)
         app.processEvents()
 
+    def test_workflow_skills_upgrade_from_1_0_0_to_v3_v4_and_sync_to_claude_codex(self):
+        from runner.skillcenter.registry import Registry, run_checks
+        from runner.workflows import Workflows
+
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            flows = Workflows(lambda: home)
+            claude_dir = home / ".claude" / "skills"
+            agents_dir = home / ".agents" / "skills"
+            flows.sync_targets = lambda: [("claude", claude_dir), ("agents", agents_dir)]
+            flows.ensure_default()
+            # Also simulate user-imported skill present in thoai-phim (as on customer/admin machines)
+            imp_dir = home / "workflows" / "thoai-phim" / "skills" / "phan-tich-video-doi-thu"
+            imp_dir.mkdir(parents=True, exist_ok=True)
+            (imp_dir / "SKILL.md").write_text(
+                '---\nname: "phan-tich-video-doi-thu"\ndescription: "Phân tích video đối thủ."\n---\n# Phân tích video đối thủ\n',
+                encoding="utf-8",
+            )
+
+            # First refresh_all upgrades all workflow skills from 1.0.0 -> 3.0.0 / 4.0.0 and syncs 17 V3 skills
+            changed = flows.refresh_all()
+            self.assertIn("kich-ban", changed)
+            self.assertIn("universal", changed)
+            self.assertIn("thoai-phim", changed)
+
+            reg = Registry(lambda: home)
+            scanned = {s["id"]: s for s in reg.scan("system")}
+
+            expected_versions = {
+                "kich-ban/story-outline-extractor": "3.0.0",
+                "kich-ban/story-outline-writer": "4.0.0",
+                "thoai-phim/bien-kich-thoai": "3.0.0",
+                "thoai-phim/kiem-duyet-thoai": "3.0.0",
+                "thoai-phim/phan-tich-video-doi-thu": "3.0.0",
+                "thoai-phim/thoai-phim-workflow": "3.0.0",
+                "universal/adaptive-quality-control": "3.0.0",
+                "universal/dynamic-style-master": "3.0.0",
+                "universal/scene-render-router": "3.0.0",
+                "universal/scene-script-planner": "3.0.0",
+                "universal/universal-asset-master": "3.0.0",
+                "universal/universal-prompt-generator": "4.0.0",
+                "universal/universal-video-analyzer": "3.0.0",
+                "universal/universal-video-workflow": "3.0.0",
+            }
+            for sid, exp_ver in expected_versions.items():
+                self.assertIn(sid, scanned)
+                self.assertEqual(scanned[sid]["version"], exp_ver, f"{sid} version mismatch")
+                self.assertEqual(scanned[sid]["state"], "Published")
+                # Backup of 1.x (1.0.0 or 1.1.0) must exist for rollback
+                vers = [v["version"] for v in reg.versions(sid)]
+                self.assertTrue(any(v.startswith("1.") for v in vers), f"{sid} missing 1.x rollback snapshot: {vers}")
+                self.assertIn(exp_ver, vers)
+                # Static skill checks (format, no secrets, no policy violation) must PASS
+                chk = run_checks(reg.live_folder(sid))
+                self.assertTrue(chk["ok"], f"{sid} failed checks: {chk}")
+
+            # Verify upgraded workflow SKILL.md AND standalone V3 SKILL.md exist in .claude/skills and .agents/skills
+            for target in (claude_dir, agents_dir):
+                self.assertIn("HanaMedia Skill Engine Upgrade (v4.0.0)", (target / "universal-prompt-generator" / "SKILL.md").read_text(encoding="utf-8"))
+                self.assertTrue((target / "prompt-engineering-v4" / "SKILL.md").is_file())
+                self.assertTrue((target / "cinematography-v3" / "SKILL.md").is_file())
+                self.assertTrue((target / "action-analysis-v3" / "SKILL.md").is_file())
+                self.assertTrue((target / "video-editing-v3" / "SKILL.md").is_file())
+
+            # Second refresh_all MUST be 100% idempotent
+            self.assertEqual(flows.refresh_all(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
