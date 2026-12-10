@@ -218,6 +218,40 @@ class QtWidgetsLayout(unittest.TestCase):
         for card in grid.cards:
             self.assertIs(card.parentWidget(), grid)
 
+    def test_reference_studio_picks_up_new_projects_while_open(self):
+        """Dự án mới nhập từ workflow phải hiện ở trang Tạo ảnh khi trang đang mở (trước đây phải mở lại trang, và trang
+        trống thì không bao giờ tự nạp lại)."""
+        from hanaqt.pages.references import ReferencesPage
+
+        class FakeWindow:
+            api, toasts = None, []
+
+            def toast(self, message, error=False):
+                self.toasts.append(message)
+        window = FakeWindow()
+        page = ReferencesPage(window)
+        opened, polled = [], []
+        page.load = lambda: opened.append(page.project_id)
+        page.load_queue = lambda: polled.append(1)
+        page.apply_projects([], force=True)
+        self.assertTrue(page.empty.isVisibleTo(page) or not page.stack.isVisibleTo(page))
+        page.tick()
+        self.assertEqual(polled, [1], "trang trống vẫn phải hỏi lại danh sách dự án")
+        first = {"id": "a" * 32, "name": "Cop tuyet", "scenes": 12}
+        page.render_queue([], [first])  # lượt làm mới định kỳ thấy dự án đầu tiên
+        self.assertEqual(page.project_id, first["id"])
+        self.assertEqual(page.project_box.count(), 1)
+        self.assertFalse(page.empty.isVisibleTo(page))
+        second = {"id": "b" * 32, "name": "Gau truc", "scenes": 8}
+        page.render_queue([], [second, first])
+        self.assertEqual(page.project_box.count(), 2, "ô Dự án phải có dự án mới")
+        self.assertEqual(page.project_id, first["id"], "giữ dự án đang xem")
+        self.assertEqual(page.project_box.currentData(), first["id"])
+        self.assertTrue(any("Gau truc" in t for t in window.toasts))
+        page.render_queue([], [second])  # dự án đang xem bị xóa: chuyển sang dự án còn lại
+        self.assertEqual(page.project_id, second["id"])
+        page.close()
+
 
 @unittest.skipUnless(HAS_QT, "chưa cài PySide6")
 class QtPackaging(unittest.TestCase):

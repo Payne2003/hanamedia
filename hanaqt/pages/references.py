@@ -213,7 +213,7 @@ class ReferencesPage(Page):
             self.stack.addWidget(w)
         self.timer = QTimer(self)
         self.timer.setInterval(3000)
-        self.timer.timeout.connect(self.load)
+        self.timer.timeout.connect(self.tick)
         self.stack.setVisible(False)
 
     # ---------- dựng giao diện ----------
@@ -392,7 +392,7 @@ class ReferencesPage(Page):
 
     def load_projects(self):
         def done(data):
-            self.projects = data.get("projects") or []
+            self.apply_projects(data.get("projects") or [], force=True)
             self.render_queue(data.get("queue") or [])
             self.auto = bool(data.get("auto"))
             options = data.get("options") or {}
@@ -404,18 +404,44 @@ class ReferencesPage(Page):
             if isinstance(options.get("max_tasks"), int):
                 self.max_tasks.setValue(options["max_tasks"])
             self.auto_approve.setChecked(options.get("auto_approve") is True)
+        run_async(lambda: self.api.get("/api/references/projects"), done, lambda e: self.toast(e, True))
+
+    def apply_projects(self, projects, force=False):
+        """Cập nhật danh sách dự án (ô chọn dự án + trang trống). Gọi cả khi nạp lần đầu lẫn mỗi lần làm mới định kỳ,
+        để dự án mới nhập từ workflow hiện ra ngay mà không phải mở lại trang."""
+        old_ids = {p["id"] for p in self.projects}
+        self.projects = projects
+        sig = tuple((p["id"], p.get("name"), p.get("scenes")) for p in projects)
+        ids = [p["id"] for p in projects]
+        if force or sig != getattr(self, "_projects_sig", None):
+            self._projects_sig = sig
             self.project_box.blockSignals(True)
             self.project_box.clear()
-            for p in self.projects:
+            for p in projects:
                 self.project_box.addItem(f"{p['name']} · {p['scenes']} cảnh", p["id"])
+            index = self.project_box.findData(self.project_id)
+            if index >= 0:
+                self.project_box.setCurrentIndex(index)
             self.project_box.blockSignals(False)
-            ids = [p["id"] for p in self.projects]
-            self.empty.setVisible(not ids)
-            self.stack.setVisible(bool(ids))
-            self.tabs.setVisible(bool(ids))
-            if ids:
-                self.choose(self.project_id if self.project_id in ids else ids[0])
-        run_async(lambda: self.api.get("/api/references/projects"), done, lambda e: self.toast(e, True))
+        self.empty.setVisible(not ids)
+        self.stack.setVisible(bool(ids))
+        self.tabs.setVisible(bool(ids))
+        if not ids:
+            self.project_id, self.data, self._data_sig = None, None, None
+            return
+        fresh = [p for p in projects if p["id"] not in old_ids]
+        if self.project_id not in ids:
+            self.choose(ids[0])  # chưa chọn / dự án đang chọn đã bị xóa: mở dự án mới nhất
+        elif force:
+            self.choose(self.project_id)
+        elif fresh:
+            self.toast("Có dự án mới: " + ", ".join(p["name"] for p in fresh[:3]) + " — chọn trong ô Dự án.")
+
+    def tick(self):
+        if self.project_id:
+            self.load()
+        else:
+            self.load_queue()  # chưa có dự án nào: vẫn hỏi lại danh sách để nhận dự án mới
 
     def choose(self, project_id):
         if not project_id:
@@ -747,16 +773,17 @@ class ReferencesPage(Page):
 
         def done(data):
             self._q_loading = False
-            self.projects = data.get("projects") or self.projects
-            self.render_queue(data.get("queue") or [])
+            self.render_queue(data.get("queue") or [], data.get("projects") or [])
             self.show_engine(data)
 
         def failed(_error):
             self._q_loading = False
         run_async(lambda: self.api.get("/api/references/projects"), done, failed)
 
-    def render_queue(self, queue):
+    def render_queue(self, queue, projects=None):
         """Danh sách dự án có ô tick: dự án trong hàng chờ đứng đầu (đúng thứ tự chạy), sau đó các dự án còn lại."""
+        if projects is not None:
+            self.apply_projects(projects)
         self.queue_items = queue
         by_id = {q["project_id"]: q for q in queue}
         order = [q["project_id"] for q in queue] + [p["id"] for p in self.projects if p["id"] not in by_id]
