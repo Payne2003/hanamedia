@@ -1,6 +1,7 @@
 """Persistent AI Video Editor Service — Project Lifecycle, Analysis, EDL, Timeline, Render Queue & QC."""
 from __future__ import annotations
 
+import copy
 import json
 import threading
 import time
@@ -8,11 +9,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .. import video_tools
+from .agent import AgentEditRunner
 from .alignment import align_script_and_voice
 from .edl import EDITING_MODES, TRIM_PRESETS, generate_edl
 from .inputs import scan_editor_inputs
 from .matching import DEFAULT_MATCH_WEIGHTS, match_videos_to_scenes
 from .music_analysis import MusicAnalysisService
+from .ops import PROJECT_OPS, OpError, apply_ops, validate_ops
 from .qc import run_video_qc
 from .render import detect_available_encoders, render_timeline_video
 from .timeline import MultitrackTimeline
@@ -23,7 +27,7 @@ from .voice_analysis import VoiceAnalysisService
 class VideoEditorService:
     """High-level facade coordinating AI Video Editor projects, caches, background renders, and QC."""
 
-    def __init__(self, data_dir: str | Path):
+    def __init__(self, data_dir: str | Path, *, model_home=None):
         self.root = Path(data_dir).expanduser().resolve() / "editor"
         self.projects_dir = self.root / "projects"
         self.cache_dir = self.root / "cache"
@@ -38,6 +42,8 @@ class VideoEditorService:
         self._timelines: dict[str, MultitrackTimeline] = {}
         self._render_jobs: dict[str, dict[str, Any]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
+        self.model_home = model_home  # thư mục HanaMedia chứa cấu hình model cho Claude / Codex (tùy chọn)
+        self.agent = AgentEditRunner(self, self.root / "agent")
 
     def _project_path(self, project_id: str) -> Path:
         safe = "".join(ch for ch in str(project_id) if ch.isalnum() or ch in ("-", "_"))
@@ -204,13 +210,14 @@ class VideoEditorService:
                 music_gain_db=music_gain_db,
             )
             sfx_files = ((project.get("inputs") or {}).get("sfx") or [])
-            tl = MultitrackTimeline.from_edl(edl, name=project["name"], sfx_files=sfx_files)
+            ordinals = {a["scene_id"]: a.get("ordinal") for a in alignment.get("alignments") or []}
+            tl = MultitrackTimeline.from_edl(edl, name=project["name"], sfx_files=sfx_files, scene_ordinals=ordinals)
             self._timelines[project_id] = tl
             project["mode"] = edl["mode"]
             project["trim_preset"] = edl["trim_preset"]
             project["match_report"] = match_report
             project["edl"] = edl
-            project["timeline"] = tl.state
+            project["timeline"] = copy.deepcopy(tl.state)
             project["status"] = "planned"
             return self._save_project(project)
 
@@ -241,6 +248,8 @@ class VideoEditorService:
                 tl.ripple_delete(body["clip_id"])
             elif action == "track_control":
                 tl.set_track_control(body["track_id"], muted=body.get("muted"), solo=body.get("solo"), volume_db=body.get("volume_db"))
+            elif action in ("move_scene", "delete_scene", "speed", "freeze", "transition", "gain", "add_audio"):
+                return self.apply_ops(project_id, [{**body, "op": action}], source="ui")
             elif action == "undo":
                 tl.undo()
             elif action == "redo":
@@ -248,8 +257,92 @@ class VideoEditorService:
             else:
                 raise ValueError(f"Thao tác timeline không hỗ trợ: {action}")
             project = self.get_project(project_id)
-            project["timeline"] = tl.state
+            project["timeline"] = copy.deepcopy(tl.state)
             return self._save_project(project)
+
+    # ---- bộ thao tác JSON (giao diện, API, Agent CLI) ----
+    @staticmethod
+    def _media_duration(path: Path) -> float:
+        res = video_tools.run([video_tools.ffmpeg(), "-hide_banner", "-i", str(path)], timeout=30)
+        import re as _re
+
+        m = _re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", res.stderr or "")
+        return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0.0
+
+    def resolve_media(self, project: dict[str, Any], ref: str, exts: frozenset[str]) -> tuple[str, float]:
+        """Tên file trong kho dự án (video_catalog, thoại, nhạc, SFX) hoặc đường dẫn đầy đủ → (đường dẫn, thời lượng)."""
+        ref = str(ref or "").strip()
+        if not ref:
+            raise OpError("Thiếu file nguồn.")
+        known: list[tuple[str, float]] = []
+        for c in (project.get("video_catalog") or {}).get("clips") or []:
+            if not c.get("corrupted"):
+                known.append((str(c.get("path")), float(c.get("duration") or 0.0)))
+        for t in (project.get("music_report") or {}).get("tracks") or []:
+            known.append((str(t.get("path")), float(t.get("duration") or 0.0)))
+        for f in (project.get("voice_report") or {}).get("files") or []:
+            known.append((str(f.get("path")), float(f.get("duration") or 0.0)))
+        inputs = project.get("inputs") or {}
+        for key in ("sfx", "videos", "voiceovers", "music"):
+            for f in inputs.get(key) or []:
+                known.append((str(f.get("path")), 0.0))
+        low = ref.lower()
+        for path, dur in known:
+            pp = Path(path)
+            if pp.suffix.lower() in exts and low in (path.lower(), pp.name.lower(), pp.stem.lower()):
+                if not pp.is_file():
+                    raise OpError(f"File {pp.name} không còn trên máy.")
+                return str(pp.resolve()), dur or self._media_duration(pp)
+        cand = Path(ref).expanduser()
+        if cand.is_absolute() and cand.is_file():
+            if cand.suffix.lower() not in exts:
+                raise OpError(f"{cand.name}: định dạng không phù hợp cho track này.")
+            return str(cand.resolve()), self._media_duration(cand)
+        raise OpError(f"Không tìm thấy file «{ref}» trong kho dự án (dùng tên file trong video_catalog hoặc đường dẫn đầy đủ).")
+
+    def apply_ops(self, project_id: str, ops: Any, *, source: str = "api", summary: str = "") -> dict[str, Any]:
+        """Áp lô thao tác JSON (xem runner/editor/ops.py). Tất cả hoặc không; 1 bước Undo; ghi lịch sử sửa."""
+        checked = validate_ops(ops)
+        with self._lock:
+            backup = self.get_project(project_id)
+            cached = self._timelines.get(project_id)
+            try:
+                return self._apply_checked(project_id, checked, source=source, summary=summary)
+            except Exception:
+                # lập lại kế hoạch đã ghi mà thao tác sau lỗi → trả dự án về nguyên trạng (tất cả hoặc không)
+                self._save_project(backup)
+                if cached is not None:
+                    self._timelines[project_id] = cached
+                else:
+                    self._timelines.pop(project_id, None)
+                raise
+
+    def _apply_checked(self, project_id: str, checked: list[dict[str, Any]], *, source: str, summary: str) -> dict[str, Any]:
+        project = self.get_project(project_id)
+        first = checked[0]
+        if first["op"] in PROJECT_OPS:
+            allowed = PROJECT_OPS[first["op"]]["optional"]
+            opts = {k: first[k] for k in allowed if k in first}
+            for key in ("ducking_db", "music_gain_db"):
+                if key in opts:
+                    opts[key] = float(opts[key])
+            if "character_refs" in opts and not isinstance(opts["character_refs"], list):
+                raise OpError("character_refs phải là danh sách tên.")
+            self.build_plan(project_id, **opts)
+            project = self.get_project(project_id)
+        done = ["Lập lại kế hoạch dựng"] if first["op"] in PROJECT_OPS else []
+        if any(op["op"] not in PROJECT_OPS for op in checked):
+            tl = self._get_timeline(project_id)
+            done += apply_ops(tl, checked, resolve_media=lambda ref, exts: self.resolve_media(project, ref, exts))
+            project["timeline"] = copy.deepcopy(tl.state)
+        history = list(project.get("edit_history") or [])
+        history.append({"at": time.time(), "source": source, "summary": str(summary or "")[:500], "ops": done})
+        project["edit_history"] = history[-100:]
+        if project.get("status") in ("completed", "qc_failed", "render_error", "cancelled"):
+            project["status"] = "edited"
+        saved = self._save_project(project)
+        saved["applied_ops"] = done
+        return saved
 
     def export_otio(self, project_id: str) -> dict[str, Any]:
         tl = self._get_timeline(project_id)
@@ -374,9 +467,32 @@ class VideoEditorService:
             self._render_jobs[job_id]["message"] = "Đang hủy render..."
             return dict(self._render_jobs[job_id])
 
+    # ---- Agent CLI (Codex / Claude Code) ----
+    def start_agent_edit(self, project_id: str, engine: str, instruction: str, *, auto_apply: bool = True) -> dict[str, Any]:
+        return self.agent.start(project_id, engine, instruction, auto_apply=auto_apply)
+
+    def agent_status(self, project_id: str) -> dict[str, Any]:
+        return self.agent.status(project_id)
+
+    def stop_agent_edit(self, project_id: str) -> dict[str, Any]:
+        return self.agent.stop(project_id)
+
+    def apply_agent_proposal(self, project_id: str) -> dict[str, Any]:
+        return self.agent.apply_proposal(project_id)
+
+    def prepare_agent_workspace(self, project_id: str, instruction: str = "") -> dict[str, Any]:
+        return self.agent.prepare_manual(project_id, instruction)
+
+    def apply_agent_file(self, project_id: str) -> dict[str, Any]:
+        return self.agent.apply_file(project_id)
+
     @staticmethod
     def capabilities() -> dict[str, Any]:
+        from .ops import OP_SPECS
+
         return {
+            "edit_ops": sorted(list(OP_SPECS) + list(PROJECT_OPS)),
+            "agent_engines": ["codex", "claude"],
             "editing_modes": list(EDITING_MODES),
             "trim_presets": TRIM_PRESETS,
             "default_match_weights": DEFAULT_MATCH_WEIGHTS,

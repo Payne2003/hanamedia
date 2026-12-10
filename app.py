@@ -298,7 +298,7 @@ class AppServer(ThreadingHTTPServer):
         from runner.voice import VoiceStudio
         self.voice = VoiceStudio(self.data_dir)  # AI Voice (F5-TTS trên máy) — chỉ máy Super Admin dùng
         from runner.editor import VideoEditorService
-        self.editor = VideoEditorService(self.data_dir)  # AI Video Editor (dựng phim từ kịch bản, video, thoại, nhạc có sẵn)
+        self.editor = VideoEditorService(self.data_dir, model_home=lambda: self.workflows.home)  # AI Video Editor (dựng phim từ kịch bản, video, thoại, nhạc có sẵn)
         threading.Thread(target=self.narration_auto_loop, name="narration-auto", daemon=True).start()
         threading.Thread(target=self.review_loop, name="scene-review", daemon=True).start()
         self._skill_refresh_thread = threading.Thread(
@@ -861,6 +861,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(self.server.editor.export_otio(editor_otio.group(1)))
             except (KeyError, ValueError) as error:
                 return self.reply({"error": str(error)}, 404)
+        editor_agent = re.fullmatch(r"/api/editor/agent/([A-Za-z0-9_-]{3,40})", path)
+        if editor_agent:
+            try:
+                return self.reply(self.server.editor.agent_status(editor_agent.group(1)))
+            except (KeyError, ValueError) as error:
+                return self.reply({"error": str(error)}, 404)
         editor_job = re.fullmatch(r"/api/editor/render/([A-Za-z0-9_-]{3,40})", path)
         if editor_job:
             try:
@@ -1143,6 +1149,21 @@ class Handler(BaseHTTPRequestHandler):
                     audio_options=body.get("audio_options") if isinstance(body.get("audio_options"), dict) else None,
                     run_qc_after=body.get("run_qc_after", True) is not False,
                 ))
+            if action == "ops":
+                return self.reply(ed.apply_ops(str(body.get("project_id") or ""), body.get("ops"), source="api",
+                                               summary=str(body.get("summary") or "")))
+            if action == "agent-run":
+                return self.reply(ed.start_agent_edit(str(body.get("project_id") or ""), str(body.get("engine") or ""),
+                                                      str(body.get("instruction") or ""),
+                                                      auto_apply=body.get("auto_apply", True) is not False))
+            if action == "agent-stop":
+                return self.reply(ed.stop_agent_edit(str(body.get("project_id") or "")))
+            if action == "agent-apply":
+                return self.reply(ed.apply_agent_proposal(str(body.get("project_id") or "")))
+            if action == "agent-prepare":
+                return self.reply(ed.prepare_agent_workspace(str(body.get("project_id") or ""), str(body.get("instruction") or "")))
+            if action == "agent-apply-file":
+                return self.reply(ed.apply_agent_file(str(body.get("project_id") or "")))
             if action == "cancel-render":
                 return self.reply(ed.cancel_render_job(str(body.get("job_id") or "")))
             if action == "qc":

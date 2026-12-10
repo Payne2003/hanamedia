@@ -58,7 +58,15 @@ class MultitrackTimeline:
         }
 
     @classmethod
-    def from_edl(cls, edl: dict[str, Any], *, name: str = "AI Edit Timeline", fps: float = 30.0, sfx_files: list[dict[str, Any]] | None = None) -> "MultitrackTimeline":
+    def from_edl(
+        cls,
+        edl: dict[str, Any],
+        *,
+        name: str = "AI Edit Timeline",
+        fps: float = 30.0,
+        sfx_files: list[dict[str, Any]] | None = None,
+        scene_ordinals: dict[str, int] | None = None,
+    ) -> "MultitrackTimeline":
         tl = cls()
         tl.state = cls._empty_state(name, fps=fps)
         tl.state["locked_duration"] = edl.get("target_project_duration") if edl.get("lock_timeline_duration") else None
@@ -125,27 +133,48 @@ class MultitrackTimeline:
                     "gain_db": gain_map.get(orig_mode, -12.0),
                 })
 
-        # Optional SFX track A4 (only if user supplied SFX folder)
+        # SFX (A4): chỉ đặt file SFX có số cảnh trong tên (vd sfx_scene_03.wav) vào đầu đúng cảnh đó.
+        # File SFX không gắn cảnh để trong thư viện (sfx_library) — người dùng / Agent tự chọn chỗ đặt, không chèn bừa.
+        tl.state["sfx_library"] = []
         if sfx_files:
-            for idx, sf in enumerate(sfx_files[:20]):
-                tl.state["tracks"]["A4"]["clips"].append({
-                    "clip_id": f"sfx_{uuid.uuid4().hex[:8]}",
-                    "scene_id": f"SFX_{idx + 1:02d}",
-                    "source": sf["path"],
-                    "source_in": 0.0,
-                    "source_out": min(3.0, float(sf.get("duration") or 2.0)),
-                    "timeline_in": round(idx * 5.0, 3),
-                    "timeline_out": round(idx * 5.0 + min(3.0, float(sf.get("duration") or 2.0)), 3),
-                    "gain_db": -10.0,
-                })
+            starts = tl.scene_starts()
+            by_ordinal = {int(o): sid for sid, o in (scene_ordinals or {}).items() if o is not None}
+            for sf in sfx_files:
+                sid = by_ordinal.get(sf.get("scene_hint")) if sf.get("scene_hint") is not None else None
+                dur = min(3.0, float(sf.get("duration") or 2.0))
+                if sid and sid in starts:
+                    tl.state["tracks"]["A4"]["clips"].append({
+                        "clip_id": f"sfx_{uuid.uuid4().hex[:8]}",
+                        "scene_id": sid,
+                        "source": sf["path"],
+                        "source_in": 0.0,
+                        "source_out": round(dur, 3),
+                        "timeline_in": round(starts[sid], 3),
+                        "timeline_out": round(starts[sid] + dur, 3),
+                        "gain_db": -10.0,
+                    })
+                else:
+                    tl.state["sfx_library"].append({"name": sf.get("name") or Path(sf["path"]).name, "path": sf["path"]})
         return tl
 
+    # ---- lịch sử thao tác ----
     def _snapshot(self) -> None:
+        if getattr(self, "_batch_depth", 0):
+            return  # đang áp một lô thao tác (Agent / API ops) → chỉ 1 bước Undo cho cả lô
         self._undo_stack.append(copy.deepcopy(self.state))
         if len(self._undo_stack) > self.max_history:
             self._undo_stack.pop(0)
         self._redo_stack.clear()
         self.state["updated_at"] = time.time()
+
+    def begin_batch(self) -> None:
+        self._snapshot()
+        self._batch_depth = getattr(self, "_batch_depth", 0) + 1
+
+    def end_batch(self, *, rollback: bool = False) -> None:
+        self._batch_depth = max(0, getattr(self, "_batch_depth", 0) - 1)
+        if rollback and self._undo_stack:
+            self.state = self._undo_stack.pop()
 
     def undo(self) -> bool:
         if not self._undo_stack:
@@ -161,6 +190,68 @@ class MultitrackTimeline:
         self.state = self._redo_stack.pop()
         return True
 
+    # ---- chuỗi hình (V1 chính + V2 B-roll nối tiếp) ----
+    @staticmethod
+    def clip_timeline_duration(clip: dict[str, Any]) -> float:
+        """Thời lượng clip chiếm trên timeline = đoạn nguồn / tốc độ + giữ khung cuối."""
+        span = max(0.0, float(clip.get("source_out") or 0.0) - float(clip.get("source_in") or 0.0))
+        speed = float(clip.get("speed_factor") or 1.0)
+        speed = speed if 0.25 <= speed <= 4.0 else 1.0
+        freeze = max(0.0, float(clip.get("freeze_tail_sec") or 0.0))
+        if span <= 0.0:  # MISSING ASSET: giữ chỗ đúng bằng thời lượng đã lập kế hoạch
+            return max(0.1, round(float(clip.get("timeline_out") or 0.0) - float(clip.get("timeline_in") or 0.0), 3))
+        return max(0.1, round(span / speed + freeze, 3))
+
+    def video_sequence(self) -> list[tuple[str, dict[str, Any]]]:
+        """V1 + V2 theo thứ tự trên timeline (B-roll nối tiếp clip chính của cùng cảnh)."""
+        items = []
+        for tid in ("V1", "V2"):
+            for pos, c in enumerate(self.state["tracks"][tid]["clips"]):
+                items.append((float(c.get("timeline_in") or 0.0), 0 if tid == "V1" else 1, pos, tid, c))
+        items.sort(key=lambda it: (it[0], it[1], it[2]))
+        return [(it[3], it[4]) for it in items]
+
+    def scene_starts(self) -> dict[str, float]:
+        starts: dict[str, float] = {}
+        for _tid, c in self.video_sequence():
+            sid = str(c.get("scene_id") or "")
+            if sid and sid not in starts:
+                starts[sid] = float(c.get("timeline_in") or 0.0)
+        return starts
+
+    def scene_order(self) -> list[str]:
+        return list(self.scene_starts().keys())
+
+    def _layout(self, sequence: list[tuple[str, dict[str, Any]]], old_starts: dict[str, float]) -> None:
+        """Xếp lại hình liền mạch theo `sequence`, rồi dời thoại / nhạc / âm gốc / overlay / SFX theo cảnh của chúng
+        để hình và tiếng luôn khớp nhau sau mọi thao tác sửa tay."""
+        cursor = 0.0
+        for tid in ("V1", "V2"):
+            self.state["tracks"][tid]["clips"] = []
+        for tid, c in sequence:
+            dur = self.clip_timeline_duration(c)
+            c["timeline_in"] = round(cursor, 3)
+            c["timeline_out"] = round(cursor + dur, 3)
+            cursor = c["timeline_out"]
+            self.state["tracks"][tid]["clips"].append(c)
+        new_starts = self.scene_starts()
+        for tid in ("V3", "A1", "A2", "A3", "A4"):
+            kept = []
+            for c in self.state["tracks"][tid]["clips"]:
+                sid = str(c.get("scene_id") or "")
+                if sid in new_starts and sid in old_starts:
+                    delta = new_starts[sid] - old_starts[sid]
+                    c["timeline_in"] = round(float(c.get("timeline_in") or 0.0) + delta, 3)
+                    c["timeline_out"] = round(float(c.get("timeline_out") or 0.0) + delta, 3)
+                elif sid in old_starts and sid not in new_starts:
+                    continue  # cảnh đã bị xóa hết hình → bỏ luôn thoại / nhạc / âm gốc của cảnh đó
+                kept.append(c)
+            kept.sort(key=lambda c: float(c.get("timeline_in") or 0.0))
+            self.state["tracks"][tid]["clips"] = kept
+
+    def relayout(self) -> None:
+        self._layout(self.video_sequence(), self.scene_starts())
+
     def _find_clip(self, clip_id: str) -> tuple[str, int, dict[str, Any]]:
         for tid, track in self.state["tracks"].items():
             for idx, clip in enumerate(track["clips"]):
@@ -168,50 +259,119 @@ class MultitrackTimeline:
                     return tid, idx, clip
         raise KeyError(f"Không tìm thấy clip {clip_id} trên timeline.")
 
+    @staticmethod
+    def _is_video(tid: str) -> bool:
+        return tid in ("V1", "V2")
+
+    def _edit_video(self, mutate) -> Any:
+        """Chạy `mutate(sequence)` trên chuỗi hình rồi xếp lại toàn bộ timeline (kèm âm thanh theo cảnh)."""
+        old = self.scene_starts()
+        seq = self.video_sequence()
+        result = mutate(seq)
+        self._layout(seq, old)
+        return result
+
+    # ---- thao tác sửa tay ----
     def trim_clip(self, clip_id: str, *, source_in: float | None = None, source_out: float | None = None) -> dict[str, Any]:
-        self._snapshot()
         tid, _idx, clip = self._find_clip(clip_id)
-        if source_in is not None:
-            clip["source_in"] = max(0.0, round(float(source_in), 3))
-        if source_out is not None:
-            clip["source_out"] = max(clip["source_in"] + 0.1, round(float(source_out), 3))
-        dur = round(clip["source_out"] - clip["source_in"], 3)
-        clip["timeline_out"] = round(clip["timeline_in"] + dur, 3)
-        self._reflow_track(tid)
+        if source_in is None and source_out is None:
+            raise ValueError("Trim cần source_in hoặc source_out.")
+        new_in = clip["source_in"] if source_in is None else max(0.0, round(float(source_in), 3))
+        new_out = clip["source_out"] if source_out is None else round(float(source_out), 3)
+        if new_out - new_in < 0.1:
+            raise ValueError("Đoạn sau khi trim phải dài ít nhất 0,1 giây (source_out > source_in).")
+        self._snapshot()
+
+        def apply(_seq):
+            clip["source_in"], clip["source_out"] = new_in, new_out
+        if self._is_video(tid):
+            self._edit_video(apply)
+        else:
+            apply(None)
+            clip["timeline_out"] = round(clip["timeline_in"] + (new_out - new_in), 3)
         return copy.deepcopy(clip)
 
     def split_clip(self, clip_id: str, split_offset_sec: float) -> tuple[dict[str, Any], dict[str, Any]]:
-        self._snapshot()
         tid, idx, clip = self._find_clip(clip_id)
         dur = clip["source_out"] - clip["source_in"]
         offset = float(split_offset_sec)
         if offset <= 0.1 or offset >= dur - 0.1:
             raise ValueError("Điểm tách clip phải nằm trong khoảng giữa của clip.")
+        self._snapshot()
         second = copy.deepcopy(clip)
         second["clip_id"] = f"clip_{uuid.uuid4().hex[:8]}"
         split_src = round(clip["source_in"] + offset, 3)
         clip["source_out"] = split_src
-        clip["timeline_out"] = round(clip["timeline_in"] + offset, 3)
+        clip["freeze_tail_sec"] = 0.0  # giữ khung cuối chỉ còn ở nửa sau
         second["source_in"] = split_src
-        second["timeline_in"] = clip["timeline_out"]
-        second["timeline_out"] = round(second["timeline_in"] + (second["source_out"] - second["source_in"]), 3)
-        self.state["tracks"][tid]["clips"].insert(idx + 1, second)
-        self._reflow_track(tid)
+        second["transition"] = "hard_cut"
+        if self._is_video(tid):
+            def apply(seq):
+                pos = next(i for i, (_t, c) in enumerate(seq) if c is clip)
+                seq.insert(pos + 1, (tid, second))
+            self._edit_video(apply)
+        else:
+            clip["timeline_out"] = round(clip["timeline_in"] + offset, 3)
+            second["timeline_in"] = clip["timeline_out"]
+            second["timeline_out"] = round(second["timeline_in"] + (second["source_out"] - second["source_in"]), 3)
+            self.state["tracks"][tid]["clips"].insert(idx + 1, second)
         return copy.deepcopy(clip), copy.deepcopy(second)
 
     def replace_clip(self, clip_id: str, new_source: str, *, source_in: float = 0.0, source_out: float | None = None) -> dict[str, Any]:
-        self._snapshot()
         tid, _idx, clip = self._find_clip(clip_id)
         old_dur = max(0.2, clip["timeline_out"] - clip["timeline_in"])
-        clip["source"] = str(new_source)
-        clip["status"] = "OK"
-        clip["source_in"] = max(0.0, round(float(source_in), 3))
-        clip["source_out"] = round(float(source_out), 3) if source_out is not None else round(clip["source_in"] + old_dur, 3)
-        clip["timeline_out"] = round(clip["timeline_in"] + (clip["source_out"] - clip["source_in"]), 3)
-        self._reflow_track(tid)
+        new_in = max(0.0, round(float(source_in), 3))
+        new_out = round(float(source_out), 3) if source_out is not None else round(new_in + old_dur, 3)
+        if new_out - new_in < 0.1:
+            raise ValueError("Đoạn thay thế phải dài ít nhất 0,1 giây.")
+        self._snapshot()
+
+        def apply(_seq):
+            clip["source"] = str(new_source)
+            clip["status"] = "OK"
+            clip["source_in"], clip["source_out"] = new_in, new_out
+        if self._is_video(tid):
+            self._edit_video(apply)
+        else:
+            apply(None)
+            clip["timeline_out"] = round(clip["timeline_in"] + (clip["source_out"] - clip["source_in"]), 3)
+        return copy.deepcopy(clip)
+
+    def set_clip_timing(self, clip_id: str, *, speed_factor: float | None = None, freeze_tail_sec: float | None = None) -> dict[str, Any]:
+        tid, _idx, clip = self._find_clip(clip_id)
+        if not self._is_video(tid):
+            raise ValueError("Chỉ chỉnh tốc độ / giữ khung cuối cho clip hình (V1, V2).")
+        if speed_factor is not None and not 0.5 <= float(speed_factor) <= 2.0:
+            raise ValueError("Tốc độ phải trong khoảng 0,5–2,0.")
+        if freeze_tail_sec is not None and not 0.0 <= float(freeze_tail_sec) <= 10.0:
+            raise ValueError("Giữ khung cuối phải trong khoảng 0–10 giây.")
+        self._snapshot()
+
+        def apply(_seq):
+            if speed_factor is not None:
+                clip["speed_factor"] = round(float(speed_factor), 3)
+            if freeze_tail_sec is not None:
+                clip["freeze_tail_sec"] = round(float(freeze_tail_sec), 3)
+        self._edit_video(apply)
+        return copy.deepcopy(clip)
+
+    def set_transition(self, clip_id: str, transition: str) -> dict[str, Any]:
+        tid, _idx, clip = self._find_clip(clip_id)
+        if transition not in ("hard_cut", "fade_from_black", "dip_to_black"):
+            raise ValueError("Chuyển cảnh hỗ trợ: hard_cut, fade_from_black, dip_to_black.")
+        if not self._is_video(tid):
+            raise ValueError("Chuyển cảnh chỉ áp cho clip hình (V1, V2).")
+        self._snapshot()
+        clip["transition"] = transition
         return copy.deepcopy(clip)
 
     def reorder_clip(self, track_id: str, clip_id: str, new_index: int) -> list[dict[str, Any]]:
+        """V1/V2: dời cả cảnh chứa clip (hình chính + B-roll + thoại + nhạc) tới vị trí cảnh new_index.
+        Track khác: đổi thứ tự trong track."""
+        if track_id in ("V1", "V2"):
+            _tid, _i, clip = self._find_clip(clip_id)
+            self.move_scene(str(clip.get("scene_id") or ""), int(new_index))
+            return copy.deepcopy(self.state["tracks"][track_id]["clips"])
         self._snapshot()
         clips = self.state["tracks"][track_id]["clips"]
         idx = next((i for i, c in enumerate(clips) if c["clip_id"] == clip_id), -1)
@@ -220,15 +380,48 @@ class MultitrackTimeline:
         item = clips.pop(idx)
         target = max(0, min(len(clips), int(new_index)))
         clips.insert(target, item)
-        self._reflow_track(track_id)
         return copy.deepcopy(clips)
 
-    def ripple_delete(self, clip_id: str) -> dict[str, Any]:
+    def move_scene(self, scene_id: str, new_index: int) -> list[str]:
+        order = self.scene_order()
+        if scene_id not in order:
+            raise KeyError(f"Không có cảnh {scene_id} trên timeline.")
         self._snapshot()
-        tid, idx, _clip = self._find_clip(clip_id)
+
+        def apply(seq):
+            group = [it for it in seq if str(it[1].get("scene_id") or "") == scene_id]
+            rest = [it for it in seq if str(it[1].get("scene_id") or "") != scene_id]
+            others = [s for s in order if s != scene_id]
+            target = max(0, min(len(others), int(new_index)))
+            if target >= len(others):
+                pos = len(rest)
+            else:
+                anchor = others[target]
+                pos = next(i for i, it in enumerate(rest) if str(it[1].get("scene_id") or "") == anchor)
+            seq[:] = rest[:pos] + group + rest[pos:]
+        self._edit_video(apply)
+        return self.scene_order()
+
+    def ripple_delete(self, clip_id: str) -> dict[str, Any]:
+        tid, idx, clip = self._find_clip(clip_id)
+        self._snapshot()
+        if self._is_video(tid):
+            def apply(seq):
+                seq[:] = [it for it in seq if it[1] is not clip]
+            self._edit_video(apply)
+            return copy.deepcopy(clip)
         removed = self.state["tracks"][tid]["clips"].pop(idx)
-        self._reflow_track(tid)
         return copy.deepcopy(removed)
+
+    def delete_scene(self, scene_id: str) -> list[str]:
+        if scene_id not in self.scene_order():
+            raise KeyError(f"Không có cảnh {scene_id} trên timeline.")
+        self._snapshot()
+
+        def apply(seq):
+            seq[:] = [it for it in seq if str(it[1].get("scene_id") or "") != scene_id]
+        self._edit_video(apply)
+        return self.scene_order()
 
     def set_track_control(
         self,
@@ -250,15 +443,50 @@ class MultitrackTimeline:
             tr["volume_db"] = max(-60.0, min(12.0, round(float(volume_db), 2)))
         return copy.deepcopy(tr)
 
-    def _reflow_track(self, track_id: str) -> None:
-        if track_id not in ("V1",):
-            return
-        cursor = 0.0
-        for c in self.state["tracks"][track_id]["clips"]:
-            dur = max(0.1, round(c["timeline_out"] - c["timeline_in"], 3))
-            c["timeline_in"] = round(cursor, 3)
-            c["timeline_out"] = round(cursor + dur, 3)
-            cursor = c["timeline_out"]
+    def set_clip_gain(self, clip_id: str, gain_db: float) -> dict[str, Any]:
+        tid, _idx, clip = self._find_clip(clip_id)
+        if tid not in ("A1", "A2", "A3", "A4"):
+            raise ValueError("Chỉ chỉnh âm lượng cho clip âm thanh (A1–A4).")
+        self._snapshot()
+        clip["gain_db"] = max(-60.0, min(12.0, round(float(gain_db), 2)))
+        return copy.deepcopy(clip)
+
+    def add_audio_clip(
+        self,
+        track_id: str,
+        source: str,
+        *,
+        scene_id: str,
+        offset_sec: float = 0.0,
+        source_in: float = 0.0,
+        duration_sec: float = 2.0,
+        gain_db: float = -10.0,
+    ) -> dict[str, Any]:
+        """Thêm SFX / nhạc vào A2 hoặc A4, neo theo cảnh (dời cảnh thì clip dời theo)."""
+        if track_id not in ("A2", "A4"):
+            raise ValueError("Chỉ thêm clip âm thanh vào A2 (nhạc) hoặc A4 (SFX).")
+        starts = self.scene_starts()
+        if scene_id not in starts:
+            raise KeyError(f"Không có cảnh {scene_id} trên timeline.")
+        dur = float(duration_sec)
+        if not 0.1 <= dur <= 600:
+            raise ValueError("Thời lượng clip âm thanh phải trong khoảng 0,1–600 giây.")
+        self._snapshot()
+        t_in = round(starts[scene_id] + max(0.0, float(offset_sec)), 3)
+        clip = {
+            "clip_id": f"{'sfx' if track_id == 'A4' else 'mus'}_{uuid.uuid4().hex[:8]}",
+            "scene_id": scene_id,
+            "source": str(source),
+            "source_in": max(0.0, round(float(source_in), 3)),
+            "source_out": round(max(0.0, float(source_in)) + dur, 3),
+            "timeline_in": t_in,
+            "timeline_out": round(t_in + dur, 3),
+            "gain_db": max(-60.0, min(12.0, round(float(gain_db), 2))),
+        }
+        clips = self.state["tracks"][track_id]["clips"]
+        clips.append(clip)
+        clips.sort(key=lambda c: float(c.get("timeline_in") or 0.0))
+        return copy.deepcopy(clip)
 
     def total_duration(self) -> float:
         end = 0.0

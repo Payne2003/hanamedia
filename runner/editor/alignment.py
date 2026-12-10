@@ -41,6 +41,76 @@ def text_similarity(a: str, b: str) -> float:
     return round(0.55 * jaccard + 0.45 * seq, 4)
 
 
+MAX_WINDOW = 6  # số câu (đoạn ASR) liên tiếp tối đa ghép vào 1 cảnh
+
+
+NEAR_SEARCH = 40  # số câu phía sau vị trí khớp gần nhất được thử trước
+
+
+def _best_window(target_text, scene, flat_segs, used, indices, last_matched_idx):
+    best = None  # (điểm, độ giống, đầu, cuối)
+    for idx in indices:
+        if idx in used:
+            continue
+        joined = ""
+        for end_idx in range(idx, min(len(flat_segs), idx + MAX_WINDOW)):
+            if end_idx in used or flat_segs[end_idx]["file"] != flat_segs[idx]["file"]:
+                break
+            joined = f"{joined} {flat_segs[end_idx]['text']}".strip()
+            sim = text_similarity(target_text, joined)
+            order_bonus = 0.06 if idx > last_matched_idx else -0.05
+            hint_bonus = 0.05 if flat_segs[idx].get("scene_hint") == scene["ordinal"] else 0.0
+            score = sim + order_bonus + hint_bonus
+            if best is None or score > best[0] + 1e-9:
+                best = (score, sim, idx, end_idx)
+    return best
+
+
+def _scene_fields(s: dict[str, Any]) -> dict[str, Any]:
+    """Thông tin cảnh mang theo sang bước chọn clip (prompt + nhân vật dùng để chấm điểm)."""
+    return {
+        "scene_id": s["scene_id"],
+        "ordinal": s["ordinal"],
+        "chapter": s.get("chapter", 1),
+        "script_text": s.get("script_text", ""),
+        "prompt": s.get("prompt", ""),
+        "characters": list(s.get("characters") or []),
+        "visual_subject": s.get("visual_subject", ""),
+    }
+
+
+def _absorb_gap_segments(alignments: list[dict[str, Any]], flat_segs: list[dict[str, Any]], used: set[int]) -> list[int]:
+    """Câu thoại chưa gán nằm giữa 2 cảnh (hoặc trước cảnh đầu) của cùng 1 file → nhập vào cảnh liền trước / liền sau,
+    để video không cắt mất lời. Trả về chỉ số các câu đã nhập."""
+    absorbed: list[int] = []
+    matched = [a for a in alignments if a.get("segment_range")]
+    for i, seg in enumerate(flat_segs):
+        if i in used:
+            continue
+        same_file = [a for a in matched if a["voice_file"] == seg["file"]]
+        before = [a for a in same_file if a["segment_range"][1] < i]
+        after = [a for a in same_file if a["segment_range"][0] > i]
+        owner = max(before, key=lambda a: a["segment_range"][1]) if before else (min(after, key=lambda a: a["segment_range"][0]) if after else None)
+        if owner is None:
+            continue
+        # chỉ nhập khi mọi câu giữa owner và câu này cũng chưa thuộc cảnh khác
+        lo, hi = (owner["segment_range"][1] + 1, i) if owner in before else (i + 1, owner["segment_range"][0])
+        if any(j in used and j not in range(owner["segment_range"][0], owner["segment_range"][1] + 1) for j in range(lo, hi)):
+            continue
+        if owner in before:
+            owner["voice_end"] = max(owner["voice_end"], seg["local_end"])
+            owner["segment_range"] = [owner["segment_range"][0], i]
+        else:
+            owner["voice_start"] = min(owner["voice_start"], seg["local_start"])
+            owner["segment_range"] = [i, owner["segment_range"][1]]
+        owner["duration"] = round(max(0.2, owner["voice_end"] - owner["voice_start"]), 3)
+        owner["matched_transcript"] = f"{owner.get('matched_transcript', '')} [+] {seg['text']}".strip()
+        owner.setdefault("absorbed_segments", []).append(i + 1)
+        used.add(i)
+        absorbed.append(i)
+    return absorbed
+
+
 def align_script_and_voice(
     script: dict[str, Any],
     voice_report: dict[str, Any] | None,
@@ -70,11 +140,7 @@ def align_script_and_voice(
         for s in scenes:
             dur = float(s.get("duration") or 8.0)
             rows.append({
-                "scene_id": s["scene_id"],
-                "ordinal": s["ordinal"],
-                "chapter": s.get("chapter", 1),
-                "script_text": s.get("script_text", ""),
-                "visual_subject": s.get("visual_subject", ""),
+                **_scene_fields(s),
                 "voice_file": "",
                 "voice_start": round(cursor, 3),
                 "voice_end": round(cursor + dur, 3),
@@ -118,6 +184,7 @@ def align_script_and_voice(
     needs_confirmation: list[str] = []
     used_seg_indices: set[int] = set()
 
+    absorbed: list[int] = []
     if flat_segs:
         mode = "transcript_semantic_alignment"
         last_matched_idx = -1
@@ -126,11 +193,7 @@ def align_script_and_voice(
             if sid in overrides:
                 ov = dict(overrides[sid])
                 alignments.append({
-                    "scene_id": sid,
-                    "ordinal": s["ordinal"],
-                    "chapter": s.get("chapter", 1),
-                    "script_text": s.get("script_text", ""),
-                    "visual_subject": s.get("visual_subject", ""),
+                    **_scene_fields(s),
                     "voice_file": str(ov.get("voice_file") or ""),
                     "voice_start": round(float(ov.get("voice_start", 0.0)), 3),
                     "voice_end": round(float(ov.get("voice_end", 0.0)), 3),
@@ -142,44 +205,36 @@ def align_script_and_voice(
                 continue
 
             target_text = s.get("script_text") or s.get("prompt") or ""
-            best_idx = -1
-            best_score = -1.0
-            for idx, seg in enumerate(flat_segs):
-                if idx in used_seg_indices:
-                    continue
-                sim = text_similarity(target_text, seg["text"])
-                # Mild monotonic order bonus so identical/similar lines align in sequence
-                order_bonus = 0.06 if idx >= last_matched_idx else -0.05
-                hint_bonus = 0.05 if seg.get("scene_hint") == s["ordinal"] else 0.0
-                score = sim + order_bonus + hint_bonus
-                if score > best_score:
-                    best_score = score
-                    best_idx = idx
-
-            raw_sim = text_similarity(target_text, flat_segs[best_idx]["text"]) if best_idx >= 0 else 0.0
-            if best_idx >= 0 and raw_sim >= 0.22:
-                seg = flat_segs[best_idx]
-                used_seg_indices.add(best_idx)
-                if best_idx < last_matched_idx:
-                    out_of_order.append({"scene_id": sid, "matched_segment": best_idx + 1, "expected_after": last_matched_idx + 1})
-                last_matched_idx = max(last_matched_idx, best_idx)
+            # Một cảnh thường gồm nhiều câu → thử các cụm 1–MAX_WINDOW câu liên tiếp (cùng file, chưa dùng)
+            best: tuple[float, float, int, int] | None = None  # (điểm, độ giống, đầu, cuối)
+            # Tìm trước quanh vị trí vừa khớp (thoại thường đúng thứ tự) → nhanh với dự án dài; không thấy mới quét hết
+            near = range(max(0, last_matched_idx - 3), min(len(flat_segs), last_matched_idx + 1 + NEAR_SEARCH))
+            best = _best_window(target_text, s, flat_segs, used_seg_indices, near, last_matched_idx)
+            if best is None or best[1] < 0.45:
+                wide = _best_window(target_text, s, flat_segs, used_seg_indices, range(len(flat_segs)), last_matched_idx)
+                if wide is not None and (best is None or wide[0] > best[0] + 0.05):
+                    best = wide
+            if best is not None and best[1] >= 0.22:
+                _score, raw_sim, first_idx, last_idx = best
+                first, last = flat_segs[first_idx], flat_segs[last_idx]
+                used_seg_indices.update(range(first_idx, last_idx + 1))
+                if first_idx < last_matched_idx:
+                    out_of_order.append({"scene_id": sid, "matched_segment": first_idx + 1, "expected_after": last_matched_idx + 1})
+                last_matched_idx = max(last_matched_idx, last_idx)
                 conf = round(min(1.0, raw_sim), 3)
                 uncertain = conf < 0.55
                 if uncertain:
                     needs_confirmation.append(sid)
                 alignments.append({
-                    "scene_id": sid,
-                    "ordinal": s["ordinal"],
-                    "chapter": s.get("chapter", 1),
-                    "script_text": s.get("script_text", ""),
-                    "visual_subject": s.get("visual_subject", ""),
-                    "voice_file": seg["file"],
-                    "voice_start": seg["local_start"],
-                    "voice_end": seg["local_end"],
-                    "timeline_start": seg["global_start"],
-                    "timeline_end": seg["global_end"],
-                    "duration": round(max(0.2, seg["local_end"] - seg["local_start"]), 3),
-                    "matched_transcript": seg["text"],
+                    **_scene_fields(s),
+                    "voice_file": first["file"],
+                    "voice_start": first["local_start"],
+                    "voice_end": last["local_end"],
+                    "timeline_start": first["global_start"],
+                    "timeline_end": last["global_end"],
+                    "duration": round(max(0.2, last["local_end"] - first["local_start"]), 3),
+                    "matched_transcript": " ".join(flat_segs[i]["text"] for i in range(first_idx, last_idx + 1)),
+                    "segment_range": [first_idx, last_idx],
                     "confidence": conf,
                     "method": "transcript_match",
                     "needs_confirmation": uncertain,
@@ -189,11 +244,7 @@ def align_script_and_voice(
                 needs_confirmation.append(sid)
                 fallback_dur = float(s.get("duration") or 6.0)
                 alignments.append({
-                    "scene_id": sid,
-                    "ordinal": s["ordinal"],
-                    "chapter": s.get("chapter", 1),
-                    "script_text": s.get("script_text", ""),
-                    "visual_subject": s.get("visual_subject", ""),
+                    **_scene_fields(s),
                     "voice_file": "",
                     "voice_start": 0.0,
                     "voice_end": 0.0,
@@ -203,6 +254,7 @@ def align_script_and_voice(
                     "method": "unmatched_voice",
                     "needs_confirmation": True,
                 })
+        absorbed = _absorb_gap_segments(alignments, flat_segs, used_seg_indices)
         extra_segments = [
             {"index": i + 1, "file": flat_segs[i]["file_name"], "start": flat_segs[i]["local_start"], "end": flat_segs[i]["local_end"], "text": flat_segs[i]["text"]}
             for i in range(len(flat_segs)) if i not in used_seg_indices
@@ -214,11 +266,7 @@ def align_script_and_voice(
         for s, vf in zip(scenes, voice_files):
             conf = 0.92 if vf.get("scene_hint") == s["ordinal"] else 0.78
             alignments.append({
-                "scene_id": s["scene_id"],
-                "ordinal": s["ordinal"],
-                "chapter": s.get("chapter", 1),
-                "script_text": s.get("script_text", ""),
-                "visual_subject": s.get("visual_subject", ""),
+                **_scene_fields(s),
                 "voice_file": vf["path"],
                 "voice_start": 0.0,
                 "voice_end": round(float(vf["duration"]), 3),
@@ -250,11 +298,7 @@ def align_script_and_voice(
                     break
             local_end = min(float(owner["duration"]), local_start + seg_dur)
             alignments.append({
-                "scene_id": s["scene_id"],
-                "ordinal": s["ordinal"],
-                "chapter": s.get("chapter", 1),
-                "script_text": s.get("script_text", ""),
-                "visual_subject": s.get("visual_subject", ""),
+                **_scene_fields(s),
                 "voice_file": owner["path"],
                 "voice_start": round(local_start, 3),
                 "voice_end": round(local_end, 3),
@@ -273,6 +317,7 @@ def align_script_and_voice(
         "extra_segments": extra_segments,
         "out_of_order": out_of_order,
         "needs_confirmation": list(dict.fromkeys(needs_confirmation)),
+        "absorbed_segments": absorbed if flat_segs else [],
         "avg_confidence": avg_conf,
         "mode": mode,
     }
