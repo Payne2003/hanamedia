@@ -323,7 +323,9 @@ class AppServer(ThreadingHTTPServer):
         self.veo = VeoBatch(store, engine, self.license, self.data_dir, self.key_vault)
 
     def server_close(self):
-        self._stop.set()
+        stop = getattr(self, "_stop", None)
+        if stop is not None:
+            stop.set()
         t = getattr(self, "_skill_refresh_thread", None)
         if t is not None and t.is_alive():
             t.join(timeout=3.0)
