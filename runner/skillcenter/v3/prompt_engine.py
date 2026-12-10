@@ -8,17 +8,10 @@ Implements:
 """
 from __future__ import annotations
 
-import json
 import re
 import time
 from typing import Any
 
-from .skills_catalog import (
-    CAMERA_ANGLES,
-    CAMERA_MOVEMENTS,
-    LIGHTING_STYLES,
-    SHOT_SIZES,
-)
 
 # Exact 100-point rubric weights specified in Phase 11
 RUBRIC_WEIGHTS: dict[str, int] = {

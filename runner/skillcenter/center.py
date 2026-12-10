@@ -73,14 +73,14 @@ class SkillCenter:
     def v3_registry(self):
         if self._v3_registry is None:
             from .v3.registry_v3 import SkillRegistryV3
-            self._v3_registry = SkillRegistryV3(self.workflows.home / "skillcenter" / "v3")
+            self._v3_registry = SkillRegistryV3(lambda: self.workflows.home)
         return self._v3_registry
 
     @property
     def v3_updater(self):
         if self._v3_updater is None:
             from .v3.github_updater import GitHubSkillUpdater
-            self._v3_updater = GitHubSkillUpdater(self.v3_registry, self.workflows.home / "skillcenter" / "v3")
+            self._v3_updater = GitHubSkillUpdater(self.v3_registry)
         return self._v3_updater
 
     @property
@@ -476,7 +476,7 @@ class SkillCenter:
             "unused_skills": unused,
             "agents_count": len(agents),
             "github_sources_count": len(sources),
-            "pending_proposals": sum(1 for p in proposals if p.get("status") == "pending"),
+            "pending_proposals": sum(1 for p in proposals if p.get("status") in ("pending", "pending_approval")),
             "skills": skills,
             "agents": agents,
             "proposals": proposals,
@@ -631,13 +631,14 @@ class SkillCenter:
         applied = []
         skipped = []
         for prop in self.v3_updater.list_proposals():
-            if prop.get("status") != "pending":
+            if prop.get("status") not in ("pending", "pending_approval"):
                 continue
+            pid = prop.get("id") or prop.get("proposal_id")
             try:
-                res = self.v3_updater.approve_proposal(prop["proposal_id"], actor=role)
+                res = self.v3_updater.approve_proposal(pid, actor=role)
                 applied.append(res)
             except ValueError as err:
-                skipped.append({"proposal_id": prop["proposal_id"], "reason": str(err)})
+                skipped.append({"proposal_id": pid, "reason": str(err)})
         self.registry.audit(role, "v3-update-all", f"applied={len(applied)}", f"skipped={len(skipped)}")
         return {"applied": applied, "skipped": skipped, "applied_count": len(applied), "skipped_count": len(skipped)}
 

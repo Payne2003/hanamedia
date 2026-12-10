@@ -14,10 +14,11 @@
 | **Prompt Studio** | Chỉnh sửa chi tiết từng cảnh (prompt, góc máy, bối cảnh, hành động, thời lượng, tỉ lệ, ảnh tham chiếu) ngay trong cửa sổ Desktop. |
 | **Không gian Agent** | Gửi video mẫu vào thư mục làm việc chung, tự cắt cảnh & trích tờ ảnh cho Claude Code / Codex phân tích, theo dõi tiến độ từng bước và tự đưa kết quả vào Studio. |
 | **Reference Studio** | Tạo, kiểm duyệt (Agent QC) và phê duyệt ảnh Master nhân vật & ảnh tham chiếu cảnh (Muse / Google Flow / Google API), tự động ánh xạ vào prompt Studio. |
-| **AI Skill Center** | Quản lý vòng đời kỹ năng (`Draft → Testing → Approved → Published / Disabled`), kiểm thử tĩnh & hồi quy, đồng bộ có chống ghi đè sang `.claude/skills`, `.agents/skills`, `~/.codex/skills`, quản lý sườn & duyệt kịch bản. |
+| **AI Skill Center & Engine V3.0** | Quản lý vòng đời kỹ năng (`Draft → Testing → Approved → Published / Disabled`), **Skill Engine V3.0** (17 skill modular 18 trường, Progressive Disclosure L1/L2/L3), **Prompt Engineering V4.0** (Rubric 100 điểm, 7 Model Skills, bảo vệ prompt khóa/ChatGPT), **14-Agent Orchestrator**, **GitHub Skill Update Engine** (24 nguồn xác minh, kiểm tra License & Security, Diff Preview, Rollback) và đồng bộ `.claude/skills`, `.agents/skills`, `~/.codex/skills`. |
+| **AI Video Editor** | Dựng phim tự động từ kịch bản (TXT/MD/JSON/DOCX/Clipboard), thư mục Video, thư mục Lời thoại có sẵn và thư mục Nhạc nền có sẵn (không bắt buộc TTS hay AI Music): phân tích thoại & nhạc bằng FFmpeg, đối chiếu kịch bản–thoại, Smart Video Matching, EDL 17 trường (5 chế độ), Multitrack Timeline 7 track (`V1–V3`, `A1–A4`) chỉnh sửa thủ công + xuất OTIO, hòa âm ducking & two-pass `-14 LUFS`, render FFmpeg nền và QC 4 lớp. |
 | **Thư viện Video & Ảnh** | Lưu trữ tập trung ảnh & video với cơ chế bảo vệ tham chiếu (`jobs`, `character_assets`, `scene_refs`, `reference_tasks`, `reference_qc`), xóa an toàn (soft-hide + khôi phục) và kiểm tra toàn vẹn. |
 | **AI Voice & Thoại phim** | Tạo giọng nói tiếng Việt cục bộ bằng F5-TTS, nhân bản giọng có xác nhận quyền, ghép thoại tự động vào video. |
-| **Proxy Store & Quản lý Proxy** | Quản lý nhiều proxy (mật khẩu mã hóa trong `KeyVault`), kiểm tra kết nối, mua/gia hạn qua dịch vụ Proxy Store độc lập (`proxy_store_server/`). |
+| **Proxy Store & Quản lý Proxy** | Quản lý nhiều proxy (mật khẩu mã hóa trong `KeyVault`), gắn proxy riêng cho từng tài khoản Muse, kiểm tra kết nối, mua/gia hạn qua dịch vụ Proxy Store độc lập (`proxy_store_server/`). |
 | **Bản quyền & Phân quyền** | Chữ ký số **Ed25519**, kiểm soát truy cập tập trung (`runner/authz.py`), kênh tự cập nhật v2 tách biệt khỏi `license_id` (`keys/v2-*`), thu hồi online, theo dõi máy khách mã hóa (`runner/beacon.py`), cập nhật app bắt buộc xác minh **SHA-256**. |
 
 ---
@@ -51,11 +52,11 @@ Các cờ dòng lệnh hỗ trợ:
 
 - `desktop.py` — Điểm khởi chạy Desktop chính: kiểm tra phụ thuộc GUI, khởi động backend loopback ở luồng nền, mở `hanaqt.app.run()`, tắt sạch máy chủ và trình duyệt khi đóng cửa sổ.
 - `app.py` — Backend HTTP loopback (`AppServer` + `Handler`, `127.0.0.1`, bảo vệ `Origin` + `X-Runner-Key`, khóa đơn phiên `InstanceLock`).
-- `hanaqt/` — Giao diện PySide6 native (`app.py`, `api.py`, `base.py`, `widgets.py`, `visuals.py`, `theme.py`, và 11 trang trong `hanaqt/pages/`).
-- `runner/` — Lõi nghiệp vụ, điều phối Selenium, SQLite (`store.py`, `db_schema.py`, `media.py`, `characters.py`, `references.py`, `license.py`, `authz.py`, `beacon.py`, `updater.py`, `net.py`, `proxy_profiles.py`, `veo_batch.py`, `voice.py`, `video_review.py`, `skillcenter/`, `hana_short/`).
+- `hanaqt/` — Giao diện PySide6 native (`app.py`, `api.py`, `base.py`, `widgets.py`, `visuals.py`, `theme.py`, và 12 trang trong `hanaqt/pages/`, bao gồm `editor.py` và `skills.py` nâng cấp).
+- `runner/` — Lõi nghiệp vụ, điều phối Selenium, SQLite, **Skill Engine V3.0** (`runner/skillcenter/v3/`), **AI Video Editor** (`runner/editor/`), `store.py`, `db_schema.py`, `media.py`, `characters.py`, `references.py`, `license.py`, `authz.py`, `beacon.py`, `updater.py`, `net.py`, `proxy_profiles.py`, `veo_batch.py`, `voice.py`, `video_review.py`, `hana_short/`.
 - `proxy_store_server/` — Dịch vụ Proxy Store độc lập (SQLite WAL, rate limiting sau trusted proxy, atomic fulfillment, xác thực bản quyền & thu hồi).
 - `packaging/` — Cấu hình PyInstaller (`HanaMedia.spec`), Inno Setup (`HanaMedia.iss`), biểu tượng và script xác minh không nhúng bí mật (`write_support_key.py`).
-- `docs/` — Tài liệu kiến trúc ([`ARCHITECTURE.md`](docs/ARCHITECTURE.md)), bảo mật ([`SECURITY_ARCHITECTURE.md`](docs/SECURITY_ARCHITECTURE.md)), ma trận phân quyền ([`PERMISSION_MATRIX.md`](docs/PERMISSION_MATRIX.md)), Skill Center, Proxy Store và báo cáo kiểm toán (`docs/audit/`).
+- `docs/` — Tài liệu kiến trúc ([`ARCHITECTURE.md`](docs/ARCHITECTURE.md)), bảo mật ([`SECURITY_ARCHITECTURE.md`](docs/SECURITY_ARCHITECTURE.md), [`docs/security/SECURITY_REPORT.md`](docs/security/SECURITY_REPORT.md)), Skill Engine V3 (`docs/skills/`), Multi-Agent (`docs/agents/`), AI Video Editor (`docs/editor/`), Kiểm thử (`docs/testing/TEST_REPORT.md`) và Báo cáo kiểm toán (`docs/audit/`).
 
 ---
 
@@ -70,8 +71,7 @@ bandit -r runner hanaqt proxy_store_server app.py desktop.py -lll
 ```
 
 Xem thêm tài liệu chi tiết tại:
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-- [`docs/SECURITY_ARCHITECTURE.md`](docs/SECURITY_ARCHITECTURE.md)
-- [`docs/PERMISSION_MATRIX.md`](docs/PERMISSION_MATRIX.md)
-- [`docs/skill-center/README.md`](docs/skill-center/README.md)
-- [`docs/proxy-store/KE-HOACH.md`](docs/proxy-store/KE-HOACH.md)
+- [`docs/skills/SKILL_ARCHITECTURE_V3.md`](docs/skills/SKILL_ARCHITECTURE_V3.md) · [`docs/skills/PROMPT_ENGINEERING_V4.md`](docs/skills/PROMPT_ENGINEERING_V4.md) · [`docs/skills/SKILL_BENCHMARK_REPORT.md`](docs/skills/SKILL_BENCHMARK_REPORT.md)
+- [`docs/skills/GITHUB_SOURCE_REGISTRY.md`](docs/skills/GITHUB_SOURCE_REGISTRY.md) · [`docs/agents/AGENT_ARCHITECTURE.md`](docs/agents/AGENT_ARCHITECTURE.md)
+- [`docs/editor/AI_VIDEO_EDITOR_ARCHITECTURE.md`](docs/editor/AI_VIDEO_EDITOR_ARCHITECTURE.md) · [`docs/testing/TEST_REPORT.md`](docs/testing/TEST_REPORT.md)
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SECURITY_ARCHITECTURE.md`](docs/SECURITY_ARCHITECTURE.md) · [`docs/PERMISSION_MATRIX.md`](docs/PERMISSION_MATRIX.md)

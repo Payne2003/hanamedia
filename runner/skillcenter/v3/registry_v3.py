@@ -152,7 +152,7 @@ class SkillRegistryV3:
     """Persistent Skill Registry, Resolver, Router, Version Manager & Rollback Manager."""
 
     def __init__(self, home_getter):
-        self.home_getter = home_getter
+        self.home_getter = home_getter if callable(home_getter) else (lambda p=Path(home_getter): p)
         self._lock = threading.RLock()
         self._builtin = {s["skill_id"]: s for s in builtin_skills_v3()}
 
@@ -463,6 +463,9 @@ class SkillRegistryV3:
         if not isinstance(payload, dict):
             raise SkillV3Error("Imported skill payload must be a JSON object.")
         skill = copy.deepcopy(payload.get("skill") if isinstance(payload.get("skill"), dict) else payload)
+        sec_issues = scan_security(skill)
+        if sec_issues:
+            raise SkillV3Error("Imported skill rejected by security scan: " + "; ".join(sec_issues))
         errors = validate_skill_v3(skill)
         if errors:
             raise SkillV3Error("Imported skill rejected: " + "; ".join(errors))

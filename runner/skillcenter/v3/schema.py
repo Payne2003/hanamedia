@@ -101,16 +101,20 @@ def content_digest(skill: dict[str, Any]) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def scan_security(text: str) -> list[str]:
-    """Scan skill or external reference content for prompt injection and unsafe instructions."""
+def scan_security(text: Any) -> list[str]:
+    """Scan skill or external reference content for prompt injection, secrets, and unsafe instructions."""
+    from ..security import find_secrets
+
     findings: list[str] = []
-    source = str(text or "")
+    source = json.dumps(text, ensure_ascii=False) if isinstance(text, (dict, list)) else str(text or "")
     for pattern, message in INJECTION_PATTERNS:
         for match in pattern.finditer(source):
             before = source[max(0, match.start() - 50):match.start()]
             if not NEGATION_CTX.search(before):
                 findings.append(message)
                 break
+    for secret_hit in find_secrets(source):
+        findings.append(f"Embedded secret/credential detected ({secret_hit})")
     return findings
 
 

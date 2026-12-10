@@ -476,8 +476,19 @@ class GitHubSkillUpdater:
         sha = commit_sha or src.get("remote_sha") or src.get("commit_sha") or ""
         new_refs.append({"repo": source_repo, "url": src["url"], "commit_sha": sha, "license": src["license"]})
 
+        import difflib
+
+        pid = f"prop_{int(time.time() * 1000)}"
+        diff_lines = list(difflib.unified_diff(
+            current["instructions"].splitlines(),
+            new_instructions.splitlines(),
+            fromfile=f"{skill_id}@v{current['version']}",
+            tofile=f"{skill_id}@proposed",
+            lineterm="",
+        ))
         proposal = {
-            "id": f"prop_{int(time.time() * 1000)}",
+            "id": pid,
+            "proposal_id": pid,
             "skill_id": skill_id,
             "source_repo": source_repo,
             "commit_sha": sha,
@@ -486,6 +497,7 @@ class GitHubSkillUpdater:
             "created_at": time.time(),
             "note": note or f"Normalized knowledge update from {source_repo}@{sha[:8]}",
             "old_score": old_eval["score"],
+            "diff": "\n".join(diff_lines),
             "proposed_fields": {
                 "instructions": new_instructions,
                 "validation_rules": new_rules,
@@ -501,7 +513,7 @@ class GitHubSkillUpdater:
     def approve_proposal(self, proposal_id: str, actor: str = "super_admin") -> dict[str, Any]:
         """Approve & release a pending proposal after verifying it does not regress skill quality."""
         proposals = self.list_proposals()
-        target = next((p for p in proposals if p.get("id") == proposal_id), None)
+        target = next((p for p in proposals if p.get("id") == proposal_id or p.get("proposal_id") == proposal_id), None)
         if not target:
             raise SkillV3Error(f"Proposal '{proposal_id}' not found.")
         if target.get("status") != "pending_approval":
@@ -518,4 +530,4 @@ class GitHubSkillUpdater:
         target["approved_at"] = time.time()
         target["released_version"] = upgraded["version"]
         self._save_proposals(proposals)
-        return upgraded
+        return {**upgraded, "status": "approved", "proposal_id": target["id"]}

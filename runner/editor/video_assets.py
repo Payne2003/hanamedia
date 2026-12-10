@@ -93,7 +93,7 @@ def _sample_keyframe_metrics(path: Path, duration: float) -> dict[str, Any]:
         contrast = round(stat.stddev[0] / 128.0, 3)
         # 8x8 dHash (64-bit perceptual hash for duplicate clip detection)
         small = img.resize((9, 8), Image.Resampling.BILINEAR)
-        px = list(small.getdata())
+        px = list(small.get_flattened_data() if hasattr(small, "get_flattened_data") else small.getdata())
         bits = []
         for row in range(8):
             for col in range(8):
