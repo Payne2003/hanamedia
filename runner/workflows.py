@@ -493,19 +493,33 @@ class Workflows:
                 changed += 1
         return changed
 
-    def refresh_all(self):
-        """Khi mở app (bản mới): ghi khối quy tắc / kỹ năng viết prompt mới nhất vào MỌI workflow trên máy và đồng bộ cho
-        Claude Code / Codex — khách hàng nhận kỹ năng mới ngay sau khi cập nhật, không cần tự bấm đồng bộ."""
+    def refresh_all(self, stop_event=None):
+        """Khi mở app (bản mới): nâng cấp toàn bộ kỹ năng workflow lên V3.0/V4.0 (có sao lưu bản cũ), ghi khối quy tắc
+        mới nhất và tự đồng bộ cả kỹ năng workflow lẫn 17 Skill Engine V3 sang Claude Code / Codex trên máy khách."""
+        from .skillcenter.v3.workflow_bridge import sync_v3_skills_to_targets, upgrade_workflow_skills
+
+        if stop_event is not None and stop_event.is_set():
+            return []
         self.ensure_default()
         changed = []
         for path in sorted(self.root.glob("*/workflow.json")):
+            if stop_event is not None and stop_event.is_set():
+                return changed
             slug = path.parent.name
             try:
-                if self.apply_managed_rules(slug):
-                    self.sync(slug)
+                rules_changed = self.apply_managed_rules(slug)
+                v3_changed = upgrade_workflow_skills(self, slug, stop_event=stop_event)
+                if rules_changed or v3_changed:
+                    if stop_event is None or not stop_event.is_set():
+                        self.sync(slug)
                     changed.append(slug)
             except (OSError, WorkflowError, ValueError):
                 continue
+        if stop_event is None or not stop_event.is_set():
+            try:
+                sync_v3_skills_to_targets(self.home, self.sync_targets(), stop_event=stop_event)
+            except (OSError, ValueError):
+                pass
         return changed
 
     def sync_targets(self):

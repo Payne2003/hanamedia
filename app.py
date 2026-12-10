@@ -137,12 +137,12 @@ class AppServer(ThreadingHTTPServer):
         return saved if isinstance(saved, dict) else {}
 
     @staticmethod
-    def refresh_skills(home):
+    def refresh_skills(home, stop_event=None):
         """Bản app mới: đưa kỹ năng viết prompt mới nhất vào mọi workflow trên máy khách (không cần bấm đồng bộ).
         home đọc sẵn ở luồng chính: luồng nền không mở cơ sở dữ liệu cài đặt (Windows khóa file khi đóng app / test)."""
         from runner.workflows import Workflows
         try:
-            Workflows(lambda: home).refresh_all()
+            Workflows(lambda: home).refresh_all(stop_event=stop_event)
         except Exception:  # noqa: BLE001 — không để lỗi đồng bộ kỹ năng làm hỏng lúc mở app
             pass
 
@@ -301,7 +301,10 @@ class AppServer(ThreadingHTTPServer):
         self.editor = VideoEditorService(self.data_dir)  # AI Video Editor (dựng phim từ kịch bản, video, thoại, nhạc có sẵn)
         threading.Thread(target=self.narration_auto_loop, name="narration-auto", daemon=True).start()
         threading.Thread(target=self.review_loop, name="scene-review", daemon=True).start()
-        threading.Thread(target=self.refresh_skills, args=(self.workflows.home,), name="skill-refresh", daemon=True).start()
+        self._skill_refresh_thread = threading.Thread(
+            target=self.refresh_skills, args=(self.workflows.home, self._stop), name="skill-refresh", daemon=True
+        )
+        self._skill_refresh_thread.start()
         self.chatgpt_web = chatgpt_runner(self.data_dir / "profiles" / "chatgpt-web")
         self.chatgpt_web.api_session = lambda: self.api_session("chatgpt")
         # Tài khoản chung: Gemini, ChatGPT, Flow dùng một hồ sơ Chrome (đăng nhập Google một lần).
@@ -318,6 +321,13 @@ class AppServer(ThreadingHTTPServer):
         self.sounds = SoundLibrary(store, Path(store.path).parent / "production" / "sounds")
         from runner.veo_batch import VeoBatch
         self.veo = VeoBatch(store, engine, self.license, self.data_dir, self.key_vault)
+
+    def server_close(self):
+        self._stop.set()
+        t = getattr(self, "_skill_refresh_thread", None)
+        if t is not None and t.is_alive():
+            t.join(timeout=3.0)
+        super().server_close()
 
     def license_watch(self):
         """Máy khách: tải danh sách thu hồi khi mở app rồi mỗi giờ (lỗi mạng thì thử lại sau 10 phút).

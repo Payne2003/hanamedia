@@ -242,8 +242,14 @@ class SkillCenter:
         return {"done": done, "report": self.workflows.last_sync}
 
     def do_sync(self, body, role):
+        from .v3.workflow_bridge import sync_v3_skills_to_targets
+
         workflow = str(body.get("workflow") or "")
         result = self._sync(workflow)
+        try:
+            result["v3_sync"] = sync_v3_skills_to_targets(self.workflows.home, self.workflows.sync_targets())
+        except (OSError, ValueError):
+            pass
         self.registry.audit(role, "sync", workflow, json.dumps(result["done"]))
         return dict(result, verify=self._verify(workflow))
 
