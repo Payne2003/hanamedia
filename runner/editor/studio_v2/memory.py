@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -149,13 +150,21 @@ class StudioV2MemoryStore:
         self._lock = threading.RLock()
         self._init_db()
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connect(self):
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._lock, self.connect() as db:
@@ -222,7 +231,7 @@ class StudioV2MemoryStore:
         target_dir = Path(dest_dir).expanduser().resolve()
         target_dir.mkdir(parents=True, exist_ok=True)
         out = target_dir / f"studio_v2_backup_{int(time.time())}.sqlite3"
-        with self._lock, self.connect() as src, sqlite3.connect(str(out)) as dst:
+        with self._lock, self.connect() as src, closing(sqlite3.connect(str(out))) as dst:
             src.backup(dst)
         return out
 
