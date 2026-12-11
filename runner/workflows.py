@@ -676,7 +676,7 @@ class Workflows:
         else:
             source = ["- VIỆC CỦA LẦN CHẠY NÀY (KHÔNG cần video, KHÔNG đọc input/):", *[f"  {t}" for t in task]] if task else [
                 "- Video / dữ liệu vào: thư mục input/ ; kết quả: output/ (theo quy ước trong kỹ năng). Chỉ làm dự án đang "
-                "Lưu ý: CHỈ làm đúng các video hiện có trong input/, KHÔNG đọc kết quả của dự án cũ trong output/ và KHÔNG tạo thêm thư mục thừa bên ngoài output/<ten>/."]
+                "có trong input/, KHÔNG đọc kết quả của dự án cũ trong output/ và KHÔNG tạo thêm thư mục thừa bên ngoài output/<ten>/."]
             lines += [
                 f"BƯỚC 2 — CHẠY WORKFLOW: {data['command'] or 'chạy kỹ năng điều phối của workflow này'}.",
                 f"- Dùng các kỹ năng trong {rel}/skills/ (đọc SKILL.md của kỹ năng tương ứng khi cần gọi nó).",
