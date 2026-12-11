@@ -58,7 +58,7 @@ class CenterPermissionTests(unittest.TestCase):
         from runner.skillcenter.engine_runner import EngineRunner
         home = self.center.workflows.home
         with mock.patch.dict("os.environ", {"HANAMEDIA_MODEL": ""}):
-            self.assertEqual(self.center.handle("models", {}, "viewer")["models"], {"claude": "", "codex": ""})
+            self.assertEqual(self.center.handle("models", {}, "viewer")["models"], {"claude": "", "codex": "", "gemini": ""})
             self.center.handle("models-save", {"claude": "opus"}, "viewer")  # khách nào cũng tự chọn model trên máy mình
             with self.assertRaises(ValueError):
                 self.center.handle("models-save", {"claude": "--dangerously-skip-permissions"}, "super_admin")

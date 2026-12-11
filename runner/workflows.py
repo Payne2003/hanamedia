@@ -203,6 +203,46 @@ def codex_line(line):
     return None
 
 
+def gemini_line(line):
+    """Một sự kiện JSON của `gemini -p "" --output-format stream-json` → dòng nhật ký dễ đọc (None = bỏ qua)."""
+    line = line.strip()
+    if not line:
+        return None
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return line if not line.startswith(("{", "[")) else None
+    if not isinstance(event, dict):
+        return None
+    kind = event.get("type")
+    if kind == "init":
+        return f"▶ Gemini CLI bắt đầu làm việc · model {event.get('model', 'mặc định')}"
+    if kind == "message":
+        if event.get("role") == "assistant":
+            text = event.get("content") or event.get("text") or ""
+            return "💬 " + _short(text, 600) if str(text).strip() else None
+        return None
+    if kind == "tool_use":
+        return "  • " + describe_tool(event.get("tool_name") or event.get("name"), event.get("parameters") or event.get("input"))
+    if kind == "tool_result":
+        if event.get("status") == "error" or event.get("is_error"):
+            return f"    ✕ Bước này lỗi: {_short(event.get('output') or event.get('error'), 200)}"
+        return None
+    if kind == "result":
+        if event.get("status") == "error" or event.get("is_error"):
+            return f"\n✕ DỪNG VÌ LỖI: {_short(event.get('error') or event.get('response'), 600)}"
+        resp = event.get("response") or event.get("result") or ""
+        return f"\n✓ HOÀN TẤT{(': ' + _short(resp, 1500)) if str(resp).strip() else '.'}"
+    if kind == "error":
+        err = event.get("error") if isinstance(event.get("error"), dict) else {}
+        return f"\n✕ DỪNG VÌ LỖI: {_short(err.get('message') or event.get('message') or event.get('error'), 600)}"
+    return None
+
+
+def line_parser_for(engine):
+    return {"claude": stream_line, "codex": codex_line, "gemini": gemini_line}.get(engine, codex_line)
+
+
 def pump_stream(stdout, log, parse=None):
     parse = parse or stream_line
     for line in stdout:
@@ -523,13 +563,13 @@ class Workflows:
         return changed
 
     def sync_targets(self):
-        """Chỗ Claude Code / Codex đọc kỹ năng: <HanaMedia>/.claude/skills, <HanaMedia>/.agents/skills (Codex, chuẩn mới)
-        và ~/.codex/skills (Codex bản cũ, giữ để tương thích)."""
+        """Chỗ Claude Code / Codex / Gemini CLI đọc kỹ năng: <HanaMedia>/.claude/skills, <HanaMedia>/.agents/skills
+        (Codex & Gemini CLI chuẩn mở), <HanaMedia>/.gemini/skills (Gemini CLI) và ~/.codex/skills (Codex bản cũ)."""
         return [("claude", self.home / ".claude" / "skills"), ("agents", self.home / ".agents" / "skills"),
-                ("codex", Path.home() / ".codex" / "skills")]
+                ("gemini", self.home / ".gemini" / "skills"), ("codex", Path.home() / ".codex" / "skills")]
 
     def sync(self, slug):
-        """Chép bản gốc kỹ năng sang chỗ Claude Code / Codex đọc, đóng gói zip cho Claude desktop.
+        """Chép bản gốc kỹ năng sang chỗ Claude Code / Codex / Gemini CLI đọc, đóng gói zip cho Claude desktop.
         Bản sao người dùng đã sửa tay KHÔNG bị ghi đè (xung đột → chờ duyệt trong AI Skill Center). Kỹ năng Disabled không
         được chép (bản sao cũ do tool tạo được gỡ)."""
         from .skillcenter import installer
@@ -539,7 +579,7 @@ class Workflows:
             self.apply_managed_rules(slug)
         except (OSError, WorkflowError):
             pass
-        done = {"claude": 0, "codex": 0, "zip": 0}
+        done = {"claude": 0, "codex": 0, "gemini": 0, "zip": 0}
         dist = path / "dist"
         dist.mkdir(exist_ok=True)
         skills = [s.parent for s in sorted((path / "skills").glob("*/SKILL.md"))]
@@ -550,6 +590,7 @@ class Workflows:
             items = [r for r in report if r["skill"] == name and r["status"] in ("copied", "unchanged")]
             done["claude"] += any(r["target"] == "claude" for r in items)
             done["codex"] += any(r["target"] in ("agents", "codex") for r in items)
+            done["gemini"] += any(r["target"] in ("gemini", "agents") for r in items)
         for src in skills:
             if mf.read(src, slug)[0].get("state") == "Disabled":
                 (dist / f"{src.name}.zip").unlink(missing_ok=True)
@@ -598,11 +639,11 @@ class Workflows:
             return ""
         return text[-limit:]
 
-    # ---- chạy bằng Claude Code / Codex ----
+    # ---- chạy bằng Claude Code / Codex / Gemini CLI ----
     @staticmethod
     def engines():
         from .agent_cli import find
-        return {"claude": bool(find("claude")), "codex": bool(find("codex"))}
+        return {"claude": bool(find("claude")), "codex": bool(find("codex")), "gemini": bool(find("gemini"))}
 
     def prompt(self, slug, mode, task=None):
         """task: các dòng việc cụ thể của lần chạy này (vd «Kịch bản theo sườn»: sườn đã chọn trong thư viện + chủ đề) —
@@ -678,14 +719,14 @@ class Workflows:
         return record
 
     def open_chat(self, slug, engine, project=""):
-        """Mở cửa sổ trò chuyện Claude Code / Codex (chế độ tương tác) và gửi sẵn lệnh chạy workflow: người dùng xem
+        """Mở cửa sổ trò chuyện Claude Code / Codex / Gemini CLI (chế độ tương tác) và gửi sẵn lệnh chạy workflow: người dùng xem
         từng bước, trả lời / trò chuyện tiếp ngay trong cửa sổ đó. Trả về process (Windows) hoặc None (Mac/Linux)."""
-        from .agent_cli import WINDOWS, find, open_terminal
-        if engine not in ("claude", "codex"):
-            raise WorkflowError("Chọn Claude Code hoặc Codex.")
+        from .agent_cli import ENGINE_NAMES, ENGINES, WINDOWS, find, open_terminal
+        if engine not in ENGINES:
+            raise WorkflowError("Chọn Claude Code, Codex hoặc Gemini CLI.")
         exe = find(engine)
         if not exe:
-            raise WorkflowError("Máy chưa có " + ("Claude Code." if engine == "claude" else "Codex."))
+            raise WorkflowError(f"Máy chưa có {ENGINE_NAMES[engine]}.")
         self.folder(slug)
         self.sync(slug)
         (self.home / "output" / "_status").mkdir(parents=True, exist_ok=True)
@@ -700,6 +741,8 @@ class Workflows:
         model = model_for(engine, self.home)
         if engine == "claude":
             args = [exe, "--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS] + (["--model", model] if model else [])
+        elif engine == "gemini":
+            args = [exe, "--approval-mode", "auto_edit"] + (["-m", model] if model else [])
         else:
             args = [exe, "-s", "workspace-write", "-a", "on-request", "-C", str(self.home)] + (["-m", model] if model else [])
         args.append(short)
@@ -708,7 +751,7 @@ class Workflows:
                                        creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
         else:
             quote = lambda value: "'" + str(value).replace("'", "'\\''") + "'"
-            open_terminal(f"cd {quote(self.home)} && " + " ".join(quote(a) for a in args), "HanaMedia - Claude")
+            open_terminal(f"cd {quote(self.home)} && " + " ".join(quote(a) for a in args), f"HanaMedia - {ENGINE_NAMES[engine]}")
             process = None
         self.chats[slug] = {"process": process, "engine": engine, "started": time.time(), "prompt": str(prompt_file)}
         return process
@@ -719,18 +762,17 @@ class Workflows:
 
     def run(self, slug, engine, mode="run", task=None, after=None, label=""):
         """task: việc cụ thể của lần chạy (xem prompt); after(code): gọi khi chạy xong (vd kiểm kịch bản theo sườn)."""
-        if engine not in ("claude", "codex"):
-            raise WorkflowError("Chọn Claude Code hoặc Codex.")
+        from .agent_cli import ENGINE_NAMES, ENGINES, find
+        if engine not in ENGINES:
+            raise WorkflowError("Chọn Claude Code, Codex hoặc Gemini CLI.")
         if mode not in ("run", "apply"):
             raise WorkflowError("Thao tác không hợp lệ.")
         if mode == "apply" and not self.requests(slug):
             raise WorkflowError("Chưa có yêu cầu nào để áp dụng: nhập yêu cầu vào ô «Yêu cầu thay đổi» rồi bấm «Gửi yêu cầu» "
                                 "(hoặc bấm thẳng «Chỉ áp dụng yêu cầu», tool tự gửi nội dung trong ô).")
-        from .agent_cli import find
         exe = find(engine)
         if not exe:
-            raise WorkflowError(("Máy chưa cài Claude Code (lệnh claude)." if engine == "claude" else
-                                 "Máy chưa cài Codex CLI (lệnh codex).") + " Dùng nút Chép lệnh để chạy tay.")
+            raise WorkflowError(f"Máy chưa cài {ENGINE_NAMES[engine]} (lệnh {engine}). Dùng nút Chép lệnh để chạy tay.")
         with self.lock:
             if self.running(slug):
                 raise WorkflowError("Workflow này đang chạy.")
@@ -747,6 +789,11 @@ class Workflows:
                         "--output-format", "stream-json", "--verbose"]
                 if model:
                     args += ["--model", model]
+            elif engine == "gemini":
+                # Gemini CLI headless mode: -p "" nối với stdin, stream-json xuất từng bước vào nhật ký
+                args = [exe, "-p", "", "--output-format", "stream-json", "--approval-mode", "auto_edit"]
+                if model:
+                    args += ["-m", model]
             else:
                 # bản Codex mới bỏ --full-auto: chạy không hỏi, chỉ ghi được trong thư mục HanaMedia
                 # --json: từng sự kiện một dòng → app dịch ra tiếng Việt dễ hiểu (không hiện dòng lệnh khó đọc)
@@ -758,7 +805,7 @@ class Workflows:
             runs.mkdir(exist_ok=True)
             log_path = runs / f"{time.strftime('%Y%m%d-%H%M%S')}-{engine}-{mode}.log"
             log = open(log_path, "w", encoding="utf-8", errors="replace")
-            log.write(f"# {'Claude Code' if engine == 'claude' else 'Codex'} · {'chỉ sửa kỹ năng' if mode == 'apply' else 'chạy workflow'}"
+            log.write(f"# {ENGINE_NAMES[engine]} · {'chỉ sửa kỹ năng' if mode == 'apply' else 'chạy workflow'}"
                       f" · bắt đầu {time.strftime('%H:%M:%S %d/%m/%Y')}\n\n")
             log.flush()
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -772,7 +819,7 @@ class Workflows:
                 pass
             self.runs[slug] = {"process": process, "log": log_path, "engine": engine, "mode": mode,
                                "started": time.time(), "handle": log, "label": clean(label, 200)}
-            threading.Thread(target=pump_stream, args=(process.stdout, log, stream_line if engine == "claude" else codex_line),
+            threading.Thread(target=pump_stream, args=(process.stdout, log, line_parser_for(engine)),
                              daemon=True).start()
             threading.Thread(target=self._finish, args=(slug, process, log, mode, after), daemon=True).start()
         return self.status(slug)

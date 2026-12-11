@@ -10,7 +10,7 @@ from pathlib import Path
 MANIFEST = "skill.json"
 STATES = ("Draft", "Testing", "Approved", "Published", "Disabled")
 CATEGORIES = ("analysis", "content", "character", "prompt", "rendering", "narration", "editing", "qc", "system", "other")
-ENGINES = ("claude", "codex")
+ENGINES = ("claude", "codex", "gemini")
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 VERSION = re.compile(r"^(\d{1,4})\.(\d{1,4})\.(\d{1,4})$")
 MAX_SKILL_MD = 200_000

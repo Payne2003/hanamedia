@@ -1772,7 +1772,7 @@ class Handler(BaseHTTPRequestHandler):
                 store.save_setting("claude_chat", body.get("chat") is not False)
             if "window" in body:
                 store.save_setting("claude_window", body.get("window") is not False)
-            if body.get("engine") in ("auto", "claude", "codex"):
+            if body.get("engine") in ("auto", "claude", "codex", "gemini"):
                 store.save_setting("claude_engine", body["engine"])
             return self.reply(status())
         if path == "/api/claude/folder":
@@ -1803,7 +1803,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(status())
         if path == "/api/claude/send" and body.get("workflow") == "universal" and body.get("multi") and self.can_workflow("universal"):
             # Gửi hàng loạt: chọn nhiều video → chép hết vào input/ (kèm điểm cắt + tờ ảnh). Người dùng tự mở từng đoạn chat
-            # Claude / Codex và chạy từng dự án theo tên (nút "Chép lệnh" của từng dự án).
+            # Claude / Codex / Gemini CLI và chạy từng dự án theo tên (nút "Chép lệnh" của từng dự án).
             videos = [str(v) for v in (body.get("paths") or [])][:100] or self.pick_videos()
             if not videos:
                 return self.reply(dict(status(), sent=None))
@@ -1837,7 +1837,7 @@ class Handler(BaseHTTPRequestHandler):
                 slug = "wildlife"
             engine = agent_cli.pick(store.setting("claude_engine") or "auto")
             if not engine:
-                raise ValueError("Máy chưa có Claude Code hay Codex. Bấm Kiểm tra máy để cài và đăng nhập.")
+                raise ValueError("Máy chưa có Claude Code, Codex hay Gemini CLI. Bấm Kiểm tra máy để cài và đăng nhập.")
             self.server.workflows.open_chat(slug, engine)
             return self.reply({"ok": True, "engine": engine})
         if path == "/api/claude/machine":

@@ -308,7 +308,7 @@ class StudioV2Workspace(QWidget):
         pbox, pbl = section("Phân tuyến AI Model Provider theo nhóm Agent (dùng KeyVault hiện có)")
         self.routing_combos: dict[str, QComboBox] = {}
         pgrid = QGridLayout()
-        providers_list = ["local_deterministic", "gemini", "openai", "claude", "cli", "local_vision"]
+        providers_list = ["local_deterministic", "gemini_cli", "cli", "gemini", "openai", "claude", "local_vision"]
         groups = [
             ("video_analysis", "Phân tích Video/Audio (A02, A05, A13, A14):"),
             ("planning", "Lập kế hoạch & Kịch bản (A01, A03, A04, A06–A08):"),

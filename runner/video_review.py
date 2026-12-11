@@ -31,7 +31,7 @@ CREATE INDEX IF NOT EXISTS video_review_job ON video_review(job_id);
 CREATE INDEX IF NOT EXISTS video_review_status ON video_review(status);
 """
 
-CLI_PROVIDERS = ("cli", "claude_cli", "codex_cli")
+CLI_PROVIDERS = ("cli", "claude_cli", "codex_cli", "gemini_cli")
 API_PROVIDERS = ("gemini", "chatgpt", "claude")
 PROVIDERS = CLI_PROVIDERS + API_PROVIDERS
 DEFAULTS = {"enabled": False, "provider": "cli", "min_score": 70, "auto_retry": False, "max_retries": 0}
@@ -104,7 +104,7 @@ def save_settings(store, body):
             current[key] = body[key] is True
     if "provider" in body:
         if body["provider"] not in PROVIDERS:
-            raise ValueError("AI kiểm duyệt phải là Claude Code / Codex trên máy, Gemini, ChatGPT hoặc Claude.")
+            raise ValueError("AI kiểm duyệt phải là Claude Code / Codex / Gemini CLI trên máy, Gemini, ChatGPT hoặc Claude.")
         current["provider"] = body["provider"]
     for key, low, high, name in (("min_score", 0, 100, "Điểm đạt"), ("max_retries", 0, 5, "Số lần tạo lại")):
         if key in body:

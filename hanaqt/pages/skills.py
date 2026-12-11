@@ -102,7 +102,12 @@ def fmt(v):
 
 def sync_count(s):
     d = (s or {}).get("done")
-    return f"Claude {d.get('claude')}, Codex {d.get('codex')}" if d else "—"
+    if not d:
+        return "—"
+    parts = [f"Claude {d.get('claude')}", f"Codex {d.get('codex')}"]
+    if "gemini" in d:
+        parts.append(f"Gemini {d.get('gemini')}")
+    return ", ".join(parts)
 
 
 def rich(text, kind=None):
@@ -137,6 +142,7 @@ def engine_combo(value="codex"):
     c = QComboBox()
     c.addItem("Claude Code", "claude")
     c.addItem("Codex", "codex")
+    c.addItem("Gemini CLI", "gemini")
     c.setCurrentIndex(max(0, c.findData(value)))
     return c
 
@@ -536,14 +542,14 @@ class SkillsPage(Page):
                                StatCard("layers", "Dự án", str(c.get("projects", 0))),
                                StatCard("shield", "Xung đột", str(c.get("conflicts", 0)))))
         checks = env.get("checks") or []
-        # như ảnh: Claude Code, Codex, Python Runtime; công cụ khác chỉ hiện khi thiếu
-        shown = sorted([x for x in checks if x.get("key") in ("claude", "codex", "python")],
-                       key=lambda x: ("claude", "codex", "python").index(x.get("key"))) + \
-                [x for x in checks if x.get("key") not in ("claude", "codex", "python") and not x.get("ok")]
+        # Claude Code, Codex, Gemini CLI, Python Runtime; công cụ khác chỉ hiện khi thiếu
+        shown = sorted([x for x in checks if x.get("key") in ("claude", "codex", "gemini", "python")],
+                       key=lambda x: ("claude", "codex", "gemini", "python").index(x.get("key"))) + \
+                [x for x in checks if x.get("key") not in ("claude", "codex", "gemini", "python") and not x.get("ok")]
         box, bl = section("Môi trường Engine")
         for chk in shown:
             key = chk.get("key")
-            if key in ("claude", "codex"):
+            if key in ("claude", "codex", "gemini"):
                 sub = ("CLI đã sẵn sàng" if chk.get("login") is not False else "CLI chưa đăng nhập") if chk.get("ok") else "Chưa cài"
                 if chk.get("login") is True:
                     sub = "CLI đã đăng nhập"
@@ -555,7 +561,7 @@ class SkillsPage(Page):
             else:
                 name, sub = chk.get("name"), str(chk.get("note") or "Chưa cài")[:70]
                 pill = ("Chưa có", "danger" if chk.get("required") else "muted")
-            t = self._tile("terminal" if key in ("claude", "codex") else "monitor", str(name or ""), sub, pill)
+            t = self._tile("terminal" if key in ("claude", "codex", "gemini") else "monitor", str(name or ""), sub, pill)
             t.setToolTip(str(chk.get("version") or chk.get("note") or ""))
             bl.addWidget(t)
         chk_btn = button("Kiểm tra môi trường", icon="refresh", slot=lambda: self.run(
@@ -739,7 +745,7 @@ class SkillsPage(Page):
         lay.addWidget(label(str(m.get("name") or ""), "h3"))
         lay.addWidget(label(str(m.get("description") or ""), "muted"))
         wf_names = {x.get("slug"): x.get("name") for x in (self.info or {}).get("workflows") or []}
-        engines = {"claude": "Claude Code", "codex": "Codex"}
+        engines = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}
         for k, v in (("Workflow", wf_names.get(sid.split("/")[0], sid.split("/")[0])), ("Phiên bản", m.get("version")),
                      ("Manifest", "skill.json"), ("Nguồn", "SKILL.md"),
                      ("Kết nối", " / ".join(engines.get(e, e) for e in m.get("engines") or []) or "—")):
@@ -998,7 +1004,7 @@ class SkillsPage(Page):
             i = box.count() - 1
         box.setCurrentIndex(i)
         box.setToolTip("Chọn sẵn hoặc gõ tên model (vd opus, sonnet, hoặc mã model đầy đủ).")
-        name = "Claude Code" if key == "claude" else "Codex"
+        name = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}.get(key, key)
 
         def value():
             text = box.currentText().strip()
@@ -1017,12 +1023,12 @@ class SkillsPage(Page):
     def build_installer(self, d):
         w, lay = self.page()
         checks = d["env"].get("checks") or []
-        engines = [c for c in checks if c.get("key") in ("claude", "codex")]
+        engines = [c for c in checks if c.get("key") in ("claude", "codex", "gemini")]
         conflicts = d["conflicts"].get("conflicts") or []
         verify = d.get("verify") or []
         synced = {v.get("skill") for v in verify} - {v.get("skill") for v in verify if not v.get("ok")}
         ready = sum(1 for c in engines if c.get("ok") and c.get("login") is not False)
-        lay.addWidget(stat_row(StatCard("terminal", "Engine sẵn sàng", f"{ready}/{len(engines) or 2}"),
+        lay.addWidget(stat_row(StatCard("terminal", "Engine sẵn sàng", f"{ready}/{len(engines) or 3}"),
                                StatCard("box", "Kỹ năng đồng bộ", str(len(synced))),
                                StatCard("shield", "Xung đột", str(len(conflicts)))))
 
@@ -1061,11 +1067,11 @@ class SkillsPage(Page):
                 b.setProperty("small", True)
                 items.append(b)
             bl.addWidget(row(*items))
-            if c.get("ok") and c["key"] in ("claude", "codex"):
+            if c.get("ok") and c["key"] in ("claude", "codex", "gemini"):
                 bl.addWidget(self._model_row(c["key"], d.get("models") or {}))
         # công cụ nền (Python, FFmpeg…) chỉ hiện khi còn thiếu — đủ rồi thì xem ở Tổng quan Engine
         for c in checks:
-            if c.get("key") in ("claude", "codex") or c.get("ok"):
+            if c.get("key") in ("claude", "codex", "gemini") or c.get("ok"):
                 continue
             bl.addWidget(self._tile("monitor", f"{c.get('name')}" + (" · bắt buộc" if c.get("required") else ""),
                                     str(c.get("note") or "Chưa có trên máy"), ("Chưa có", "danger" if c.get("required") else "muted")))
@@ -1075,7 +1081,7 @@ class SkillsPage(Page):
                 set_icon(b, "download", "text")
                 b.setProperty("small", True)
                 bl.addWidget(row(b))
-        hint = label("Đăng nhập mở cửa sổ chính thức của Claude Code / Codex; tool không đọc, không lưu mật khẩu hay mã xác minh.", "small")
+        hint = label("Đăng nhập mở cửa sổ chính thức của Claude Code / Codex / Gemini CLI; tool không đọc, không lưu mật khẩu hay mã xác minh.", "small")
         bl.addWidget(hint)
         bl.addStretch(1)
         top.addWidget(box, 1)
@@ -1110,7 +1116,12 @@ class SkillsPage(Page):
 
         # ---- đồng bộ được bảo vệ ----
         box, bl = section("Đồng bộ được bảo vệ")
-        names = {"claude": ("Claude Code", ".claude/skills"), "agents": ("Codex", ".agents/skills"), "codex": ("Codex global", "~/.codex/skills")}
+        names = {
+            "claude": ("Claude Code", ".claude/skills"),
+            "agents": ("Codex / Gemini (chuẩn mở)", ".agents/skills"),
+            "gemini": ("Gemini CLI", ".gemini/skills"),
+            "codex": ("Codex global", "~/.codex/skills"),
+        }
         t = table(["ĐÍCH ĐỒNG BỘ", "PHIÊN BẢN", "TRẠNG THÁI", "XÁC MINH"], stretch_col=1)
         t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         style_rows = []
@@ -1151,7 +1162,7 @@ class SkillsPage(Page):
                      lambda _r: self.render())
         sync_btn = self.pbtn("  Đồng bộ ngay", "sync", do_sync, primary=True)
         set_icon(sync_btn, "refresh", "accent_text")
-        sync_btn.setToolTip("Chép kỹ năng của workflow đang chọn tới .claude/skills, .agents/skills và ~/.codex/skills, rồi xác minh. "
+        sync_btn.setToolTip("Chép kỹ năng của workflow đang chọn tới .claude/skills, .agents/skills, .gemini/skills và ~/.codex/skills, rồi xác minh. "
                             "Bản người dùng đã sửa tay không bị ghi đè.")
         foot.addWidget(sync_btn, 0, Qt.AlignVCenter)
         bl.addLayout(foot)
@@ -1248,7 +1259,7 @@ class SkillsPage(Page):
             ml.setSpacing(8)
             en = Switch(checked=on)
             eng = QComboBox()
-            for e, t in (("auto", "Tự động"), ("claude", "Claude Code"), ("codex", "Codex")):
+            for e, t in (("auto", "Tự động"), ("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini CLI")):
                 eng.addItem(t, e)
             eng.setCurrentIndex(max(0, eng.findData(a.get("engine"))))
             order = QSpinBox()
@@ -2203,6 +2214,7 @@ class SkillsPage(Page):
         eng.addItem("Tất cả engine", "")
         eng.addItem("Claude Code", "claude")
         eng.addItem("Codex", "codex")
+        eng.addItem("Gemini CLI", "gemini")
         eng.setCurrentIndex(max(0, eng.findData(self.ui.get("log_eng", ""))))
         running = sum(1 for t in tasks if t.get("state") == "Running")
         lay.addWidget(row(search, eng, None, self.holder(Pill(f"● {running} tác vụ đang chạy", "accent" if running else "muted")),
@@ -2210,7 +2222,7 @@ class SkillsPage(Page):
         box, bl = section("Tác vụ gần đây")
         holder = QVBoxLayout()
         bl.addLayout(holder)
-        names = {"claude": "Claude Code", "codex": "Codex"}
+        names = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}
 
         def refill():
             self.ui.update(log_q=search.text(), log_eng=eng.currentData() or "")

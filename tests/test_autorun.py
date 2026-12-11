@@ -111,7 +111,7 @@ class AutoRunTests(unittest.TestCase):
                     break
                 time.sleep(.02)
             self.assertFalse(runner.history[0]["ok"])
-            self.assertIn("Claude Code hay Codex", runner.history[0]["message"])
+            self.assertIn("Claude Code, Codex hay Gemini CLI", runner.history[0]["message"])
 
 
 @unittest.skipIf(sys.platform == "win32", "dùng script shell giả")

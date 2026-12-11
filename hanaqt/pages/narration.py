@@ -228,8 +228,8 @@ class NarrationPage(Page):
         self.tabs.set_options([(w.get("slug"), w.get("name") or w.get("slug")) for w in self.flows["list"]] or [(NR_SLUG, "Thoại phim")],
                               NR_SLUG)
         eng = self.flows["engines"]
-        self.run_btn.setEnabled(ok and bool(eng.get("claude") or eng.get("codex")))
-        self.run_btn.setToolTip("" if self.run_btn.isEnabled() else "Máy này chưa có Claude Code hay Codex.")
+        self.run_btn.setEnabled(ok and bool(eng.get("claude") or eng.get("codex") or eng.get("gemini")))
+        self.run_btn.setToolTip("" if self.run_btn.isEnabled() else "Máy này chưa có Claude Code, Codex hay Gemini CLI.")
         if ok:
             self.refresh()
 
@@ -481,7 +481,7 @@ class NarrationPage(Page):
 
     def run_workflow(self):
         eng = self.flows["engines"]
-        engine = "claude" if eng.get("claude") else "codex"
+        engine = "claude" if eng.get("claude") else ("codex" if eng.get("codex") else "gemini")
 
         def done(r):
             self._got_status(r)

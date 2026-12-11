@@ -106,11 +106,12 @@ class InstallerTests(unittest.TestCase):
         live.mkdir(parents=True)
         (live / "SKILL.md").write_text(skill_text("writer", "v1"), encoding="utf-8")
         done = self.flows.sync("thu")
-        self.assertEqual(done, {"claude": 1, "codex": 1, "zip": 1})
+        self.assertEqual(done, {"claude": 1, "codex": 1, "gemini": 1, "zip": 1})
         claude = self.home / ".claude" / "skills" / "writer"
         agents = self.home / ".agents" / "skills" / "writer"
+        gemini = self.home / ".gemini" / "skills" / "writer"
         legacy = self.user / ".codex" / "skills" / "writer"
-        for path in (claude, agents, legacy):
+        for path in (claude, agents, gemini, legacy):
             self.assertTrue((path / "SKILL.md").is_file(), path)
         # người dùng sửa tay bản Claude Code; bản nguồn cũng đổi
         (claude / "SKILL.md").write_text(skill_text("writer", "SỬA TAY"), encoding="utf-8")

@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS reference_qc_token ON reference_qc(image_token);
 CREATE INDEX IF NOT EXISTS reference_qc_status ON reference_qc(status);
 """
 
-CLI_PROVIDERS = ("cli", "claude_cli", "codex_cli")  # Claude Code / Codex trên máy: đăng nhập của CLI, không cần khóa API
+CLI_PROVIDERS = ("cli", "claude_cli", "codex_cli", "gemini_cli")  # Claude Code / Codex / Gemini CLI trên máy: đăng nhập của CLI, không cần khóa API
 API_PROVIDERS = ("gemini", "chatgpt", "claude")
 PROVIDERS = CLI_PROVIDERS + API_PROVIDERS
 SETTINGS_REV = 2  # bản 2: mặc định QC bằng CLI trên máy (bản trước mặc định khóa API, hay báo "chưa cấu hình khóa")

@@ -167,7 +167,7 @@ class SkillCenter:
 
     def do_models_save(self, body, role):
         from .. import agent_cli
-        values = {k: body.get(k) for k in ("claude", "codex") if k in body}
+        values = {k: body.get(k) for k in ("claude", "codex", "gemini") if k in body}
         saved = agent_cli.save_models(self.workflows.home, values)
         self.registry.audit(role, "models", " · ".join(f"{k}={v or 'mặc định'}" for k, v in saved.items()))
         return {"ok": True, "models": saved}
