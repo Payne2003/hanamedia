@@ -43,8 +43,9 @@ AGENTS_TEXT = """# Thư mục HanaMedia (dùng chung với tool HanaMedia)
 Dành cho Claude hoặc Codex khi được yêu cầu "Chạy hanamedia-wildlife-workflow":
 - Video cần làm nằm trong input/ (<ten-ngan>.mp4), kèm <ten-ngan>_cuts.txt (điểm cắt tool đo) nếu có.
 - Nếu có thư mục input/<ten-ngan>_pack/ thì tool đã đo sẵn: shots.txt, sheets/*.jpg + sheets.txt (3 khung mỗi cảnh),
+  sheet_matrix_manifest.json (ma trận tờ ảnh: cứ 3 ảnh liên tiếp cột 1–3 rồi cột 4–6, từng hàng từ trên xuống dưới = 1 cảnh / 1 prompt),
   motion.txt, groups.json (gộp cảnh 8–10 giây đúng script Lock 01). Dùng luôn các file này, không cần cài Python /
-  opencv. Xem đủ TẤT CẢ các tờ ảnh trong sheets/.
+  opencv. Xem đủ TẤT CẢ các tờ ảnh trong sheets/. Khi chạy chế độ Ma trận Tờ ảnh (3 ảnh = 1 prompt), tạo ĐỦ 1 prompt cho mỗi cụm 3 ảnh không đen trong sheet_matrix_manifest.json, không bỏ sót cụm nào.
 - Ghi kết quả vào output/<ten-ngan>/: Wildlife_Prompts_EN_<ten-ngan>.txt (mỗi dòng một cảnh, dòng N = cảnh N)
   và hanamedia_<ten-ngan>.json nếu làm được. Tool tự đưa prompt vào hàng đợi Studio khi thấy file.
   KHÔNG ghi kết quả (phân tích, prompt, hanamedia_*.json, kịch bản) vào input/ — input/ chỉ để đọc video và gói _pack của tool.
@@ -520,10 +521,17 @@ def build_pack(source, target, cuts, duration, stop=None, status=lambda text: No
         lines.append(f"{number + 1}\t{start:.1f}-{end:.1f}\t" + (f"tb={mean:.3f} max={peak:.3f}" if values else "na")
                      + f"\t{motion_label(mean)}")
     (target / "motion.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    from .sheet_matrix import build_pack_matrix_manifest
+    (target / "sheet_matrix_manifest.json").write_text(
+        json.dumps(build_pack_matrix_manifest(shots, sheet_scenes=SHEET_SCENES), ensure_ascii=False, indent=1),
+        encoding="utf-8",
+        newline="\n",
+    )
     (target / "README.txt").write_text(
         "Dữ liệu HanaMedia đo sẵn cho video này (không cần Python / opencv):\n"
         "- shots.txt: cảnh, giây đầu, giây cuối, độ dài (thay cho Bước 2–3 của kỹ năng phân tích).\n"
         "- sheets/*.jpg + sheets.txt: tờ ảnh liên hoàn, mỗi cảnh tối đa 3 khung KHÁC NHAU (đầu/giữa/cuối), mỗi ô có nhãn «C<cảnh> giây». Xem TẤT CẢ các tờ.\n"
+        "- sheet_matrix_manifest.json: bảng ma trận tờ ảnh (cứ 3 ảnh liên tiếp: cột 1–3 rồi cột 4–6, hết hàng trên xuống hàng dưới = 1 prompt tạo video).\n"
         "- frames.txt / frames.json: số cảnh + giây thật + vị trí ô của từng ảnh (để đối chiếu diễn biến theo thứ tự thời gian).\n"
         "- motion.txt: độ chuyển động trong khung từng cảnh (tĩnh / chậm / vừa / nhanh). CHỈ là gợi ý chỗ cần xem: máy lia / rung làm cả khung đổi,\n"
         "  con vật động nhỏ vẫn có thể quan trọng dù điểm thấp.\n"

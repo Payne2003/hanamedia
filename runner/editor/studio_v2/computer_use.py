@@ -60,7 +60,53 @@ FORBIDDEN_TEXT_PATTERNS = (
     "buy pro", "subscribe pro", "purchase", "checkout", "pay now", "publish to tiktok", "upload video",
 )
 
-VERIFIED_SYSTEM_DIALOG_TITLES = ("open", "save as", "select folder", "choose file", "mở", "lưu")
+VERIFIED_SYSTEM_DIALOG_TITLES = (
+    "open", "save as", "select folder", "choose file", "import",
+    "mở", "lưu", "chọn tệp", "chọn thư mục", "nhập",
+)
+
+
+def set_clipboard_text(text: str) -> bool:
+    """Copy Unicode text (including Vietnamese Windows file paths) to OS clipboard cleanly."""
+    value = str(text or "")
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        CF_UNICODETEXT = 13
+        GMEM_MOVEABLE = 0x0002
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+        kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        user32.SetClipboardData.restype = wintypes.HANDLE
+
+        data = value.encode("utf-16-le") + b"\x00\x00"
+        if not user32.OpenClipboard(None):
+            return False
+        try:
+            user32.EmptyClipboard()
+            hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+            if not hmem:
+                return False
+            ptr = kernel32.GlobalLock(hmem)
+            if not ptr:
+                return False
+            try:
+                ctypes.memmove(ptr, data, len(data))
+            finally:
+                kernel32.GlobalUnlock(hmem)
+            return bool(user32.SetClipboardData(CF_UNICODETEXT, hmem))
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return False
 
 
 @dataclass
@@ -488,7 +534,8 @@ class CapCutWindowDetector:
 
     def find_verified_dialog(self) -> WindowInfo | None:
         for w in self.list_windows():
-            if w.is_dialog:
+            low = (w.title or "").strip().lower()
+            if w.is_dialog or any(low == d or low.startswith(d + " ") for d in VERIFIED_SYSTEM_DIALOG_TITLES):
                 return w
         return None
 
@@ -539,20 +586,24 @@ class UIElementDetector:
 
     # Normalized fallback zones inside CapCut Desktop window (always combined with visual re-grounding)
     CAPCUT_ZONES: dict[str, tuple[float, float]] = {
-        "media_panel": (0.14, 0.25),
-        "import_button": (0.12, 0.22),
-        "preview_canvas": (0.50, 0.28),
-        "inspector_panel": (0.86, 0.28),
-        "timeline_area": (0.50, 0.78),
-        "timeline_video_v1": (0.45, 0.76),
-        "timeline_audio_a1": (0.45, 0.86),
-        "timeline_playhead": (0.35, 0.64),
-        "export_button": (0.94, 0.04),
-        "text_tab": (0.15, 0.06),
-        "audio_tab": (0.09, 0.06),
-        "effects_tab": (0.27, 0.06),
-        "transitions_tab": (0.33, 0.06),
-        "adjustments_tab": (0.40, 0.06),
+        "media_tab": (0.025, 0.068),
+        "audio_tab": (0.060, 0.068),
+        "text_tab": (0.088, 0.068),
+        "stickers_tab": (0.116, 0.068),
+        "effects_tab": (0.145, 0.068),
+        "transitions_tab": (0.175, 0.068),
+        "captions_tab": (0.205, 0.068),
+        "filters_tab": (0.235, 0.068),
+        "adjustments_tab": (0.264, 0.068),
+        "media_panel": (0.12, 0.22),
+        "import_button": (0.18, 0.35),
+        "preview_canvas": (0.50, 0.38),
+        "inspector_panel": (0.86, 0.35),
+        "timeline_area": (0.35, 0.85),
+        "timeline_video_v1": (0.35, 0.85),
+        "timeline_audio_a1": (0.35, 0.92),
+        "timeline_playhead": (0.22, 0.78),
+        "export_button": (0.925, 0.020),
     }
 
     def __init__(self, vision: DesktopVisionService):
@@ -929,11 +980,15 @@ class DesktopActionExecutor:
         # 2. UNDERSTAND & 3. PLAN
         trace.extend(["UNDERSTAND", "PLAN"])
         self._emit_cursor(action.agent_id, "PLANNING", action.target_coords, action.action_type)
-        element_name = action.payload.get("element") or action.payload.get("element_anchor")
+        element_name = action.payload.get("element") or action.payload.get("element_anchor") or action.payload.get("from_element")
         if action.target_coords is None and element_name and capcut is not None:
             loc = self.element_detector.locate(str(element_name), capcut, screenshot=before_snap.get("image"))
             if loc["found"]:
                 action.target_coords = (loc["x"], loc["y"])
+        if action.end_coords is None and action.payload.get("to_element") and capcut is not None:
+            loc_end = self.element_detector.locate(str(action.payload["to_element"]), capcut, screenshot=before_snap.get("image"))
+            if loc_end["found"]:
+                action.end_coords = (loc_end["x"], loc_end["y"])
 
         # 4. VALIDATE
         trace.append("VALIDATE")
@@ -966,7 +1021,13 @@ class DesktopActionExecutor:
 
                 # 7. EXECUTE
                 trace.append("EXECUTE")
-                if capcut is not None and not capcut.focused and action.action_type in ("click", "double_click", "right_click", "drag", "scroll", "keypress", "hotkey", "type_text", "paste_text"):
+                is_dialog_target = action.target_window == "SystemDialog"
+                if is_dialog_target:
+                    dlg = self.window_detector.find_verified_dialog()
+                    if dlg is not None and not dlg.focused:
+                        self.window_detector.focus_window(dlg)
+                        time.sleep(0.05)
+                elif capcut is not None and not capcut.focused and action.action_type in ("click", "double_click", "right_click", "drag", "scroll", "keypress", "hotkey", "type_text", "paste_text"):
                     self.window_detector.focus_window(capcut)
                     time.sleep(0.05)
                 self._emit_cursor(action.agent_id, "CONTROLLING", action.target_coords, action.action_type)
@@ -974,7 +1035,7 @@ class DesktopActionExecutor:
 
                 # 8. WAIT_FOR_UI & 9. SCREENSHOT
                 trace.extend(["WAIT_FOR_UI", "SCREENSHOT"])
-                wait_sec = min(1.5, float(action.payload.get("wait_sec", 0.08)))
+                wait_sec = min(2.0, float(action.payload.get("wait_sec", 0.08)))
                 if wait_sec > 0:
                     time.sleep(wait_sec)
                 after_snap = self.screen_state.refresh(roi, force=True)
@@ -1044,6 +1105,10 @@ class DesktopActionExecutor:
         elif t == "type_text":
             self.keyboard.type_text(str(action.payload.get("text") or ""))
         elif t == "paste_text":
+            txt = str(action.payload.get("text") or "")
+            if txt:
+                set_clipboard_text(txt)
+                time.sleep(0.04)
             self.keyboard.hotkey(["ctrl", "v"])
         elif t == "focus_window":
             self.window_detector.focus_window(self.window_detector.find_capcut())

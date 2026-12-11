@@ -750,6 +750,99 @@ class TestStudioV2Integration(unittest.TestCase):
         page.close()
         app.processEvents()
 
+    def test_capcut_draft_generator_and_a09_live_media_import(self):
+        from unittest import mock
+        from runner.editor.studio_v2.capcut_draft import create_capcut_draft
+
+        # 1. Non-destructive CapCut Draft generation (V1/A1/A2/T1 + dict/float audio_gain + never overwrites)
+        drafts_root = self.root / "CapCut Drafts"
+        edl = {
+            "fps": 30,
+            "clips": [
+                {
+                    "target_track": "V1",
+                    "source_path": str(self.video_dir / "clip_01.mp4"),
+                    "source_start": 0.0,
+                    "source_end": 3.0,
+                    "timeline_start": 0.0,
+                    "timeline_end": 3.0,
+                    "playback_speed": 1.0,
+                    "audio_gain": {"original_db": -99.0},
+                },
+                {
+                    "target_track": "A1",
+                    "source_path": str(self.voice_dir / "voice_01.wav"),
+                    "source_start": 0.0,
+                    "source_end": 3.0,
+                    "timeline_start": 0.0,
+                    "timeline_end": 3.0,
+                    "playback_speed": 1.0,
+                    "audio_gain": {"gain_db": 0.0},
+                },
+                {
+                    "target_track": "A2",
+                    "source_path": str(self.music_dir / "bgm_01.wav"),
+                    "source_start": 0.0,
+                    "source_end": 3.0,
+                    "timeline_start": 0.0,
+                    "timeline_end": 3.0,
+                    "playback_speed": 1.0,
+                    "audio_gain": {"gain_db": -16.0},
+                },
+            ],
+        }
+        subs = [{"start": 0.0, "end": 2.5, "text": "Aircraft flying high"}]
+        d1 = create_capcut_draft(project_name="My CapCut Test", edl=edl, drafts_root=drafts_root, subtitles=subs)
+        d2 = create_capcut_draft(project_name="My CapCut Test", edl=edl, drafts_root=drafts_root, subtitles=subs)
+        self.assertNotEqual(d1["draft_dir"], d2["draft_dir"])
+        dc = json.loads(Path(d1["draft_content_path"]).read_text(encoding="utf-8"))
+        self.assertTrue((Path(d1["draft_dir"]) / "draft_meta_info.json").is_file())
+        self.assertTrue(Path(d1["srt_path"]).is_file())
+        self.assertEqual(len(dc["materials"]["videos"]), 1)
+        self.assertEqual(len(dc["materials"]["audios"]), 2)
+        self.assertEqual(len(dc["materials"]["texts"]), 1)
+
+        # 2. A09 live CapCut media import (Ctrl+I -> Open Dialog "Mở" -> paste folder -> paste files -> drag to V1)
+        svc = EditingStudioV2Service(self.root / "data_live_import")
+        capcut_win = WindowInfo(hwnd=101, title="CapCut - 1211", rect=Rect(0, 0, 1280, 720), focused=True)
+        open_dlg = WindowInfo(hwnd=202, title="Mở", rect=Rect(200, 150, 700, 450), focused=True)
+        recorded_ops: list[tuple[str, str, dict]] = []
+
+        def fake_exec(action):
+            recorded_ops.append((action.agent_id, action.action_type, dict(action.payload)))
+            return {"ok": True, "revision": 1, "latency_ms": 5.0, "verification": {"verified": True, "change_ratio": 0.05}}
+
+        svc.orchestrator.desktop_executor.window_detector = CapCutWindowDetector(lambda: [capcut_win, open_dlg])
+        svc.orchestrator.desktop_executor.execute = fake_exec
+        svc.orchestrator.desktop_executor.screen_state.refresh = lambda **_kw: {"ok": True, "revision": 1}
+
+        cfg = {
+            "script_text": "Scene 1: Aircraft flies.\nScene 2: Pilot checks gauges.",
+            "video_dir": str(self.video_dir),
+            "voice_dir": str(self.voice_dir),
+            "music_dir": str(self.music_dir),
+            "capcut_project_dir": str(drafts_root),
+            "output_dir": str(self.out_dir),
+            "aspect_ratio": "16:9",
+            "fps": 30,
+        }
+        proj = svc.create_project(name="Live Import Test", active_agent_count=20, config=cfg)
+        fake_env = {"capcut_detected": True, "real_desktop_available": True, "is_windows": True, "status": "READY_FOR_CAPCUT_DESKTOP"}
+        with mock.patch("runner.editor.studio_v2.agents.desktop_environment_status", return_value=fake_env), \
+             mock.patch("runner.editor.studio_v2.service.desktop_environment_status", return_value=fake_env):
+            res = svc.run_project(proj["project_id"], active_agent_count=20, execute_capcut_desktop=True, background=False)
+        self.assertEqual(res["status"], "completed")
+        a09_types = [op for aid, op, _p in recorded_ops if aid == "A09"]
+        self.assertIn("click", a09_types)
+        self.assertIn("hotkey", a09_types)
+        self.assertIn("paste_text", a09_types)
+        self.assertIn("keypress", a09_types)
+        self.assertIn("drag", a09_types)
+        # Verify A18 persisted the non-destructive CapCut Draft info
+        saved = svc.get_project(proj["project_id"])
+        self.assertTrue((saved.get("state") or {}).get("capcut_draft"))
+        self.assertTrue(Path(saved["state"]["capcut_draft"]["draft_content_path"]).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

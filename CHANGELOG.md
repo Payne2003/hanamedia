@@ -2,7 +2,19 @@
 
 Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chuẩn [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — Samwise Audit Fixes (Studio V2.0 Agent Chat, Retry/Re-run CapCut & Provider Persistence)
+## [Unreleased] — Contact Sheet Matrix Prompt Engine (3 Ảnh = 1 Prompt) & Real CapCut Desktop Import / Draft Generator
+
+### Added
+- **Chế độ Tờ ảnh → Prompt theo Ma trận 3 ảnh (`runner/sheet_matrix.py`, `app.py`, `hanaqt/pages/agents.py`, `runner/claude_bridge.py`, `runner/agent_rules.py`, `runner/skillcenter/v3/skills_catalog.py`)**:
+  - Đọc tờ ảnh (`sheets/sNN.jpg`, thư mục `_pack` hoặc bất kỳ ảnh lưới nào) theo đúng ma trận từ trái sang phải, từ trên xuống dưới: cứ **3 ảnh liên tiếp** (Hàng 1: Ô 1–3 → Prompt 1, Ô 4–6 → Prompt 2; Hàng 2: Ô 1–3 → Prompt 3...) tự động tạo đủ 100% prompt video tiếng Anh chuẩn kiểu đơn giản (`runner/simple_prompt.py`), tự bỏ qua cụm 3 ô đen ở cuối tờ và giữ nguyên cảnh ít khung (1–2 ảnh).
+  - Giao diện trực tiếp trong **Không gian Agent** (`hanaqt/pages/agents.py`): chọn nhiều tờ ảnh hoặc thư mục `_pack`, chỉnh ma trận (`Cột / Hàng tự động / Ảnh mỗi prompt = 3`), chọn AI Provider (Vision API hoặc CLI), thanh tiến độ trực tiếp, bảng prompt sửa được tại chỗ, chép toàn bộ và nút 1 chạm **Đưa hết vào Hàng đợi Studio** (tùy chọn kèm ảnh đầu cụm làm ảnh tham chiếu).
+  - Tích hợp sâu vào hệ thống Skill & Workflow: `build_pack` xuất `sheet_matrix_manifest.json`, bổ sung luật `SHEET_MATRIX` (`agent_rules.py` v7), đăng ký skill tích hợp #18 `sheet-matrix-prompt-v3` trong Skill Center V3 và bảo vệ nhóm API `/api/sheet-matrix/*` trong `runner/authz.py`.
+- **HANA AI Editing Studio V2.0 — Nhập nguồn thật vào CapCut Desktop & Tạo CapCut Draft không phá dữ liệu (`runner/editor/studio_v2/{capcut_draft,computer_use,agents}.py`, `hanaqt/pages/editor_studio_v2.py`)**:
+  - **A09 nhập nguồn thật**: chuyển đúng tab `Tệp phương tiện`, bấm `Ctrl+I` (dự phòng click vùng Nhập), nhận diện hộp thoại hệ thống tiếng Việt/Anh (`Mở` / `Open`), dán đường dẫn & tên file Unicode qua Win32 Clipboard (`CF_UNICODETEXT`), bấm `Ctrl+A` và kéo thả từ Media Bin xuống Timeline V1 + `Ctrl+B` cắt theo cảnh.
+  - **A18 xuất CapCut Draft hoàn chỉnh**: tự tạo thư mục dự án mới `<tên>_hana_<YYYYMMDD_HHMMSS>` trong thư mục `CapCut Drafts` (tự dò `D:/Capcut/CapCut Drafts` & `%LOCALAPPDATA%\CapCut\...`, không bao giờ sửa dự án đang mở) chứa đủ `draft_content.json` (V1 video, A1 voice, A2 nhạc ducking, T1 phụ đề chuẩn microsecond), `draft_meta_info.json` và `subtitles.srt`.
+  - Đảo thứ tự **6. Action Queue** hiển thị thao tác mới nhất lên đầu và hiện đường dẫn `CapCut Draft` ngay trên thanh Timeline.
+
+## [1.1.446] — Samwise Audit Fixes (Studio V2.0 Agent Chat, Retry/Re-run CapCut & Provider Persistence)
 
 ### Fixed
 - **HANA AI Editing Studio V2.0 — Sửa toàn bộ 5 phát hiện từ kiểm toán Samwise (`runner/editor/studio_v2/{providers,agents,service}.py`, `hanaqt/pages/editor_studio_v2.py`, `hanaqt/cursor_overlay.py`, `app.py`)**:

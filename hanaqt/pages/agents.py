@@ -10,8 +10,8 @@ import uuid
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QInputDialog, QLineEdit, QPlainTextEdit,
-                               QProgressBar, QSpinBox, QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLineEdit,
+                               QPlainTextEdit, QProgressBar, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from ..api import run_async
 from ..base import Page, scroll_page
@@ -294,17 +294,98 @@ class AgentsPage(Page):
         self.nr_panel.hide()
         lay.insertWidget(lay.count(), self.nr_panel)
 
+        # ---- Tờ ảnh → Prompt theo Ma trận (3 ảnh = 1 prompt) ----
+        self.sm_paths = []
+        self.sm_state = None
+        self._sm_polling = False
+        lay.addWidget(self._build_sheet_matrix())
+
         # ---- Claude / Codex ----
         lay.addWidget(self._build_claude())
         lay.addStretch(1)
 
         self.board_timer = QTimer(self, interval=3000, timeout=self.poll_agents)
+        self.sm_timer = QTimer(self, interval=1800, timeout=self.sm_poll)
         # Bản web chạy pollClaude mọi lúc (kể cả khi đang ở trang khác) để tự đưa kết quả vào Studio.
         self.claude_timer = QTimer(self, interval=6000, timeout=self.poll_claude)
         self.claude_timer.start()
         QTimer.singleShot(1500, self.poll_claude)
 
     # ------------------------------------------------------------------ dựng giao diện
+    def _build_sheet_matrix(self):
+        frame, l = card()
+        l.addWidget(label("Tờ ảnh → Prompt tạo video (Ma trận 3 ảnh)", "h2"))
+        l.addWidget(label(
+            "Đọc tờ ảnh theo đúng ma trận từ trái sang phải, từ trên xuống dưới: cứ 3 ảnh liên tiếp "
+            "(Hàng 1: Ô 1–3 → Prompt 1, Ô 4–6 → Prompt 2; Hàng 2: Ô 1–3 → Prompt 3...) tự động tạo đủ toàn bộ prompt video.",
+            "muted",
+        ))
+        self.sm_path_info = label("Chưa chọn tờ ảnh nào (hỗ trợ sheets/s01.jpg, thư mục _pack hoặc ảnh lưới bất kỳ).", "muted")
+        l.addWidget(self.sm_path_info)
+        l.addWidget(row(
+            button("Chọn tờ ảnh (.jpg/.png)", primary=True, icon="image", slot=self.sm_pick_files),
+            button("Chọn thư mục tờ ảnh / _pack", icon="folder", slot=self.sm_pick_folder),
+            button("Quét ma trận", icon="refresh", slot=self.sm_inspect),
+        ))
+
+        self.sm_cols = QSpinBox()
+        self.sm_cols.setRange(1, 24)
+        self.sm_cols.setValue(6)
+        self.sm_cols.setPrefix("Cột: ")
+        self.sm_rows = QSpinBox()
+        self.sm_rows.setRange(0, 60)
+        self.sm_rows.setValue(0)
+        self.sm_rows.setSpecialValueText("Hàng: Tự động")
+        self.sm_rows.setPrefix("Hàng: ")
+        self.sm_per = QSpinBox()
+        self.sm_per.setRange(1, 12)
+        self.sm_per.setValue(3)
+        self.sm_per.setPrefix("Ảnh/Prompt: ")
+        self.sm_provider = QComboBox()
+        for pid, text in (
+            ("auto", "AI: Tự động (Vision / CLI)"),
+            ("gemini", "Gemini API (Vision)"),
+            ("openai", "OpenAI API (Vision)"),
+            ("claude", "Claude API (Vision)"),
+            ("local_vision", "Local Vision (Ollama)"),
+            ("gemini_cli", "Gemini CLI"),
+            ("cli", "Claude Code / Codex CLI"),
+        ):
+            self.sm_provider.addItem(text, pid)
+        l.addWidget(row(self.sm_cols, self.sm_rows, self.sm_per, self.sm_provider))
+
+        self.sm_style = QLineEdit()
+        self.sm_style.setPlaceholderText("Ghi chú phong cách (tùy chọn): vd BBC wildlife realistic, natural daylight, fast action")
+        self.sm_attach_ref = QCheckBox("Kèm ảnh đầu cụm làm ảnh tham chiếu khi đưa vào Studio")
+        l.addWidget(row(self.sm_style, self.sm_attach_ref))
+
+        self.sm_summary = label("Sẵn sàng quét ma trận tờ ảnh.", "muted")
+        l.addWidget(self.sm_summary)
+        self.sm_bar = QProgressBar()
+        self.sm_bar.setRange(0, 100)
+        self.sm_bar.setValue(0)
+        self.sm_bar.setTextVisible(True)
+        l.addWidget(self.sm_bar)
+
+        self.sm_run_btn = button("Tạo hết prompt từ tờ ảnh", primary=True, icon="sparkles", slot=self.sm_generate)
+        self.sm_stop_btn = button("Dừng", slot=self.sm_stop)
+        self.sm_stop_btn.setEnabled(False)
+        self.sm_copy_btn = button("Chép tất cả prompt", icon="copy", slot=self.sm_copy_all)
+        self.sm_enqueue_btn = button("Đưa hết vào Hàng đợi Studio", icon="play", slot=self.sm_enqueue)
+        l.addWidget(row(self.sm_run_btn, self.sm_stop_btn, self.sm_copy_btn, self.sm_enqueue_btn))
+
+        self.sm_table = QTableWidget(0, 4)
+        self.sm_table.setHorizontalHeaderLabels(["#", "Vị trí ma trận", "Trạng thái", "Prompt tạo video (nhấp đúp để sửa)"])
+        self.sm_table.setMinimumHeight(210)
+        self.sm_table.verticalHeader().setVisible(False)
+        hdr = self.sm_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.Stretch)
+        l.addWidget(self.sm_table)
+        return frame
+
     def _build_claude(self):
         frame, l = card()
         self.claude_summary = label("Workflow Claude / Codex", "h2")
@@ -339,11 +420,13 @@ class AgentsPage(Page):
         self.load_workflows()
         self.render_agents()
         self.poll_agents()
+        self.sm_poll()
         self.board_timer.start()
 
     def on_hide(self):
         super().on_hide()
         self.board_timer.stop()
+        self.sm_timer.stop()
 
     def _async(self, fn, done=None, fail=None):
         return run_async(fn, done or (lambda _r: None), fail or (lambda e: self.toast(e, True)))
@@ -1233,3 +1316,202 @@ class AgentsPage(Page):
             copy_text(r.get("prompt") or "")
             self.toast("Đã chép lệnh. Mở Claude desktop với thư mục HanaMedia rồi dán vào.")
         self.wf_call("/api/workflows/prompt", {"mode": "run"}, done)
+
+    # ------------------------------------------------------------------ Tờ ảnh → Prompt (Ma trận 3 ảnh)
+    def sm_pick_files(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Chọn tờ ảnh (Contact Sheet)",
+            "",
+            "Ảnh tờ ảnh (*.jpg *.jpeg *.png *.webp *.bmp);;Tất cả (*.*)",
+        )
+        if not files:
+            return
+        self.sm_paths = list(files)
+        self.sm_path_info.setText(f"Đã chọn {len(self.sm_paths)} tờ ảnh: " + ", ".join(p.split("/")[-1].split("\\")[-1] for p in self.sm_paths[:4])
+                                  + ("…" if len(self.sm_paths) > 4 else ""))
+        self.sm_inspect()
+
+    def sm_pick_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục chứa tờ ảnh (sheets/ hoặc _pack)")
+        if not folder:
+            return
+        self.sm_paths = [folder]
+        self.sm_path_info.setText(f"Thư mục tờ ảnh: {folder}")
+        self.sm_inspect()
+
+    def sm_inspect(self):
+        if not self.sm_paths:
+            return self.toast("Hãy chọn tờ ảnh hoặc thư mục chứa tờ ảnh trước.", True)
+        body = {
+            "paths": self.sm_paths,
+            "cols": self.sm_cols.value(),
+            "rows": self.sm_rows.value(),
+            "frames_per_prompt": self.sm_per.value(),
+        }
+
+        def ok(r):
+            manifest = r.get("manifest") or {}
+            self._sm_render_manifest(manifest)
+            self.toast(f"Đã quét ma trận: {manifest.get('total_groups', 0)} cụm × {manifest.get('frames_per_prompt', 3)} ảnh = {manifest.get('total_groups', 0)} prompt.")
+
+        self._async(lambda: self.api.post("/api/sheet-matrix/inspect", body), ok)
+
+    def sm_generate(self):
+        if not self.sm_paths:
+            return self.toast("Hãy chọn tờ ảnh hoặc thư mục chứa tờ ảnh trước.", True)
+        body = {
+            "paths": self.sm_paths,
+            "cols": self.sm_cols.value(),
+            "rows": self.sm_rows.value(),
+            "frames_per_prompt": self.sm_per.value(),
+            "provider": self.sm_provider.currentData() or "auto",
+            "style_hint": self.sm_style.text().strip(),
+            "save_to_workspace": True,
+        }
+
+        def ok(r):
+            st = r.get("state") or {}
+            self._sm_render_state(st)
+            if not self.sm_timer.isActive():
+                self.sm_timer.start()
+            self.toast(f"Đang tạo {st.get('total', 0)} prompt theo ma trận {self.sm_per.value()} ảnh/prompt…")
+
+        self._async(lambda: self.api.post("/api/sheet-matrix/generate", body), ok)
+
+    def sm_stop(self):
+        self._async(lambda: self.api.post("/api/sheet-matrix/stop", {}), lambda r: self._sm_render_state(r.get("state") or {}))
+
+    def sm_poll(self):
+        if not self.api.ready or self._sm_polling:
+            return
+        self._sm_polling = True
+
+        def ok(r):
+            self._sm_polling = False
+            self._sm_render_state(r or {})
+
+        def fail(_e):
+            self._sm_polling = False
+
+        self._async(lambda: self.api.get("/api/sheet-matrix/status"), ok, fail)
+
+    def _sm_render_manifest(self, manifest):
+        sheets = manifest.get("sheets") or []
+        groups = manifest.get("groups") or []
+        per = manifest.get("frames_per_prompt") or 3
+        parts = [f"{s.get('name')} ({s.get('cols')}×{s.get('rows')} → {s.get('groups')} cụm)" for s in sheets[:4]]
+        self.sm_summary.setText(
+            f"Đã nhận diện {len(sheets)} tờ ảnh [{', '.join(parts)}{'…' if len(sheets) > 4 else ''}] · "
+            f"Ma trận {per} ảnh/prompt → {len(groups)} prompt tạo video."
+        )
+        self.sm_bar.setValue(0)
+        self.sm_bar.setFormat(f"0/{len(groups)} prompt")
+        self.sm_table.setRowCount(len(groups))
+        for r_idx, g in enumerate(groups):
+            it0 = QTableWidgetItem(str(g.get("index", r_idx + 1)))
+            it0.setFlags(it0.flags() & ~Qt.ItemIsEditable)
+            it1 = QTableWidgetItem(str(g.get("label") or ""))
+            it1.setFlags(it1.flags() & ~Qt.ItemIsEditable)
+            it2 = QTableWidgetItem("Chờ tạo")
+            it2.setFlags(it2.flags() & ~Qt.ItemIsEditable)
+            it3 = QTableWidgetItem("")
+            it3.setData(Qt.UserRole, g.get("first_frame_path") or "")
+            self.sm_table.setItem(r_idx, 0, it0)
+            self.sm_table.setItem(r_idx, 1, it1)
+            self.sm_table.setItem(r_idx, 2, it2)
+            self.sm_table.setItem(r_idx, 3, it3)
+
+    def _sm_render_state(self, st):
+        self.sm_state = st
+        status = str(st.get("status") or "idle")
+        running = status in ("running", "stopping")
+        self.sm_run_btn.setEnabled(not running)
+        self.sm_stop_btn.setEnabled(running)
+        if running:
+            if not self.sm_timer.isActive():
+                self.sm_timer.start()
+        elif self.sm_timer.isActive():
+            self.sm_timer.stop()
+
+        results = st.get("results") or []
+        total = int(st.get("total") or len(results))
+        done = int(st.get("done") or 0)
+        failed = int(st.get("failed") or 0)
+        if total > 0:
+            pct = int(round((done + failed) * 100 / total))
+            self.sm_bar.setValue(min(100, pct))
+            self.sm_bar.setFormat(f"{done}/{total} prompt xong" + (f" ({failed} lỗi)" if failed else ""))
+        elif not results:
+            return
+
+        label_map = {
+            "idle": "Sẵn sàng",
+            "running": f"Đang tạo prompt {st.get('current_index', 0)}/{total} ({st.get('current_label', '')}) qua {st.get('active_provider', '')}…",
+            "stopping": "Đang dừng…",
+            "stopped": f"Đã dừng ({done}/{total} prompt).",
+            "completed": f"Hoàn tất {done}/{total} prompt! File JSON: {st.get('output_json', '')}",
+            "completed_with_errors": f"Xong {done}/{total} prompt, {failed} cụm lỗi. File JSON: {st.get('output_json', '')}",
+            "failed": f"Lỗi: {st.get('error') or 'Không tạo được prompt.'}",
+        }
+        self.sm_summary.setText(label_map.get(status, status))
+
+        if results:
+            # Preserve user edits if user isn't currently generating
+            if self.sm_table.rowCount() != len(results):
+                self.sm_table.setRowCount(len(results))
+            for r_idx, item in enumerate(results):
+                it0 = QTableWidgetItem(str(item.get("index", r_idx + 1)))
+                it0.setFlags(it0.flags() & ~Qt.ItemIsEditable)
+                it1 = QTableWidgetItem(str(item.get("label") or ""))
+                it1.setFlags(it1.flags() & ~Qt.ItemIsEditable)
+                st_txt = {
+                    "pending": "Chờ",
+                    "running": "Đang viết…",
+                    "done": "Xong",
+                    "failed": f"Lỗi: {str(item.get('error') or '')[:40]}",
+                }.get(item.get("status"), str(item.get("status") or ""))
+                it2 = QTableWidgetItem(st_txt)
+                it2.setFlags(it2.flags() & ~Qt.ItemIsEditable)
+                existing_item = self.sm_table.item(r_idx, 3)
+                existing_txt = existing_item.text() if existing_item is not None else ""
+                prompt_val = str(item.get("prompt") or "")
+                if prompt_val or not existing_txt:
+                    it3 = QTableWidgetItem(prompt_val)
+                    it3.setData(Qt.UserRole, item.get("first_frame_path") or "")
+                    self.sm_table.setItem(r_idx, 3, it3)
+                self.sm_table.setItem(r_idx, 0, it0)
+                self.sm_table.setItem(r_idx, 1, it1)
+                self.sm_table.setItem(r_idx, 2, it2)
+
+    def _sm_collect_table_items(self):
+        items = []
+        for r_idx in range(self.sm_table.rowCount()):
+            cell = self.sm_table.item(r_idx, 3)
+            txt = (cell.text() if cell is not None else "").strip()
+            if txt:
+                items.append({
+                    "prompt": txt,
+                    "first_frame_path": str(cell.data(Qt.UserRole) or "") if cell is not None else "",
+                })
+        return items
+
+    def sm_copy_all(self):
+        items = self._sm_collect_table_items()
+        if not items:
+            return self.toast("Chưa có prompt nào trong bảng để chép.", True)
+        copy_text("\n".join(x["prompt"] for x in items))
+        self.toast(f"Đã chép {len(items)} prompt vào clipboard.")
+
+    def sm_enqueue(self):
+        items = self._sm_collect_table_items()
+        if not items:
+            return self.toast("Chưa có prompt nào để đưa vào Hàng đợi Studio.", True)
+        body = {"items": items, "attach_first_frame": self.sm_attach_ref.isChecked()}
+
+        def ok(r):
+            self.toast(f"Đã đưa {r.get('enqueued', 0)} prompt vào Hàng đợi Studio (chế độ {r.get('mode', 'text')})!")
+            self.window.show_page("studio")
+
+        self._async(lambda: self.api.post("/api/sheet-matrix/enqueue", body), ok)
+

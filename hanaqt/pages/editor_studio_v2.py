@@ -607,9 +607,11 @@ class StudioV2Workspace(QWidget):
         tasks = proj.get("tasks") or []
         done_t = sum(1 for t in tasks if t.get("status") == "COMPLETED")
         fail_t = sum(1 for t in tasks if t.get("status") == "FAILED")
+        draft = st.get("capcut_draft") or {}
+        draft_txt = f" | CapCut Draft: {draft.get('draft_dir')}" if draft.get("draft_dir") else ""
         self.timeline_summary_lbl.setText(
             f"EDL: {len(clips)} clips | {edl.get('total_frames', 0)} frames ({edl.get('total_timecode', '00:00:00:00')} @ {edl.get('fps', 30)}fps) | "
-            f"Tác vụ hoàn thành: {done_t}/{len(tasks)} | Lỗi: {fail_t}"
+            f"Tác vụ hoàn thành: {done_t}/{len(tasks)} | Lỗi: {fail_t}{draft_txt}"
         )
         fill(self.timeline_tbl, [
             [
@@ -627,8 +629,8 @@ class StudioV2Workspace(QWidget):
             for c in clips
         ])
 
-        # 6. Update Action Queue
-        actions = proj.get("actions") or []
+        # 6. Update Action Queue (newest actions on top)
+        actions = list(reversed(proj.get("actions") or []))
         fill(self.action_tbl, [
             [
                 a.get("action_id", ""),
