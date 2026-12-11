@@ -2,7 +2,20 @@
 
 Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chuẩn [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — Auto-Upgrade Workflow Skills (1.0.0 → 3.0.0/4.0.0) & Auto-Sync V3 to Claude Code / Codex
+## [Unreleased] — HANA AI EDITING STUDIO V2.0 (20-Agent Multi-Agent Visual CapCut Editing System)
+
+### Added
+- **HANA AI EDITING STUDIO V2.0 (`runner/editor/studio_v2/`, `hanaqt/pages/editor_studio_v2.py`, `hanaqt/cursor_overlay.py`)**:
+  - **20 AI Agents chuyên môn hóa (`A01`–`A20`)** & `MasterOrchestrator` hỗ trợ cấu hình `1 / 3 / 5 / 10 / 20` worker hoạt động, phân tích song song (`ThreadPoolExecutor`), thực thi desktop tuần tự, lập lịch DAG có phát hiện deadlock & xung đột, retry giới hạn, checkpoint/resume và **20 luồng chat độc lập** dùng chung bộ nhớ SQLite WAL.
+  - **Visual Computer Use Engine (15 thành phần, 16 action, pipeline 12 bước)**: `ScreenCaptureService`, `DesktopVisionService`, `CapCutWindowDetector`, `UIElementDetector`, `TimelineVisualDetector`, `MouseController`, `KeyboardController`, `DragAndDropController`, `DesktopActionExecutor`, `ActionValidator`, `ScreenStateManager`, `ActionVerificationEngine`, `MouseOwnershipManager`, `RecoveryManager`, `EmergencyStopController` (tự nhả phím/chuột, chặn lệnh shell & nút CapCut Pro, phát hiện physical takeover).
+  - **20 Con trỏ AI ảo (`hanaqt/cursor_overlay.py`)**: Overlay PySide6 trong suốt click-through, `WDA_EXCLUDEFROMCAPTURE` trên Windows, nội suy chuyển động mượt, hiển thị 10 trạng thái thật và vòng khóa chuột vật lý (không tạo chuyển động giả khi rảnh).
+  - **Reference Video Style Learning (`style_learning.py`)**: Học Style Profile JSON 17 trường từ 1 hoặc nhiều video mẫu bằng FFmpeg/PIL, tách bạch số liệu đo được và suy luận, hỗ trợ học từ feedback & quản lý phiên bản.
+  - **Frame-Accurate Timeline Planner (`timeline_planner.py`)**: Tính mốc thời gian bằng số nguyên frame (`fractions.Fraction`), triệt tiêu trôi float qua hàng trăm cảnh, kiểm tra 9 bất biến EDL, ưu tiên tuyệt đối lời thoại & nhạc có sẵn.
+  - **Persistent Skill Library V2 (`capcut_skills.py`)**: 10 CapCut Visual Skills tích hợp, bảng 30 thao tác CapCut, 10 nguồn GitHub tự động hóa đã xác minh thực tế, chu trình học từ chỉnh sửa của người dùng (`Observe → Candidate → Validate → Test → Approve → Version → Activate` + Rollback).
+  - **AI Quality Control (`quality_control.py`)**: A19 kiểm định 16 tiêu chí + công thức Style Similarity minh bạch + vòng sửa lỗi có giới hạn + A20 Final Reviewer.
+  - **PySide6 10-Panel Workspace (`hanaqt/pages/editor_studio_v2.py`)**: Tích hợp trực tiếp vào trang `AI Video Editor` song song với `Local FFmpeg Editor`, bổ sung nhóm API `/api/editor/v2/*` được bảo vệ bởi `runner/authz.py`.
+
+## [1.1.433] — Auto-Upgrade Workflow Skills (1.0.0 → 3.0.0/4.0.0) & Auto-Sync V3 to Claude Code / Codex
 
 ### Added
 - **Cầu nối nâng cấp kỹ năng Workflow tự động (`runner/skillcenter/v3/workflow_bridge.py`)**:
