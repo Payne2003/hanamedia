@@ -29,11 +29,15 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QProgressBar,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
 )
 
 from ..api import run_async
 from ..base import Page, scroll_page
 from ..widgets import StatCard, button, fill, label, note, page_header, row, section, stat_row, table
+from .editor_studio_v2 import StudioV2Workspace
 
 
 class EditorPage(Page):
@@ -51,11 +55,25 @@ class EditorPage(Page):
         self.poll_timer.setInterval(1200)
         self.poll_timer.timeout.connect(self._poll_render)
 
-        lay = scroll_page(self)
-        lay.addWidget(page_header(
-            "AI Video Editor",
-            "Tự động phân tích kịch bản, lời thoại có sẵn, nhạc nền và kho video để dựng timeline & xuất phim bằng FFmpeg.",
+        root_lay = QVBoxLayout(self)
+        root_lay.setContentsMargins(16, 12, 16, 12)
+        root_lay.setSpacing(10)
+        root_lay.addWidget(page_header(
+            "HANA AI Editing Studio",
+            "Hệ thống dựng phim 20 AI Agent chuyên môn hóa (Visual CapCut V2.0) & Trình dựng FFmpeg đa track cục bộ.",
         ))
+
+        self.workspace_tabs = QTabWidget()
+        root_lay.addWidget(self.workspace_tabs, 1)
+
+        # Tab 0: HANA AI EDITING STUDIO V2.0 (20 Agents + Visual Computer Use + Style Library)
+        self.studio_v2 = StudioV2Workspace(window)
+        self.workspace_tabs.addTab(self.studio_v2, "HANA AI EDITING STUDIO V2.0 (20 Agents)")
+
+        # Tab 1: Local FFmpeg Editor (existing full multitrack local pipeline preserved 100%)
+        classic_host = QWidget()
+        self.workspace_tabs.addTab(classic_host, "Local FFmpeg Editor (Đa track)")
+        lay = scroll_page(classic_host)
 
         self.stat_scenes = StatCard("file", "Cảnh kịch bản", "0")
         self.stat_videos = StatCard("film", "Video nguồn", "0")
@@ -271,10 +289,12 @@ class EditorPage(Page):
 
     def on_show(self):
         super().on_show()
+        self.studio_v2.on_show()
         self._load_projects()
 
     def on_hide(self):
         super().on_hide()
+        self.studio_v2.on_hide()
         self.poll_timer.stop()
 
     def _pick_dir(self, target_edit: QLineEdit, title: str):

@@ -1,0 +1,7 @@
+# Optional Windows Desktop Visual Computer Use extras for HANA AI EDITING STUDIO V2.0
+# Install ONLY on Windows machines running CapCut Desktop automation:
+#   python -m pip install -r requirements-computer-use.txt
+mss>=9.0.1
+pyautogui>=0.9.54
+pywinauto>=0.6.8; sys_platform == "win32"
+opencv-python-headless>=4.9.0

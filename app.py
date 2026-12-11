@@ -298,7 +298,9 @@ class AppServer(ThreadingHTTPServer):
         from runner.voice import VoiceStudio
         self.voice = VoiceStudio(self.data_dir)  # AI Voice (F5-TTS trên máy) — chỉ máy Super Admin dùng
         from runner.editor import VideoEditorService
+        from runner.editor.studio_v2 import EditingStudioV2Service
         self.editor = VideoEditorService(self.data_dir)  # AI Video Editor (dựng phim từ kịch bản, video, thoại, nhạc có sẵn)
+        self.editor_v2 = EditingStudioV2Service(self.data_dir, key_vault=self.key_vault)  # HANA AI EDITING STUDIO V2.0 (20 Agent)
         threading.Thread(target=self.narration_auto_loop, name="narration-auto", daemon=True).start()
         threading.Thread(target=self.review_loop, name="scene-review", daemon=True).start()
         self._skill_refresh_thread = threading.Thread(
@@ -867,6 +869,32 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(self.server.editor.get_render_job(editor_job.group(1)))
             except KeyError as error:
                 return self.reply({"error": str(error)}, 404)
+        if path == "/api/editor/v2/status":
+            return self.reply(self.server.editor_v2.status())
+        if path == "/api/editor/v2/projects":
+            return self.reply({"projects": self.server.editor_v2.list_projects(), "status": self.server.editor_v2.status()})
+        if path == "/api/editor/v2/styles":
+            return self.reply({"styles": self.server.editor_v2.list_styles()})
+        if path == "/api/editor/v2/skills":
+            return self.reply({"skills": self.server.editor_v2.list_skills()})
+        if path == "/api/editor/v2/providers":
+            return self.reply({"providers": self.server.editor_v2.providers.list_providers(), "routing": dict(self.server.editor_v2.providers.group_routing)})
+        if path == "/api/editor/v2/monitor":
+            q_pid = (parse_qs(urlsplit(self.path).query).get("project_id") or [""])[0]
+            return self.reply(self.server.editor_v2.monitor(q_pid))
+        v2_proj = re.fullmatch(r"/api/editor/v2/project/([A-Za-z0-9_-]{3,40})", path)
+        if v2_proj:
+            try:
+                return self.reply(self.server.editor_v2.get_project(v2_proj.group(1)))
+            except (KeyError, ValueError) as error:
+                return self.reply({"error": str(error)}, 404)
+        v2_cursors = re.fullmatch(r"/api/editor/v2/cursors/([A-Za-z0-9_-]{3,40})", path)
+        if v2_cursors:
+            return self.reply({"cursors": self.server.editor_v2.cursor_bus.snapshot()})
+        v2_chat = re.fullmatch(r"/api/editor/v2/chat/([A-Za-z0-9_-]{3,40})", path)
+        if v2_chat:
+            q_aid = (parse_qs(urlsplit(self.path).query).get("agent_id") or [None])[0]
+            return self.reply({"messages": self.server.editor_v2.list_chat(v2_chat.group(1), agent_id=q_aid)})
         if path.startswith("/api/references/") and not self.can("reference_studio"):
             return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
@@ -1082,6 +1110,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def editor_action(self, action, body):
         """POST /api/editor/<action>: AI Video Editor project, analysis, EDL, timeline, render & QC."""
+        if action.startswith("v2/"):
+            return self.editor_v2_action(action[3:], body)
         ed = self.server.editor
         body = body if isinstance(body, dict) else {}
         try:
@@ -1158,6 +1188,106 @@ class Handler(BaseHTTPRequestHandler):
         except KeyError as error:
             return self.reply({"error": str(error)}, 404)
         except (ValueError, OSError) as error:
+            return self.reply({"error": str(error)[:800]}, 400)
+
+    def editor_v2_action(self, action, body):
+        """POST /api/editor/v2/<action>: HANA AI Editing Studio V2.0 (20-Agent Visual CapCut System)."""
+        v2 = self.server.editor_v2
+        body = body if isinstance(body, dict) else {}
+        try:
+            if action == "create":
+                return self.reply(v2.create_project(
+                    name=str(body.get("name") or "HANA AI Editing Studio Project"),
+                    active_agent_count=int(body.get("active_agent_count") or 5),
+                    config=body.get("config") if isinstance(body.get("config"), dict) else {},
+                ))
+            if action == "run":
+                return self.reply(v2.run_project(
+                    str(body.get("project_id") or ""),
+                    active_agent_count=int(body["active_agent_count"]) if body.get("active_agent_count") else None,
+                    execute_capcut_desktop=bool(body.get("execute_capcut_desktop")),
+                    background=body.get("background", True) is not False,
+                ))
+            if action == "pause":
+                return self.reply(v2.pause_project(str(body.get("project_id") or "")))
+            if action == "resume":
+                return self.reply(v2.resume_project(str(body.get("project_id") or "")))
+            if action == "stop":
+                return self.reply(v2.stop_project(str(body.get("project_id") or "")))
+            if action == "emergency-stop":
+                return self.reply(v2.trigger_emergency_stop(
+                    reason=str(body.get("reason") or "user_emergency_stop"),
+                    project_id=str(body.get("project_id") or ""),
+                ))
+            if action == "reset-emergency":
+                return self.reply(v2.reset_emergency_stop(project_id=str(body.get("project_id") or "")))
+            if action == "takeover":
+                return self.reply(v2.set_manual_takeover(
+                    str(body.get("project_id") or ""),
+                    bool(body.get("active", True)),
+                ))
+            if action == "retry-failed":
+                return self.reply(v2.retry_failed_tasks(str(body.get("project_id") or "")))
+            if action == "checkpoint":
+                return self.reply(v2.save_checkpoint(
+                    str(body.get("project_id") or ""),
+                    label=str(body.get("label") or "manual_checkpoint"),
+                ))
+            if action == "restore-checkpoint":
+                return self.reply(v2.restore_checkpoint(str(body.get("checkpoint_id") or "")))
+            if action == "backup":
+                return self.reply({"ok": True, "backup_path": v2.backup_project_db()})
+            if action == "chat":
+                return self.reply(v2.send_chat(
+                    str(body.get("project_id") or ""),
+                    str(body.get("agent_id") or "A01"),
+                    str(body.get("message") or ""),
+                ))
+            if action == "learn-style":
+                refs = body.get("reference_videos") or []
+                if isinstance(refs, str):
+                    refs = [refs]
+                return self.reply(v2.learn_style(
+                    style_name=str(body.get("style_name") or "Custom Reference Style"),
+                    reference_videos=list(refs),
+                    target_duration=body.get("target_duration"),
+                    notes=str(body.get("notes") or ""),
+                ))
+            if action == "feedback-style":
+                return self.reply(v2.feedback_style(
+                    str(body.get("style_id") or ""),
+                    body.get("feedback") if isinstance(body.get("feedback"), dict) else {},
+                ))
+            if action == "import-style":
+                return self.reply(v2.import_style(body.get("profile") if isinstance(body.get("profile"), dict) else body))
+            if action == "learn-skill":
+                return self.reply(v2.observe_skill_correction(
+                    base_skill_id=str(body.get("base_skill_id") or body.get("skill_id") or ""),
+                    before_state=str(body.get("before_state") or ""),
+                    after_state=str(body.get("after_state") or ""),
+                    agent_decision=str(body.get("agent_decision") or ""),
+                    actual_user_action=body.get("actual_user_action") if isinstance(body.get("actual_user_action"), (dict, list)) else {},
+                    outcome_note=str(body.get("outcome_note") or body.get("outcome_summary") or ""),
+                ))
+            if action == "test-skill":
+                return self.reply(v2.test_skill(str(body.get("skill_id") or "")))
+            if action == "approve-skill":
+                return self.reply(v2.approve_skill(str(body.get("skill_id") or ""), approver=str(body.get("approver") or "user")))
+            if action == "rollback-skill":
+                return self.reply(v2.rollback_skill(str(body.get("skill_id") or "")))
+            if action == "providers-routing":
+                routing = v2.providers.set_group_routing(body.get("routing") if isinstance(body.get("routing"), dict) else body)
+                return self.reply({"ok": True, "routing": routing})
+            if action == "render-local":
+                return self.reply(v2.render_local_and_qc(
+                    str(body.get("project_id") or ""),
+                    output_path=body.get("output_path") or None,
+                    overwrite=bool(body.get("overwrite")),
+                ))
+            return self.reply({"error": f"Không có thao tác editor v2: {action}"}, 404)
+        except KeyError as error:
+            return self.reply({"error": str(error)}, 404)
+        except (ValueError, OSError, RuntimeError) as error:
             return self.reply({"error": str(error)[:800]}, 400)
 
     def outline_run(self, body):
