@@ -251,6 +251,9 @@ class SimplePromptWorkspaceAndReviewTests(unittest.TestCase):
         engine = mock.MagicMock()
         engine.data = self.root
         server = app_mod.AppServer(0, store, engine)
+        # Bắt buộc duyệt mặc định (Chưa duyệt → duyệt trong Trang Duyệt Kịch Bản trước khi /api/claude/read)
+        server.skills.review.open(str(file), "tester")
+        server.skills.review.approve(str(file), "tester")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
