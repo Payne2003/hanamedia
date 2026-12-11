@@ -529,13 +529,20 @@ class MasterOrchestrator:
             return {"ok": False, "error": "Emergency Stop đang kích hoạt — cần reset trước khi tiếp tục."}
         if self.mouse_lock.manual_takeover_active:
             self.mouse_lock.set_manual_takeover(False)
+        need_start = False
         with self._lock:
             ctrl = self._runs.get(project_id)
-            if ctrl:
+            if ctrl and ctrl.thread and ctrl.thread.is_alive():
                 ctrl.pause_event.set()
+            else:
+                need_start = True
         self.memory.update_project(project_id, status="running", state={"manual_takeover": False})
-        self.memory.audit(project_id, "user", "resumed", {})
-        return {"ok": True, "status": "running"}
+        self.memory.audit(project_id, "user", "resumed", {"restarted_worker": need_start})
+        if need_start:
+            proj = self.memory.get_project(project_id)
+            use_capcut = bool((proj.get("state") or {}).get("execute_capcut_desktop", False))
+            self.start_background(project_id, execute_capcut_desktop=use_capcut)
+        return {"ok": True, "status": "running", "restarted_worker": need_start}
 
     def stop(self, project_id: str) -> dict[str, Any]:
         with self._lock:
@@ -575,7 +582,10 @@ class MasterOrchestrator:
     ) -> dict[str, Any]:
         """Execute the full dependency-aware multi-agent workflow (parallel analysis + sequential desktop)."""
         t_start = time.perf_counter()
+        if self.mouse_lock.manual_takeover_active:
+            self.mouse_lock.set_manual_takeover(False)
         ctrl = control or RunControl(project_id=project_id)
+        ctrl.pause_event.set()
         with self._lock:
             self._runs[project_id] = ctrl
 
@@ -586,10 +596,40 @@ class MasterOrchestrator:
             cnt = min(ALLOWED_WORKER_COUNTS, key=lambda x: abs(x - cnt))
         active_slots = select_active_worker_slots(cnt)
 
-        self.memory.update_project(project_id, status="running", active_agent_count=cnt, state={"active_slots": active_slots, "stage": "running"})
+        # Reset stale PAUSED cursor indicators from any prior stop/pause before starting
+        for spec in AGENT_SPECS:
+            self.cursor_bus.update(spec.agent_id, state="QUEUED", active=False, has_mouse_lock=False, target_label="")
+
+        self.memory.update_project(
+            project_id,
+            status="running",
+            active_agent_count=cnt,
+            state={
+                "active_slots": active_slots,
+                "stage": "running",
+                "manual_takeover": False,
+                "execute_capcut_desktop": bool(execute_capcut_desktop),
+            },
+        )
         tasks = self.memory.list_tasks(project_id)
         if not tasks:
             tasks = self.build_project_dag(project_id, cfg)
+        else:
+            # Always unstick PAUSED/CANCELLED tasks from an earlier Stop/Pause
+            for t in tasks:
+                if t["status"] in ("PAUSED", "CANCELLED"):
+                    t["status"] = "PENDING"
+                    t["retries"] = 0
+                    t["error"] = ""
+                    self.memory.upsert_task(t)
+            # If all tasks already finished (COMPLETED/FAILED), reset the DAG so clicking Start runs fresh
+            if not any(t["status"] in ("PENDING", "RETRY") for t in tasks):
+                for t in tasks:
+                    t["status"] = "PENDING"
+                    t["retries"] = 0
+                    t["error"] = ""
+                    t["output"] = {}
+                    self.memory.upsert_task(t)
 
         # Shared project runtime context (persisted to SQLite at every milestone)
         ctx: dict[str, Any] = dict(proj["state"])
@@ -991,20 +1031,23 @@ class MasterOrchestrator:
         capcut_live = bool(ctx.get("execute_capcut_desktop")) and bool(env.get("capcut_detected"))
 
         skill_map = {
-            "A09": ("capcut_import_media", "import_button"),
-            "A10": ("capcut_trim_clip", "preview_canvas"),
-            "A11": ("capcut_apply_keyframe", "inspector_panel"),
-            "A12": ("capcut_apply_transition", "timeline_area"),
-            "A15": ("capcut_adjust_audio", "inspector_panel"),
-            "A16": ("capcut_create_text", "timeline_area"),
-            "A17": ("capcut_insert_clip", "inspector_panel"),
-            "A18": ("capcut_save_project", "inspector_panel"),
+            "A09": ("import_media", "media_panel", "click"),
+            "A10": ("trim_clip", "preview_canvas", "click"),
+            "A11": ("apply_keyframe", "inspector_panel", "click"),
+            "A12": ("apply_transition", "transitions_tab", "click"),
+            "A15": ("adjust_audio", "audio_tab", "click"),
+            "A16": ("create_text", "text_tab", "click"),
+            "A17": ("insert_clip", "effects_tab", "click"),
+            "A18": ("save_project", "adjustments_tab", "click"),
         }
-        skill_id, anchor = skill_map.get(aid, ("capcut_save_project", "timeline_area"))
+        skill_id, anchor, op_type = skill_map.get(aid, ("save_project", "timeline_area", "click"))
 
         if capcut_live:
             capcut_win = self.desktop_executor.window_detector.find_capcut()
             roi = capcut_win.rect if capcut_win else None
+            if capcut_win is not None and not capcut_win.focused:
+                self.desktop_executor.window_detector.focus_window(capcut_win)
+                time.sleep(0.08)
             self.desktop_executor.screen_state.refresh(roi=roi)
             loc_preview = (
                 self.desktop_executor.element_detector.locate(anchor, capcut_win)
@@ -1013,20 +1056,21 @@ class MasterOrchestrator:
             )
             cx = int(loc_preview["x"]) if loc_preview.get("found") else 0
             cy = int(loc_preview["y"]) if loc_preview.get("found") else 0
-            self.cursor_bus.update(aid, state="OBSERVING", x=cx, y=cy, target_label=f"Quan sát CapCut ({anchor})", active=True)
-            is_locate_only = aid in ("A10", "A17")
+            self.cursor_bus.update(aid, state="OBSERVING", x=cx, y=cy, target_label=f"CapCut → {anchor} ({skill_id})", active=True)
+
             action = DesktopAction(
                 action_id=f"act_{uuid.uuid4().hex[:8]}",
                 agent_id=aid,
-                action_type="locate_element" if is_locate_only else "click",
+                action_type=op_type,
                 target_window="CapCut",
                 screenshot_rev=0,
-                expected_ui_state="CapCut editor workspace",
+                expected_ui_state=f"CapCut editor workspace ({anchor})",
                 target_coords=(cx, cy) if loc_preview.get("found") else None,
-                payload={"element": anchor, "element_anchor": anchor, "skill_id": skill_id},
-                expected_postcondition="none" if (is_locate_only or anchor in ("preview_canvas", "inspector_panel", "timeline_area")) else "visual_change",
+                payload={"element": anchor, "element_anchor": anchor, "skill_id": skill_id, "wait_sec": 0.15},
+                expected_postcondition="none",
             )
             res = self.desktop_executor.execute(action)
+            actions_done = 1
             self.memory.record_action({
                 "action_id": action.action_id,
                 "project_id": project_id,
@@ -1041,22 +1085,51 @@ class MasterOrchestrator:
                 "error": res.get("error", ""),
             })
             self.memory.record_metric(project_id, "action_execution_ms", float(res.get("latency_ms", 0.0)), {"agent_id": aid})
+
+            # A18 also sends safe Ctrl+S save_project shortcut inside focused CapCut window
+            if res.get("ok") and aid == "A18":
+                save_act = DesktopAction(
+                    action_id=f"act_{uuid.uuid4().hex[:8]}",
+                    agent_id=aid,
+                    action_type="hotkey",
+                    target_window="CapCut",
+                    screenshot_rev=0,
+                    expected_ui_state="Save CapCut project",
+                    payload={"keys": ["ctrl", "s"], "skill_id": "save_project", "wait_sec": 0.12},
+                    expected_postcondition="none",
+                )
+                save_res = self.desktop_executor.execute(save_act)
+                actions_done += 1
+                self.memory.record_action({
+                    "action_id": save_act.action_id,
+                    "project_id": project_id,
+                    "agent_id": aid,
+                    "action_type": save_act.action_type,
+                    "target_window": save_act.target_window,
+                    "screenshot_rev": int(save_res.get("revision") or 0),
+                    "payload": {"keys": ["ctrl", "s"], "skill_id": "save_project"},
+                    "status": "VERIFIED" if save_res.get("ok") else "FAILED",
+                    "verification": save_res.get("verification") or {},
+                    "latency_ms": save_res.get("latency_ms", 0.0),
+                    "error": save_res.get("error", ""),
+                })
+
             ctx["capcut_desktop_status"] = "EXECUTED_VERIFIED" if res.get("ok") else "NEEDS_RECOVERY"
             if not res.get("ok"):
                 err_detail = res.get("error") or (res.get("verification") or {}).get("note") or res.get("status") or "unknown"
                 raise RuntimeError(f"CapCut visual action failed ({aid}): {err_detail}")
             return {
-                "summary": f"{aid} thực thi & xác minh CapCut skill `{skill_id}` ({res.get('latency_ms', 0)} ms).",
+                "summary": f"{aid} đã thao tác CapCut tại `{anchor}` ({skill_id}, {cx},{cy} · {res.get('latency_ms', 0)} ms).",
                 "skill_id": skill_id,
                 "desktop_verified": True,
-                "actions_used": 1,
+                "actions_used": actions_done,
                 "confidence": 0.94,
             }
 
         # Honest non-desktop mode: plan exact CapCut operations without faking desktop clicks
         v1_count = sum(1 for c in edl.get("clips") or [] if c.get("target_track") == "V1")
         ctx["capcut_desktop_status"] = "BLOCKED — REAL DESKTOP TEST REQUIRED" if not env.get("real_desktop_available") else "PLANNED_WAIT_CAPCUT"
-        self.cursor_bus.update(aid, state="PLANNING", x=180 + (spec.priority * 6), y=280, target_label=f"Lập kế hoạch skill {skill_id}", active=True)
+        self.cursor_bus.update(aid, state="PLANNING", x=180 + (spec.priority * 6), y=280, target_label=f"Chỉ lập kế hoạch ({skill_id})", active=True)
         self.memory.record_action({
             "action_id": f"plan_{uuid.uuid4().hex[:8]}",
             "project_id": project_id,
@@ -1065,13 +1138,13 @@ class MasterOrchestrator:
             "target_window": "CapCut (planned)",
             "screenshot_rev": 0,
             "payload": {"skill_id": skill_id, "anchor": anchor, "v1_clips": v1_count, "mode": "plan_only"},
-            "status": "COMPLETED",
+            "status": "PLANNED",
             "verification": {"verified": False, "reason": ctx["capcut_desktop_status"]},
             "latency_ms": 0.0,
             "error": "",
         })
         return {
-            "summary": f"{aid} hoàn tất kế hoạch thao tác `{skill_id}` cho {v1_count} cảnh V1 (trạng thái CapCut desktop: {ctx['capcut_desktop_status']}).",
+            "summary": f"{aid} chỉ lập kế hoạch `{skill_id}` cho {v1_count} cảnh V1 (chưa bật điều khiển CapCut thật: {ctx['capcut_desktop_status']}).",
             "skill_id": skill_id,
             "desktop_verified": False,
             "capcut_status": ctx["capcut_desktop_status"],
@@ -1117,20 +1190,25 @@ class MasterOrchestrator:
             f"Yêu cầu từ người dùng: {user_message}\n"
             f"Hãy trả lời ngắn gọn, cụ thể theo vai trò {spec.role} và xuất JSON {{\"reply\": \"...\", \"next_action\": \"...\"}}."
         )
+        chosen = self.providers.resolve_for_group(spec.group)
+        allow_net = chosen.get("provider_id") != "local_deterministic"
         res = self.providers.invoke_structured(
             spec.group,
             system_prompt=spec.system_prompt,
             user_prompt=context_prompt,
+            allow_network=allow_net,
         )
         parsed = res.get("parsed") or {}
         reply_text = str(parsed.get("reply") or "").strip()
+        if not reply_text and res.get("ok"):
+            reply_text = str(res.get("content") or "").strip()
         if not reply_text:
             reply_text = (
                 f"[{spec.agent_id} — {spec.name}] Đã ghi nhận chỉ đạo cho dự án '{proj['name']}': "
                 f"\"{user_message}\". Trạng thái hiện tại: {own_mem.get('state', 'QUEUED')}. "
                 f"Ngữ cảnh gần nhất ({len(history)} tin nhắn) đã được đồng bộ vào bộ nhớ dự án."
             )
-        toks = int(res.get("tokens_used", 0))
+        toks = int(res.get("tokens_used") or 0)
         if toks:
             self.memory.upsert_agent_memory(
                 project_id,

@@ -627,9 +627,12 @@ class MouseController:
         self._driver().moveTo(int(x), int(y), duration=duration)
         self.ownership.record_agent_cursor_pos(x, y)
 
-    def click(self, x: int, y: int, button: str = "left", clicks: int = 1) -> None:
+    def click(self, x: int, y: int, button: str = "left", clicks: int = 1, duration: float = 0.16) -> None:
         self.emergency_stop.assert_not_stopped()
-        self._driver().click(int(x), int(y), clicks=clicks, button=button)
+        drv = self._driver()
+        if duration > 0:
+            drv.moveTo(int(x), int(y), duration=duration)
+        drv.click(int(x), int(y), clicks=clicks, button=button)
         self.ownership.record_agent_cursor_pos(x, y)
 
     def mouse_down(self, x: int, y: int, button: str = "left") -> None:

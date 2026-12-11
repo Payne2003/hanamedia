@@ -1228,6 +1228,7 @@ class Handler(BaseHTTPRequestHandler):
                     active_agent_count=int(body["active_agent_count"]) if body.get("active_agent_count") else None,
                     execute_capcut_desktop=bool(body.get("execute_capcut_desktop")),
                     background=body.get("background", True) is not False,
+                    config=body.get("config") if isinstance(body.get("config"), dict) else None,
                 ))
             if action == "pause":
                 return self.reply(v2.pause_project(str(body.get("project_id") or "")))
@@ -1248,7 +1249,10 @@ class Handler(BaseHTTPRequestHandler):
                     bool(body.get("active", True)),
                 ))
             if action == "retry-failed":
-                return self.reply(v2.retry_failed_tasks(str(body.get("project_id") or "")))
+                return self.reply(v2.retry_failed_tasks(
+                    str(body.get("project_id") or ""),
+                    execute_capcut_desktop=bool(body["execute_capcut_desktop"]) if "execute_capcut_desktop" in body else None,
+                ))
             if action == "checkpoint":
                 return self.reply(v2.save_checkpoint(
                     str(body.get("project_id") or ""),

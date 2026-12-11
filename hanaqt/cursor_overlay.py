@@ -67,6 +67,7 @@ class VirtualCursorOverlay(QWidget):
         self._cursors: dict[str, VirtualCursorState] = {}
         self._trails_enabled = True
         self._show_inactive = False
+        self._scale = 1.0
         self._exclude_from_capture_applied = False
 
         flags = (
@@ -88,6 +89,10 @@ class VirtualCursorOverlay(QWidget):
     @property
     def trails_enabled(self) -> bool:
         return self._trails_enabled
+
+    def set_scale(self, scale: float) -> None:
+        self._scale = max(0.5, min(2.0, float(scale or 1.0)))
+        self.update()
 
     def set_trails_enabled(self, enabled: bool) -> None:
         self._trails_enabled = bool(enabled)
@@ -253,6 +258,7 @@ class VirtualCursorOverlay(QWidget):
                     painter.drawLine(QPointF(pts[idx - 1][0], pts[idx - 1][1]), QPointF(pts[idx][0], pts[idx][1]))
 
             x, y = cur.display_x, cur.display_y
+            s = self._scale
 
             # Exclusive Mouse Lock halo + target reticle
             if cur.has_mouse_lock:
@@ -260,21 +266,21 @@ class VirtualCursorOverlay(QWidget):
                 halo.setAlpha(180)
                 painter.setPen(QPen(halo, 2.5))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawEllipse(QPointF(x, y), 18.0, 18.0)
-                painter.drawLine(QPointF(x - 24, y), QPointF(x - 10, y))
-                painter.drawLine(QPointF(x + 10, y), QPointF(x + 24, y))
-                painter.drawLine(QPointF(x, y - 24), QPointF(x, y - 10))
-                painter.drawLine(QPointF(x, y + 10), QPointF(x, y + 24))
+                painter.drawEllipse(QPointF(x, y), 18.0 * s, 18.0 * s)
+                painter.drawLine(QPointF(x - 24 * s, y), QPointF(x - 10 * s, y))
+                painter.drawLine(QPointF(x + 10 * s, y), QPointF(x + 24 * s, y))
+                painter.drawLine(QPointF(x, y - 24 * s), QPointF(x, y - 10 * s))
+                painter.drawLine(QPointF(x, y + 10 * s), QPointF(x, y + 24 * s))
 
             # Vector cursor arrow
             arrow = QPolygonF([
                 QPointF(x, y),
-                QPointF(x, y + 18),
-                QPointF(x + 5, y + 13),
-                QPointF(x + 10, y + 21),
-                QPointF(x + 13, y + 19),
-                QPointF(x + 8, y + 12),
-                QPointF(x + 14, y + 12),
+                QPointF(x, y + 18 * s),
+                QPointF(x + 5 * s, y + 13 * s),
+                QPointF(x + 10 * s, y + 21 * s),
+                QPointF(x + 13 * s, y + 19 * s),
+                QPointF(x + 8 * s, y + 12 * s),
+                QPointF(x + 14 * s, y + 12 * s),
             ])
             painter.setPen(QPen(QColor("#FFFFFF"), 1.4))
             painter.setBrush(base_color)
