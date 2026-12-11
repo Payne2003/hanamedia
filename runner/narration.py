@@ -231,7 +231,7 @@ def mux(home, voice, path, keep_original=True, original_volume=0.35):
         raise NarrationError("Chưa tạo xong giọng cho dòng " + ", ".join(missing[:12]) + ". Bấm Tạo giọng nói trong AI Voice.")
     source = find_video(home, data)
     if source is None:
-        raise NarrationError("Không thấy video gốc trong input/ hoặc input-done/.")
+        raise NarrationError("Không thấy video gốc trong thư mục input/.")
     info = video.probe(source)
     out_dir = Path(path).parent
     temp = out_dir / ".thoai-mux"
@@ -239,7 +239,6 @@ def mux(home, voice, path, keep_original=True, original_volume=0.35):
     temp.mkdir(parents=True)
     rate = 24000
     try:
-        from .voice import audio_seconds
         entries, cursor, late = [], 0.0, []
 
         def silence(seconds, index):

@@ -676,7 +676,7 @@ class Workflows:
         else:
             source = ["- VIỆC CỦA LẦN CHẠY NÀY (KHÔNG cần video, KHÔNG đọc input/):", *[f"  {t}" for t in task]] if task else [
                 "- Video / dữ liệu vào: thư mục input/ ; kết quả: output/ (theo quy ước trong kỹ năng). Chỉ làm dự án đang "
-                "có trong input/, KHÔNG đọc input-done/ hay kết quả của dự án cũ trong output/."]
+                "Lưu ý: CHỈ làm đúng các video hiện có trong input/, KHÔNG đọc kết quả của dự án cũ trong output/ và KHÔNG tạo thêm thư mục thừa bên ngoài output/<ten>/."]
             lines += [
                 f"BƯỚC 2 — CHẠY WORKFLOW: {data['command'] or 'chạy kỹ năng điều phối của workflow này'}.",
                 f"- Dùng các kỹ năng trong {rel}/skills/ (đọc SKILL.md của kỹ năng tương ứng khi cần gọi nó).",
@@ -809,9 +809,13 @@ class Workflows:
                       f" · bắt đầu {time.strftime('%H:%M:%S %d/%m/%Y')}\n\n")
             log.flush()
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            process = subprocess.Popen(args, cwd=str(self.home), stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                       creationflags=flags, text=True, encoding="utf-8", errors="replace", env=run_env())
+            try:
+                process = subprocess.Popen(args, cwd=str(self.home), stdin=subprocess.PIPE,
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                           creationflags=flags, text=True, encoding="utf-8", errors="replace", env=run_env())
+            except Exception:
+                log.close()
+                raise
             try:
                 process.stdin.write(prompt)
                 process.stdin.close()

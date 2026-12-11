@@ -105,7 +105,7 @@ class SkillCenter:
         return self.settings[0](key, default) if self.settings else default
 
     def review_required(self):
-        return bool(self.setting("review_required", False))
+        return bool(self.setting("review_required", True))
 
     # ---- cổng ----
     def handle(self, action, body, role, grants=()):

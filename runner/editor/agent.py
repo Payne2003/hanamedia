@@ -230,9 +230,13 @@ class AgentEditRunner:
                       f"# Yêu cầu: {instruction[:300]}\n\n")
             log.flush()
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            process = subprocess.Popen(self.command(engine, ws, exe), cwd=str(ws), stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=flags,
-                                       text=True, encoding="utf-8", errors="replace", env=run_env())
+            try:
+                process = subprocess.Popen(self.command(engine, ws, exe), cwd=str(ws), stdin=subprocess.PIPE,
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=flags,
+                                           text=True, encoding="utf-8", errors="replace", env=run_env())
+            except Exception:
+                log.close()
+                raise
             try:
                 process.stdin.write(self.prompt(instruction))
                 process.stdin.close()

@@ -41,6 +41,9 @@ EXACT_PERMISSIONS = {
     "/api/claude/login": "engine_login",
     "/api/claude/unqueue": "create_jobs",
     "/api/claude/characters": "create_jobs",
+    # Cài đặt proxy Muse & kiểm duyệt video (Samwise Sweep SWEEP-05)
+    "/api/settings/muse-proxy": "create_jobs",
+    "/api/video-review/settings": "create_jobs",
 }
 
 # Route chỉ dành cho máy Super Admin (giữ khóa ký gốc)
@@ -94,6 +97,8 @@ def required_permission(method, path):
     if method == "POST" and path.startswith("/api/content/"):
         return "create_jobs"
     if method == "POST" and path.startswith("/api/editor/"):
+        return "create_jobs"
+    if method == "POST" and path.startswith("/api/sheet-matrix/"):
         return "create_jobs"
     if method == "POST" and path in ("/api/workflows/run", "/api/workflows/outline-run", "/api/workflows/sync"):
         return "create_jobs"

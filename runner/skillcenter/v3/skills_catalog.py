@@ -846,5 +846,64 @@ Hard Editorial & Audio Rules:
             ],
             "changelog": [{"version": "3.0.0", "date": "2026-12-10", "note": "AI Video Editing Agent V3.0 skill", "by": "HanaMedia"}],
         },
+        # 18. Contact Sheet Matrix Prompt Engine V3.0 (3 Frames = 1 Video Prompt)
+        {
+            "skill_id": "sheet-matrix-prompt-v3",
+            "name": "Contact Sheet Matrix Prompt Engine (3 Frames/Prompt) V3.0",
+            "description": "Reads any contact sheet / storyboard grid (default 6 cols x N rows) in row-major matrix order where every 3 consecutive frames (start, middle, end) generate exactly 1 English video prompt across the entire sheet.",
+            "version": "3.0.0",
+            "category": "prompt_engineering",
+            "enabled": True,
+            "agents": ["video_analyst", "action_analyst", "prompt_engineer", "continuity"],
+            "activation_conditions": {"tasks": ["sheet_matrix", "contact_sheet_prompts", "generate_prompt", "analyze_video"]},
+            "input_schema": {"sheets": "list", "cols": "integer", "rows": "integer", "frames_per_prompt": "integer", "style_hint": "string"},
+            "output_schema": {"manifest": "object", "scenes": "list", "prompts_txt": "string", "hanamedia_json": "string"},
+            "instructions": """Follow the exact Contact Sheet Matrix traversal rule (default 3 frames = 1 video prompt):
+1. Matrix Traversal Order (Row-Major, Left-to-Right, Top-to-Bottom):
+   - Row 1, Columns 1–3 (first 3 frames: start · middle · end) -> Prompt 1
+   - Row 1, Columns 4–6 (next 3 frames) -> Prompt 2
+   - Row 2, Columns 1–3 -> Prompt 3; Row 2, Columns 4–6 -> Prompt 4; continue exhaustively across ALL rows and ALL sheets.
+2. Empty & Partial Padding Handling:
+   - Skip a 3-frame slot ONLY when all 3 cells are completely black/empty trailing padding.
+   - If 1 or 2 cells contain real video frames and the remaining cell(s) are black padding (short scene), generate 1 prompt using only the visible frames.
+3. Exact 1-to-1 Prompt Completeness:
+   - Total generated prompts MUST equal the exact number of non-empty 3-frame groups in the sheet matrix (never skip, merge, or summarize away cells).
+4. HanaMedia Simple Prompt Output Style:
+   - Write each prompt in natural English: 1 concise context sentence (exact subject count/species/character, setting, shot size, camera motion, realistic natural lighting) + 2–3 numbered action beats ('1. ... 2. ... 3. ...') tracing Frame 1 -> Frame 2 -> Frame 3.
+   - NEVER output technical headers ('SCENE 1', 'Duration:', 'Setting:', 'Camera:', 'Action:', '|').
+   - Preserve subject & environment continuity across adjacent matrix prompts when the same scene continues.""",
+            "workflow": [
+                "Inspect all selected contact sheet image(s) or `_pack/sheets/` folder and detect grid geometry (cols, rows, padding).",
+                "Partition cells in row-major order into groups of 3 consecutive frames (cols 1–3, cols 4–6, next row...), skipping only all-black trailing groups.",
+                "Slice each non-empty 3-frame group into a crisp horizontal 3-frame strip (Frame 1 start | Frame 2 middle | Frame 3 end) plus Frame 1 optional reference image.",
+                "Invoke real Vision AI / CLI per 3-frame strip with previous-scene continuity context to produce an English Simple Prompt.",
+                "Export `hanamedia_<slug>.json`, `<slug>_prompts.txt`, and `sheet_matrix_manifest.json` ready for 1-click enqueue into HanaMedia Studio.",
+            ],
+            "examples": [
+                {
+                    "title": "6x7 Contact Sheet Row 1 Cols 1-3 (Prompt 1)",
+                    "output": "Snow leopard stalking a mountain goat on a steep rocky Himalayan ridge, medium tracking shot, realistic like BBC, crisp morning daylight. 1. The snow leopard crouches low behind a grey boulder, eyes locked forward. 2. It explodes forward down the rocky slope at full speed. 3. The mountain goat leaps aside across the scree as dust kicks up. Very fast, continuous action, no pauses.",
+                },
+            ],
+            "negative_examples": [
+                {
+                    "title": "Skipping cells or outputting technical tags",
+                    "bad": "SCENE 1 | Duration 8s | Setting: mountain | Action: leopard moves. (Only generated 5 prompts for a 14-scene sheet)",
+                    "reason": "Violates 1-to-1 matrix completeness and injects forbidden technical header tags.",
+                },
+            ],
+            "validation_rules": [
+                "Every non-black 3-frame matrix group MUST yield exactly 1 prompt in reading order.",
+                "Prompts must be clean English without SCENE/Duration/Setting:/Camera:/Action:/| labels.",
+                "Never fabricate placeholder prompts when no AI provider is configured.",
+            ],
+            "quality_rubric": {"matrix_completeness": 30, "visual_accuracy": 30, "action_progression": 20, "continuity": 20},
+            "dependencies": ["video-analysis-v3", "prompt-engineering-v4"],
+            "source_references": [REF_AI_VIDEO_PROMPTING, REF_ANTHROPIC_SKILLS],
+            "test_cases": [
+                {"name": "Enforces 3-frame row-major traversal & completeness", "must_contain": ["Columns 1", "Columns 4", "Simple Prompt", "1-to-1"], "must_not_contain": []},
+            ],
+            "changelog": [{"version": "3.0.0", "date": "2026-12-11", "note": "Added Contact Sheet Matrix 3-frames-per-prompt skill V3.0", "by": "HanaMedia"}],
+        },
     ]
     return skills

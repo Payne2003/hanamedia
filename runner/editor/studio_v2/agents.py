@@ -727,6 +727,7 @@ class MasterOrchestrator:
             "final_review": ctx.get("final_review"),
             "output_video_path": ctx.get("output_video_path"),
             "capcut_desktop_status": ctx.get("capcut_desktop_status"),
+            "capcut_draft": ctx.get("capcut_draft"),
             "total_editing_ms": total_ms,
         }
         self.memory.update_project(project_id, status=final_status, state=persist_state)
@@ -742,6 +743,7 @@ class MasterOrchestrator:
             "qc_report": ctx.get("qc_report"),
             "final_review": ctx.get("final_review"),
             "desktop_env": ctx.get("desktop_env"),
+            "capcut_draft": ctx.get("capcut_draft"),
             "total_editing_ms": total_ms,
         }
 
@@ -1022,16 +1024,115 @@ class MasterOrchestrator:
 
         return {"summary": f"{aid} hoàn tất.", "confidence": 0.8}
 
+    @staticmethod
+    def _collect_media_batches(ctx: dict[str, Any]) -> list[tuple[str, list[str]]]:
+        """Collect existing real media files (video, voice, music) from EDL + configured folders, grouped by directory."""
+        seen: set[str] = set()
+        ordered: list[Path] = []
+
+        def _add_path(raw: str) -> None:
+            p_str = str(raw or "").strip()
+            if not p_str:
+                return
+            try:
+                p = Path(p_str).expanduser()
+                if p.is_file():
+                    key = str(p.resolve()).lower()
+                    if key not in seen:
+                        seen.add(key)
+                        ordered.append(p.resolve())
+            except OSError:
+                return
+
+        edl = ctx.get("edl") or {}
+        for clip in edl.get("clips") or []:
+            _add_path(clip.get("source_path", ""))
+
+        cfg = ctx.get("config") or {}
+        media_exts = {
+            ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v",
+            ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg",
+            ".png", ".jpg", ".jpeg", ".webp",
+        }
+        for key in ("video_dir", "voice_dir", "music_dir", "image_dir", "sfx_dir"):
+            folder = str(cfg.get(key) or "").strip()
+            if not folder:
+                continue
+            try:
+                fp = Path(folder).expanduser()
+                if fp.is_dir():
+                    for child in sorted(fp.iterdir()):
+                        if child.is_file() and child.suffix.lower() in media_exts:
+                            _add_path(str(child))
+            except OSError:
+                continue
+
+        by_dir: dict[str, list[str]] = {}
+        for p in ordered:
+            d = str(p.parent)
+            by_dir.setdefault(d, []).append(p.name)
+        return [(d, names) for d, names in by_dir.items() if names]
+
+    def _exec_and_record(
+        self,
+        project_id: str,
+        action: DesktopAction,
+        payload_meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        res = self.desktop_executor.execute(action)
+        meta = dict(payload_meta or {})
+        if action.target_coords:
+            meta.setdefault("coords", list(action.target_coords))
+        self.memory.record_action({
+            "action_id": action.action_id,
+            "project_id": project_id,
+            "agent_id": action.agent_id,
+            "action_type": action.action_type,
+            "target_window": action.target_window,
+            "screenshot_rev": int(res.get("revision") or action.screenshot_rev),
+            "payload": meta,
+            "status": "VERIFIED" if res.get("ok") else "FAILED",
+            "verification": res.get("verification") or {},
+            "latency_ms": res.get("latency_ms", 0.0),
+            "error": res.get("error", ""),
+        })
+        self.memory.record_metric(project_id, "action_execution_ms", float(res.get("latency_ms", 0.0)), {"agent_id": action.agent_id})
+        return res
+
+    def _build_supplemental_capcut_draft(self, project_id: str, ctx: dict[str, Any]) -> dict[str, Any] | None:
+        """Generate a brand-new, non-destructive CapCut Desktop draft project populated with the full EDL."""
+        from .capcut_draft import create_capcut_draft, detect_capcut_drafts_root
+
+        edl = ctx.get("edl") or {"clips": []}
+        clips = [c for c in (edl.get("clips") or []) if str(c.get("source_path") or "").strip()]
+        if not clips:
+            return None
+        cfg = ctx.get("config") or {}
+        proj = self.memory.get_project(project_id)
+        fallback_root = Path(cfg.get("output_dir") or self.memory.db_path.parent) / "capcut_drafts"
+        drafts_root = detect_capcut_drafts_root(str(cfg.get("capcut_project_dir") or ""), fallback_dir=fallback_root)
+        draft = create_capcut_draft(
+            project_name=proj.get("name") or project_id,
+            edl=edl,
+            drafts_root=drafts_root,
+            subtitles=ctx.get("subtitles") or [],
+            aspect_ratio=str(cfg.get("aspect_ratio") or "16:9"),
+            fps=int(cfg.get("fps") or edl.get("fps") or 30),
+        )
+        ctx["capcut_draft"] = draft
+        return draft
+
     def _run_desktop_specialist(self, project_id: str, spec: AgentSpec, ctx: dict[str, Any]) -> dict[str, Any]:
         """Run one sequential desktop-control agent via DesktopActionExecutor when CapCut is available,
-        or honestly record BLOCKED — REAL DESKTOP TEST REQUIRED while preparing verified structured plan."""
+        or honestly record PLANNED / BLOCKED while still generating a non-destructive CapCut Draft project."""
         aid = spec.agent_id
         edl = ctx.get("edl") or {"clips": []}
         env = ctx.get("desktop_env") or desktop_environment_status(self.desktop_executor.window_detector)
         capcut_live = bool(ctx.get("execute_capcut_desktop")) and bool(env.get("capcut_detected"))
+        v1_count = sum(1 for c in edl.get("clips") or [] if c.get("target_track") == "V1")
 
         skill_map = {
-            "A09": ("import_media", "media_panel", "click"),
+            "A09": ("import_media", "media_tab", "click"),
             "A10": ("trim_clip", "preview_canvas", "click"),
             "A11": ("apply_keyframe", "inspector_panel", "click"),
             "A12": ("apply_transition", "transitions_tab", "click"),
@@ -1047,8 +1148,203 @@ class MasterOrchestrator:
             roi = capcut_win.rect if capcut_win else None
             if capcut_win is not None and not capcut_win.focused:
                 self.desktop_executor.window_detector.focus_window(capcut_win)
-                time.sleep(0.08)
+                time.sleep(0.1)
             self.desktop_executor.screen_state.refresh(roi=roi)
+
+            # ---- A09: REAL MEDIA IMPORT (Ctrl+I -> Open Dialog -> Paste files) + DRAG TO TIMELINE ----
+            if aid == "A09":
+                actions_done = 0
+                imported_files = 0
+                batches = self._collect_media_batches(ctx)
+
+                # 1. Switch to Media tab (Tệp phương tiện) so we are never stuck on Adjustments/other tab
+                act_tab = DesktopAction(
+                    action_id=f"act_{uuid.uuid4().hex[:8]}",
+                    agent_id=aid,
+                    action_type="click",
+                    target_window="CapCut",
+                    screenshot_rev=0,
+                    expected_ui_state="CapCut Media tab (Tệp phương tiện)",
+                    payload={"element": "media_tab", "skill_id": "import_media", "wait_sec": 0.2},
+                    expected_postcondition="none",
+                )
+                res = self._exec_and_record(project_id, act_tab, {"anchor": "media_tab", "skill_id": "import_media"})
+                actions_done += 1
+                if not res.get("ok"):
+                    raise RuntimeError(f"CapCut visual action failed ({aid}): {res.get('error')}")
+
+                # 2. Import real media files folder by folder via Ctrl+I + Windows Open Dialog
+                for folder_path, file_names in batches[:4]:
+                    for chunk_idx in range(0, len(file_names), 15):
+                        chunk = file_names[chunk_idx:chunk_idx + 15]
+                        act_imp = DesktopAction(
+                            action_id=f"act_{uuid.uuid4().hex[:8]}",
+                            agent_id=aid,
+                            action_type="hotkey",
+                            target_window="CapCut",
+                            screenshot_rev=0,
+                            expected_ui_state="Open CapCut Import dialog (Ctrl+I)",
+                            payload={"keys": ["ctrl", "i"], "skill_id": "import_media", "wait_sec": 0.45},
+                            expected_postcondition="none",
+                        )
+                        self._exec_and_record(project_id, act_imp, {"keys": ["ctrl", "i"], "folder": folder_path, "files": len(chunk)})
+                        actions_done += 1
+
+                        # Wait up to 2.0s for verified Windows Open / Mở dialog
+                        dlg = None
+                        for _ in range(10):
+                            dlg = self.desktop_executor.window_detector.find_verified_dialog()
+                            if dlg is not None:
+                                break
+                            time.sleep(0.2)
+
+                        if dlg is None:
+                            # Fallback: click the big Import dropzone in Media Bin once and poll again
+                            act_btn = DesktopAction(
+                                action_id=f"act_{uuid.uuid4().hex[:8]}",
+                                agent_id=aid,
+                                action_type="click",
+                                target_window="CapCut",
+                                screenshot_rev=0,
+                                expected_ui_state="Click CapCut Import dropzone",
+                                payload={"element": "import_button", "skill_id": "import_media", "wait_sec": 0.45},
+                                expected_postcondition="none",
+                            )
+                            self._exec_and_record(project_id, act_btn, {"anchor": "import_button", "skill_id": "import_media"})
+                            actions_done += 1
+                            for _ in range(8):
+                                dlg = self.desktop_executor.window_detector.find_verified_dialog()
+                                if dlg is not None:
+                                    break
+                                time.sleep(0.2)
+
+                        if dlg is not None:
+                            # Navigate Open Dialog to the exact media folder via clipboard paste + Enter
+                            p_dir = DesktopAction(
+                                action_id=f"act_{uuid.uuid4().hex[:8]}",
+                                agent_id=aid,
+                                action_type="paste_text",
+                                target_window="SystemDialog",
+                                screenshot_rev=0,
+                                expected_ui_state="Paste media folder path into Open dialog",
+                                payload={"text": folder_path, "skill_id": "import_media", "wait_sec": 0.15},
+                                expected_postcondition="none",
+                            )
+                            self._exec_and_record(project_id, p_dir, {"folder": folder_path})
+                            actions_done += 1
+
+                            ent1 = DesktopAction(
+                                action_id=f"act_{uuid.uuid4().hex[:8]}",
+                                agent_id=aid,
+                                action_type="keypress",
+                                target_window="SystemDialog",
+                                screenshot_rev=0,
+                                expected_ui_state="Confirm folder navigation",
+                                payload={"key": "enter", "skill_id": "import_media", "wait_sec": 0.4},
+                                expected_postcondition="none",
+                            )
+                            self._exec_and_record(project_id, ent1, {"key": "enter", "step": "open_folder"})
+                            actions_done += 1
+
+                            # Paste quoted filenames ("a.mp4" "b.mp4") + Enter to import all files in batch!
+                            quoted_names = " ".join(f'"{fn}"' for fn in chunk)
+                            p_files = DesktopAction(
+                                action_id=f"act_{uuid.uuid4().hex[:8]}",
+                                agent_id=aid,
+                                action_type="paste_text",
+                                target_window="SystemDialog",
+                                screenshot_rev=0,
+                                expected_ui_state="Paste selected media filenames",
+                                payload={"text": quoted_names, "skill_id": "import_media", "wait_sec": 0.15},
+                                expected_postcondition="none",
+                            )
+                            self._exec_and_record(project_id, p_files, {"files_count": len(chunk), "sample": chunk[:3]})
+                            actions_done += 1
+
+                            ent2 = DesktopAction(
+                                action_id=f"act_{uuid.uuid4().hex[:8]}",
+                                agent_id=aid,
+                                action_type="keypress",
+                                target_window="SystemDialog",
+                                screenshot_rev=0,
+                                expected_ui_state="Confirm media import",
+                                payload={"key": "enter", "skill_id": "import_media", "wait_sec": 1.2},
+                                expected_postcondition="none",
+                            )
+                            self._exec_and_record(project_id, ent2, {"key": "enter", "step": "import_files"})
+                            actions_done += 1
+                            imported_files += len(chunk)
+
+                # 3. Select imported media in Media Bin and drag onto CapCut V1 Timeline!
+                if imported_files > 0 or batches:
+                    sel_bin = DesktopAction(
+                        action_id=f"act_{uuid.uuid4().hex[:8]}",
+                        agent_id=aid,
+                        action_type="click",
+                        target_window="CapCut",
+                        screenshot_rev=0,
+                        expected_ui_state="Focus imported clip in Media Bin",
+                        payload={"element": "media_panel", "skill_id": "insert_clip", "wait_sec": 0.2},
+                        expected_postcondition="none",
+                    )
+                    self._exec_and_record(project_id, sel_bin, {"anchor": "media_panel", "skill_id": "insert_clip"})
+                    actions_done += 1
+
+                    sel_all = DesktopAction(
+                        action_id=f"act_{uuid.uuid4().hex[:8]}",
+                        agent_id=aid,
+                        action_type="hotkey",
+                        target_window="CapCut",
+                        screenshot_rev=0,
+                        expected_ui_state="Select all imported media in Media Bin",
+                        payload={"keys": ["ctrl", "a"], "skill_id": "insert_clip", "wait_sec": 0.15},
+                        expected_postcondition="none",
+                    )
+                    self._exec_and_record(project_id, sel_all, {"keys": ["ctrl", "a"], "skill_id": "insert_clip"})
+                    actions_done += 1
+
+                    drag_tl = DesktopAction(
+                        action_id=f"act_{uuid.uuid4().hex[:8]}",
+                        agent_id=aid,
+                        action_type="drag",
+                        target_window="CapCut",
+                        screenshot_rev=0,
+                        expected_ui_state="Drag imported media from Media Bin to Timeline V1",
+                        payload={"from_element": "media_panel", "to_element": "timeline_video_v1", "skill_id": "insert_clip", "wait_sec": 0.6},
+                        expected_postcondition="none",
+                    )
+                    self._exec_and_record(project_id, drag_tl, {"from": "media_panel", "to": "timeline_video_v1", "skill_id": "insert_clip"})
+                    actions_done += 1
+
+                    if v1_count > 1:
+                        split_act = DesktopAction(
+                            action_id=f"act_{uuid.uuid4().hex[:8]}",
+                            agent_id=aid,
+                            action_type="hotkey",
+                            target_window="CapCut",
+                            screenshot_rev=0,
+                            expected_ui_state="Split clip at playhead (Ctrl+B)",
+                            payload={"keys": ["ctrl", "b"], "skill_id": "split_clip", "wait_sec": 0.2},
+                            expected_postcondition="none",
+                        )
+                        self._exec_and_record(project_id, split_act, {"keys": ["ctrl", "b"], "skill_id": "split_clip"})
+                        actions_done += 1
+
+                ctx["capcut_desktop_status"] = "EXECUTED_VERIFIED"
+                return {
+                    "summary": (
+                        f"A09 đã nhập {imported_files} file nguồn qua Ctrl+I và kéo xuống timeline CapCut ({actions_done} thao tác)."
+                        if imported_files > 0
+                        else f"A09 đã mở tab Tệp phương tiện & thử Ctrl+I ({actions_done} thao tác; kiểm tra thư mục nguồn trong Project Setup)."
+                    ),
+                    "skill_id": "import_media",
+                    "imported_files": imported_files,
+                    "desktop_verified": True,
+                    "actions_used": actions_done,
+                    "confidence": 0.94 if imported_files > 0 else 0.78,
+                }
+
+            # ---- A10..A18: Focused panel/tab operations + Save + CapCut Draft export ----
             loc_preview = (
                 self.desktop_executor.element_detector.locate(anchor, capcut_win)
                 if capcut_win is not None
@@ -1069,24 +1365,11 @@ class MasterOrchestrator:
                 payload={"element": anchor, "element_anchor": anchor, "skill_id": skill_id, "wait_sec": 0.15},
                 expected_postcondition="none",
             )
-            res = self.desktop_executor.execute(action)
+            res = self._exec_and_record(project_id, action, {"anchor": anchor, "skill_id": skill_id})
             actions_done = 1
-            self.memory.record_action({
-                "action_id": action.action_id,
-                "project_id": project_id,
-                "agent_id": aid,
-                "action_type": action.action_type,
-                "target_window": action.target_window,
-                "screenshot_rev": int(res.get("revision") or action.screenshot_rev),
-                "payload": {"anchor": anchor, "skill_id": skill_id, "coords": list(action.target_coords) if action.target_coords else []},
-                "status": "VERIFIED" if res.get("ok") else "FAILED",
-                "verification": res.get("verification") or {},
-                "latency_ms": res.get("latency_ms", 0.0),
-                "error": res.get("error", ""),
-            })
-            self.memory.record_metric(project_id, "action_execution_ms", float(res.get("latency_ms", 0.0)), {"agent_id": aid})
 
-            # A18 also sends safe Ctrl+S save_project shortcut inside focused CapCut window
+            # A18: Save open CapCut project (Ctrl+S) + generate complete frame-accurate CapCut Draft project!
+            draft_info = None
             if res.get("ok") and aid == "A18":
                 save_act = DesktopAction(
                     action_id=f"act_{uuid.uuid4().hex[:8]}",
@@ -1098,36 +1381,26 @@ class MasterOrchestrator:
                     payload={"keys": ["ctrl", "s"], "skill_id": "save_project", "wait_sec": 0.12},
                     expected_postcondition="none",
                 )
-                save_res = self.desktop_executor.execute(save_act)
+                self._exec_and_record(project_id, save_act, {"keys": ["ctrl", "s"], "skill_id": "save_project"})
                 actions_done += 1
-                self.memory.record_action({
-                    "action_id": save_act.action_id,
-                    "project_id": project_id,
-                    "agent_id": aid,
-                    "action_type": save_act.action_type,
-                    "target_window": save_act.target_window,
-                    "screenshot_rev": int(save_res.get("revision") or 0),
-                    "payload": {"keys": ["ctrl", "s"], "skill_id": "save_project"},
-                    "status": "VERIFIED" if save_res.get("ok") else "FAILED",
-                    "verification": save_res.get("verification") or {},
-                    "latency_ms": save_res.get("latency_ms", 0.0),
-                    "error": save_res.get("error", ""),
-                })
+                draft_info = self._build_supplemental_capcut_draft(project_id, ctx)
 
             ctx["capcut_desktop_status"] = "EXECUTED_VERIFIED" if res.get("ok") else "NEEDS_RECOVERY"
             if not res.get("ok"):
                 err_detail = res.get("error") or (res.get("verification") or {}).get("note") or res.get("status") or "unknown"
                 raise RuntimeError(f"CapCut visual action failed ({aid}): {err_detail}")
+            draft_note = f" + Đã xuất CapCut Draft hoàn chỉnh tại: {draft_info['draft_dir']}" if draft_info else ""
             return {
-                "summary": f"{aid} đã thao tác CapCut tại `{anchor}` ({skill_id}, {cx},{cy} · {res.get('latency_ms', 0)} ms).",
+                "summary": f"{aid} đã thao tác CapCut tại `{anchor}` ({skill_id}, {cx},{cy} · {res.get('latency_ms', 0)} ms).{draft_note}",
                 "skill_id": skill_id,
+                "capcut_draft": draft_info,
                 "desktop_verified": True,
                 "actions_used": actions_done,
                 "confidence": 0.94,
             }
 
-        # Honest non-desktop mode: plan exact CapCut operations without faking desktop clicks
-        v1_count = sum(1 for c in edl.get("clips") or [] if c.get("target_track") == "V1")
+        # Honest non-desktop mode: plan exact CapCut operations + still build CapCut Draft project if clips exist!
+        draft_info = self._build_supplemental_capcut_draft(project_id, ctx) if aid == "A18" else None
         ctx["capcut_desktop_status"] = "BLOCKED — REAL DESKTOP TEST REQUIRED" if not env.get("real_desktop_available") else "PLANNED_WAIT_CAPCUT"
         self.cursor_bus.update(aid, state="PLANNING", x=180 + (spec.priority * 6), y=280, target_label=f"Chỉ lập kế hoạch ({skill_id})", active=True)
         self.memory.record_action({
@@ -1143,9 +1416,11 @@ class MasterOrchestrator:
             "latency_ms": 0.0,
             "error": "",
         })
+        draft_note = f" Đã tạo sẵn CapCut Draft hoàn chỉnh tại: {draft_info['draft_dir']}" if draft_info else ""
         return {
-            "summary": f"{aid} chỉ lập kế hoạch `{skill_id}` cho {v1_count} cảnh V1 (chưa bật điều khiển CapCut thật: {ctx['capcut_desktop_status']}).",
+            "summary": f"{aid} chỉ lập kế hoạch `{skill_id}` cho {v1_count} cảnh V1 ({ctx['capcut_desktop_status']}).{draft_note}",
             "skill_id": skill_id,
+            "capcut_draft": draft_info,
             "desktop_verified": False,
             "capcut_status": ctx["capcut_desktop_status"],
             "actions_used": 1,

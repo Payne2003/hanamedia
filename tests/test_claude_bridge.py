@@ -40,9 +40,8 @@ class ClaudeBridgeTests(unittest.TestCase):
         (self.root / "input" / "video-1_pack").mkdir()
         bridge.send(self.root, second, [2.0])
         self.assertEqual(sorted(p.name for p in (self.root / "input").iterdir()), ["video-2.mp4", "video-2_cuts.txt"])
-        done = self.root / "input-done" / "video-1"
-        self.assertEqual(sorted(p.name for p in done.iterdir()), ["video-1.mp4", "video-1_cuts.txt", "video-1_pack"])
-        self.assertIn("input-done", (self.root / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertFalse((self.root / "input-done").exists())
+        self.assertIn("XÓA HẲN", (self.root / "AGENTS.md").read_text(encoding="utf-8"))
 
     def test_output_folder_named_after_character(self):
         import os, time
@@ -65,8 +64,8 @@ class ClaudeBridgeTests(unittest.TestCase):
         [item] = bridge.results(self.root)
         self.assertEqual(item["name"], "Sư tử đực - clip")
         self.assertEqual(bridge.source_name(self.root / "output" / "Sư tử đực - clip"), "clip")
-        self.assertFalse((self.root / "input" / "clip.mp4").exists())  # dự án xong: dọn khỏi input/
-        self.assertTrue((self.root / "input-done" / "clip" / "clip.mp4").exists())
+        self.assertFalse((self.root / "input" / "clip.mp4").exists())  # dự án xong: xóa hẳn khỏi input/
+        self.assertFalse((self.root / "input-done").exists())  # không tạo thư mục input-done/
         self.assertEqual(bridge.pending(self.root), [])
         [row] = bridge.progress(self.root)
         self.assertEqual(row["name"], "Sư tử đực - clip")

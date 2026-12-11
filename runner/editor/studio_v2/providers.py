@@ -16,7 +16,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import shutil
 import subprocess
 import time
 import urllib.error
@@ -262,12 +261,31 @@ class ProviderAdapterRegistry:
         image_bytes: bytes | None = None,
         timeout_sec: int = 30,
         allow_network: bool = False,
+        provider_override: str | None = None,
     ) -> dict[str, Any]:
         """Invoke resolved provider for structured JSON reasoning; safely supports offline local mode when allow_network=False."""
         t0 = time.time()
-        chosen = self.resolve_for_group(group)
+        if provider_override and provider_override in PROVIDER_CAPABILITIES:
+            avail, src, model = self._provider_configured(provider_override)
+            if not avail and provider_override != "local_deterministic":
+                return {
+                    "ok": False,
+                    "provider": provider_override,
+                    "provider_id": provider_override,
+                    "model": model,
+                    "content": "",
+                    "parsed": {},
+                    "error": f"Provider '{provider_override}' chưa cấu hình hoặc chưa sẵn sàng ({src}).",
+                    "tokens_estimated": 0,
+                    "tokens_used": 0,
+                    "latency_ms": round((time.time() - t0) * 1000, 2),
+                }
+            chosen = {"provider_id": provider_override, "model": model, "source": src, "capabilities": PROVIDER_CAPABILITIES[provider_override]}
+        else:
+            chosen = self.resolve_for_group(group)
         pid = chosen["provider_id"]
         est_tokens = max(1, (len(system_prompt) + len(user_prompt)) // 4)
+        img_mime = "image/jpeg" if (image_bytes and image_bytes[:2] == b"\xff\xd8") else "image/png"
 
         if not allow_network or pid == "local_deterministic":
             return {
@@ -292,7 +310,7 @@ class ProviderAdapterRegistry:
             content_parts: list[dict[str, Any]] = [{"type": "input_text", "text": user_prompt}]
             if image_bytes:
                 b64 = base64.b64encode(image_bytes).decode("ascii")
-                content_parts.append({"type": "input_image", "image_url": f"data:image/png;base64,{b64}"})
+                content_parts.append({"type": "input_image", "image_url": f"data:{img_mime};base64,{b64}"})
             payload = {"model": model, "instructions": system_prompt, "input": [{"role": "user", "content": content_parts}]}
             return self._post_json(
                 "https://api.openai.com/v1/responses",
@@ -309,7 +327,7 @@ class ProviderAdapterRegistry:
             model = chosen["model"]
             parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
             if image_bytes:
-                parts.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(image_bytes).decode("ascii")}})
+                parts.append({"type": "image", "source": {"type": "base64", "media_type": img_mime, "data": base64.b64encode(image_bytes).decode("ascii")}})
             payload = {"model": model, "max_tokens": 2048, "system": system_prompt, "messages": [{"role": "user", "content": parts}]}
             return self._post_json(
                 "https://api.anthropic.com/v1/messages",
@@ -326,7 +344,7 @@ class ProviderAdapterRegistry:
             model = chosen["model"]
             parts = [{"text": f"{system_prompt}\n\n{user_prompt}"}]
             if image_bytes:
-                parts.append({"inline_data": {"mime_type": "image/png", "data": base64.b64encode(image_bytes).decode("ascii")}})
+                parts.append({"inline_data": {"mime_type": img_mime, "data": base64.b64encode(image_bytes).decode("ascii")}})
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             return self._post_json(
                 url,
@@ -344,7 +362,7 @@ class ProviderAdapterRegistry:
                 b64 = base64.b64encode(image_bytes).decode("ascii")
                 user_content = [
                     {"type": "text", "text": user_prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                    {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64}"}},
                 ]
             payload = {
                 "model": self.local_vision_model,

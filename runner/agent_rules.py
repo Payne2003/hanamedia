@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import simple_prompt
 
-VERSION = 6
+VERSION = 7
 MARK = "HANAMEDIA:action-analysis"
 
 
@@ -19,6 +19,18 @@ def begin(role):
 
 def end(role):
     return f"<!-- {MARK}:{role} END -->"
+
+
+SHEET_MATRIX = """## Quy tắc Ma trận Tờ ảnh (3 ảnh = 1 prompt tạo video) — bổ sung của HanaMedia
+
+Khi làm việc theo tờ ảnh (`sheets/sNN.jpg` hoặc `sheet_matrix_manifest.json`):
+- Đọc tờ ảnh theo đúng thứ tự ma trận **từ trái sang phải, từ trên xuống dưới**:
+  - Hàng 1, cột 1–3 (3 ảnh đầu: đầu · giữa · cuối) = **Prompt 1**
+  - Hàng 1, cột 4–6 (3 ảnh tiếp theo) = **Prompt 2**
+  - Hàng 2, cột 1–3 = **Prompt 3**; Hàng 2, cột 4–6 = **Prompt 4**; tiếp tục cho tới hết tất cả các hàng và tất cả các tờ ảnh.
+- Bỏ qua cụm 3 ô đen hoàn toàn ở cuối tờ; cụm có 1–2 ảnh thật + ô đen vẫn tạo 1 prompt từ các ảnh thật.
+- Mỗi cụm 3 ảnh chuyển thành 1 prompt tiếng Anh kiểu đơn giản (1 câu bối cảnh + 2–3 tình tiết «1. … 2. … 3. …» đi đúng từ Khung 1 → Khung 2 → Khung 3), giữ nhất quán nhân vật & bối cảnh với cảnh liền trước. Không bỏ sót cụm nào.
+"""
 
 
 ANALYST = """## Nhận diện hành động — bổ sung của HanaMedia (bắt buộc)
@@ -110,13 +122,16 @@ def story_prompt_block():
     return DRAMA + library_block() + simple_prompt.RULES
 
 
-BLOCKS = {"analyst": ANALYST, "writer": WRITER, "conductor": CONDUCTOR, "prompt": simple_prompt.RULES}
+BLOCKS = {"analyst": ANALYST, "writer": WRITER, "conductor": CONDUCTOR, "prompt": simple_prompt.RULES, "sheet_matrix": SHEET_MATRIX}
 # Workflow khác Wildlife: kỹ năng viết prompt nhận khối «kiểu prompt đơn giản».
 PROMPT_SKILLS = {"kich-ban": "story-outline-writer", "universal": "universal-prompt-generator"}
 
 
 def render(role):
-    body = {"prompt": story_prompt_block, "writer": lambda: WRITER + "\n\n" + library_block()}.get(role, lambda: BLOCKS[role])()
+    body = {
+        "prompt": story_prompt_block,
+        "writer": lambda: WRITER + "\n\n" + SHEET_MATRIX + "\n" + library_block(),
+    }.get(role, lambda: BLOCKS[role])()
     return f"{begin(role)}\n{body}\n{end(role)}\n"
 
 

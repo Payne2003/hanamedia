@@ -54,7 +54,7 @@ class ResultPlacementTest(unittest.TestCase):
         self.assertEqual(bridge.archive_finished(self.root), ["bao-tuyet"])
         names = sorted(p.name for p in (self.root / "input").iterdir())
         self.assertEqual(names, ["ca-heo.mp4"])  # dự án khác chưa xong vẫn ở input
-        self.assertTrue((self.root / "input-done/bao-tuyet/bao-tuyet.mp4").is_file())
+        self.assertFalse((self.root / "input-done").exists())  # xóa hẳn, không sinh input-done/
 
     def test_unfinished_or_empty_results_keep_input(self):
         self.write("input/bao-tuyet.mp4", "video")
