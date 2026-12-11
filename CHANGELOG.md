@@ -12,6 +12,11 @@ Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chu�
   - **AI Video Editor & Studio V2.0 (`runner/editor/agent.py`, `runner/editor/studio_v2/providers.py`)**: Tự tạo file ngữ cảnh `GEMINI.md` bên cạnh `AGENTS.md`/`CLAUDE.md`, thêm `Gemini CLI` vào thanh chọn Agent sửa dựng cục bộ và thêm provider `gemini_cli` (ngữ cảnh 1M token) vào bảng phân tuyến 20 Agent Studio V2.0.
   - **Giao diện Desktop PySide6 (`hanaqt/pages/{agents,skills,editor,editor_studio_v2,references,settings,narration}.py`)**: Đầy đủ nút cài/đăng nhập/chọn model Gemini CLI trong Skill Center & Không gian Agent, nút viết kịch bản / chạy workflow bằng Gemini CLI, cùng tùy chọn `Gemini CLI` ở Reference QC, Kiểm duyệt Video, Thoại phim và AI Video Editor.
 
+### Fixed
+- **HANA AI Editing Studio V2.0 — Sửa lỗi chạy CapCut Desktop trực tiếp trên Windows (`runner/editor/studio_v2/computer_use.py`, `runner/editor/studio_v2/agents.py`)**:
+  - Sửa lỗi `ScreenStateManager.refresh() got an unexpected keyword argument 'window'` bằng cách hỗ trợ tham số `window` và truyền đúng `roi=capcut.rect`.
+  - Sửa khóa payload `element_anchor` / `element` và chặn click khi chưa xác định được tọa độ (ngăn click nhầm về `(0, 0)`), lọc bỏ cửa sổ ẩn/thu nhỏ của CapCut & tự động đưa CapCut lên nền trước khi thao tác.
+
 ## [1.1.442] — HANA AI EDITING STUDIO V2.0 (20-Agent Multi-Agent Visual CapCut Editing System)
 
 ### Added

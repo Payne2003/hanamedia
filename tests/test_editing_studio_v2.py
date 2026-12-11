@@ -342,6 +342,84 @@ class TestStudioV2Unit(unittest.TestCase):
             rolled = svc.rollback_skill(approved["skill_id"])
             self.assertEqual(rolled["version"], "1.0.0")
 
+    def test_capcut_live_refresh_window_and_element_anchor_regression(self):
+        """Regression for: ScreenStateManager.refresh() got an unexpected keyword argument 'window'
+        and missing element_anchor coordinate resolution during live CapCut execution."""
+        win = WindowInfo(hwnd=999, title="CapCut", rect=Rect(100, 80, 1380, 800), dpi_scale=1.0, focused=True)
+        frame_counter = {"n": 0}
+
+        def fake_capture(_roi):
+            frame_counter["n"] += 1
+            val = 30 if frame_counter["n"] % 2 else 180
+            return Image.new("RGB", (320, 180), (val, val, 90))
+
+        class FakeDriver:
+            def __init__(self):
+                self.clicks = []
+            def position(self):
+                return (300, 300)
+            def moveTo(self, x, y, duration=0.0):
+                pass
+            def click(self, x, y, clicks=1, button="left"):
+                self.clicks.append((x, y))
+            def mouseDown(self, *a, **kw):
+                pass
+            def mouseUp(self, *a, **kw):
+                pass
+            def scroll(self, *a, **kw):
+                pass
+            def press(self, *a, **kw):
+                pass
+            def hotkey(self, *a, **kw):
+                pass
+            def write(self, *a, **kw):
+                pass
+            def keyUp(self, *a, **kw):
+                pass
+
+        with tempfile.TemporaryDirectory() as d:
+            svc = EditingStudioV2Service(d)
+            # Wire fake CapCut window + capture + driver into live executor
+            drv = FakeDriver()
+            svc.screen_capture._custom_provider = fake_capture
+            svc.window_detector._custom_provider = lambda: [win]
+            svc.desktop_executor.mouse._backend = drv
+            svc.desktop_executor.keyboard._backend = drv
+
+            # 1) Calling ScreenStateManager.refresh(window=win) must succeed without TypeError
+            snap = svc.screen_state.refresh(window=win, force=True)
+            self.assertTrue(snap["ok"])
+            self.assertGreaterEqual(snap["revision"], 1)
+
+            # 2) DesktopActionExecutor resolves 'element_anchor' (not just 'element') and never clicks (0, 0)
+            act = DesktopAction(
+                action_id="reg_anchor",
+                agent_id="A09",
+                action_type="click",
+                target_window="CapCut",
+                screenshot_rev=0,
+                payload={"element_anchor": "import_button"},
+                expected_postcondition="visual_change",
+            )
+            res = svc.desktop_executor.execute(act)
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(len(drv.clicks), 1)
+            cx, cy = drv.clicks[0]
+            self.assertTrue(win.rect.contains(cx, cy), f"Click {(cx, cy)} must be inside CapCut {win.rect}")
+            self.assertNotEqual((cx, cy), (0, 0))
+
+            # 3) Running _run_desktop_specialist in capcut_live mode must succeed cleanly for A09..A18
+            proj = svc.create_project(name="Live CapCut Reg", active_agent_count=20, config={"execute_capcut_desktop": True})
+            ctx = {
+                "execute_capcut_desktop": True,
+                "desktop_env": {"capcut_detected": True, "real_desktop_available": True},
+                "edl": {"clips": [{"target_track": "V1"}]},
+            }
+            from runner.editor.studio_v2.agents import AGENT_BY_ID
+            for aid in ("A09", "A10", "A11", "A12", "A15", "A16", "A17", "A18"):
+                out = svc.orchestrator._run_desktop_specialist(proj["project_id"], AGENT_BY_ID[aid], ctx)
+                self.assertTrue(out["desktop_verified"], f"{aid} failed: {out}")
+
 
 class TestStudioV2Integration(unittest.TestCase):
     @classmethod
