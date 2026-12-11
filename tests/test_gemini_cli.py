@@ -10,8 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from runner import agent_cli, autorun, qc_cli, reference_qc, story_skills, video_review, workflows
-from runner.editor import agent as editor_agent
-from runner.editor.studio_v2.providers import PROVIDER_CAPABILITIES, ProviderAdapterRegistry
+from runner.ai_providers import PROVIDER_CAPABILITIES, ProviderAdapterRegistry
 from runner.skillcenter import agents as sc_agents
 from runner.skillcenter import engine_runner, installer, manifest
 from runner.store import Store
@@ -200,41 +199,8 @@ class GeminiQCTests(unittest.TestCase):
             self.assertEqual(saved["provider"], "gemini_cli")
 
 
-class GeminiEditorAndStudioV2Tests(unittest.TestCase):
-    def test_local_editor_agent_writes_gemini_md_and_builds_command(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-
-            class FakeEditorService:
-                model_home = None
-
-                def _project_path(self, pid):
-                    return root / f"{pid}.json"
-
-                def get_project(self, pid):
-                    return {
-                        "id": pid,
-                        "name": "Demo",
-                        "timeline": {"clips": [{"id": "c1", "start": 0, "end": 5}]},
-                    }
-
-            runner = editor_agent.AgentEditRunner(FakeEditorService(), root / "ws")
-            ws = runner.prepare("p1", "Cắt gọn video còn 30 giây")
-            self.assertTrue((ws / "GEMINI.md").is_file())
-            self.assertTrue((ws / "CLAUDE.md").is_file())
-            self.assertTrue((ws / "AGENTS.md").is_file())
-
-            with mock.patch.dict(os.environ, {"HANAMEDIA_MODEL": "gemini-2.5-pro"}, clear=False):
-                cmd = runner.command("gemini", ws, "/usr/bin/gemini")
-            self.assertEqual(
-                cmd,
-                ["/usr/bin/gemini", "-p", "", "--output-format", "stream-json", "--approval-mode", "auto_edit", "-m", "gemini-2.5-pro"],
-            )
-            manual = runner.prepare_manual("p1", "Tạo timeline")
-            self.assertIn("gemini", manual["commands"])
-            self.assertIn("--approval-mode auto_edit", manual["commands"]["gemini"])
-
-    def test_studio_v2_provider_registry_supports_gemini_cli(self):
+class GeminiProviderRegistryTests(unittest.TestCase):
+    def test_provider_registry_supports_gemini_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIn("gemini_cli", PROVIDER_CAPABILITIES)
             self.assertEqual(PROVIDER_CAPABILITIES["gemini_cli"]["context_window_hint"], 1_000_000)
@@ -265,14 +231,15 @@ class GeminiQtUiTests(unittest.TestCase):
     def test_ui_combos_and_buttons_include_gemini(self):
         from hanaqt.pages.agents import AgentsPage
         from hanaqt.pages.editor import EditorPage
-        from hanaqt.pages.editor_studio_v2 import StudioV2Workspace
         from hanaqt.pages.references import ReferencesPage
         from hanaqt.pages.settings import SettingsPage
-        from hanaqt.pages.skills import SkillsPage
+        from hanaqt.pages.skills import SkillsPage, engine_combo
 
         class DummyAPI:
             def get(self, *a, **kw):
                 return {}
+            def get_bytes(self, *a, **kw):
+                return b""
             def post(self, *a, **kw):
                 return {}
 
@@ -286,11 +253,8 @@ class GeminiQtUiTests(unittest.TestCase):
 
         win = FakeWindow()
         ed = EditorPage(win)
-        self.assertGreaterEqual(ed.agent_engine_combo.findData("gemini"), 0)
-
-        v2 = StudioV2Workspace(win)
-        any_combo = next(iter(v2.routing_combos.values()))
-        self.assertGreaterEqual(any_combo.findText("gemini_cli"), 0)
+        self.assertGreaterEqual(ed.agent_combo.findData("claude"), 0)
+        self.assertGreaterEqual(ed.agent_combo.findData("codex"), 0)
 
         ref = ReferencesPage(win)
         self.assertGreaterEqual(ref.qc_provider.findData("gemini_cli"), 0)
@@ -302,7 +266,6 @@ class GeminiQtUiTests(unittest.TestCase):
         self.assertTrue(hasattr(ag, "ol_gemini"))
         self.assertTrue(hasattr(ag, "run_gemini"))
 
-        from hanaqt.pages.skills import SkillsPage, engine_combo
         sk = SkillsPage(win)
         combo = engine_combo()
         self.assertGreaterEqual(combo.findData("gemini"), 0)

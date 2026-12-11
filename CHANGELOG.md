@@ -2,7 +2,18 @@
 
 Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chuẩn [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — Contact Sheet Matrix Prompt Engine (3 Ảnh = 1 Prompt) & Real CapCut Desktop Import / Draft Generator
+## [Unreleased] — Dựng lại toàn bộ AI Video Editor (Timeline đa track, AI CLI Draft & Review, Thư viện trực tuyến, Xuất MP4 FFmpeg)
+
+### Changed & Added
+- **Thay thế hoàn toàn trình dựng cũ bằng AI Video Editor mới (`runner/editor/{schema,commands,media_library,ai_adapters,exporter,service}.py`, `hanaqt/pages/{editor,editor_widgets}.py`, `app.py`)**:
+  - **Thư viện tài nguyên cục bộ & trực tuyến**: Các tab *Phương tiện*, *Âm thanh*, *Văn bản*, *Hiệu ứng*, *Trực tuyến*; nhập tệp, chọn thư mục, dán đường dẫn thư mục; dò thông số bằng FFmpeg, tạo thumbnail và sóng âm thật; tìm kiếm và kéo thả xuống timeline. Nguồn trực tuyến qua Wikimedia Commons và kho GitHub có giấy phép SPDX rõ ràng, hiển thị loại/tác giả/nguồn/giấy phép, xem thử trước khi nhập, chỉ nạp media hoặc preset hiệu ứng đã kiểm tra tham số (tuyệt đối không tải hay chạy mã bên ngoài); thư viện cục bộ hoạt động độc lập khi mất mạng.
+  - **Màn hình xem trước & Timeline đa track tương tác**: Hỗ trợ tỷ lệ `16:9`, `9:16`, `1:1`, play/pause, tua, timecode, âm lượng, kéo văn bản trực tiếp trên khung hình; timeline gồm lane Ghi chú + các track `V1/V2/A1/A2/T1/FX1` với thumbnail video, sóng âm, chọn đơn/nhiều clip, kéo đổi vị trí/track, trim hai đầu, split tại playhead, xóa, sao chép, dán, nhân bản, zoom, snap, khóa track, tắt tiếng, undo/redo và bảng Thuộc tính chi tiết.
+  - **Phím tắt an toàn & bố cục linh hoạt**: `Space`, phím mũi tên, `Delete`, `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+C`, `Ctrl+V`, `Ctrl+D`, `S` / `Ctrl+B` tách clip — tự động bỏ qua khi con trỏ đang trong ô nhập chat/tìm kiếm/văn bản; ẩn/hiện AI Chat, Thư viện, Thuộc tính, Thanh công cụ và ghi nhớ bố cục người dùng.
+  - **Bộ lệnh chỉnh sửa dùng chung & luồng AI CLI Draft → Ghi chú → Duyệt**: Tích hợp adapter thay thế được cho **Claude Code** và **Codex CLI** (chế độ đọc-chỉ, không chạy shell tùy ý); mọi thao tác của cả UI và AI đi qua cùng bộ lệnh kiểm tra ID, thời gian, giới hạn nguồn và khóa track; tạo Bản nháp có phiên bản, hỗ trợ nhảy mốc highlight, ghi chú theo timecode, phát hiện xung đột phiên bản trước khi Duyệt hoặc Bỏ bản nháp.
+  - **Tương thích dự án cũ & Xuất MP4 thật**: Tự động chuyển đổi dự án định dạng `hanamedia.timeline.v1` sang `hanamedia.editor.v3` (sao lưu `.v1.bak`); xuất MP4 đa track bằng FFmpeg (chữ Unicode tiếng Việt, hiệu ứng đã kiểm chứng, trộn âm thanh, kiểm tra sau xuất, không bao giờ ghi đè media nguồn).
+- **Dọn mã nguồn cũ & tách dùng chung**: Tách `ProviderAdapterRegistry` sang `runner/ai_providers.py` cho `runner/sheet_matrix.py`; gỡ bỏ toàn bộ module trình dựng cũ không còn caller (`runner/editor/studio_v2/*`, các file editor cũ trong `runner/editor/`, `hanaqt/pages/editor_studio_v2.py`, `hanaqt/cursor_overlay.py`, các route `/api/editor/v2/*`).
+
+## [1.1.450] — Contact Sheet Matrix Prompt Engine (3 Ảnh = 1 Prompt) & Real CapCut Desktop Import / Draft Generator
 
 ### Added
 - **Chế độ Tờ ảnh → Prompt theo Ma trận 3 ảnh + Tự lấy ảnh tham chiếu (`runner/sheet_matrix.py`, `app.py`, `hanaqt/pages/{agents,skills}.py`, `runner/claude_bridge.py`, `runner/agent_rules.py`, `runner/skillcenter/v3/skills_catalog.py`)**:

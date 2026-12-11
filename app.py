@@ -297,12 +297,12 @@ class AppServer(ThreadingHTTPServer):
                                       store.setting("claude_folder") or _bridge.default_folder(), name, slug))
         from runner.voice import VoiceStudio
         self.voice = VoiceStudio(self.data_dir)  # AI Voice (F5-TTS trên máy) — chỉ máy Super Admin dùng
+        from runner.ai_providers import ProviderAdapterRegistry
         from runner.editor import VideoEditorService
-        from runner.editor.studio_v2 import EditingStudioV2Service
-        self.editor = VideoEditorService(self.data_dir, model_home=lambda: self.workflows.home)  # AI Video Editor (dựng phim từ kịch bản, video, thoại, nhạc có sẵn)
-        self.editor_v2 = EditingStudioV2Service(self.data_dir, key_vault=self.key_vault)  # HANA AI EDITING STUDIO V2.0 (20 Agent)
+        self.ai_providers = ProviderAdapterRegistry(self.data_dir, key_vault=self.key_vault)
+        self.editor = VideoEditorService(self.data_dir, model_home=lambda: self.workflows.home)  # AI Video Editor mới (timeline đa track + AI CLI draft)
         from runner.sheet_matrix import SheetMatrixManager
-        self.sheet_matrix = SheetMatrixManager(self.data_dir, provider_registry=self.editor_v2.providers)  # Ma trận Tờ ảnh (3 ảnh = 1 prompt)
+        self.sheet_matrix = SheetMatrixManager(self.data_dir, provider_registry=self.ai_providers)  # Ma trận Tờ ảnh (3 ảnh = 1 prompt)
         threading.Thread(target=self.narration_auto_loop, name="narration-auto", daemon=True).start()
         threading.Thread(target=self.review_loop, name="scene-review", daemon=True).start()
         self._skill_refresh_thread = threading.Thread(
@@ -859,50 +859,32 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(self.server.editor.get_project(editor_proj.group(1)))
             except (KeyError, ValueError) as error:
                 return self.reply({"error": str(error)}, 404)
-        editor_otio = re.fullmatch(r"/api/editor/otio/([A-Za-z0-9_-]{3,40})", path)
-        if editor_otio:
-            try:
-                return self.reply(self.server.editor.export_otio(editor_otio.group(1)))
-            except (KeyError, ValueError) as error:
-                return self.reply({"error": str(error)}, 404)
         editor_agent = re.fullmatch(r"/api/editor/agent/([A-Za-z0-9_-]{3,40})", path)
         if editor_agent:
+            return self.reply({"run": self.server.editor.get_agent_run(editor_agent.group(1)), "agents": self.server.editor.agent_status()})
+        editor_exp = re.fullmatch(r"/api/editor/export/([A-Za-z0-9_-]{3,40})", path)
+        if editor_exp:
             try:
-                return self.reply(self.server.editor.agent_status(editor_agent.group(1)))
-            except (KeyError, ValueError) as error:
-                return self.reply({"error": str(error)}, 404)
-        editor_job = re.fullmatch(r"/api/editor/render/([A-Za-z0-9_-]{3,40})", path)
-        if editor_job:
-            try:
-                return self.reply(self.server.editor.get_render_job(editor_job.group(1)))
+                return self.reply(self.server.editor.get_export_job(editor_exp.group(1)))
             except KeyError as error:
                 return self.reply({"error": str(error)}, 404)
-        if path == "/api/editor/v2/status":
-            return self.reply(self.server.editor_v2.status())
-        if path == "/api/editor/v2/projects":
-            return self.reply({"projects": self.server.editor_v2.list_projects(), "status": self.server.editor_v2.status()})
-        if path == "/api/editor/v2/styles":
-            return self.reply({"styles": self.server.editor_v2.list_styles()})
-        if path == "/api/editor/v2/skills":
-            return self.reply({"skills": self.server.editor_v2.list_skills()})
-        if path == "/api/editor/v2/providers":
-            return self.reply({"providers": self.server.editor_v2.providers.list_providers(), "routing": dict(self.server.editor_v2.providers.group_routing)})
-        if path == "/api/editor/v2/monitor":
-            q_pid = (parse_qs(urlsplit(self.path).query).get("project_id") or [""])[0]
-            return self.reply(self.server.editor_v2.monitor(q_pid))
-        v2_proj = re.fullmatch(r"/api/editor/v2/project/([A-Za-z0-9_-]{3,40})", path)
-        if v2_proj:
+        editor_prev = re.fullmatch(r"/api/editor/preview/([A-Za-z0-9_-]{3,40})", path)
+        if editor_prev:
             try:
-                return self.reply(self.server.editor_v2.get_project(v2_proj.group(1)))
-            except (KeyError, ValueError) as error:
+                qs = parse_qs(urlsplit(self.path).query)
+                tc = float((qs.get("t") or ["0"])[0])
+                did = str((qs.get("draft") or [""])[0])
+                inc_txt = str((qs.get("text") or ["0"])[0]) in ("1", "true")
+                raw = self.server.editor.preview_frame_bytes(editor_prev.group(1), tc, draft_id=did, include_text=inc_txt)
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            except (KeyError, ValueError, OSError) as error:
                 return self.reply({"error": str(error)}, 404)
-        v2_cursors = re.fullmatch(r"/api/editor/v2/cursors/([A-Za-z0-9_-]{3,40})", path)
-        if v2_cursors:
-            return self.reply({"cursors": self.server.editor_v2.cursor_bus.snapshot()})
-        v2_chat = re.fullmatch(r"/api/editor/v2/chat/([A-Za-z0-9_-]{3,40})", path)
-        if v2_chat:
-            q_aid = (parse_qs(urlsplit(self.path).query).get("agent_id") or [None])[0]
-            return self.reply({"messages": self.server.editor_v2.list_chat(v2_chat.group(1), agent_id=q_aid)})
         if path == "/api/sheet-matrix/status":
             return self.reply(self.server.sheet_matrix.status())
         if path.startswith("/api/references/") and not self.can("reference_studio"):
@@ -1119,201 +1101,99 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": redact(str(error))[:800]}, 400)
 
     def editor_action(self, action, body):
-        """POST /api/editor/<action>: AI Video Editor project, analysis, EDL, timeline, render & QC."""
-        if action.startswith("v2/"):
-            return self.editor_v2_action(action[3:], body)
+        """POST /api/editor/<action>: Rebuilt HanaMedia AI Video Editor API."""
         ed = self.server.editor
         body = body if isinstance(body, dict) else {}
         try:
             if action == "create":
-                return self.reply(ed.create_project(str(body.get("name") or "Dự án dựng video AI"), body.get("config")))
-            if action == "scan":
-                return self.reply(ed.scan_and_analyze(
-                    str(body.get("project_id") or ""),
-                    config=body.get("config") if isinstance(body.get("config"), dict) else None,
-                    use_asr=body.get("use_asr", True) is not False,
-                    language=body.get("language") or None,
-                    device=str(body.get("device") or "cpu"),
-                    detect_shots=body.get("detect_shots", True) is not False,
-                ))
-            if action == "plan":
-                return self.reply(ed.build_plan(
-                    str(body.get("project_id") or ""),
-                    mode=body.get("mode") or None,
-                    trim_preset=body.get("trim_preset") or None,
-                    weights=body.get("weights") if isinstance(body.get("weights"), dict) else None,
-                    allow_transitions=bool(body.get("allow_transitions")),
-                    allow_freeze_frame=bool(body.get("allow_freeze_frame")),
-                    allow_speed_adjust=bool(body.get("allow_speed_adjust")),
-                    lock_timeline_duration=bool(body.get("lock_timeline_duration")),
-                    target_project_duration=body.get("target_project_duration"),
-                    original_audio_mode=str(body.get("original_audio_mode") or "mute"),
-                    ducking_db=float(body.get("ducking_db", -12.0)),
-                    music_gain_db=float(body.get("music_gain_db", -16.0)),
-                    allow_reuse=bool(body.get("allow_reuse")),
-                    character_refs=body.get("character_refs") if isinstance(body.get("character_refs"), list) else None,
-                ))
-            if action == "edit":
-                return self.reply(ed.edit_timeline(
-                    str(body.get("project_id") or ""),
-                    str(body.get("op") or body.get("edit_action") or ""),
-                    body.get("payload") if isinstance(body.get("payload"), dict) else body,
-                ))
-            if action == "render":
-                return self.reply(ed.start_background_render(
-                    str(body.get("project_id") or ""),
-                    output_filename=str(body.get("output_filename") or "final_edit.mp4"),
-                    resolution=str(body.get("resolution") or "1080p"),
+                return self.reply(ed.create_project(
+                    str(body.get("name") or "Dự án dựng video mới"),
                     aspect_ratio=str(body.get("aspect_ratio") or "16:9"),
                     fps=float(body.get("fps") or 30.0),
-                    codec=str(body.get("codec") or "h264"),
-                    use_hardware=bool(body.get("use_hardware")),
-                    audio_options=body.get("audio_options") if isinstance(body.get("audio_options"), dict) else None,
-                    run_qc_after=body.get("run_qc_after", True) is not False,
                 ))
-            if action == "render-sync":
-                return self.reply(ed.render_sync(
+            if action == "delete":
+                return self.reply(ed.delete_project(str(body.get("project_id") or "")))
+            if action == "import-files":
+                paths = body.get("paths") or []
+                if isinstance(paths, str):
+                    paths = [paths]
+                return self.reply(ed.import_files(str(body.get("project_id") or ""), paths))
+            if action == "import-folder":
+                return self.reply(ed.import_folder(
                     str(body.get("project_id") or ""),
-                    output_filename=str(body.get("output_filename") or "final_edit.mp4"),
-                    resolution=str(body.get("resolution") or "1080p"),
-                    aspect_ratio=str(body.get("aspect_ratio") or "16:9"),
-                    fps=float(body.get("fps") or 30.0),
-                    codec=str(body.get("codec") or "h264"),
-                    use_hardware=bool(body.get("use_hardware")),
-                    audio_options=body.get("audio_options") if isinstance(body.get("audio_options"), dict) else None,
-                    run_qc_after=body.get("run_qc_after", True) is not False,
+                    str(body.get("folder") or ""),
+                    recursive=bool(body.get("recursive")),
                 ))
-            if action == "ops":
-                return self.reply(ed.apply_ops(str(body.get("project_id") or ""), body.get("ops"), source="api",
-                                               summary=str(body.get("summary") or "")))
-            if action == "agent-run":
-                return self.reply(ed.start_agent_edit(str(body.get("project_id") or ""), str(body.get("engine") or ""),
-                                                      str(body.get("instruction") or ""),
-                                                      auto_apply=body.get("auto_apply", True) is not False))
-            if action == "agent-stop":
-                return self.reply(ed.stop_agent_edit(str(body.get("project_id") or "")))
-            if action == "agent-apply":
-                return self.reply(ed.apply_agent_proposal(str(body.get("project_id") or "")))
-            if action == "agent-prepare":
-                return self.reply(ed.prepare_agent_workspace(str(body.get("project_id") or ""), str(body.get("instruction") or "")))
-            if action == "agent-apply-file":
-                return self.reply(ed.apply_agent_file(str(body.get("project_id") or "")))
-            if action == "cancel-render":
-                return self.reply(ed.cancel_render_job(str(body.get("job_id") or "")))
-            if action == "qc":
-                from runner.editor.qc import run_video_qc
-                pid = str(body.get("project_id") or "")
-                proj = ed.get_project(pid)
-                out_path = str(body.get("output_path") or proj.get("last_output") or "")
-                if not out_path:
-                    raise ValueError("Chưa có file video xuất để kiểm tra QC.")
-                qc = run_video_qc(out_path, timeline_state=proj.get("timeline"))
-                return self.reply(qc)
-            return self.reply({"error": f"Không có thao tác editor: {action}"}, 404)
-        except KeyError as error:
-            return self.reply({"error": str(error)}, 404)
-        except (ValueError, OSError) as error:
-            return self.reply({"error": str(error)[:800]}, 400)
-
-    def editor_v2_action(self, action, body):
-        """POST /api/editor/v2/<action>: HANA AI Editing Studio V2.0 (20-Agent Visual CapCut System)."""
-        v2 = self.server.editor_v2
-        body = body if isinstance(body, dict) else {}
-        try:
-            if action == "create":
-                return self.reply(v2.create_project(
-                    name=str(body.get("name") or "HANA AI Editing Studio Project"),
-                    active_agent_count=int(body.get("active_agent_count") or 5),
-                    config=body.get("config") if isinstance(body.get("config"), dict) else {},
+            if action == "search-online":
+                return self.reply(ed.search_online(
+                    str(body.get("query") or ""),
+                    provider=str(body.get("provider") or "wikimedia"),
+                    kind=str(body.get("kind") or "all"),
+                    limit=int(body.get("limit") or 12),
                 ))
-            if action == "run":
-                return self.reply(v2.run_project(
+            if action == "import-online":
+                return self.reply(ed.import_online(
                     str(body.get("project_id") or ""),
-                    active_agent_count=int(body["active_agent_count"]) if body.get("active_agent_count") else None,
-                    execute_capcut_desktop=bool(body.get("execute_capcut_desktop")),
-                    background=body.get("background", True) is not False,
-                    config=body.get("config") if isinstance(body.get("config"), dict) else None,
+                    body.get("item") if isinstance(body.get("item"), dict) else {},
                 ))
-            if action == "pause":
-                return self.reply(v2.pause_project(str(body.get("project_id") or "")))
-            if action == "resume":
-                return self.reply(v2.resume_project(str(body.get("project_id") or "")))
-            if action == "stop":
-                return self.reply(v2.stop_project(str(body.get("project_id") or "")))
-            if action == "emergency-stop":
-                return self.reply(v2.trigger_emergency_stop(
-                    reason=str(body.get("reason") or "user_emergency_stop"),
-                    project_id=str(body.get("project_id") or ""),
-                ))
-            if action == "reset-emergency":
-                return self.reply(v2.reset_emergency_stop(project_id=str(body.get("project_id") or "")))
-            if action == "takeover":
-                return self.reply(v2.set_manual_takeover(
+            if action == "command":
+                return self.reply(ed.execute(
                     str(body.get("project_id") or ""),
-                    bool(body.get("active", True)),
+                    str(body.get("type") or body.get("command") or ""),
+                    body.get("params") if isinstance(body.get("params"), dict) else {},
+                    draft_id=str(body.get("draft_id") or ""),
                 ))
-            if action == "retry-failed":
-                return self.reply(v2.retry_failed_tasks(
+            if action == "undo":
+                return self.reply(ed.undo(str(body.get("project_id") or ""), draft_id=str(body.get("draft_id") or "")))
+            if action == "redo":
+                return self.reply(ed.redo(str(body.get("project_id") or ""), draft_id=str(body.get("draft_id") or "")))
+            if action == "note-add":
+                return self.reply(ed.add_note(
                     str(body.get("project_id") or ""),
-                    execute_capcut_desktop=bool(body["execute_capcut_desktop"]) if "execute_capcut_desktop" in body else None,
+                    float(body.get("timecode") or 0.0),
+                    str(body.get("text") or ""),
+                    draft_id=str(body.get("draft_id") or ""),
+                    author=str(body.get("author") or "user"),
                 ))
-            if action == "checkpoint":
-                return self.reply(v2.save_checkpoint(
+            if action == "note-toggle":
+                return self.reply(ed.toggle_note(
                     str(body.get("project_id") or ""),
-                    label=str(body.get("label") or "manual_checkpoint"),
+                    str(body.get("note_id") or ""),
+                    bool(body.get("resolved")),
                 ))
-            if action == "restore-checkpoint":
-                return self.reply(v2.restore_checkpoint(str(body.get("checkpoint_id") or "")))
-            if action == "backup":
-                return self.reply({"ok": True, "backup_path": v2.backup_project_db()})
-            if action == "chat":
-                return self.reply(v2.send_chat(
+            if action == "note-delete":
+                return self.reply(ed.delete_note(str(body.get("project_id") or ""), str(body.get("note_id") or "")))
+            if action == "agent-chat":
+                return self.reply(ed.start_agent_chat(
                     str(body.get("project_id") or ""),
-                    str(body.get("agent_id") or "A01"),
+                    str(body.get("agent") or "claude"),
                     str(body.get("message") or ""),
+                    background=body.get("background", True) is not False,
                 ))
-            if action == "learn-style":
-                refs = body.get("reference_videos") or []
-                if isinstance(refs, str):
-                    refs = [refs]
-                return self.reply(v2.learn_style(
-                    style_name=str(body.get("style_name") or "Custom Reference Style"),
-                    reference_videos=list(refs),
-                    target_duration=body.get("target_duration"),
-                    notes=str(body.get("notes") or ""),
-                ))
-            if action == "feedback-style":
-                return self.reply(v2.feedback_style(
-                    str(body.get("style_id") or ""),
-                    body.get("feedback") if isinstance(body.get("feedback"), dict) else {},
-                ))
-            if action == "import-style":
-                return self.reply(v2.import_style(body.get("profile") if isinstance(body.get("profile"), dict) else body))
-            if action == "learn-skill":
-                return self.reply(v2.observe_skill_correction(
-                    base_skill_id=str(body.get("base_skill_id") or body.get("skill_id") or ""),
-                    before_state=str(body.get("before_state") or ""),
-                    after_state=str(body.get("after_state") or ""),
-                    agent_decision=str(body.get("agent_decision") or ""),
-                    actual_user_action=body.get("actual_user_action") if isinstance(body.get("actual_user_action"), (dict, list)) else {},
-                    outcome_note=str(body.get("outcome_note") or body.get("outcome_summary") or ""),
-                ))
-            if action == "test-skill":
-                return self.reply(v2.test_skill(str(body.get("skill_id") or "")))
-            if action == "approve-skill":
-                return self.reply(v2.approve_skill(str(body.get("skill_id") or ""), approver=str(body.get("approver") or "user")))
-            if action == "rollback-skill":
-                return self.reply(v2.rollback_skill(str(body.get("skill_id") or "")))
-            if action == "providers-routing":
-                routing = v2.providers.set_group_routing(body.get("routing") if isinstance(body.get("routing"), dict) else body)
-                return self.reply({"ok": True, "routing": routing})
-            if action == "render-local":
-                return self.reply(v2.render_local_and_qc(
+            if action == "agent-stop":
+                return self.reply(ed.stop_agent_chat(str(body.get("project_id") or "")))
+            if action == "draft-select":
+                return self.reply(ed.select_draft(str(body.get("project_id") or ""), str(body.get("draft_id") or "")))
+            if action == "draft-approve":
+                return self.reply(ed.approve_draft(
                     str(body.get("project_id") or ""),
-                    output_path=body.get("output_path") or None,
-                    overwrite=bool(body.get("overwrite")),
+                    str(body.get("draft_id") or ""),
+                    force=bool(body.get("force")),
                 ))
-            return self.reply({"error": f"Không có thao tác editor v2: {action}"}, 404)
+            if action == "draft-discard":
+                return self.reply(ed.discard_draft(str(body.get("project_id") or ""), str(body.get("draft_id") or "")))
+            if action == "export":
+                return self.reply(ed.start_export(
+                    str(body.get("project_id") or ""),
+                    output_path=str(body.get("output_path") or ""),
+                    draft_id=str(body.get("draft_id") or ""),
+                    resolution=str(body.get("resolution") or "720p"),
+                    fps=float(body["fps"]) if body.get("fps") else None,
+                    background=body.get("background", True) is not False,
+                ))
+            if action == "export-cancel":
+                return self.reply(ed.cancel_export(str(body.get("job_id") or "")))
+            return self.reply({"error": f"Không có thao tác editor: {action}"}, 404)
         except KeyError as error:
             return self.reply({"error": str(error)}, 404)
         except (ValueError, OSError, RuntimeError) as error:

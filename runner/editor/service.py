@@ -1,502 +1,701 @@
-"""Persistent AI Video Editor Service — Project Lifecycle, Analysis, EDL, Timeline, Render Queue & QC."""
+"""HanaMedia AI Video Editor Service — Persistent Facade for Projects, Library, Unified Commands,
+Undo/Redo, Timecode Notes, AI CLI Drafts (with Conflict Detection), Online Assets, and MP4 Export.
+"""
 from __future__ import annotations
 
 import copy
+import io
 import json
+import shutil
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
-from .. import video_tools
-from .agent import AgentEditRunner
-from .alignment import align_script_and_voice
-from .edl import EDITING_MODES, TRIM_PRESETS, generate_edl
-from .inputs import scan_editor_inputs
-from .matching import DEFAULT_MATCH_WEIGHTS, match_videos_to_scenes
-from .music_analysis import MusicAnalysisService
-from .ops import PROJECT_OPS, OpError, apply_ops, validate_ops
-from .qc import run_video_qc
-from .render import detect_available_encoders, render_timeline_video
-from .timeline import MultitrackTimeline
-from .video_assets import VideoAssetCatalogService
-from .voice_analysis import VoiceAnalysisService
+from .ai_adapters import (
+    EditorAgentAdapter,
+    apply_plan_to_draft,
+    build_agent_prompt,
+    create_default_adapters,
+    parse_agent_plan,
+)
+from .commands import COMMAND_SPECS, CommandError, execute_command
+from .exporter import export_timeline_mp4, render_preview_frame_image
+from .media_library import import_online_asset, probe_asset, scan_folder_assets, search_online_assets
+from .schema import (
+    ASPECT_RATIOS,
+    EFFECT_PRESETS,
+    SCHEMA_VERSION,
+    TEXT_TEMPLATES,
+    compute_timeline_duration,
+    migrate_legacy_v1,
+    new_project_state,
+)
 
 
 class VideoEditorService:
-    """High-level facade coordinating AI Video Editor projects, caches, background renders, and QC."""
+    """Thread-safe persistent service backing the rebuilt HanaMedia AI Video Editor."""
 
-    def __init__(self, data_dir: str | Path, *, model_home=None):
-        self.root = Path(data_dir).expanduser().resolve() / "editor"
+    def __init__(
+        self,
+        data_dir: str | Path,
+        *,
+        model_home=None,
+        adapters: dict[str, EditorAgentAdapter] | None = None,
+    ):
+        self.data_dir = Path(data_dir).expanduser().resolve()
+        self.root = self.data_dir / "editor"
         self.projects_dir = self.root / "projects"
-        self.cache_dir = self.root / "cache"
-        self.projects_dir.mkdir(parents=True, exist_ok=True)
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-
-        self.voice_service = VoiceAnalysisService(self.cache_dir)
-        self.music_service = MusicAnalysisService(self.cache_dir)
-        self.video_service = VideoAssetCatalogService(self.cache_dir)
+        self.thumbs_dir = self.root / "thumbs"
+        self.online_cache_dir = self.root / "online_cache"
+        self.exports_dir = self.root / "exports"
+        for d in (self.projects_dir, self.thumbs_dir, self.online_cache_dir, self.exports_dir):
+            d.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.RLock()
-        self._timelines: dict[str, MultitrackTimeline] = {}
-        self._render_jobs: dict[str, dict[str, Any]] = {}
-        self._cancel_events: dict[str, threading.Event] = {}
-        self.model_home = model_home  # thư mục HanaMedia chứa cấu hình model cho Claude / Codex (tùy chọn)
-        self.agent = AgentEditRunner(self, self.root / "agent")
+        self.model_home = model_home
+        self.adapters: dict[str, EditorAgentAdapter] = (
+            dict(adapters) if adapters is not None else create_default_adapters(model_home=model_home)
+        )
+        # In-memory bounded undo/redo stacks keyed by (project_id, draft_id)
+        self._undo: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self._redo: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self._max_history = 60
 
+        # Active AI chat runs & export jobs
+        self._agent_runs: dict[str, dict[str, Any]] = {}
+        self._agent_stops: dict[str, threading.Event] = {}
+        self._agent_procs: dict[str, Any] = {}
+
+        self._export_jobs: dict[str, dict[str, Any]] = {}
+        self._export_cancels: dict[str, threading.Event] = {}
+
+    # ------------------------------------------------------------------ Persistence & Legacy Migration
     def _project_path(self, project_id: str) -> Path:
-        safe = "".join(ch for ch in str(project_id) if ch.isalnum() or ch in ("-", "_"))
+        safe = "".join(ch for ch in str(project_id or "") if ch.isalnum() or ch in ("-", "_"))
         if not safe:
             raise ValueError("Mã dự án không hợp lệ.")
         return self.projects_dir / f"{safe}.json"
 
     def _save_project(self, project: dict[str, Any]) -> dict[str, Any]:
         project["updated_at"] = time.time()
+        project["schema"] = SCHEMA_VERSION
         path = self._project_path(project["project_id"])
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)
         return project
 
-    def list_projects(self) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for path in sorted(self.projects_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                out.append({
-                    "project_id": data.get("project_id", path.stem),
-                    "name": data.get("name", path.stem),
-                    "status": data.get("status", "draft"),
-                    "mode": data.get("mode", "documentary"),
-                    "updated_at": data.get("updated_at", 0),
-                    "scene_count": len(((data.get("inputs") or {}).get("script") or {}).get("scenes") or []),
-                    "video_count": len((data.get("inputs") or {}).get("videos") or []),
-                    "voice_count": len((data.get("inputs") or {}).get("voiceovers") or []),
-                    "music_count": len((data.get("inputs") or {}).get("music") or []),
-                    "last_output": data.get("last_output", ""),
-                })
-            except (OSError, ValueError):
-                continue
-        return out
-
-    def get_project(self, project_id: str) -> dict[str, Any]:
+    def _load_project(self, project_id: str) -> dict[str, Any]:
         path = self._project_path(project_id)
         if not path.is_file():
             raise KeyError(f"Không tìm thấy dự án editor: {project_id}")
-        return json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if raw.get("schema") != SCHEMA_VERSION:
+            bak = path.with_suffix(".v1.bak")
+            if not bak.exists():
+                shutil.copyfile(path, bak)
+            migrated = migrate_legacy_v1(raw)
+            self._save_project(migrated)
+            return migrated
+        return raw
 
-    def create_project(self, name: str, config: dict[str, Any] | None = None) -> dict[str, Any]:
-        pid = f"ed_{uuid.uuid4().hex[:10]}"
-        cfg = dict(config or {})
-        project = {
-            "project_id": pid,
-            "name": str(name or "Dự án dựng video AI").strip(),
-            "status": "draft",
-            "mode": cfg.get("mode") if cfg.get("mode") in EDITING_MODES else "documentary",
-            "trim_preset": cfg.get("trim_preset") if cfg.get("trim_preset") in TRIM_PRESETS else "custom",
-            "config": cfg,
-            "inputs": None,
-            "voice_report": None,
-            "music_report": None,
-            "video_catalog": None,
-            "alignment_report": None,
-            "match_report": None,
-            "edl": None,
-            "timeline": None,
-            "last_render": None,
-            "last_qc": None,
-            "last_output": "",
-            "created_at": time.time(),
-            "updated_at": time.time(),
+    def _decorate(self, project: dict[str, Any]) -> dict[str, Any]:
+        out = copy.deepcopy(project)
+        pid = out["project_id"]
+        did = str(out.get("active_draft_id") or "")
+        out["duration"] = compute_timeline_duration(out.get("timeline"))
+        out["can_undo"] = bool(self._undo.get((pid, did)))
+        out["can_redo"] = bool(self._redo.get((pid, did)))
+        out["effect_presets"] = list(EFFECT_PRESETS.values())
+        out["text_templates"] = list(TEXT_TEMPLATES)
+        out["agent_run"] = self.get_agent_run(pid)
+        return out
+
+    def capabilities(self) -> dict[str, Any]:
+        return {
+            "schema": SCHEMA_VERSION,
+            "aspect_ratios": list(ASPECT_RATIOS.keys()),
+            "commands": list(COMMAND_SPECS.keys()),
+            "effect_presets": list(EFFECT_PRESETS.values()),
+            "text_templates": list(TEXT_TEMPLATES),
+            "agents": self.agent_status(),
         }
-        return self._save_project(project)
 
-    def scan_and_analyze(
-        self,
-        project_id: str,
-        config: dict[str, Any] | None = None,
-        *,
-        use_asr: bool = True,
-        language: str | None = None,
-        device: str = "cpu",
-        detect_shots: bool = True,
-    ) -> dict[str, Any]:
+    def list_projects(self) -> list[dict[str, Any]]:
         with self._lock:
-            project = self.get_project(project_id)
-            if config:
-                project["config"].update(config)
-            cfg = project["config"]
-            inputs = scan_editor_inputs(cfg)
-            project["inputs"] = inputs
+            items: list[dict[str, Any]] = []
+            for p in sorted(self.projects_dir.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True):
+                try:
+                    raw = json.loads(p.read_text(encoding="utf-8"))
+                    proj = raw if raw.get("schema") == SCHEMA_VERSION else migrate_legacy_v1(raw)
+                    items.append({
+                        "project_id": proj.get("project_id", p.stem),
+                        "name": proj.get("name", p.stem),
+                        "aspect_ratio": proj.get("aspect_ratio", "16:9"),
+                        "version": int(proj.get("version") or 1),
+                        "duration": compute_timeline_duration(proj.get("timeline")),
+                        "asset_count": len((proj.get("library") or {}).get("assets") or []),
+                        "pending_drafts": sum(1 for d in (proj.get("drafts") or []) if d.get("status") == "pending"),
+                        "updated_at": float(proj.get("updated_at") or p.stat().st_mtime),
+                    })
+                except (OSError, ValueError):
+                    continue
+            return items
 
-            voice_report = (
-                self.voice_service.analyze_folder(cfg["voiceover_folder"], language=language, device=device, use_asr=use_asr)
-                if cfg.get("voiceover_folder")
-                else {"files": [], "file_count": 0, "total_duration": 0.0}
-            )
-            music_report = (
-                self.music_service.analyze_folder(cfg["music_folder"])
-                if cfg.get("music_folder")
-                else {"tracks": [], "track_count": 0}
-            )
-            video_catalog = (
-                self.video_service.catalog_folder(cfg["video_folder"], detect_shots=detect_shots, descriptions=cfg.get("video_descriptions"))
-                if cfg.get("video_folder")
-                else {"clips": [], "clip_count": 0, "usable_count": 0}
-            )
-            alignment = align_script_and_voice(
-                inputs["script"],
-                voice_report,
-                manual_overrides=cfg.get("manual_alignment_overrides"),
-            )
-            project["voice_report"] = voice_report
-            project["music_report"] = music_report
-            project["video_catalog"] = video_catalog
-            project["alignment_report"] = alignment
-            project["status"] = "analyzed"
-            return self._save_project(project)
-
-    def build_plan(
-        self,
-        project_id: str,
-        *,
-        mode: str | None = None,
-        trim_preset: str | None = None,
-        weights: dict[str, float] | None = None,
-        allow_transitions: bool = False,
-        allow_freeze_frame: bool = False,
-        allow_speed_adjust: bool = False,
-        lock_timeline_duration: bool = False,
-        target_project_duration: float | None = None,
-        original_audio_mode: str = "mute",
-        ducking_db: float = -12.0,
-        music_gain_db: float = -16.0,
-        allow_reuse: bool = False,
-        character_refs: list[str] | None = None,
-    ) -> dict[str, Any]:
-        """Run Smart Video Matching + Editing Agent EDL + Multitrack Timeline generation."""
+    def create_project(self, name: str = "Dự án dựng video mới", *, aspect_ratio: str = "16:9", fps: float = 30.0) -> dict[str, Any]:
         with self._lock:
-            project = self.get_project(project_id)
-            alignment = project.get("alignment_report") or {}
-            video_catalog = project.get("video_catalog") or {}
-            music_report = project.get("music_report") or {}
-            tracks = list(music_report.get("tracks") or [])
-            primary_track = tracks[0] if tracks else None
-
-            match_report = match_videos_to_scenes(
-                alignment.get("alignments") or [],
-                video_catalog,
-                weights=weights,
-                music_track=primary_track,
-                character_refs=character_refs,
-                allow_reuse=allow_reuse,
-            )
-            chosen_mode = mode or project.get("mode") or "documentary"
-            chosen_preset = trim_preset or project.get("trim_preset") or "custom"
-            edl = generate_edl(
-                alignments=alignment.get("alignments") or [],
-                match_report=match_report,
-                music_report=music_report,
-                mode=chosen_mode,
-                trim_preset=chosen_preset,
-                allow_transitions=allow_transitions,
-                allow_freeze_frame=allow_freeze_frame,
-                allow_speed_adjust=allow_speed_adjust,
-                lock_timeline_duration=lock_timeline_duration,
-                target_project_duration=target_project_duration,
-                original_audio_mode=original_audio_mode,
-                ducking_db=ducking_db,
-                music_gain_db=music_gain_db,
-            )
-            sfx_files = ((project.get("inputs") or {}).get("sfx") or [])
-            ordinals = {a["scene_id"]: a.get("ordinal") for a in alignment.get("alignments") or []}
-            tl = MultitrackTimeline.from_edl(edl, name=project["name"], sfx_files=sfx_files, scene_ordinals=ordinals)
-            self._timelines[project_id] = tl
-            project["mode"] = edl["mode"]
-            project["trim_preset"] = edl["trim_preset"]
-            project["match_report"] = match_report
-            project["edl"] = edl
-            project["timeline"] = copy.deepcopy(tl.state)
-            project["status"] = "planned"
-            return self._save_project(project)
-
-    def _get_timeline(self, project_id: str) -> MultitrackTimeline:
-        if project_id in self._timelines:
-            return self._timelines[project_id]
-        project = self.get_project(project_id)
-        if not project.get("timeline"):
-            raise ValueError("Dự án chưa có timeline — hãy chạy lập kế hoạch dựng (build_plan) trước.")
-        tl = MultitrackTimeline(project["timeline"])
-        self._timelines[project_id] = tl
-        return tl
-
-    def edit_timeline(self, project_id: str, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Apply manual user edits (trim, split, replace, reorder, delete, track control, undo, redo)."""
-        body = payload or {}
-        with self._lock:
-            tl = self._get_timeline(project_id)
-            if action == "trim":
-                tl.trim_clip(body["clip_id"], source_in=body.get("source_in"), source_out=body.get("source_out"))
-            elif action == "split":
-                tl.split_clip(body["clip_id"], float(body["split_offset_sec"]))
-            elif action == "replace":
-                tl.replace_clip(body["clip_id"], body["new_source"], source_in=float(body.get("source_in", 0.0)), source_out=body.get("source_out"))
-            elif action == "reorder":
-                tl.reorder_clip(body["track_id"], body["clip_id"], int(body["new_index"]))
-            elif action == "delete":
-                tl.ripple_delete(body["clip_id"])
-            elif action == "track_control":
-                tl.set_track_control(body["track_id"], muted=body.get("muted"), solo=body.get("solo"), volume_db=body.get("volume_db"))
-            elif action in ("move_scene", "delete_scene", "speed", "freeze", "transition", "gain", "add_audio"):
-                return self.apply_ops(project_id, [{**body, "op": action}], source="ui")
-            elif action == "undo":
-                tl.undo()
-            elif action == "redo":
-                tl.redo()
-            else:
-                raise ValueError(f"Thao tác timeline không hỗ trợ: {action}")
-            project = self.get_project(project_id)
-            project["timeline"] = copy.deepcopy(tl.state)
-            return self._save_project(project)
-
-    # ---- bộ thao tác JSON (giao diện, API, Agent CLI) ----
-    @staticmethod
-    def _media_duration(path: Path) -> float:
-        res = video_tools.run([video_tools.ffmpeg(), "-hide_banner", "-i", str(path)], timeout=30)
-        import re as _re
-
-        m = _re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", res.stderr or "")
-        return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0.0
-
-    def resolve_media(self, project: dict[str, Any], ref: str, exts: frozenset[str]) -> tuple[str, float]:
-        """Tên file trong kho dự án (video_catalog, thoại, nhạc, SFX) hoặc đường dẫn đầy đủ → (đường dẫn, thời lượng)."""
-        ref = str(ref or "").strip()
-        if not ref:
-            raise OpError("Thiếu file nguồn.")
-        known: list[tuple[str, float]] = []
-        for c in (project.get("video_catalog") or {}).get("clips") or []:
-            if not c.get("corrupted"):
-                known.append((str(c.get("path")), float(c.get("duration") or 0.0)))
-        for t in (project.get("music_report") or {}).get("tracks") or []:
-            known.append((str(t.get("path")), float(t.get("duration") or 0.0)))
-        for f in (project.get("voice_report") or {}).get("files") or []:
-            known.append((str(f.get("path")), float(f.get("duration") or 0.0)))
-        inputs = project.get("inputs") or {}
-        for key in ("sfx", "videos", "voiceovers", "music"):
-            for f in inputs.get(key) or []:
-                known.append((str(f.get("path")), 0.0))
-        low = ref.lower()
-        for path, dur in known:
-            pp = Path(path)
-            if pp.suffix.lower() in exts and low in (path.lower(), pp.name.lower(), pp.stem.lower()):
-                if not pp.is_file():
-                    raise OpError(f"File {pp.name} không còn trên máy.")
-                return str(pp.resolve()), dur or self._media_duration(pp)
-        cand = Path(ref).expanduser()
-        if cand.is_absolute() and cand.is_file():
-            if cand.suffix.lower() not in exts:
-                raise OpError(f"{cand.name}: định dạng không phù hợp cho track này.")
-            return str(cand.resolve()), self._media_duration(cand)
-        raise OpError(f"Không tìm thấy file «{ref}» trong kho dự án (dùng tên file trong video_catalog hoặc đường dẫn đầy đủ).")
-
-    def apply_ops(self, project_id: str, ops: Any, *, source: str = "api", summary: str = "") -> dict[str, Any]:
-        """Áp lô thao tác JSON (xem runner/editor/ops.py). Tất cả hoặc không; 1 bước Undo; ghi lịch sử sửa."""
-        checked = validate_ops(ops)
-        with self._lock:
-            backup = self.get_project(project_id)
-            cached = self._timelines.get(project_id)
-            try:
-                return self._apply_checked(project_id, checked, source=source, summary=summary)
-            except Exception:
-                # lập lại kế hoạch đã ghi mà thao tác sau lỗi → trả dự án về nguyên trạng (tất cả hoặc không)
-                self._save_project(backup)
-                if cached is not None:
-                    self._timelines[project_id] = cached
-                else:
-                    self._timelines.pop(project_id, None)
-                raise
-
-    def _apply_checked(self, project_id: str, checked: list[dict[str, Any]], *, source: str, summary: str) -> dict[str, Any]:
-        project = self.get_project(project_id)
-        first = checked[0]
-        if first["op"] in PROJECT_OPS:
-            allowed = PROJECT_OPS[first["op"]]["optional"]
-            opts = {k: first[k] for k in allowed if k in first}
-            for key in ("ducking_db", "music_gain_db"):
-                if key in opts:
-                    opts[key] = float(opts[key])
-            if "character_refs" in opts and not isinstance(opts["character_refs"], list):
-                raise OpError("character_refs phải là danh sách tên.")
-            self.build_plan(project_id, **opts)
-            project = self.get_project(project_id)
-        done = ["Lập lại kế hoạch dựng"] if first["op"] in PROJECT_OPS else []
-        if any(op["op"] not in PROJECT_OPS for op in checked):
-            tl = self._get_timeline(project_id)
-            done += apply_ops(tl, checked, resolve_media=lambda ref, exts: self.resolve_media(project, ref, exts))
-            project["timeline"] = copy.deepcopy(tl.state)
-        history = list(project.get("edit_history") or [])
-        history.append({"at": time.time(), "source": source, "summary": str(summary or "")[:500], "ops": done})
-        project["edit_history"] = history[-100:]
-        if project.get("status") in ("completed", "qc_failed", "render_error", "cancelled"):
-            project["status"] = "edited"
-        saved = self._save_project(project)
-        saved["applied_ops"] = done
-        return saved
-
-    def export_otio(self, project_id: str) -> dict[str, Any]:
-        tl = self._get_timeline(project_id)
-        return tl.to_otio_dict()
-
-    def render_sync(
-        self,
-        project_id: str,
-        *,
-        output_filename: str = "final_edit.mp4",
-        resolution: str = "1080p",
-        aspect_ratio: str = "16:9",
-        fps: float = 30.0,
-        codec: str = "h264",
-        use_hardware: bool = False,
-        audio_options: dict[str, Any] | None = None,
-        run_qc_after: bool = True,
-        cancel_event: threading.Event | None = None,
-        on_progress=None,
-    ) -> dict[str, Any]:
-        project = self.get_project(project_id)
-        if not project.get("timeline"):
-            raise ValueError("Dự án chưa có timeline để render.")
-        out_dir = Path((project.get("config") or {}).get("output_folder") or (self.root / "outputs" / project_id)).expanduser().resolve()
-        out_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = Path(output_filename or "final_edit.mp4").name
-        if not safe_name.lower().endswith((".mp4", ".mkv", ".mov")):
-            safe_name += ".mp4"
-        out_path = out_dir / safe_name
-
-        render_res = render_timeline_video(
-            project["timeline"],
-            out_path,
-            resolution=resolution,
-            aspect_ratio=aspect_ratio,
-            fps=fps,
-            codec=codec,
-            use_hardware=use_hardware,
-            audio_options=audio_options,
-            cancel_event=cancel_event,
-            on_progress=on_progress,
-        )
-        qc_res = None
-        if render_res.get("ok") and run_qc_after:
-            scenes_expected = len(((project.get("inputs") or {}).get("script") or {}).get("scenes") or [])
-            qc_res = run_video_qc(
-                out_path,
-                timeline_state=project["timeline"],
-                expected_width=render_res.get("width"),
-                expected_height=render_res.get("height"),
-                expected_aspect=aspect_ratio,
-                expected_scenes=scenes_expected or None,
-                target_lufs=float((audio_options or {}).get("target_lufs", -14.0)),
-            )
-
-        with self._lock:
-            proj = self.get_project(project_id)
-            proj["last_render"] = render_res
-            proj["last_qc"] = qc_res
-            if render_res.get("ok"):
-                proj["last_output"] = str(out_path)
-                # Critical QC errors block marking project as completed
-                proj["status"] = "completed" if (not qc_res or qc_res.get("passed")) else "qc_failed"
-            elif render_res.get("cancelled"):
-                proj["status"] = "cancelled"
-            else:
-                proj["status"] = "render_error"
+            proj = new_project_state(name=name, aspect_ratio=aspect_ratio, fps=fps)
             self._save_project(proj)
-        return {"render": render_res, "qc": qc_res, "status": proj["status"]}
+            return self._decorate(proj)
 
-    def start_background_render(self, project_id: str, **kwargs: Any) -> dict[str, Any]:
-        job_id = f"rnd_{uuid.uuid4().hex[:10]}"
-        cancel = threading.Event()
-        job = {
-            "job_id": job_id,
-            "project_id": project_id,
-            "status": "running",
-            "progress": 0.0,
-            "message": "Đang khởi tạo render...",
-            "started_at": time.time(),
-            "finished_at": None,
-            "result": None,
-            "error": "",
-        }
+    def get_project(self, project_id: str) -> dict[str, Any]:
         with self._lock:
-            self._render_jobs[job_id] = job
-            self._cancel_events[job_id] = cancel
+            return self._decorate(self._load_project(project_id))
+
+    def delete_project(self, project_id: str) -> dict[str, Any]:
+        with self._lock:
+            path = self._project_path(project_id)
+            if not path.is_file():
+                raise KeyError(f"Không tìm thấy dự án: {project_id}")
+            path.unlink()
+            return {"ok": True, "deleted": project_id}
+
+    # ------------------------------------------------------------------ Media Library & Online Assets
+    def _merge_assets(self, project: dict[str, Any], new_assets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        lib = project.setdefault("library", {"assets": [], "folders": []})
+        existing = {str(a.get("path") or "").lower(): a for a in lib.get("assets") or []}
+        added: list[dict[str, Any]] = []
+        for a in new_assets:
+            key = str(a.get("path") or "").lower()
+            if key in existing:
+                continue
+            lib["assets"].append(a)
+            existing[key] = a
+            added.append(a)
+        return added
+
+    def import_files(self, project_id: str, paths: list[str | Path]) -> dict[str, Any]:
+        probed: list[dict[str, Any]] = []
+        errors: list[str] = []
+        for raw in paths or []:
+            try:
+                probed.append(probe_asset(raw, self.thumbs_dir, source="local", license_name="local"))
+            except ValueError as exc:
+                errors.append(str(exc))
+        with self._lock:
+            proj = self._load_project(project_id)
+            added = self._merge_assets(proj, probed)
+            self._save_project(proj)
+            return {"ok": True, "added": added, "errors": errors, "project": self._decorate(proj)}
+
+    def import_folder(self, project_id: str, folder: str | Path, *, recursive: bool = False) -> dict[str, Any]:
+        folder_path = str(Path(str(folder or "")).expanduser().resolve())
+        assets = scan_folder_assets(folder_path, self.thumbs_dir, recursive=recursive)
+        with self._lock:
+            proj = self._load_project(project_id)
+            added = self._merge_assets(proj, assets)
+            folders = proj["library"].setdefault("folders", [])
+            if folder_path not in folders:
+                folders.append(folder_path)
+            self._save_project(proj)
+            return {"ok": True, "folder": folder_path, "scanned": len(assets), "added": added, "project": self._decorate(proj)}
+
+    def search_online(self, query: str, *, provider: str = "wikimedia", kind: str = "all", limit: int = 12) -> dict[str, Any]:
+        return search_online_assets(query, provider=provider, kind=kind, limit=limit)
+
+    def import_online(self, project_id: str, item: dict[str, Any]) -> dict[str, Any]:
+        imported = import_online_asset(item, self.online_cache_dir, self.thumbs_dir)
+        with self._lock:
+            proj = self._load_project(project_id)
+            if imported.get("kind") == "effect_preset":
+                return {"ok": True, "imported": imported, "project": self._decorate(proj)}
+            added = self._merge_assets(proj, [imported])
+            self._save_project(proj)
+            return {"ok": True, "imported": imported, "added": added, "project": self._decorate(proj)}
+
+    # ------------------------------------------------------------------ Unified Command Execution + Undo/Redo
+    def _target_for_edit(self, proj: dict[str, Any], draft_id: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
+        if draft_id:
+            draft = next((d for d in (proj.get("drafts") or []) if d.get("draft_id") == draft_id), None)
+            if not draft:
+                raise KeyError(f"Không tìm thấy bản nháp: {draft_id}")
+            if draft.get("status") not in ("pending", "conflict"):
+                raise CommandError("Bản nháp này đã kết thúc (đã duyệt hoặc đã bỏ), không thể chỉnh sửa tiếp.")
+            return draft["timeline"], draft, draft
+        return proj["timeline"], proj, None
+
+    def _push_undo(self, project_id: str, draft_id: str, timeline: dict[str, Any], aspect_ratio: str) -> None:
+        key = (project_id, draft_id)
+        stack = self._undo.setdefault(key, [])
+        stack.append({"timeline": copy.deepcopy(timeline), "aspect_ratio": aspect_ratio})
+        if len(stack) > self._max_history:
+            del stack[0]
+        self._redo[key] = []
+
+    def execute(
+        self,
+        project_id: str,
+        cmd_type: str,
+        params: dict[str, Any] | None = None,
+        *,
+        draft_id: str = "",
+    ) -> dict[str, Any]:
+        with self._lock:
+            proj = self._load_project(project_id)
+            tl, meta_holder, draft_obj = self._target_for_edit(proj, str(draft_id or ""))
+            snapshot_tl = copy.deepcopy(tl)
+            snapshot_ar = str(meta_holder.get("aspect_ratio") or proj.get("aspect_ratio") or "16:9")
+
+            res = execute_command(
+                tl,
+                cmd_type,
+                params,
+                library=proj.get("library"),
+                meta=meta_holder,
+                notes=proj.get("notes"),
+            )
+            if res.get("mutated"):
+                self._push_undo(project_id, str(draft_id or ""), snapshot_tl, snapshot_ar)
+                if draft_obj is not None:
+                    draft_obj["duration"] = compute_timeline_duration(tl)
+                else:
+                    proj["version"] = int(proj.get("version") or 1) + 1
+                self._save_project(proj)
+            return {"ok": True, "result": res, "project": self._decorate(proj)}
+
+    def undo(self, project_id: str, *, draft_id: str = "") -> dict[str, Any]:
+        with self._lock:
+            proj = self._load_project(project_id)
+            did = str(draft_id or "")
+            key = (project_id, did)
+            stack = self._undo.get(key) or []
+            if not stack:
+                raise CommandError("Không còn thao tác nào để hoàn tác (Undo).")
+            tl, meta_holder, draft_obj = self._target_for_edit(proj, did)
+            self._redo.setdefault(key, []).append({
+                "timeline": copy.deepcopy(tl),
+                "aspect_ratio": str(meta_holder.get("aspect_ratio") or "16:9"),
+            })
+            prev = stack.pop()
+            if draft_obj is not None:
+                draft_obj["timeline"] = prev["timeline"]
+                draft_obj["aspect_ratio"] = prev["aspect_ratio"]
+                draft_obj["duration"] = compute_timeline_duration(prev["timeline"])
+            else:
+                proj["timeline"] = prev["timeline"]
+                proj["aspect_ratio"] = prev["aspect_ratio"]
+                proj["version"] = int(proj.get("version") or 1) + 1
+            self._save_project(proj)
+            return {"ok": True, "project": self._decorate(proj)}
+
+    def redo(self, project_id: str, *, draft_id: str = "") -> dict[str, Any]:
+        with self._lock:
+            proj = self._load_project(project_id)
+            did = str(draft_id or "")
+            key = (project_id, did)
+            stack = self._redo.get(key) or []
+            if not stack:
+                raise CommandError("Không còn thao tác nào để làm lại (Redo).")
+            tl, meta_holder, draft_obj = self._target_for_edit(proj, did)
+            self._undo.setdefault(key, []).append({
+                "timeline": copy.deepcopy(tl),
+                "aspect_ratio": str(meta_holder.get("aspect_ratio") or "16:9"),
+            })
+            nxt = stack.pop()
+            if draft_obj is not None:
+                draft_obj["timeline"] = nxt["timeline"]
+                draft_obj["aspect_ratio"] = nxt["aspect_ratio"]
+                draft_obj["duration"] = compute_timeline_duration(nxt["timeline"])
+            else:
+                proj["timeline"] = nxt["timeline"]
+                proj["aspect_ratio"] = nxt["aspect_ratio"]
+                proj["version"] = int(proj.get("version") or 1) + 1
+            self._save_project(proj)
+            return {"ok": True, "project": self._decorate(proj)}
+
+    # ------------------------------------------------------------------ Timecode Notes
+    def add_note(self, project_id: str, timecode: float, text: str, *, draft_id: str = "", author: str = "user") -> dict[str, Any]:
+        with self._lock:
+            proj = self._load_project(project_id)
+            res = execute_command(
+                proj["timeline"],
+                "add_note",
+                {"timecode": timecode, "text": text, "draft_id": draft_id, "author": author},
+                notes=proj["notes"],
+            )
+            self._save_project(proj)
+            return {"ok": True, "note": res["note"], "project": self._decorate(proj)}
+
+    def toggle_note(self, project_id: str, note_id: str, resolved: bool) -> dict[str, Any]:
+        with self._lock:
+            proj = self._load_project(project_id)
+            for n in proj.get("notes") or []:
+                if n.get("note_id") == note_id:
+                    n["resolved"] = bool(resolved)
+                    self._save_project(proj)
+                    return {"ok": True, "note": n, "project": self._decorate(proj)}
+            raise KeyError(f"Không tìm thấy ghi chú: {note_id}")
+
+    def delete_note(self, project_id: str, note_id: str) -> dict[str, Any]:
+        with self._lock:
+            proj = self._load_project(project_id)
+            before = len(proj.get("notes") or [])
+            proj["notes"] = [n for n in (proj.get("notes") or []) if n.get("note_id") != note_id]
+            if len(proj["notes"]) == before:
+                raise KeyError(f"Không tìm thấy ghi chú: {note_id}")
+            self._save_project(proj)
+            return {"ok": True, "project": self._decorate(proj)}
+
+    # ------------------------------------------------------------------ AI CLI Chat, Drafts & Conflict Detection
+    def agent_status(self) -> dict[str, dict[str, Any]]:
+        return {aid: adapter.status() for aid, adapter in self.adapters.items()}
+
+    def get_agent_run(self, project_id: str) -> dict[str, Any]:
+        with self._lock:
+            r = self._agent_runs.get(project_id)
+            return copy.deepcopy(r) if r else {"status": "idle", "agent": "", "steps": [], "progress": 0, "error": ""}
+
+    def stop_agent_chat(self, project_id: str) -> dict[str, Any]:
+        with self._lock:
+            ev = self._agent_stops.get(project_id)
+            if ev is not None:
+                ev.set()
+            proc = self._agent_procs.get(project_id)
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            run = self._agent_runs.get(project_id)
+            if run and run.get("status") == "running":
+                run["status"] = "stopping"
+        return self.get_agent_run(project_id)
+
+    def start_agent_chat(
+        self,
+        project_id: str,
+        agent_id: str,
+        message: str,
+        *,
+        background: bool = True,
+    ) -> dict[str, Any]:
+        aid = str(agent_id or "claude").strip().lower()
+        if aid not in self.adapters:
+            raise ValueError(f"Agent không được hỗ trợ: '{aid}'. Chọn 'claude' hoặc 'codex'.")
+        msg = str(message or "").strip()
+        if not msg:
+            raise ValueError("Hãy nhập yêu cầu dựng video cho AI.")
+        adapter = self.adapters[aid]
+
+        with self._lock:
+            cur_run = self._agent_runs.get(project_id)
+            if cur_run and cur_run.get("status") == "running":
+                raise ValueError("AI đang xử lý yêu cầu trước đó — hãy đợi xong hoặc bấm Dừng.")
+            proj = self._load_project(project_id)
+            # Determine base timeline (continue refining active pending draft or start from main timeline)
+            active_did = str(proj.get("active_draft_id") or "")
+            active_draft = next((d for d in (proj.get("drafts") or []) if d.get("draft_id") == active_did and d.get("status") == "pending"), None)
+            base_tl = copy.deepcopy(active_draft["timeline"]) if active_draft else copy.deepcopy(proj["timeline"])
+            base_ar = str(active_draft["aspect_ratio"]) if active_draft else str(proj.get("aspect_ratio") or "16:9")
+            base_ver = int(active_draft["base_version"]) if active_draft else int(proj.get("version") or 1)
+
+            proj["chat"].append({
+                "msg_id": f"msg_{uuid.uuid4().hex[:8]}",
+                "role": "user",
+                "agent": aid,
+                "text": msg,
+                "draft_id": active_did,
+                "highlights": [],
+                "steps": [],
+                "created_at": time.time(),
+            })
+            self._save_project(proj)
+
+            stop_ev = threading.Event()
+            self._agent_stops[project_id] = stop_ev
+            self._agent_runs[project_id] = {
+                "status": "running",
+                "agent": aid,
+                "agent_name": adapter.display_name,
+                "progress": 10,
+                "steps": ["Đang đọc thư viện tài nguyên, ghi chú và timeline hiện tại…"],
+                "draft_id": "",
+                "error": "",
+                "started_at": time.time(),
+            }
 
         def _worker() -> None:
-            def _cb(pct: float, msg: str) -> None:
+            def _step(pct: int, text: str) -> None:
                 with self._lock:
-                    job["progress"] = pct
-                    job["message"] = msg
+                    r = self._agent_runs.get(project_id)
+                    if r:
+                        r["progress"] = pct
+                        r["steps"].append(text)
+
             try:
-                res = self.render_sync(project_id, cancel_event=cancel, on_progress=_cb, **kwargs)
+                prompt = build_agent_prompt(proj, msg, base_timeline=base_tl)
+                _step(30, f"Đang gửi yêu cầu sang {adapter.display_name} CLI (chế độ chỉ đọc, không chạy shell)…")
+                cli_res = adapter.invoke(
+                    prompt,
+                    cwd=self.root,
+                    stop_event=stop_ev,
+                    on_process=lambda p: self._agent_procs.__setitem__(project_id, p),
+                )
+                _step(70, "Đang kiểm tra và áp dụng các lệnh dựng lên bản nháp có phiên bản…")
+                plan = parse_agent_plan(cli_res.get("stdout", ""))
+
                 with self._lock:
-                    job["result"] = res
-                    job["status"] = "cancelled" if res["render"].get("cancelled") else ("completed" if res["render"].get("ok") else "error")
-                    job["progress"] = 100.0 if res["render"].get("ok") else job["progress"]
-                    job["finished_at"] = time.time()
+                    fresh = self._load_project(project_id)
+                    draft = apply_plan_to_draft(
+                        fresh,
+                        plan,
+                        agent_id=aid,
+                        instruction=msg,
+                        base_timeline=base_tl,
+                        base_aspect_ratio=base_ar,
+                        base_version=base_ver,
+                    )
+                    fresh["drafts"].append(draft)
+                    fresh["active_draft_id"] = draft["draft_id"]
+                    fresh["chat"].append({
+                        "msg_id": f"msg_{uuid.uuid4().hex[:8]}",
+                        "role": "assistant",
+                        "agent": aid,
+                        "text": draft["summary"],
+                        "draft_id": draft["draft_id"],
+                        "highlights": draft["highlights"],
+                        "steps": [f"{c['type']} ({len(c.get('params') or {})} tham số)" for c in draft["commands_applied"]],
+                        "rejected": draft["commands_rejected"],
+                        "created_at": time.time(),
+                    })
+                    self._save_project(fresh)
+                    self._agent_runs[project_id].update({
+                        "status": "completed",
+                        "progress": 100,
+                        "draft_id": draft["draft_id"],
+                        "finished_at": time.time(),
+                    })
+                    self._agent_runs[project_id]["steps"].append(
+                        f"Đã tạo Bản nháp v{draft['version_num']} ({len(draft['commands_applied'])} lệnh thành công, "
+                        f"{len(draft['commands_rejected'])} lệnh bị chặn). Chờ bạn xem và duyệt."
+                    )
+            except Exception as exc:
+                err_txt = str(exc)
+                with self._lock:
+                    status_val = "stopped" if stop_ev.is_set() else "error"
+                    self._agent_runs[project_id].update({
+                        "status": status_val,
+                        "error": err_txt,
+                        "finished_at": time.time(),
+                    })
+                    self._agent_runs[project_id]["steps"].append(f"Kết thúc ({status_val}): {err_txt}")
+                    try:
+                        fresh = self._load_project(project_id)
+                        fresh["chat"].append({
+                            "msg_id": f"msg_{uuid.uuid4().hex[:8]}",
+                            "role": "system",
+                            "agent": aid,
+                            "text": err_txt,
+                            "draft_id": "",
+                            "highlights": [],
+                            "steps": [],
+                            "created_at": time.time(),
+                        })
+                        self._save_project(fresh)
+                    except Exception:
+                        pass
+
+        if background:
+            threading.Thread(target=_worker, name=f"editor-ai-{project_id}", daemon=True).start()
+        else:
+            _worker()
+        return {"ok": True, "run": self.get_agent_run(project_id), "project": self.get_project(project_id)}
+
+    def select_draft(self, project_id: str, draft_id: str = "") -> dict[str, Any]:
+        with self._lock:
+            proj = self._load_project(project_id)
+            did = str(draft_id or "")
+            if did and not any(d.get("draft_id") == did for d in (proj.get("drafts") or [])):
+                raise KeyError(f"Không tìm thấy bản nháp: {did}")
+            proj["active_draft_id"] = did
+            self._save_project(proj)
+            return {"ok": True, "project": self._decorate(proj)}
+
+    def approve_draft(self, project_id: str, draft_id: str, *, force: bool = False) -> dict[str, Any]:
+        """Approve a versioned AI draft onto the main timeline, detecting conflicts if main changed since AI started."""
+        with self._lock:
+            proj = self._load_project(project_id)
+            draft = next((d for d in (proj.get("drafts") or []) if d.get("draft_id") == draft_id), None)
+            if not draft:
+                raise KeyError(f"Không tìm thấy bản nháp: {draft_id}")
+            if draft.get("status") == "approved":
+                return {"ok": True, "conflict": False, "project": self._decorate(proj)}
+
+            cur_ver = int(proj.get("version") or 1)
+            base_ver = int(draft.get("base_version") or 1)
+            if cur_ver != base_ver and not force:
+                draft["status"] = "conflict"
+                self._save_project(proj)
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "base_version": base_ver,
+                    "current_version": cur_ver,
+                    "error": (
+                        f"Xung đột phiên bản: Timeline chính đã thay đổi từ v{base_ver} lên v{cur_ver} "
+                        "sau khi AI bắt đầu tạo bản nháp. Chọn 'Vẫn áp dụng' nếu muốn ghi đè, hoặc bỏ bản nháp / nhờ AI dựng lại."
+                    ),
+                    "project": self._decorate(proj),
+                }
+
+            self._push_undo(project_id, "", proj["timeline"], str(proj.get("aspect_ratio") or "16:9"))
+            proj["timeline"] = copy.deepcopy(draft["timeline"])
+            proj["aspect_ratio"] = str(draft.get("aspect_ratio") or proj.get("aspect_ratio") or "16:9")
+            proj["version"] = cur_ver + 1
+            draft["status"] = "approved"
+            draft["approved_at"] = time.time()
+            proj["active_draft_id"] = ""
+            proj["chat"].append({
+                "msg_id": f"msg_{uuid.uuid4().hex[:8]}",
+                "role": "system",
+                "agent": draft.get("agent", ""),
+                "text": f"✓ Đã duyệt và áp dụng Bản nháp v{draft['version_num']} vào timeline chính (v{proj['version']}).",
+                "draft_id": draft_id,
+                "highlights": [],
+                "steps": [],
+                "created_at": time.time(),
+            })
+            self._save_project(proj)
+            return {"ok": True, "conflict": False, "project": self._decorate(proj)}
+
+    def discard_draft(self, project_id: str, draft_id: str) -> dict[str, Any]:
+        with self._lock:
+            proj = self._load_project(project_id)
+            draft = next((d for d in (proj.get("drafts") or []) if d.get("draft_id") == draft_id), None)
+            if not draft:
+                raise KeyError(f"Không tìm thấy bản nháp: {draft_id}")
+            draft["status"] = "discarded"
+            if proj.get("active_draft_id") == draft_id:
+                proj["active_draft_id"] = ""
+            self._save_project(proj)
+            return {"ok": True, "project": self._decorate(proj)}
+
+    # ------------------------------------------------------------------ Preview & Export MP4
+    def preview_frame_bytes(self, project_id: str, timecode: float, *, draft_id: str = "", include_text: bool = False) -> bytes:
+        with self._lock:
+            proj = self._load_project(project_id)
+        tl = proj["timeline"]
+        ar = proj.get("aspect_ratio", "16:9")
+        if draft_id:
+            d = next((x for x in (proj.get("drafts") or []) if x.get("draft_id") == draft_id), None)
+            if d:
+                tl = d["timeline"]
+                ar = d.get("aspect_ratio", ar)
+        img = render_preview_frame_image(proj, timecode, timeline=tl, aspect_ratio=ar, include_text=include_text)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85)
+        return buf.getvalue()
+
+    def start_export(
+        self,
+        project_id: str,
+        *,
+        output_path: str = "",
+        draft_id: str = "",
+        resolution: str = "720p",
+        fps: float | None = None,
+        background: bool = True,
+    ) -> dict[str, Any]:
+        with self._lock:
+            proj = self._load_project(project_id)
+            tl = proj["timeline"]
+            ar = proj.get("aspect_ratio", "16:9")
+            if draft_id:
+                d = next((x for x in (proj.get("drafts") or []) if x.get("draft_id") == draft_id), None)
+                if not d:
+                    raise KeyError(f"Không tìm thấy bản nháp: {draft_id}")
+                tl = d["timeline"]
+                ar = d.get("aspect_ratio", ar)
+
+            if output_path:
+                out_file = Path(output_path).expanduser().resolve()
+            else:
+                safe_name = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in str(proj["name"]))[:40] or project_id
+                out_file = self.exports_dir / f"{safe_name}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"
+
+            job_id = f"exp_{uuid.uuid4().hex[:10]}"
+            cancel_ev = threading.Event()
+            self._export_cancels[job_id] = cancel_ev
+            job = {
+                "job_id": job_id,
+                "project_id": project_id,
+                "status": "running",
+                "progress": 0,
+                "message": "Đang khởi tạo tiến trình xuất MP4…",
+                "output_path": str(out_file),
+                "result": None,
+                "error": "",
+                "started_at": time.time(),
+            }
+            self._export_jobs[job_id] = job
+            proj_copy = copy.deepcopy(proj)
+            tl_copy = copy.deepcopy(tl)
+
+        def _run() -> None:
+            def _prog(pct: int, msg: str) -> None:
+                with self._lock:
+                    self._export_jobs[job_id]["progress"] = pct
+                    self._export_jobs[job_id]["message"] = msg
+
+            try:
+                res = export_timeline_mp4(
+                    proj_copy,
+                    out_file,
+                    timeline=tl_copy,
+                    aspect_ratio=ar,
+                    resolution=resolution,
+                    fps=fps,
+                    cancel_event=cancel_ev,
+                    progress_cb=_prog,
+                )
+                with self._lock:
+                    self._export_jobs[job_id].update({
+                        "status": "completed",
+                        "progress": 100,
+                        "message": f"Xuất xong: {res['path']}",
+                        "result": res,
+                        "finished_at": time.time(),
+                    })
+                    fresh = self._load_project(project_id)
+                    fresh["last_export"] = res
+                    self._save_project(fresh)
             except Exception as exc:
                 with self._lock:
-                    job["status"] = "error"
-                    job["error"] = str(exc)
-                    job["finished_at"] = time.time()
+                    self._export_jobs[job_id].update({
+                        "status": "cancelled" if cancel_ev.is_set() else "failed",
+                        "error": str(exc),
+                        "message": str(exc),
+                        "finished_at": time.time(),
+                    })
 
-        threading.Thread(target=_worker, name=f"hana-editor-render-{job_id}", daemon=True).start()
-        return dict(job)
+        if background:
+            threading.Thread(target=_run, name=f"editor-export-{job_id}", daemon=True).start()
+        else:
+            _run()
+        return self.get_export_job(job_id)
 
-    def get_render_job(self, job_id: str) -> dict[str, Any]:
+    def get_export_job(self, job_id: str) -> dict[str, Any]:
         with self._lock:
-            if job_id not in self._render_jobs:
-                raise KeyError(f"Không tìm thấy tác vụ render: {job_id}")
-            return dict(self._render_jobs[job_id])
+            job = self._export_jobs.get(job_id)
+            if not job:
+                raise KeyError(f"Không tìm thấy tác vụ xuất video: {job_id}")
+            return copy.deepcopy(job)
 
-    def cancel_render_job(self, job_id: str) -> dict[str, Any]:
+    def cancel_export(self, job_id: str) -> dict[str, Any]:
         with self._lock:
-            ev = self._cancel_events.get(job_id)
-            if not ev:
-                raise KeyError(f"Không tìm thấy tác vụ render: {job_id}")
-            ev.set()
-            self._render_jobs[job_id]["message"] = "Đang hủy render..."
-            return dict(self._render_jobs[job_id])
-
-    # ---- Agent CLI (Codex / Claude Code) ----
-    def start_agent_edit(self, project_id: str, engine: str, instruction: str, *, auto_apply: bool = True) -> dict[str, Any]:
-        return self.agent.start(project_id, engine, instruction, auto_apply=auto_apply)
-
-    def agent_status(self, project_id: str) -> dict[str, Any]:
-        return self.agent.status(project_id)
-
-    def stop_agent_edit(self, project_id: str) -> dict[str, Any]:
-        return self.agent.stop(project_id)
-
-    def apply_agent_proposal(self, project_id: str) -> dict[str, Any]:
-        return self.agent.apply_proposal(project_id)
-
-    def prepare_agent_workspace(self, project_id: str, instruction: str = "") -> dict[str, Any]:
-        return self.agent.prepare_manual(project_id, instruction)
-
-    def apply_agent_file(self, project_id: str) -> dict[str, Any]:
-        return self.agent.apply_file(project_id)
-
-    @staticmethod
-    def capabilities() -> dict[str, Any]:
-        from .ops import OP_SPECS
-
-        return {
-            "edit_ops": sorted(list(OP_SPECS) + list(PROJECT_OPS)),
-            "agent_engines": ["codex", "claude"],
-            "editing_modes": list(EDITING_MODES),
-            "trim_presets": TRIM_PRESETS,
-            "default_match_weights": DEFAULT_MATCH_WEIGHTS,
-            "encoders": detect_available_encoders(),
-            "tts_required": False,
-            "ai_music_required": False,
-        }
+            ev = self._export_cancels.get(job_id)
+            if ev is not None:
+                ev.set()
+            return self.get_export_job(job_id)

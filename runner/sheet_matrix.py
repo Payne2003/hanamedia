@@ -31,7 +31,7 @@ from PIL import Image, ImageStat
 
 from . import claude_bridge as bridge
 from . import simple_prompt
-from .editor.studio_v2.providers import ProviderAdapterRegistry
+from .ai_providers import ProviderAdapterRegistry
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 

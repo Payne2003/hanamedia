@@ -10,7 +10,7 @@ from unittest import mock
 from PIL import Image
 
 from runner import agent_rules, authz
-from runner.editor.studio_v2.providers import ProviderAdapterRegistry
+from runner.ai_providers import ProviderAdapterRegistry
 from runner.sheet_matrix import (
     SheetMatrixManager,
     build_pack_matrix_manifest,
