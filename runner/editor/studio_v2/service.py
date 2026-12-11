@@ -122,14 +122,20 @@ class EditingStudioV2Service:
         self.recovery_manager = RecoveryManager()
 
         def _on_cursor(ev: dict[str, Any]) -> None:
+            coords = ev.get("coords")
+            ex = ev.get("x")
+            ey = ev.get("y")
+            if ex is None and isinstance(coords, (tuple, list)) and len(coords) >= 2:
+                ex, ey = coords[0], coords[1]
+            state = ev.get("state")
             self.cursor_bus.update(
                 ev["agent_id"],
-                state=ev.get("state"),
-                x=ev.get("x"),
-                y=ev.get("y"),
-                target_label=ev.get("target_label"),
-                has_mouse_lock=ev.get("has_mouse_lock"),
-                active=ev.get("state") in ("OBSERVING", "CONTROLLING", "VERIFYING", "PLANNING"),
+                state=state,
+                x=ex,
+                y=ey,
+                target_label=ev.get("target_label") or ev.get("action") or "",
+                has_mouse_lock=bool(ev.get("has_mouse_lock")) or (state == "CONTROLLING"),
+                active=state in ("OBSERVING", "CONTROLLING", "VERIFYING", "PLANNING"),
             )
 
         self.desktop_executor = DesktopActionExecutor(
@@ -273,9 +279,18 @@ class EditingStudioV2Service:
         active_agent_count: int | None = None,
         execute_capcut_desktop: bool = False,
         background: bool = True,
+        config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if self.emergency_stop.is_stopped:
             return {"ok": False, "error": "Emergency Stop đang bật — vui lòng reset trước khi chạy."}
+        if self.mouse_lock.manual_takeover_active:
+            self.mouse_lock.set_manual_takeover(False)
+        if isinstance(config, dict) and config:
+            existing = self.memory.get_project(project_id)
+            merged_cfg = dict(existing.get("config") or {})
+            merged_cfg.update(config)
+            self.memory.update_project(project_id, config=merged_cfg)
+        self.desktop_executor.recovery.reset()
         if background:
             return self.orchestrator.start_background(
                 project_id,
@@ -307,6 +322,7 @@ class EditingStudioV2Service:
 
     def reset_emergency_stop(self, project_id: str = "") -> dict[str, Any]:
         self.emergency_stop.reset()
+        self.desktop_executor.recovery.reset()
         if project_id:
             self.memory.update_project(project_id, state={"emergency_stopped": False})
             self.memory.audit(project_id, "user", "emergency_stop_reset", {})
@@ -322,7 +338,22 @@ class EditingStudioV2Service:
         self.memory.audit(project_id, "user", "manual_takeover", {"active": bool(active)})
         return {"ok": True, "manual_takeover": bool(active)}
 
-    def retry_failed_tasks(self, project_id: str) -> dict[str, Any]:
+    def retry_failed_tasks(
+        self,
+        project_id: str,
+        *,
+        execute_capcut_desktop: bool | None = None,
+    ) -> dict[str, Any]:
+        if self.emergency_stop.is_stopped:
+            return {"ok": False, "error": "Emergency Stop đang bật — vui lòng reset trước khi chạy lại.", "reset_count": 0}
+        if self.mouse_lock.manual_takeover_active:
+            self.mouse_lock.set_manual_takeover(False)
+        proj = self.memory.get_project(project_id)
+        use_capcut = (
+            bool(execute_capcut_desktop)
+            if execute_capcut_desktop is not None
+            else bool((proj.get("state") or {}).get("execute_capcut_desktop", False))
+        )
         tasks = self.memory.list_tasks(project_id)
         reset_count = 0
         for t in tasks:
@@ -332,10 +363,11 @@ class EditingStudioV2Service:
                 t["error"] = ""
                 self.memory.upsert_task(t)
                 reset_count += 1
-        self.memory.audit(project_id, "user", "retry_failed_tasks", {"reset_count": reset_count})
+        self.desktop_executor.recovery.reset()
+        self.memory.audit(project_id, "user", "retry_failed_tasks", {"reset_count": reset_count, "execute_capcut_desktop": use_capcut})
         if reset_count:
-            self.orchestrator.start_background(project_id)
-        return {"ok": True, "reset_count": reset_count}
+            self.orchestrator.start_background(project_id, execute_capcut_desktop=use_capcut)
+        return {"ok": True, "reset_count": reset_count, "execute_capcut_desktop": use_capcut}
 
     def save_checkpoint(self, project_id: str, label: str = "manual_checkpoint") -> dict[str, Any]:
         return self.memory.save_checkpoint(project_id, label=label)

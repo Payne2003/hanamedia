@@ -122,15 +122,83 @@ class ProviderAdapterRegistry:
     def __init__(self, data_dir: str | Path, key_vault: KeyVault | None = None):
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.key_vault = key_vault or KeyVault(self.data_dir)
-        self.group_routing: dict[str, str] = dict(DEFAULT_GROUP_ROUTING)
+        self._routing_file = self.data_dir / "editor_v2" / "provider_routing.json"
+        self.group_routing: dict[str, str] = self._load_group_routing()
         self.local_vision_url = os.environ.get("HANAMEDIA_LOCAL_VISION_URL", "http://127.0.0.1:11434/v1/chat/completions")
         self.local_vision_model = os.environ.get("HANAMEDIA_LOCAL_VISION_MODEL", "")
+
+    def _load_group_routing(self) -> dict[str, str]:
+        out = dict(DEFAULT_GROUP_ROUTING)
+        try:
+            if self._routing_file.is_file():
+                saved = json.loads(self._routing_file.read_text(encoding="utf-8"))
+                if isinstance(saved, dict):
+                    for grp, prov in saved.items():
+                        if grp in AGENT_GROUPS and prov in PROVIDER_CAPABILITIES:
+                            out[grp] = prov
+        except (OSError, ValueError):
+            pass
+        return out
 
     def set_group_routing(self, routing: dict[str, str]) -> dict[str, str]:
         for grp, prov in (routing or {}).items():
             if grp in AGENT_GROUPS and prov in PROVIDER_CAPABILITIES:
                 self.group_routing[grp] = prov
+        try:
+            self._routing_file.parent.mkdir(parents=True, exist_ok=True)
+            self._routing_file.write_text(json.dumps(self.group_routing, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
         return dict(self.group_routing)
+
+    @staticmethod
+    def _parse_json_object(text: str) -> dict[str, Any]:
+        raw = str(text or "").strip()
+        if not raw:
+            return {}
+        try:
+            obj = json.loads(raw)
+            return obj if isinstance(obj, dict) else {}
+        except ValueError:
+            pass
+        start, end = raw.find("{"), raw.rfind("}")
+        if 0 <= start < end:
+            try:
+                obj = json.loads(raw[start:end + 1])
+                return obj if isinstance(obj, dict) else {}
+            except ValueError:
+                return {}
+        return {}
+
+    @staticmethod
+    def _extract_http_text(provider: str, raw: Any) -> str:
+        if not isinstance(raw, dict):
+            return ""
+        if provider == "openai":
+            if isinstance(raw.get("output_text"), str) and raw["output_text"].strip():
+                return raw["output_text"].strip()
+            chunks: list[str] = []
+            for item in raw.get("output") or []:
+                if isinstance(item, dict):
+                    for part in item.get("content") or []:
+                        if isinstance(part, dict) and part.get("text"):
+                            chunks.append(str(part["text"]))
+            return "\n".join(chunks).strip()
+        if provider == "claude":
+            chunks = [str(p.get("text")) for p in (raw.get("content") or []) if isinstance(p, dict) and p.get("text")]
+            return "\n".join(chunks).strip()
+        if provider == "gemini":
+            cands = raw.get("candidates") or []
+            if cands and isinstance(cands[0], dict):
+                parts = (cands[0].get("content") or {}).get("parts") or []
+                return "\n".join(str(p.get("text")) for p in parts if isinstance(p, dict) and p.get("text")).strip()
+            return ""
+        if provider == "local_vision":
+            choices = raw.get("choices") or []
+            if choices and isinstance(choices[0], dict):
+                msg = choices[0].get("message") or {}
+                return str(msg.get("content") or "").strip()
+        return ""
 
     def _provider_configured(self, provider: str) -> tuple[bool, str, str]:
         """Return (available, source, configured_model) WITHOUT ever returning the secret key."""
@@ -139,11 +207,11 @@ class ProviderAdapterRegistry:
             return True, "builtin", "ffmpeg-pil-v2"
         if provider == "gemini_cli":
             exe = agent_cli.find("gemini")
-            return (True, "cli:gemini", "gemini") if exe else (False, "missing_cli", "")
+            return (True, "cli:gemini", agent_cli.model_for("gemini", self.data_dir) or "gemini") if exe else (False, "missing_cli", "")
         if provider == "cli":
             for bin_name in ("claude", "codex", "gemini"):
                 if agent_cli.find(bin_name):
-                    return True, f"cli:{bin_name}", bin_name
+                    return True, f"cli:{bin_name}", agent_cli.model_for(bin_name, self.data_dir) or bin_name
             return False, "missing_cli", ""
         if provider == "local_vision":
             return bool(self.local_vision_model), "env" if self.local_vision_model else "unconfigured", self.local_vision_model
@@ -205,10 +273,13 @@ class ProviderAdapterRegistry:
             return {
                 "ok": True,
                 "provider": "local_deterministic",
+                "provider_id": "local_deterministic",
                 "model": "ffmpeg-pil-v2",
                 "mode": "local_structured",
                 "content": "",
+                "parsed": {},
                 "tokens_estimated": est_tokens,
+                "tokens_used": 0,
                 "latency_ms": round((time.time() - t0) * 1000, 2),
             }
 
@@ -230,6 +301,7 @@ class ProviderAdapterRegistry:
                 provider="openai",
                 model=model,
                 timeout_sec=timeout_sec,
+                est_tokens=est_tokens,
             )
 
         if pid == "claude":
@@ -246,6 +318,7 @@ class ProviderAdapterRegistry:
                 provider="claude",
                 model=model,
                 timeout_sec=timeout_sec,
+                est_tokens=est_tokens,
             )
 
         if pid == "gemini":
@@ -262,14 +335,44 @@ class ProviderAdapterRegistry:
                 provider="gemini",
                 model=model,
                 timeout_sec=timeout_sec,
+                est_tokens=est_tokens,
+            )
+
+        if pid == "local_vision" and self.local_vision_model:
+            user_content: Any = user_prompt
+            if image_bytes:
+                b64 = base64.b64encode(image_bytes).decode("ascii")
+                user_content = [
+                    {"type": "text", "text": user_prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                ]
+            payload = {
+                "model": self.local_vision_model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+            }
+            return self._post_json(
+                self.local_vision_url,
+                payload,
+                headers={"Content-Type": "application/json"},
+                provider="local_vision",
+                model=self.local_vision_model,
+                timeout_sec=timeout_sec,
+                est_tokens=est_tokens,
             )
 
         return {
             "ok": False,
             "provider": pid,
+            "provider_id": pid,
             "model": chosen.get("model", ""),
+            "content": "",
+            "parsed": {},
             "error": "Provider not configured for direct invocation.",
             "tokens_estimated": 0,
+            "tokens_used": 0,
             "latency_ms": round((time.time() - t0) * 1000, 2),
         }
 
@@ -284,47 +387,87 @@ class ProviderAdapterRegistry:
                 chosen_name = name
                 break
         if not exe:
-            return {"ok": False, "provider": "gemini_cli" if prefer == "gemini" else "cli", "model": "", "error": "No supported CLI binary found on PATH.", "latency_ms": 0.0}
+            pid = "gemini_cli" if prefer == "gemini" else "cli"
+            return {"ok": False, "provider": pid, "provider_id": pid, "model": "", "content": "", "parsed": {}, "tokens_estimated": 0, "tokens_used": 0, "error": "No supported CLI binary found on PATH.", "latency_ms": 0.0}
         prompt = f"{system_prompt}\n\n{user_prompt}"
+        model = agent_cli.model_for(chosen_name, self.data_dir)
         if chosen_name == "claude":
-            cmd = [exe, "-p", prompt]
+            cmd = [exe, "-p"] + (["--model", model] if model else [])
         elif chosen_name == "gemini":
-            cmd = [exe, "-p", prompt, "--output-format", "text"]
+            cmd = [exe, "-p", "", "--output-format", "text"] + (["-m", model] if model else [])
         else:
-            cmd = [exe, "exec", prompt]
+            cmd = [exe, "exec", "--skip-git-repo-check"] + (["-m", model] if model else []) + ["-"]
+        pid = "gemini_cli" if chosen_name == "gemini" else "cli"
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_sec)
+            proc = subprocess.run(
+                cmd,
+                input=prompt,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec,
+                creationflags=agent_cli.FLAGS,
+            )
+            content = (proc.stdout or "").strip()
+            toks = max(1, (len(prompt) + len(content)) // 4)
             return {
                 "ok": proc.returncode == 0,
-                "provider": "gemini_cli" if chosen_name == "gemini" else "cli",
-                "model": chosen_name,
-                "content": (proc.stdout or "").strip(),
+                "provider": pid,
+                "provider_id": pid,
+                "model": model or chosen_name,
+                "content": content,
+                "parsed": self._parse_json_object(content),
                 "error": "" if proc.returncode == 0 else (proc.stderr or "CLI error")[:300],
-                "tokens_estimated": max(1, (len(prompt) + len(proc.stdout or "")) // 4),
+                "tokens_estimated": toks,
+                "tokens_used": toks if proc.returncode == 0 else 0,
                 "latency_ms": round((time.time() - t0) * 1000, 2),
             }
-        except subprocess.TimeoutExpired:
-            return {"ok": False, "provider": "gemini_cli" if chosen_name == "gemini" else "cli", "model": chosen_name, "error": "CLI timeout", "latency_ms": round((time.time() - t0) * 1000, 2)}
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            err = "CLI timeout" if isinstance(exc, subprocess.TimeoutExpired) else f"CLI error: {str(exc)[:240]}"
+            return {"ok": False, "provider": pid, "provider_id": pid, "model": model or chosen_name, "content": "", "parsed": {}, "tokens_estimated": 0, "tokens_used": 0, "error": err, "latency_ms": round((time.time() - t0) * 1000, 2)}
 
-    @staticmethod
-    def _post_json(url: str, payload: dict[str, Any], *, headers: dict[str, str], provider: str, model: str, timeout_sec: int) -> dict[str, Any]:
+    @classmethod
+    def _post_json(
+        cls,
+        url: str,
+        payload: dict[str, Any],
+        *,
+        headers: dict[str, str],
+        provider: str,
+        model: str,
+        timeout_sec: int,
+        est_tokens: int = 0,
+    ) -> dict[str, Any]:
         t0 = time.time()
         req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                 raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+            content = cls._extract_http_text(provider, raw)
+            toks = max(est_tokens, max(1, len(content) // 4)) if content else est_tokens
             return {
                 "ok": True,
                 "provider": provider,
+                "provider_id": provider,
                 "model": model,
+                "content": content,
+                "parsed": cls._parse_json_object(content),
                 "raw": raw,
+                "tokens_estimated": toks,
+                "tokens_used": toks,
                 "latency_ms": round((time.time() - t0) * 1000, 2),
             }
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             return {
                 "ok": False,
                 "provider": provider,
+                "provider_id": provider,
                 "model": model,
+                "content": "",
+                "parsed": {},
+                "tokens_estimated": 0,
+                "tokens_used": 0,
                 "error": str(exc)[:300],
                 "latency_ms": round((time.time() - t0) * 1000, 2),
             }

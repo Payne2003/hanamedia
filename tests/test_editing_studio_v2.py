@@ -420,6 +420,139 @@ class TestStudioV2Unit(unittest.TestCase):
                 out = svc.orchestrator._run_desktop_specialist(proj["project_id"], AGENT_BY_ID[aid], ctx)
                 self.assertTrue(out["desktop_verified"], f"{aid} failed: {out}")
 
+    def test_samwise_provider_routing_persistence_and_agent_chat_stdin_cli(self):
+        """Recurrence guard (Samwise HIGH-1/HIGH-3/HIGH-4):
+        - Group routing persists across restarts.
+        - chat_with_agent actually invokes configured CLI via stdin, parses JSON reply, and records tokens_used > 0."""
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            svc = EditingStudioV2Service(d)
+            svc.providers.set_group_routing({"planning": "gemini_cli"})
+            # Restart service on same data_dir -> routing must persist
+            svc2 = EditingStudioV2Service(d)
+            self.assertEqual(svc2.providers.group_routing["planning"], "gemini_cli")
+
+            proj = svc2.create_project(name="ChatContract", active_agent_count=3)
+            fake = subprocess.CompletedProcess(
+                ["gemini"], 0, stdout='{"reply": "Đã lên kế hoạch cắt intro 3 giây.", "next_action": "trim"}', stderr=""
+            )
+            with mock.patch("runner.agent_cli.find", side_effect=lambda n: "/usr/bin/gemini" if n == "gemini" else None), \
+                 mock.patch("subprocess.run", return_value=fake) as mrun:
+                res = svc2.send_chat(proj["project_id"], "A01", "Cắt gọn phần mở đầu còn 3 giây")
+            self.assertTrue(mrun.called)
+            called_cmd = mrun.call_args[0][0]
+            self.assertEqual(called_cmd[:3], ["/usr/bin/gemini", "-p", ""])
+            self.assertIn("Cắt gọn phần mở đầu còn 3 giây", mrun.call_args.kwargs.get("input", ""))
+            self.assertEqual(res["provider"], "gemini_cli")
+            self.assertEqual(res["message"]["content"], "Đã lên kế hoạch cắt intro 3 giây.")
+            self.assertGreater(res["message"]["metadata"]["tokens_used"], 0)
+
+    def test_samwise_emergency_stop_retry_and_rerun_live_capcut(self):
+        """Recurrence guard (Samwise HIGH-2 + PLANNED_WAIT_CAPCUT screenshot):
+        - EmergencyStop must block run_project, resume_project, AND retry_failed_tasks.
+        - retry_failed_tasks resets circuit breaker & preserves execute_capcut_desktop.
+        - Re-running a completed PLANNED_WAIT_CAPCUT project with execute_capcut_desktop=True actually executes."""
+        win = WindowInfo(hwnd=888, title="CapCut", rect=Rect(100, 80, 1380, 800), dpi_scale=1.0, focused=True)
+        frame_n = {"n": 0}
+
+        def fake_capture(_roi):
+            frame_n["n"] += 1
+            c = 40 if frame_n["n"] % 2 else 200
+            return Image.new("RGB", (320, 180), (c, c, 120))
+
+        class FakeDriver:
+            def __init__(self):
+                self.clicks = []
+            def position(self):
+                return (300, 300)
+            def moveTo(self, *a, **kw):
+                pass
+            def click(self, x, y, clicks=1, button="left"):
+                self.clicks.append((x, y))
+            def mouseDown(self, *a, **kw):
+                pass
+            def mouseUp(self, *a, **kw):
+                pass
+            def scroll(self, *a, **kw):
+                pass
+            def press(self, *a, **kw):
+                pass
+            def hotkey(self, *a, **kw):
+                pass
+            def write(self, *a, **kw):
+                pass
+            def keyUp(self, *a, **kw):
+                pass
+
+        from unittest import mock
+
+        fake_env = {
+            "platform": "win32",
+            "is_windows": True,
+            "has_mss": True,
+            "has_pyautogui": True,
+            "capcut_detected": True,
+            "capcut_window": win.to_dict(),
+            "real_desktop_available": True,
+            "status": "READY_FOR_CAPCUT_DESKTOP",
+        }
+        with tempfile.TemporaryDirectory() as d, mock.patch("runner.editor.studio_v2.agents.desktop_environment_status", return_value=fake_env):
+            svc = EditingStudioV2Service(d)
+            drv = FakeDriver()
+            svc.screen_capture._custom_provider = fake_capture
+            svc.window_detector._custom_provider = lambda: [win]
+            svc.desktop_executor.mouse._backend = drv
+            svc.desktop_executor.keyboard._backend = drv
+
+            proj = svc.create_project(name="RerunCapCut", active_agent_count=3)
+            pid = proj["project_id"]
+
+            # 1) First run without execute_capcut_desktop -> completes as plan-only (0 real clicks)
+            r1 = svc.run_project(pid, execute_capcut_desktop=False, background=False)
+            self.assertEqual(r1["status"], "completed")
+            self.assertEqual(len(drv.clicks), 0)
+
+            # 2) Second run WITH execute_capcut_desktop=True & updated config -> resets completed tasks and executes live!
+            r2 = svc.run_project(pid, execute_capcut_desktop=True, background=False, config={"video_style": "shorts"})
+            self.assertEqual(r2["status"], "completed")
+            self.assertGreater(len(drv.clicks), 0)
+            self.assertEqual(svc.get_project(pid)["config"]["video_style"], "shorts")
+
+            # 3) EmergencyStop blocks run_project, resume_project, AND retry_failed_tasks
+            tasks = svc.memory.list_tasks(pid)
+            tasks[0]["status"] = "FAILED"
+            svc.memory.upsert_task(tasks[0])
+            for _ in range(6):
+                svc.desktop_executor.recovery.record_failure()
+            self.assertTrue(svc.desktop_executor.recovery.is_circuit_open)
+
+            svc.trigger_emergency_stop("safety_test", pid)
+            self.assertFalse(svc.run_project(pid, background=False)["ok"])
+            self.assertFalse(svc.resume_project(pid)["ok"])
+            self.assertFalse(svc.retry_failed_tasks(pid)["ok"])
+
+            # 4) After reset, retry_failed_tasks resets circuit breaker & preserves execute_capcut_desktop=True
+            svc.reset_emergency_stop(pid)
+            self.assertFalse(svc.desktop_executor.recovery.is_circuit_open)
+            retry_res = svc.retry_failed_tasks(pid)
+            self.assertTrue(retry_res["ok"])
+            self.assertTrue(retry_res["execute_capcut_desktop"])
+
+            # 5) Stop + Manual Takeover sets cursors PAUSED; explicit Start clears takeover & runs all 20 agents!
+            svc.stop_project(pid)
+            ctrl = svc.orchestrator._runs.get(pid)
+            if ctrl and ctrl.thread and ctrl.thread.is_alive():
+                ctrl.thread.join(timeout=3.0)
+            svc.set_manual_takeover(pid, True)
+            self.assertTrue(svc.mouse_lock.manual_takeover_active)
+            r3 = svc.run_project(pid, execute_capcut_desktop=True, background=False)
+            self.assertEqual(r3["status"], "completed")
+            self.assertFalse(svc.mouse_lock.manual_takeover_active)
+            paused_cursors = [c for c in svc.cursor_bus.snapshot() if c["state"] == "PAUSED"]
+            self.assertEqual(paused_cursors, [])
+
 
 class TestStudioV2Integration(unittest.TestCase):
     @classmethod

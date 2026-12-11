@@ -154,6 +154,7 @@ class StudioV2Workspace(QWidget):
         self.capcut_exec_chk.setChecked(False)
         self.overlay_chk = QCheckBox("Hiện 20 Con trỏ AI Overlay")
         self.overlay_chk.toggled.connect(self._toggle_overlay)
+        self.capcut_exec_chk.toggled.connect(lambda checked: self.overlay_chk.setChecked(True) if checked and not self.overlay_chk.isChecked() else None)
 
         ctrl_lay.addWidget(row(
             label("Dự án V2:", "muted", wrap=False),
@@ -335,9 +336,10 @@ class StudioV2Workspace(QWidget):
         self.vision_status_lbl = label("Trạng thái môi trường desktop đang kiểm tra...", "small")
         self.vision_active_action_lbl = label("Thao tác đang thực thi: Chưa có", "small")
         self.zoom_combo = QComboBox()
-        for z in ("50%", "75%", "100%", "150%"):
-            self.zoom_combo.addItem(f"Zoom {z}", z)
+        for z, sc in (("50%", 0.5), ("75%", 0.75), ("100%", 1.0), ("150%", 1.5)):
+            self.zoom_combo.addItem(f"Zoom {z}", sc)
         self.zoom_combo.setCurrentIndex(2)
+        self.zoom_combo.currentIndexChanged.connect(lambda _i: self.cursor_overlay.set_scale(float(self.zoom_combo.currentData() or 1.0)))
         self.trails_chk = QCheckBox("Hiện vệt di chuyển con trỏ (Trails)")
         self.trails_chk.setChecked(True)
         self.trails_chk.toggled.connect(self.cursor_overlay.set_trails_enabled)
@@ -516,8 +518,14 @@ class StudioV2Workspace(QWidget):
             projs = list((res or {}).get("projects") or [])
             st = (res or {}).get("status") or {}
             env = st.get("desktop_env") or {}
+            capcut_detected = bool(env.get("capcut_detected"))
+            mode_hint = (
+                "Sẵn sàng điều khiển trực tiếp"
+                if (capcut_detected and self.capcut_exec_chk.isChecked())
+                else ("Đã mở CapCut — hãy tick «Điều khiển CapCut Desktop thật (Windows)» để thao tác trực tiếp" if capcut_detected else "Chưa phát hiện CapCut (chạy chế độ lập kế hoạch)")
+            )
             self.vision_status_lbl.setText(
-                f"Môi trường Desktop: {env.get('status', 'UNKNOWN')} | OS: {env.get('os', '')} | CapCut: {'Đã phát hiện' if env.get('capcut_detected') else 'Chưa phát hiện'}"
+                f"Môi trường Desktop: {env.get('status', 'UNKNOWN')} | OS: {env.get('platform', '')} | {mode_hint}"
             )
             self.project_combo.blockSignals(True)
             self.project_combo.clear()
@@ -661,6 +669,7 @@ class StudioV2Workspace(QWidget):
             "active_agent_count": int(self.worker_combo.currentData() or 5),
             "execute_capcut_desktop": self.capcut_exec_chk.isChecked(),
             "background": True,
+            "config": self._current_setup_config(),
         }
         run_async(
             lambda: self.api.post("/api/editor/v2/run", payload),
@@ -710,9 +719,19 @@ class StudioV2Workspace(QWidget):
     def _retry_failed(self) -> None:
         if not self._ensure_project():
             return
+        payload = {
+            "project_id": self.project_id,
+            "execute_capcut_desktop": self.capcut_exec_chk.isChecked(),
+        }
         run_async(
-            lambda: self.api.post("/api/editor/v2/retry-failed", {"project_id": self.project_id}),
-            lambda r: (self.toast(f"Đang chạy lại {r.get('reset_count', 0)} tác vụ lỗi."), self._fetch_project(self.project_id)),
+            lambda: self.api.post("/api/editor/v2/retry-failed", payload),
+            lambda r: (
+                self.toast(
+                    f"Đang chạy lại {r.get('reset_count', 0)} tác vụ lỗi." if r.get("ok") else str(r.get("error") or "Không thể chạy lại."),
+                    not r.get("ok"),
+                ),
+                self._fetch_project(self.project_id),
+            ),
             lambda e: self.toast(str(e), True),
         )
 

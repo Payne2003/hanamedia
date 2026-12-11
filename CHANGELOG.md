@@ -2,7 +2,16 @@
 
 Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chuẩn [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — Google Gemini CLI Integration (`@google/gemini-cli`)
+## [Unreleased] — Samwise Audit Fixes (Studio V2.0 Agent Chat, Retry/Re-run CapCut & Provider Persistence)
+
+### Fixed
+- **HANA AI Editing Studio V2.0 — Sửa toàn bộ 5 phát hiện từ kiểm toán Samwise (`runner/editor/studio_v2/{providers,agents,service}.py`, `hanaqt/pages/editor_studio_v2.py`, `hanaqt/cursor_overlay.py`, `app.py`)**:
+  - **Sửa chế độ chạy lại / Retry bị kẹt `PLANNED_WAIT_CAPCUT`**: `retry_failed_tasks()` nay kiểm tra `EmergencyStop`, reset `RecoveryManager` circuit breaker và giữ đúng cờ `execute_capcut_desktop`; bấm **Start** lại trên dự án đã hoàn thành (hoặc sau khi tick *Điều khiển CapCut Desktop thật*) tự reset hàng đợi tác vụ để chạy lại thật và áp dụng cấu hình thư mục mới nhất từ tab *Project Setup*.
+  - **Sửa Agent Chat (20 Agent) & Provider Adapter**: `chat_with_agent()` nay gọi đúng AI provider đã cấu hình (`gemini_cli`, `cli`, `openai`, `claude`, `gemini`, `local_vision`), parse JSON/text thống nhất và ghi nhận `tokens_used` thật thay vì rơi về chuỗi mẫu cố định.
+  - **An toàn CLI trên Windows**: `_invoke_cli()` truyền prompt qua `stdin` thay vì argv (`-p ""` cho Gemini, `-p` cho Claude, `exec -` cho Codex), áp dụng `CREATE_NO_WINDOW`, dùng model đã lưu trong `agent_cli.model_for()` và bắt `OSError`.
+  - **Lưu bền vững phân tuyến AI Provider**: `set_group_routing()` lưu ra `editor_v2/provider_routing.json` không bị mất khi khởi động lại app; nối điều khiển `Zoom` với tỉ lệ hiển thị con trỏ ảo trên `VirtualCursorOverlay`.
+
+## [1.1.444] — Google Gemini CLI Integration (`@google/gemini-cli`) & CapCut Live Desktop Fix
 
 ### Added
 - **Tích hợp Google Gemini CLI (`gemini`) ngang hàng Claude Code & Codex trên toàn hệ thống**:
