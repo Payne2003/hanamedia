@@ -1,45 +1,97 @@
-"""AI Video Editor — PySide6 Desktop UI.
+"""HanaMedia AI Video Editor — Rebuilt Interactive PySide6 Desktop Editor.
 
-Cho phép người dùng:
-1. Chọn nguồn đầu vào có sẵn (không bắt buộc TTS hay AI Music):
-   - Kịch bản (TXT, MD, JSON, DOCX, hoặc dán trực tiếp từ Clipboard / ChatGPT)
-   - Thư mục Video nguồn (MP4, MOV, MKV, WEBM)
-   - Thư mục Lời thoại có sẵn (WAV, MP3, M4A, FLAC, AAC, OGG)
-   - Thư mục Nhạc nền có sẵn
-   - Thư mục SFX tùy chọn & Thư mục Xuất video
-2. Phân tích thực tế lời thoại, nhạc nền, kho video & đối chiếu kịch bản–thoại.
-3. Lập kế hoạch dựng (Edit Decision List) theo 5 chế độ + preset Muse/Flow-Veo/Custom.
-4. Chỉnh sửa thủ công Multitrack Timeline (V1–V3, A1–A4): Trim, Split, Replace, Reorder, Delete, Mute/Solo/Volume, Undo/Redo, xuất OTIO JSON.
-5. Hòa âm tự động (ducking, -14 LUFS two-pass) & Render FFmpeg nền với tiến độ, hủy và báo cáo QC 4 lớp.
-6. Nhờ Agent CLI (Codex / Claude Code) sửa timeline bằng lời: Agent ghi edit_ops.json, app kiểm tra rồi áp (1 bước Undo).
+Layout & Workflow:
+- Top Bar: Project selector, + Dự án mới, Draft Review Banner (Chờ bạn duyệt / Duyệt bản này / Bỏ bản nháp),
+  Panel visibility toggles (AI Chat / Thư viện / Thuộc tính / Thanh công cụ — persisted), Xuất video.
+- Left Panel (collapsible): AI Chat (Codex & Claude Code adapters), Timecode Notes, Live Progress.
+- Resource Library (collapsible): Phương tiện, Âm thanh, Văn bản, Hiệu ứng, Trực tuyến (Wikimedia/GitHub)
+  with + Nhập file, Chọn thư mục, paste folder path, search, preview-before-import, and drag-to-timeline.
+- Center Preview Monitor: Aspect ratios 16:9 / 9:16 / 1:1, play/pause, scrub, timecode, volume,
+  + Ghi chú at playhead, and interactive click-and-drag text positioning directly on the frame.
+- Right Inspector (collapsible): Duration, position, volume, text styling, validated effect parameters.
+- Bottom Multi-Track Timeline: Notes lane + V1/V2/A1/A2/T1/FX1 with thumbnails, real waveforms,
+  click/multi-select, drag move/track-switch, edge trim, split, delete, copy/paste, duplicate,
+  snap, zoom, lock/mute track, and undo/redo — ALL dispatching the exact same unified commands as AI.
 """
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
+from typing import Any
 
-from PySide6.QtCore import QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
+    QFrame,
     QGridLayout,
+    QHBoxLayout,
     QInputDialog,
+    QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QSpinBox,
+    QSplitter,
     QTabWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
 from ..api import run_async
-from ..base import Page, scroll_page
-from ..widgets import StatCard, button, fill, label, note, page_header, row, section, stat_row, table
-from .editor_studio_v2 import StudioV2Workspace
+from ..base import Page
+from ..settings_store import prefs
+from ..widgets import button, label
+from .editor_widgets import (
+    DraggableAssetTile,
+    PreviewCanvasWidget,
+    TimelineCanvasWidget,
+    format_short_time,
+    format_timecode,
+)
+
+LAYOUT_PREF_KEY = "editor_v3_layout"
+
+
+def _is_text_input_widget(w: QWidget | None) -> bool:
+    """True when keyboard focus is inside a text/number input so timeline shortcuts never block typing."""
+    cur = w
+    while cur is not None:
+        if isinstance(cur, (QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox)):
+            return True
+        if isinstance(cur, QComboBox) and cur.isEditable():
+            return True
+        cur = cur.parentWidget()
+    return False
+
+
+class _ShortcutFilter(QObject):
+    """Intercepts timeline keyboard shortcuts only when EditorPage is visible and focus is not in text input."""
+
+    def __init__(self, page: "EditorPage"):
+        super().__init__(page)
+        self.page = page
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.KeyPress and self.page.isVisible():
+            fw = QApplication.focusWidget()
+            if _is_text_input_widget(fw):
+                return False
+            if self.page.handle_shortcut_key(event):
+                return True
+        return False
 
 
 class EditorPage(Page):
@@ -48,771 +100,1629 @@ class EditorPage(Page):
 
     def __init__(self, window):
         super().__init__(window)
-        self.project_id = ""
-        self.project_data = None
-        self.render_job_id = ""
-        self._poll_busy = False
+        self.project_id: str = ""
+        self.project: dict[str, Any] | None = None
+        self.capabilities: dict[str, Any] = {}
+        self.selected_clip_ids: list[str] = []
+        self.clipboard_clips: list[dict[str, Any]] = []
+        self.playhead: float = 0.0
+        self.playing: bool = False
+        self._last_tick: float = 0.0
+        self._preview_busy: bool = False
+        self._export_job_id: str = ""
+        self._online_results: list[dict[str, Any]] = []
+        self._inspector_guard: bool = False
+        self._media_player = None
+        self._audio_output = None
+        self._init_audio_player()
 
-        self.poll_timer = QTimer(self)
-        self.poll_timer.setInterval(1200)
-        self.poll_timer.timeout.connect(self._poll_render)
-        self.agent_timer = QTimer(self)
-        self.agent_timer.setInterval(1500)
-        self.agent_timer.timeout.connect(self._poll_agent)
-        self._agent_busy = False
-        self._agent_last_state = "idle"
+        # Timers (cleanly stopped on hide)
+        self.play_timer = QTimer(self, interval=60, timeout=self._on_play_tick)
+        self.agent_poll_timer = QTimer(self, interval=1200, timeout=self._poll_agent_run)
+        self.export_poll_timer = QTimer(self, interval=900, timeout=self._poll_export_job)
 
-        root_lay = QVBoxLayout(self)
-        root_lay.setContentsMargins(16, 12, 16, 12)
-        root_lay.setSpacing(10)
-        root_lay.addWidget(page_header(
-            "HANA AI Editing Studio",
-            "Hệ thống dựng phim 20 AI Agent chuyên môn hóa (Visual CapCut V2.0) & Trình dựng FFmpeg đa track cục bộ.",
-        ))
+        self._build_ui()
+        self._restore_layout_prefs()
 
-        self.workspace_tabs = QTabWidget()
-        root_lay.addWidget(self.workspace_tabs, 1)
+        self._shortcut_filter = _ShortcutFilter(self)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._shortcut_filter)
 
-        # Tab 0: HANA AI EDITING STUDIO V2.0 (20 Agents + Visual Computer Use + Style Library)
-        self.studio_v2 = StudioV2Workspace(window)
-        self.workspace_tabs.addTab(self.studio_v2, "HANA AI EDITING STUDIO V2.0 (20 Agents)")
+    def _init_audio_player(self):
+        try:
+            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+            self._audio_output = QAudioOutput(self)
+            self._audio_output.setVolume(0.8)
+            self._media_player = QMediaPlayer(self)
+            self._media_player.setAudioOutput(self._audio_output)
+        except Exception:
+            self._media_player = None
+            self._audio_output = None
 
-        # Tab 1: Local FFmpeg Editor (existing full multitrack local pipeline preserved 100%)
-        classic_host = QWidget()
-        self.workspace_tabs.addTab(classic_host, "Local FFmpeg Editor (Đa track)")
-        lay = scroll_page(classic_host)
+    # ------------------------------------------------------------------ UI Construction
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 6, 8, 6)
+        root.setSpacing(6)
 
-        self.stat_scenes = StatCard("file", "Cảnh kịch bản", "0")
-        self.stat_videos = StatCard("film", "Video nguồn", "0")
-        self.stat_voices = StatCard("mic", "File lời thoại", "0")
-        self.stat_music = StatCard("sparkles", "Nhạc nền", "0")
-        lay.addWidget(stat_row(self.stat_scenes, self.stat_videos, self.stat_voices, self.stat_music))
-
-        # --- 1. Dự án & Đầu vào (không bắt buộc TTS / AI Music) ---
-        box_in, bl_in = section("1. Nguồn đầu vào dự án (dùng trực tiếp thoại & nhạc có sẵn)")
-        self.project_combo = QComboBox()
-        self.project_combo.currentIndexChanged.connect(self._on_project_selected)
-        self.name_in = QLineEdit("Dự án dựng phim AI")
-        self.name_in.setPlaceholderText("Tên dự án mới...")
-        bl_in.addWidget(row(
-            label("Dự án:", "muted", wrap=False),
-            self.project_combo,
-            self.name_in,
-            button("Tạo dự án mới", primary=True, slot=self._create_project),
-            button("Tải lại", slot=self._load_projects),
-        ))
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
-        self.script_path_in = QLineEdit()
-        self.script_path_in.setPlaceholderText("File kịch bản (.txt, .md, .json, .docx) hoặc để trống và dán bên dưới")
-        self.video_dir_in = QLineEdit()
-        self.video_dir_in.setPlaceholderText("Thư mục chứa video nguồn (MP4, MOV, MKV, WEBM)")
-        self.voice_dir_in = QLineEdit()
-        self.voice_dir_in.setPlaceholderText("Thư mục lời thoại có sẵn (WAV, MP3, M4A, FLAC, AAC, OGG — không bắt buộc TTS)")
-        self.music_dir_in = QLineEdit()
-        self.music_dir_in.setPlaceholderText("Thư mục nhạc nền có sẵn (tùy chọn — không tự tải nhạc mạng)")
-        self.sfx_dir_in = QLineEdit()
-        self.sfx_dir_in.setPlaceholderText("Thư mục hiệu ứng âm thanh SFX (tùy chọn)")
-        self.out_dir_in = QLineEdit()
-        self.out_dir_in.setPlaceholderText("Thư mục xuất video thành phẩm (không bao giờ ghi đè file nguồn)")
-
-        rows_spec = [
-            ("Kịch bản (File):", self.script_path_in, lambda: self._pick_file(self.script_path_in, "Chọn file kịch bản", "Scripts (*.txt *.md *.json *.docx)")),
-            ("Thư mục Video:", self.video_dir_in, lambda: self._pick_dir(self.video_dir_in, "Chọn thư mục video nguồn")),
-            ("Thư mục Lời thoại:", self.voice_dir_in, lambda: self._pick_dir(self.voice_dir_in, "Chọn thư mục lời thoại có sẵn")),
-            ("Thư mục Nhạc nền:", self.music_dir_in, lambda: self._pick_dir(self.music_dir_in, "Chọn thư mục nhạc nền có sẵn")),
-            ("Thư mục SFX (tùy chọn):", self.sfx_dir_in, lambda: self._pick_dir(self.sfx_dir_in, "Chọn thư mục SFX")),
-            ("Thư mục Xuất:", self.out_dir_in, lambda: self._pick_dir(self.out_dir_in, "Chọn thư mục xuất video")),
-        ]
-        for idx, (lbl_txt, edit, picker) in enumerate(rows_spec):
-            grid.addWidget(label(lbl_txt, "fieldLabel", wrap=False), idx, 0)
-            grid.addWidget(edit, idx, 1)
-            grid.addWidget(button("Chọn...", slot=picker), idx, 2)
-        grid.setColumnStretch(1, 1)
-        bl_in.addLayout(grid)
-
-        self.script_text_in = QPlainTextEdit()
-        self.script_text_in.setFixedHeight(88)
-        self.script_text_in.setPlaceholderText("Hoặc dán trực tiếp kịch bản / kịch bản ChatGPT tại đây (mỗi đoạn hoặc mỗi dòng là 1 cảnh)...")
-        bl_in.addWidget(self.script_text_in)
-
-        self.use_asr_chk = QCheckBox("Dùng nhận diện thoại cục bộ (nếu cài Whisper/sidecar SRT)")
-        self.use_asr_chk.setChecked(True)
-        self.detect_shots_chk = QCheckBox("Dò ranh giới shot trong video nguồn")
-        self.detect_shots_chk.setChecked(True)
-        bl_in.addWidget(row(
-            self.use_asr_chk,
-            self.detect_shots_chk,
-            button("Phân tích & Đối chiếu Kịch bản–Thoại", primary=True, slot=self._run_scan_and_analyze),
-        ))
-        self.analysis_summary = label("Chưa chạy phân tích nguồn.", "small")
-        bl_in.addWidget(self.analysis_summary)
-        lay.addWidget(box_in)
-
-        # --- 2. Chế độ dựng & EDL ---
-        box_plan, bl_plan = section("2. AI Editing Agent — Chế độ dựng & Edit Decision List (EDL)")
-        self.mode_combo = QComboBox()
-        for code, title in (
-            ("documentary", "Mode 5 — Documentary Editing (Hard Cut mặc định)"),
-            ("strict_script", "Mode 1 — Strict Script Editing (Giữ thứ tự & khóa timeline)"),
-            ("voice_driven", "Mode 2 — Voice-driven Editing (Cắt theo lời thoại)"),
-            ("music_driven", "Mode 3 — Music-driven Editing (Cắt theo nhịp nhạc)"),
-            ("hybrid", "Mode 4 — Hybrid Editing (Thoại + Nhịp nhạc)"),
-        ):
-            self.mode_combo.addItem(title, code)
-        self.preset_combo = QComboBox()
-        for code, title in (
-            ("custom", "Custom (theo thời lượng thực tế FFprobe)"),
-            ("muse", "Muse (clip 10s → dùng 8s đầu)"),
-            ("flow_veo", "Google Flow / Veo (clip 8s)"),
-        ):
-            self.preset_combo.addItem(title, code)
-        self.orig_audio_combo = QComboBox()
-        for code, title in (
-            ("mute", "Âm thanh gốc video: Tắt"),
-            ("ambient", "Âm thanh gốc video: Nền nhẹ (-18 dB)"),
-            ("reduce", "Âm thanh gốc video: Giảm (-12 dB)"),
-            ("keep", "Âm thanh gốc video: Giữ nguyên"),
-        ):
-            self.orig_audio_combo.addItem(title, code)
-
-        self.lock_dur_chk = QCheckBox("Khóa tổng thời lượng dự án")
-        self.allow_trans_chk = QCheckBox("Cho phép chuyển cảnh mờ qua đen")
-        self.allow_freeze_chk = QCheckBox("Cho phép Freeze Frame cuối clip")
-        self.allow_speed_chk = QCheckBox("Cho phép điều chỉnh tốc độ nhẹ")
-        self.allow_reuse_chk = QCheckBox("Cho phép dùng lại clip nếu thiếu")
-
-        self.ducking_spin = QDoubleSpinBox()
-        self.ducking_spin.setRange(-30.0, 0.0)
-        self.ducking_spin.setValue(-12.0)
-        self.ducking_spin.setSuffix(" dB")
-
-        bl_plan.addWidget(row(self.mode_combo, self.preset_combo, self.orig_audio_combo))
-        bl_plan.addWidget(row(
-            self.lock_dur_chk,
-            self.allow_trans_chk,
-            self.allow_freeze_chk,
-            self.allow_speed_chk,
-            self.allow_reuse_chk,
-            label("Ducking:", "muted", wrap=False),
-            self.ducking_spin,
-            button("Lập kế hoạch dựng & Tạo Timeline", primary=True, slot=self._run_build_plan),
-        ))
-
-        self.edl_table = table(
-            ["EDL", "Cảnh", "Track", "Trạng thái", "Clip nguồn", "In→Out", "Timeline", "Chuyển cảnh", "Điểm", "Lý do chọn"],
-            stretch_col=9,
+        # 1. TOP BAR (Project + Draft Review Banner + Panel Toggles + Export)
+        top_bar = QFrame()
+        top_bar.setObjectName("editorTopBar")
+        top_bar.setStyleSheet(
+            "#editorTopBar { background: #121722; border: 1px solid #242D40; border-radius: 8px; }"
         )
-        self.edl_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.edl_table.setMinimumHeight(200)
-        bl_plan.addWidget(self.edl_table)
-        lay.addWidget(box_plan)
+        tb = QHBoxLayout(top_bar)
+        tb.setContentsMargins(10, 6, 10, 6)
+        tb.setSpacing(8)
 
-        # --- 3. Multitrack Timeline thủ công (V1–V3, A1–A4) ---
-        box_tl, bl_tl = section("3. Multitrack Timeline (V1 Main · V2 B-roll · V3 Overlay · A1 Voice · A2 Music · A3 Orig · A4 SFX)")
-        self.tl_table = table(
-            ["Track", "Clip ID", "Cảnh", "Nguồn", "Source In→Out", "Timeline In→Out", "Trạng thái"],
-            stretch_col=3,
-        )
-        self.tl_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.tl_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.tl_table.setMinimumHeight(210)
-        self._tl_rows = []
+        self.proj_combo = QComboBox()
+        self.proj_combo.setMinimumWidth(170)
+        self.proj_combo.currentIndexChanged.connect(self._on_project_selected)
+        tb.addWidget(self.proj_combo)
 
-        self.track_ctrl_combo = QComboBox()
-        for tid in ("V1", "V2", "V3", "A1", "A2", "A3", "A4"):
-            self.track_ctrl_combo.addItem(tid, tid)
-        bl_tl.addWidget(row(
-            button("Trim Clip", slot=self._tl_trim),
-            button("Split Clip", slot=self._tl_split),
-            button("Replace Clip", slot=self._tl_replace),
-            button("Ripple Delete", slot=self._tl_delete),
-            button("Cảnh ▲", slot=lambda: self._tl_move_scene(-1)),
-            button("Cảnh ▼", slot=lambda: self._tl_move_scene(1)),
-            button("Xóa cả cảnh", slot=self._tl_delete_scene),
-            button("Mờ qua đen", slot=self._tl_dip),
-        ))
-        bl_tl.addWidget(row(
-            button("Undo", slot=lambda: self._tl_op("undo", {})),
-            button("Redo", slot=lambda: self._tl_op("redo", {})),
-            label("Track:", "muted", wrap=False),
-            self.track_ctrl_combo,
-            button("Mute/Unmute", slot=self._tl_toggle_mute),
-            button("Xuất OTIO JSON", slot=self._export_otio),
-        ))
-        bl_tl.addWidget(self.tl_table)
-        lay.addWidget(box_tl)
+        self.new_proj_btn = button("+ Dự án mới", slot=self.create_new_project)
+        self.new_proj_btn.setObjectName("small")
+        tb.addWidget(self.new_proj_btn)
 
-        # --- 4. Render FFmpeg & Kiểm soát chất lượng 4 lớp (QC) ---
-        box_rnd, bl_rnd = section("4. Xuất video FFmpeg (-14 LUFS Two-Pass) & Kiểm soát chất lượng 4 lớp (QC)")
-        self.out_name_in = QLineEdit("final_edit.mp4")
-        self.res_combo = QComboBox()
-        for r in ("720p", "1080p", "2k", "4k"):
-            self.res_combo.addItem(r.upper(), r)
-        self.res_combo.setCurrentIndex(1)
+        # Draft status banner (matches OC Video Editor reference)
+        self.draft_banner = QFrame()
+        self.draft_banner.setStyleSheet("background: #1B2436; border: 1px solid #2E3B56; border-radius: 6px;")
+        dbl = QHBoxLayout(self.draft_banner)
+        dbl.setContentsMargins(8, 3, 8, 3)
+        dbl.setSpacing(6)
+        self.draft_status_lbl = QLabel("● Bản chính")
+        self.draft_status_lbl.setStyleSheet("color: #E2E8F0; font-size: 11px; font-weight: 600; background: transparent;")
+        dbl.addWidget(self.draft_status_lbl)
+
+        self.draft_combo = QComboBox()
+        self.draft_combo.setMinimumWidth(135)
+        self.draft_combo.currentIndexChanged.connect(self._on_draft_switched)
+        dbl.addWidget(self.draft_combo)
+
+        self.approve_draft_btn = button("✓ Duyệt bản này", primary=True, slot=self.approve_active_draft)
+        self.approve_draft_btn.setObjectName("small")
+        self.approve_draft_btn.hide()
+        dbl.addWidget(self.approve_draft_btn)
+
+        self.discard_draft_btn = button("Bỏ nháp", slot=self.discard_active_draft)
+        self.discard_draft_btn.setObjectName("small")
+        self.discard_draft_btn.hide()
+        dbl.addWidget(self.discard_draft_btn)
+        tb.addWidget(self.draft_banner, 1)
+
+        # Panel visibility toggle buttons (clear restore controls!)
+        self.toggle_ai_btn = QPushButton("AI Chat")
+        self.toggle_lib_btn = QPushButton("Thư viện")
+        self.toggle_insp_btn = QPushButton("Thuộc tính")
+        self.toggle_tb_btn = QPushButton("Thanh công cụ")
+        for btn, key in (
+            (self.toggle_ai_btn, "ai"),
+            (self.toggle_lib_btn, "library"),
+            (self.toggle_insp_btn, "inspector"),
+            (self.toggle_tb_btn, "toolbar"),
+        ):
+            btn.setCheckable(True)
+            btn.setChecked(True)
+            btn.setObjectName("small")
+            btn.toggled.connect(lambda checked, k=key: self.set_panel_visible(k, checked))
+            tb.addWidget(btn)
+
+        self.export_btn = button("Xuất video MP4", primary=True, icon="upload", slot=self.export_video_dialog)
+        tb.addWidget(self.export_btn)
+        root.addWidget(top_bar)
+
+        # 2. MAIN VERTICAL SPLITTER (Top Workspace / Bottom Timeline)
+        self.v_splitter = QSplitter(Qt.Vertical)
+        self.h_splitter = QSplitter(Qt.Horizontal)
+
+        # 2A. LEFT PANEL: AI Chat, Timecode Notes & Progress
+        self.ai_panel = self._build_ai_panel()
+        self.h_splitter.addWidget(self.ai_panel)
+
+        # 2B. RESOURCE LIBRARY PANEL (CapCut-style)
+        self.library_panel = self._build_library_panel()
+        self.h_splitter.addWidget(self.library_panel)
+
+        # 2C. CENTER PREVIEW MONITOR
+        self.preview_panel = self._build_preview_panel()
+        self.h_splitter.addWidget(self.preview_panel)
+
+        # 2D. RIGHT PROPERTIES INSPECTOR
+        self.inspector_panel = self._build_inspector_panel()
+        self.h_splitter.addWidget(self.inspector_panel)
+
+        self.h_splitter.setSizes([310, 310, 480, 240])
+        self.v_splitter.addWidget(self.h_splitter)
+
+        # 3. BOTTOM TIMELINE + TOOLBAR
+        self.timeline_panel = self._build_timeline_panel()
+        self.v_splitter.addWidget(self.timeline_panel)
+        self.v_splitter.setSizes([430, 310])
+        root.addWidget(self.v_splitter, 1)
+
+        # Export progress bar (shown only while exporting)
+        self.export_bar_wrap = QFrame()
+        self.export_bar_wrap.setStyleSheet("background: #141B2A; border: 1px solid #26334D; border-radius: 6px;")
+        ebl = QHBoxLayout(self.export_bar_wrap)
+        ebl.setContentsMargins(10, 4, 10, 4)
+        self.export_lbl = QLabel("Đang xuất MP4…")
+        self.export_bar = QProgressBar()
+        self.export_bar.setRange(0, 100)
+        self.export_cancel_btn = button("Hủy xuất", slot=self.cancel_export)
+        self.export_cancel_btn.setObjectName("small")
+        ebl.addWidget(self.export_lbl, 1)
+        ebl.addWidget(self.export_bar, 1)
+        ebl.addWidget(self.export_cancel_btn)
+        self.export_bar_wrap.hide()
+        root.addWidget(self.export_bar_wrap)
+
+    def _build_ai_panel(self) -> QFrame:
+        panel = QFrame()
+        panel.setMinimumWidth(250)
+        panel.setStyleSheet("QFrame { background: #111520; border: 1px solid #222B3E; border-radius: 8px; }")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+
+        head = QHBoxLayout()
+        head.addWidget(label("Trợ lý AI Dựng Video", "h3"))
+        self.agent_combo = QComboBox()
+        self.agent_combo.addItem("Claude Code", "claude")
+        self.agent_combo.addItem("Codex CLI", "codex")
+        self.agent_combo.currentIndexChanged.connect(self._update_agent_status_banner)
+        head.addWidget(self.agent_combo)
+        lay.addLayout(head)
+
+        self.agent_status_lbl = QLabel("Đang kiểm tra trạng thái CLI…")
+        self.agent_status_lbl.setWordWrap(True)
+        self.agent_status_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; padding: 4px 6px; background: #0C1018; border-radius: 5px;")
+        lay.addWidget(self.agent_status_lbl)
+
+        self.ai_tabs = QTabWidget()
+
+        # Tab 1: Trò chuyện
+        chat_tab = QWidget()
+        cl = QVBoxLayout(chat_tab)
+        cl.setContentsMargins(4, 4, 4, 4)
+        cl.setSpacing(6)
+        self.chat_scroll = QScrollArea()
+        self.chat_scroll.setWidgetResizable(True)
+        self.chat_scroll.setFrameShape(QFrame.NoFrame)
+        self.chat_host = QWidget()
+        self.chat_lay = QVBoxLayout(self.chat_host)
+        self.chat_lay.setContentsMargins(2, 2, 2, 2)
+        self.chat_lay.setSpacing(8)
+        self.chat_lay.addStretch(1)
+        self.chat_scroll.setWidget(self.chat_host)
+        cl.addWidget(self.chat_scroll, 1)
+
+        self.chat_input = QPlainTextEdit()
+        self.chat_input.setPlaceholderText("Giao việc bằng tiếng Việt… VD: Dựng short 9:16, bỏ khoảng lặng đầu, thêm tiêu đề ở giây 1 và giảm nhạc nền dưới giọng.")
+        self.chat_input.setFixedHeight(68)
+        cl.addWidget(self.chat_input)
+
+        chat_btns = QHBoxLayout()
+        self.send_ai_btn = button("Gửi AI dựng nháp", primary=True, icon="sparkles", slot=self.send_ai_chat)
+        self.stop_ai_btn = button("Dừng", slot=self.stop_ai_chat)
+        self.stop_ai_btn.setEnabled(False)
+        chat_btns.addWidget(self.send_ai_btn, 1)
+        chat_btns.addWidget(self.stop_ai_btn)
+        cl.addLayout(chat_btns)
+        self.ai_tabs.addTab(chat_tab, "Trò chuyện")
+
+        # Tab 2: Ghi chú (Timecode notes)
+        notes_tab = QWidget()
+        nl = QVBoxLayout(notes_tab)
+        nl.setContentsMargins(4, 4, 4, 4)
+        nl.setSpacing(6)
+        add_note_row = QHBoxLayout()
+        self.note_input = QLineEdit()
+        self.note_input.setPlaceholderText("Ghi chú tại mốc playhead hiện tại…")
+        self.note_input.returnPressed.connect(self.add_note_from_input)
+        add_note_row.addWidget(self.note_input, 1)
+        add_note_row.addWidget(button("+ Thêm", slot=self.add_note_from_input))
+        nl.addLayout(add_note_row)
+
+        self.notes_scroll = QScrollArea()
+        self.notes_scroll.setWidgetResizable(True)
+        self.notes_scroll.setFrameShape(QFrame.NoFrame)
+        self.notes_host = QWidget()
+        self.notes_lay = QVBoxLayout(self.notes_host)
+        self.notes_lay.setSpacing(6)
+        self.notes_lay.addStretch(1)
+        self.notes_scroll.setWidget(self.notes_host)
+        nl.addWidget(self.notes_scroll, 1)
+        self.ai_tabs.addTab(notes_tab, "Ghi chú")
+
+        # Tab 3: Tiến độ
+        prog_tab = QWidget()
+        pl = QVBoxLayout(prog_tab)
+        pl.setContentsMargins(4, 4, 4, 4)
+        self.ai_prog_bar = QProgressBar()
+        self.ai_prog_bar.setRange(0, 100)
+        pl.addWidget(self.ai_prog_bar)
+        self.ai_steps_box = QPlainTextEdit()
+        self.ai_steps_box.setReadOnly(True)
+        self.ai_steps_box.setPlaceholderText("Tiến độ và danh sách lệnh AI đã thực thi sẽ hiện tại đây…")
+        pl.addWidget(self.ai_steps_box, 1)
+        self.ai_tabs.addTab(prog_tab, "Tiến độ")
+
+        lay.addWidget(self.ai_tabs, 1)
+        return panel
+
+    def _build_library_panel(self) -> QFrame:
+        panel = QFrame()
+        panel.setMinimumWidth(260)
+        panel.setStyleSheet("QFrame { background: #111520; border: 1px solid #222B3E; border-radius: 8px; }")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+
+        # CapCut-style top bar: + Nhập | Chọn thư mục | Dán đường dẫn thư mục
+        r1 = QHBoxLayout()
+        self.import_file_btn = button("+ Nhập file", primary=True, slot=self.import_files_dialog)
+        self.import_file_btn.setObjectName("small")
+        self.import_dir_btn = button("Chọn thư mục", slot=self.import_folder_dialog)
+        self.import_dir_btn.setObjectName("small")
+        r1.addWidget(self.import_file_btn)
+        r1.addWidget(self.import_dir_btn)
+        lay.addLayout(r1)
+
+        r2 = QHBoxLayout()
+        self.folder_paste = QLineEdit()
+        self.folder_paste.setPlaceholderText("Dán đường dẫn thư mục rồi bấm Quét…")
+        self.folder_paste.returnPressed.connect(self.import_pasted_folder)
+        self.folder_scan_btn = button("Quét", slot=self.import_pasted_folder)
+        self.folder_scan_btn.setObjectName("small")
+        r2.addWidget(self.folder_paste, 1)
+        r2.addWidget(self.folder_scan_btn)
+        lay.addLayout(r2)
+
+        self.lib_search = QLineEdit()
+        self.lib_search.setPlaceholderText("🔍 Tìm kiếm tệp phương tiện, âm thanh, hiệu ứng…")
+        self.lib_search.textChanged.connect(lambda _t: self._render_library())
+        lay.addWidget(self.lib_search)
+
+        self.lib_tabs = QTabWidget()
+        self.media_grid_host, self.media_grid = self._make_grid_scroll()
+        self.audio_grid_host, self.audio_grid = self._make_grid_scroll()
+        self.text_grid_host, self.text_grid = self._make_grid_scroll()
+        self.fx_grid_host, self.fx_grid = self._make_grid_scroll()
+
+        self.lib_tabs.addTab(self.media_grid_host, "Phương tiện")
+        self.lib_tabs.addTab(self.audio_grid_host, "Âm thanh")
+        self.lib_tabs.addTab(self.text_grid_host, "Văn bản")
+        self.lib_tabs.addTab(self.fx_grid_host, "Hiệu ứng")
+        self.lib_tabs.addTab(self._build_online_tab(), "Trực tuyến")
+        lay.addWidget(self.lib_tabs, 1)
+        return panel
+
+    def _make_grid_scroll(self) -> tuple[QScrollArea, QGridLayout]:
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.NoFrame)
+        host = QWidget()
+        grid = QGridLayout(host)
+        grid.setContentsMargins(4, 4, 4, 4)
+        grid.setSpacing(6)
+        grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        sc.setWidget(host)
+        return sc, grid
+
+    def _build_online_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setSpacing(6)
+
+        row1 = QHBoxLayout()
+        self.online_provider = QComboBox()
+        self.online_provider.addItem("Wikimedia Commons", "wikimedia")
+        self.online_provider.addItem("GitHub (có giấy phép)", "github")
+        self.online_kind = QComboBox()
+        self.online_kind.addItem("Tất cả", "all")
+        self.online_kind.addItem("Video", "video")
+        self.online_kind.addItem("Ảnh", "image")
+        self.online_kind.addItem("Âm thanh", "audio")
+        row1.addWidget(self.online_provider, 1)
+        row1.addWidget(self.online_kind)
+        lay.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        self.online_query = QLineEdit()
+        self.online_query.setPlaceholderText("Từ khóa hoặc URL https://github.com/owner/repo…")
+        self.online_query.returnPressed.connect(self.search_online)
+        row2.addWidget(self.online_query, 1)
+        row2.addWidget(button("Tìm", primary=True, slot=self.search_online))
+        lay.addLayout(row2)
+
+        self.online_status = QLabel("Nguồn công khai có giấy phép rõ ràng. Xem thử rồi mới nhập (chỉ nhập định dạng hỗ trợ).")
+        self.online_status.setWordWrap(True)
+        self.online_status.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        lay.addWidget(self.online_status)
+
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.NoFrame)
+        self.online_host = QWidget()
+        self.online_lay = QVBoxLayout(self.online_host)
+        self.online_lay.setSpacing(6)
+        self.online_lay.addStretch(1)
+        sc.setWidget(self.online_host)
+        lay.addWidget(sc, 1)
+        return w
+
+    def _build_preview_panel(self) -> QFrame:
+        panel = QFrame()
+        panel.setStyleSheet("QFrame { background: #0B0E15; border: 1px solid #222B3E; border-radius: 8px; }")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+
+        self.preview_canvas = PreviewCanvasWidget()
+        self.preview_canvas.clipSelected.connect(self._on_canvas_clip_selected)
+        self.preview_canvas.textMoved.connect(self._on_preview_text_moved)
+        lay.addWidget(self.preview_canvas, 1)
+
+        # Transport & Ratio Bar
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        self.timecode_lbl = QLabel("00:00:00:00 / 00:00:00:00")
+        self.timecode_lbl.setStyleSheet("color: #E2E8F0; font-family: Consolas, monospace; font-size: 11px;")
+        bar.addWidget(self.timecode_lbl)
+        bar.addStretch(1)
+
+        for txt, slot in (
+            ("⏮", lambda: self.seek(0.0)),
+            ("⏪", lambda: self.seek(max(0.0, self.playhead - 0.5))),
+        ):
+            b = QPushButton(txt)
+            b.setFixedSize(28, 28)
+            b.clicked.connect(slot)
+            bar.addWidget(b)
+
+        self.play_btn = QPushButton("▶")
+        self.play_btn.setFixedSize(36, 36)
+        self.play_btn.setStyleSheet("background: #FFFFFF; color: #0B0E15; border-radius: 18px; font-weight: bold; font-size: 14px;")
+        self.play_btn.clicked.connect(self.toggle_play)
+        bar.addWidget(self.play_btn)
+
+        for txt, slot in (
+            ("⏩", lambda: self.seek(self.playhead + 0.5)),
+            ("⏭", lambda: self.seek(self._current_duration())),
+        ):
+            b = QPushButton(txt)
+            b.setFixedSize(28, 28)
+            b.clicked.connect(slot)
+            bar.addWidget(b)
+
+        bar.addStretch(1)
+        bar.addWidget(QLabel("🔊"))
+        self.vol_slider = QSlider(Qt.Horizontal)
+        self.vol_slider.setRange(0, 100)
+        self.vol_slider.setValue(80)
+        self.vol_slider.setFixedWidth(74)
+        self.vol_slider.valueChanged.connect(self._on_preview_volume_changed)
+        bar.addWidget(self.vol_slider)
+
         self.aspect_combo = QComboBox()
-        for ar in ("16:9", "9:16", "1:1", "21:9"):
+        for ar in ("16:9", "9:16", "1:1"):
             self.aspect_combo.addItem(ar, ar)
-        self.codec_combo = QComboBox()
-        self.codec_combo.addItem("H.264 (MP4)", "h264")
-        self.codec_combo.addItem("H.265 (HEVC)", "h265")
-        self.hw_chk = QCheckBox("Hardware Encoder (nếu máy hỗ trợ)")
-        self.denoise_chk = QCheckBox("Lọc nhiễu lời thoại (afftdn)")
-        self.lufs_spin = QDoubleSpinBox()
-        self.lufs_spin.setRange(-24.0, -8.0)
-        self.lufs_spin.setValue(-14.0)
-        self.lufs_spin.setSuffix(" LUFS")
+        self.aspect_combo.currentIndexChanged.connect(self._on_aspect_changed)
+        bar.addWidget(self.aspect_combo)
 
-        bl_rnd.addWidget(row(
-            label("Tên file:", "muted", wrap=False),
-            self.out_name_in,
-            self.res_combo,
-            self.aspect_combo,
-            self.codec_combo,
-            self.lufs_spin,
-        ))
-        bl_rnd.addWidget(row(
-            self.hw_chk,
-            self.denoise_chk,
-            button("Bắt đầu Render Nền", primary=True, slot=self._start_render),
-            button("Hủy Render", slot=self._cancel_render),
-            button("Chạy QC lại", slot=self._run_qc_only),
-        ))
-        self.render_bar = QProgressBar()
-        self.render_bar.setRange(0, 100)
-        self.render_bar.setValue(0)
-        self.render_status = label("Sẵn sàng xuất video.", "small")
-        bl_rnd.addWidget(self.render_bar)
-        bl_rnd.addWidget(self.render_status)
+        self.quick_note_btn = button("📝 Ghi chú", slot=self.quick_add_note_dialog)
+        self.quick_note_btn.setObjectName("small")
+        bar.addWidget(self.quick_note_btn)
+        lay.addLayout(bar)
+        return panel
 
-        self.qc_box = QPlainTextEdit()
-        self.qc_box.setReadOnly(True)
-        self.qc_box.setFixedHeight(140)
-        self.qc_box.setPlaceholderText("Báo cáo QC 4 lớp (Visual, Narrative, Audio, Export) sẽ hiển thị sau khi render...")
-        bl_rnd.addWidget(self.qc_box)
-        bl_rnd.addWidget(note(
-            "AI Video Editor không bao giờ ghi đè file gốc, không tự động chi tiêu quota tạo video/TTS/nhạc khi chưa được phép, và không chạy lệnh shell tùy ý.",
-            "muted",
-            "shield",
-        ))
-        lay.addWidget(box_rnd)
+    def _build_inspector_panel(self) -> QFrame:
+        panel = QFrame()
+        panel.setMinimumWidth(220)
+        panel.setStyleSheet("QFrame { background: #111520; border: 1px solid #222B3E; border-radius: 8px; }")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+        lay.addWidget(label("Thuộc tính clip", "h3"))
 
-        # --- 5. Sửa bằng AI Agent (Codex / Claude Code / Gemini CLI) ---
-        box_ag, bl_ag = section("5. Sửa video bằng AI Agent (Codex / Claude Code / Gemini CLI)")
-        bl_ag.addWidget(note(
-            "Gõ yêu cầu bằng lời (vd: «thay clip cảnh 3 bằng cảnh có con hổ, bỏ cảnh 7, nhạc nhỏ lại»). Agent đọc kịch bản, "
-            "thoại, kho video và timeline rồi ghi danh sách thao tác; app kiểm tra và áp lên timeline (bấm Undo để hoàn tác). "
-            "Agent không được sửa file gốc hay tự render.",
-            "muted",
-            "sparkles",
-        ))
-        self.agent_engine_combo = QComboBox()
-        self.agent_engine_combo.addItem("Codex CLI", "codex")
-        self.agent_engine_combo.addItem("Claude Code", "claude")
-        self.agent_engine_combo.addItem("Gemini CLI", "gemini")
-        self.agent_auto_chk = QCheckBox("Tự áp dụng khi Agent xong")
-        self.agent_auto_chk.setChecked(True)
-        self.agent_req_in = QPlainTextEdit()
-        self.agent_req_in.setFixedHeight(72)
-        self.agent_req_in.setPlaceholderText("Yêu cầu sửa video cho Agent...")
-        bl_ag.addWidget(self.agent_req_in)
-        bl_ag.addWidget(row(
-            self.agent_engine_combo,
-            self.agent_auto_chk,
-            button("Chạy Agent sửa video", primary=True, slot=self._agent_run),
-            button("Dừng", slot=self._agent_stop),
-            button("Áp dụng đề xuất", slot=self._agent_apply),
-        ))
-        bl_ag.addWidget(row(
-            button("Chép lệnh chạy tay (terminal)", slot=self._agent_copy_command),
-            button("Áp dụng edit_ops.json", slot=self._agent_apply_file),
-        ))
-        self.agent_status_lbl = label("Agent chưa chạy.", "small")
-        bl_ag.addWidget(self.agent_status_lbl)
-        self.agent_log = QPlainTextEdit()
-        self.agent_log.setReadOnly(True)
-        self.agent_log.setFixedHeight(160)
-        self.agent_log.setPlaceholderText("Nhật ký Agent sẽ hiện ở đây...")
-        bl_ag.addWidget(self.agent_log)
-        lay.addWidget(box_ag)
-        lay.addStretch(1)
+        self.insp_title = QLabel("Chọn một clip trên timeline để chỉnh thuộc tính.")
+        self.insp_title.setWordWrap(True)
+        self.insp_title.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        lay.addWidget(self.insp_title)
 
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.NoFrame)
+        form_host = QWidget()
+        self.insp_form = QFormLayout(form_host)
+        self.insp_form.setSpacing(6)
+
+        self.sp_start = QDoubleSpinBox()
+        self.sp_start.setRange(0.0, 36000.0)
+        self.sp_start.setDecimals(2)
+        self.sp_start.setSuffix(" s")
+        self.sp_dur = QDoubleSpinBox()
+        self.sp_dur.setRange(0.05, 3600.0)
+        self.sp_dur.setDecimals(2)
+        self.sp_dur.setSuffix(" s")
+        self.sp_vol = QDoubleSpinBox()
+        self.sp_vol.setRange(-60.0, 12.0)
+        self.sp_vol.setDecimals(1)
+        self.sp_vol.setSuffix(" dB")
+        self.sp_x = QDoubleSpinBox()
+        self.sp_x.setRange(0.0, 1.0)
+        self.sp_x.setSingleStep(0.05)
+        self.sp_y = QDoubleSpinBox()
+        self.sp_y.setRange(0.0, 1.0)
+        self.sp_y.setSingleStep(0.05)
+        self.sp_scale = QDoubleSpinBox()
+        self.sp_scale.setRange(0.1, 4.0)
+        self.sp_scale.setSingleStep(0.1)
+
+        self.ed_text = QLineEdit()
+        self.sp_font = QSpinBox()
+        self.sp_font.setRange(12, 160)
+        self.ed_color = QLineEdit()
+        self.ed_bg = QLineEdit()
+        self.chk_bold = QCheckBox("In đậm")
+        self.ed_fx_params = QLineEdit()
+        self.ed_fx_params.setPlaceholderText('{"contrast": 1.1}')
+
+        self.insp_form.addRow("Bắt đầu:", self.sp_start)
+        self.insp_form.addRow("Thời lượng:", self.sp_dur)
+        self.insp_form.addRow("Âm lượng:", self.sp_vol)
+        self.insp_form.addRow("Vị trí X:", self.sp_x)
+        self.insp_form.addRow("Vị trí Y:", self.sp_y)
+        self.insp_form.addRow("Tỷ lệ:", self.sp_scale)
+        self.insp_form.addRow("Nội dung chữ:", self.ed_text)
+        self.insp_form.addRow("Cỡ chữ:", self.sp_font)
+        self.insp_form.addRow("Màu chữ:", self.ed_color)
+        self.insp_form.addRow("Màu nền:", self.ed_bg)
+        self.insp_form.addRow("", self.chk_bold)
+        self.insp_form.addRow("Hiệu ứng (JSON):", self.ed_fx_params)
+
+        self.insp_apply_btn = button("Áp dụng thuộc tính", primary=True, slot=self.apply_inspector_changes)
+        self.insp_form.addRow(self.insp_apply_btn)
+        sc.setWidget(form_host)
+        lay.addWidget(sc, 1)
+        return panel
+
+    def _build_timeline_panel(self) -> QFrame:
+        panel = QFrame()
+        panel.setStyleSheet("QFrame { background: #0E1118; border: 1px solid #222B3E; border-radius: 8px; }")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(4)
+
+        # Collapsible Timeline Toolbar
+        self.timeline_toolbar = QFrame()
+        tb = QHBoxLayout(self.timeline_toolbar)
+        tb.setContentsMargins(4, 2, 4, 2)
+        tb.setSpacing(5)
+
+        self.btn_undo = button("↩ Hoàn tác", slot=self.undo)
+        self.btn_redo = button("↪ Làm lại", slot=self.redo)
+        self.btn_split = button("✂ Tách (S)", slot=self.split_selected_at_playhead)
+        self.btn_delete = button("🗑 Xóa", slot=self.delete_selected)
+        self.btn_copy = button("Sao chép", slot=self.copy_selected)
+        self.btn_paste = button("Dán", slot=self.paste_clipboard)
+        self.btn_dup = button("Nhân bản", slot=self.duplicate_selected)
+        for b in (self.btn_undo, self.btn_redo, self.btn_split, self.btn_delete, self.btn_copy, self.btn_paste, self.btn_dup):
+            b.setObjectName("small")
+            tb.addWidget(b)
+
+        self.chk_snap = QCheckBox("Snap")
+        self.chk_snap.setChecked(True)
+        self.chk_snap.toggled.connect(lambda v: setattr(self.timeline_canvas, "snap_enabled", bool(v)))
+        tb.addWidget(self.chk_snap)
+        tb.addStretch(1)
+
+        tb.addWidget(QLabel("Zoom:"))
+        self.zoom_slider = QSlider(Qt.Horizontal)
+        self.zoom_slider.setRange(20, 240)
+        self.zoom_slider.setValue(72)
+        self.zoom_slider.setFixedWidth(105)
+        self.zoom_slider.valueChanged.connect(lambda v: self.timeline_canvas.set_zoom(float(v)))
+        tb.addWidget(self.zoom_slider)
+
+        fit_btn = button("Vừa khung", slot=lambda: self.timeline_canvas.fit_to_width(self.timeline_scroll.viewport().width()))
+        fit_btn.setObjectName("small")
+        tb.addWidget(fit_btn)
+        lay.addWidget(self.timeline_toolbar)
+
+        # Painted multi-track timeline inside scroll area
+        self.timeline_scroll = QScrollArea()
+        self.timeline_scroll.setWidgetResizable(True)
+        self.timeline_scroll.setFrameShape(QFrame.NoFrame)
+        self.timeline_canvas = TimelineCanvasWidget()
+        self.timeline_canvas.playheadChanged.connect(self.seek)
+        self.timeline_canvas.selectionChanged.connect(self._on_selection_changed)
+        self.timeline_canvas.clipMoved.connect(self._on_clip_moved)
+        self.timeline_canvas.clipTrimmed.connect(self._on_clip_trimmed)
+        self.timeline_canvas.trackToggleLock.connect(self._on_track_lock)
+        self.timeline_canvas.trackToggleMute.connect(self._on_track_mute)
+        self.timeline_canvas.itemDropped.connect(self._on_library_item_dropped)
+        self.timeline_canvas.noteClicked.connect(self._on_note_clicked)
+        self.timeline_scroll.setWidget(self.timeline_canvas)
+        lay.addWidget(self.timeline_scroll, 1)
+        return panel
+
+    # ------------------------------------------------------------------ Panel Layout Persistence
+    def set_panel_visible(self, key: str, visible: bool):
+        mapping = {
+            "ai": (self.ai_panel, self.toggle_ai_btn),
+            "library": (self.library_panel, self.toggle_lib_btn),
+            "inspector": (self.inspector_panel, self.toggle_insp_btn),
+            "toolbar": (self.timeline_toolbar, self.toggle_tb_btn),
+        }
+        if key not in mapping:
+            return
+        widget, btn = mapping[key]
+        widget.setVisible(bool(visible))
+        if btn.isChecked() != bool(visible):
+            btn.blockSignals(True)
+            btn.setChecked(bool(visible))
+            btn.blockSignals(False)
+        self._save_layout_prefs()
+
+    def _save_layout_prefs(self):
+        prefs.set_json(LAYOUT_PREF_KEY, {
+            "ai": self.toggle_ai_btn.isChecked(),
+            "library": self.toggle_lib_btn.isChecked(),
+            "inspector": self.toggle_insp_btn.isChecked(),
+            "toolbar": self.toggle_tb_btn.isChecked(),
+        })
+
+    def _restore_layout_prefs(self):
+        saved = prefs.get_json(LAYOUT_PREF_KEY, {}) or {}
+        if not isinstance(saved, dict):
+            return
+        for k in ("ai", "library", "inspector", "toolbar"):
+            if k in saved:
+                self.set_panel_visible(k, bool(saved[k]))
+
+    # ------------------------------------------------------------------ Page Lifecycle
     def on_show(self):
         super().on_show()
-        self.studio_v2.on_show()
-        self._load_projects()
+        self.refresh_projects()
 
     def on_hide(self):
         super().on_hide()
-        self.studio_v2.on_hide()
-        self.poll_timer.stop()
-        self.agent_timer.stop()
+        self.stop_play()
+        self.agent_poll_timer.stop()
+        self.export_poll_timer.stop()
 
-    def _pick_dir(self, target_edit: QLineEdit, title: str):
-        chosen = QFileDialog.getExistingDirectory(self, title, target_edit.text().strip() or "")
-        if chosen:
-            target_edit.setText(chosen)
+    # ------------------------------------------------------------------ Keyboard Shortcuts (Focus-Safe)
+    def handle_shortcut_key(self, event) -> bool:
+        key = event.key()
+        mods = event.modifiers()
+        ctrl = bool(mods & Qt.ControlModifier)
+        shift = bool(mods & Qt.ShiftModifier)
 
-    def _pick_file(self, target_edit: QLineEdit, title: str, flt: str):
-        chosen, _ = QFileDialog.getOpenFileName(self, title, target_edit.text().strip() or "", flt)
-        if chosen:
-            target_edit.setText(chosen)
+        if key == Qt.Key_Space and not ctrl:
+            self.toggle_play()
+            return True
+        if key == Qt.Key_Left and not ctrl:
+            self.seek(max(0.0, self.playhead - (1.0 if shift else 0.1)))
+            return True
+        if key == Qt.Key_Right and not ctrl:
+            self.seek(self.playhead + (1.0 if shift else 0.1))
+            return True
+        if key in (Qt.Key_Delete, Qt.Key_Backspace) and not ctrl:
+            if self.selected_clip_ids:
+                self.delete_selected()
+                return True
+            return False
+        if ctrl and key == Qt.Key_Z and not shift:
+            self.undo()
+            return True
+        if ctrl and ((key == Qt.Key_Z and shift) or key == Qt.Key_Y):
+            self.redo()
+            return True
+        if ctrl and key == Qt.Key_C:
+            self.copy_selected()
+            return True
+        if ctrl and key == Qt.Key_V:
+            self.paste_clipboard()
+            return True
+        if ctrl and key == Qt.Key_D:
+            self.duplicate_selected()
+            return True
+        if (key == Qt.Key_S and not ctrl) or (ctrl and key == Qt.Key_B):
+            self.split_selected_at_playhead()
+            return True
+        return False
 
-    def _current_config(self) -> dict:
-        return {
-            "script_path": self.script_path_in.text().strip() or None,
-            "script_text": self.script_text_in.toPlainText().strip() or None,
-            "video_folder": self.video_dir_in.text().strip() or None,
-            "voiceover_folder": self.voice_dir_in.text().strip() or None,
-            "music_folder": self.music_dir_in.text().strip() or None,
-            "sfx_folder": self.sfx_dir_in.text().strip() or None,
-            "output_folder": self.out_dir_in.text().strip() or None,
-        }
+    # ------------------------------------------------------------------ Project Loading & State Sync
+    def _active_timeline(self) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
+        proj = self.project or {}
+        did = str(proj.get("active_draft_id") or "")
+        if did:
+            d = next((x for x in (proj.get("drafts") or []) if x.get("draft_id") == did), None)
+            if d:
+                return d["timeline"], str(d.get("aspect_ratio") or proj.get("aspect_ratio") or "16:9"), d
+        return proj.get("timeline") or {"tracks": []}, str(proj.get("aspect_ratio") or "16:9"), None
 
-    def _load_projects(self):
-        def done(res):
-            projs = list((res or {}).get("projects") or [])
-            self.project_combo.blockSignals(True)
-            self.project_combo.clear()
+    def _current_duration(self) -> float:
+        tl, _ar, _d = self._active_timeline()
+        m = 0.0
+        for t in tl.get("tracks") or []:
+            for c in t.get("clips") or []:
+                m = max(m, float(c.get("start") or 0.0) + float(c.get("duration") or 0.0))
+        return round(m, 3)
+
+    def refresh_projects(self):
+        def ok(r):
+            self.capabilities = r.get("capabilities") or {}
+            self._update_agent_status_banner()
+            projs = r.get("projects") or []
+            self.proj_combo.blockSignals(True)
+            self.proj_combo.clear()
             for p in projs:
-                self.project_combo.addItem(f"{p.get('name')} ({p.get('status')})", p.get("project_id"))
-            if self.project_id:
-                idx = self.project_combo.findData(self.project_id)
-                if idx >= 0:
-                    self.project_combo.setCurrentIndex(idx)
-            elif projs:
-                self.project_id = projs[0]["project_id"]
-            self.project_combo.blockSignals(False)
-            if self.project_id:
-                self._fetch_project(self.project_id)
-        run_async(lambda: self.api.get("/api/editor/projects"), done, lambda e: self.toast(str(e), True))
+                self.proj_combo.addItem(f"{p.get('name')} ({p.get('aspect_ratio', '16:9')})", p["project_id"])
+            if projs:
+                idx = self.proj_combo.findData(self.project_id)
+                self.proj_combo.setCurrentIndex(max(0, idx))
+                self.proj_combo.blockSignals(False)
+                self.load_project(self.proj_combo.currentData())
+            else:
+                self.proj_combo.blockSignals(False)
+                run_async(
+                    lambda: self.api.post("/api/editor/create", {"name": "Dự án đầu tiên", "aspect_ratio": "16:9"}),
+                    lambda created: self._on_project_created(created),
+                    lambda e: self.toast(str(e), True),
+                )
 
-    def _on_project_selected(self, idx: int):
-        pid = self.project_combo.itemData(idx)
+        run_async(lambda: self.api.get("/api/editor/projects"), ok, lambda e: self.toast(str(e), True))
+
+    def _on_project_created(self, proj: dict[str, Any]):
+        self.project_id = proj["project_id"]
+        self._apply_project(proj)
+        self.refresh_projects()
+
+    def create_new_project(self):
+        name, ok = QInputDialog.getText(self, "Dự án dựng video mới", "Tên dự án:", text="Short 9:16 mới")
+        if not ok or not name.strip():
+            return
+        run_async(
+            lambda: self.api.post("/api/editor/create", {"name": name.strip(), "aspect_ratio": self.aspect_combo.currentData() or "16:9"}),
+            self._on_project_created,
+            lambda e: self.toast(str(e), True),
+        )
+
+    def _on_project_selected(self, _idx: int):
+        pid = self.proj_combo.currentData()
         if pid and pid != self.project_id:
-            self.project_id = pid
-            self._fetch_project(pid)
+            self.load_project(pid)
 
-    def _fetch_project(self, pid: str):
-        run_async(lambda: self.api.get(f"/api/editor/project/{pid}"), self._apply_project, lambda e: self.toast(str(e), True))
-        if pid == self.project_id and not self.agent_timer.isActive():
-            self._poll_agent(force=True)
+    def load_project(self, project_id: str):
+        self.project_id = project_id
+        run_async(lambda: self.api.get(f"/api/editor/project/{project_id}"), self._apply_project, lambda e: self.toast(str(e), True))
 
-    def _create_project(self):
-        name = self.name_in.text().strip() or "Dự án dựng phim AI"
-        def ok(proj):
-            self.project_id = proj["project_id"]
-            self._apply_project(proj)
-            self._load_projects()
-            self.toast(f"Đã tạo dự án {proj['name']}.")
-        run_async(lambda: self.api.post("/api/editor/create", {"name": name, "config": self._current_config()}), ok, lambda e: self.toast(str(e), True))
-
-    def _ensure_project_then(self, fn):
-        if self.project_id:
-            fn(self.project_id)
+    def _apply_project(self, proj: dict[str, Any]):
+        if not isinstance(proj, dict) or not proj.get("project_id"):
             return
-        name = self.name_in.text().strip() or "Dự án dựng phim AI"
-        def created(proj):
-            self.project_id = proj["project_id"]
-            self._load_projects()
-            fn(self.project_id)
-        run_async(lambda: self.api.post("/api/editor/create", {"name": name, "config": self._current_config()}), created, lambda e: self.toast(str(e), True))
+        self.project = proj
+        self.project_id = proj["project_id"]
+        tl, ar, draft = self._active_timeline()
 
-    def _run_scan_and_analyze(self):
-        cfg = self._current_config()
-        def go(pid):
-            self.analysis_summary.setText("Đang quét & phân tích kịch bản, lời thoại, nhạc nền và video...")
-            run_async(
-                lambda: self.api.post("/api/editor/scan", {
-                    "project_id": pid,
-                    "config": cfg,
-                    "use_asr": self.use_asr_chk.isChecked(),
-                    "detect_shots": self.detect_shots_chk.isChecked(),
-                }),
-                lambda p: (self._apply_project(p), self.toast("Đã phân tích & đối chiếu kịch bản–thoại xong.")),
-                lambda e: (self.analysis_summary.setText(f"Lỗi: {e}"), self.toast(str(e), True)),
-            )
-        self._ensure_project_then(go)
+        # Draft banner & selector
+        self.draft_combo.blockSignals(True)
+        self.draft_combo.clear()
+        self.draft_combo.addItem(f"Bản chính (v{proj.get('version', 1)})", "")
+        for d in reversed(proj.get("drafts") or []):
+            st_tag = {"pending": "Chờ duyệt", "approved": "Đã duyệt", "discarded": "Đã bỏ", "conflict": "Xung đột"}.get(d.get("status"), "")
+            self.draft_combo.addItem(f"Bản nháp v{d.get('version_num')} · {st_tag}", d["draft_id"])
+        idx = self.draft_combo.findData(proj.get("active_draft_id") or "")
+        self.draft_combo.setCurrentIndex(max(0, idx))
+        self.draft_combo.blockSignals(False)
 
-    def _run_build_plan(self):
+        if draft and draft.get("status") in ("pending", "conflict"):
+            self.draft_status_lbl.setText(f"● Chờ bạn duyệt · Bản nháp v{draft.get('version_num')} ({draft.get('agent', 'AI')})")
+            self.draft_status_lbl.setStyleSheet("color: #FD780F; font-size: 11px; font-weight: 700; background: transparent;")
+            self.approve_draft_btn.show()
+            self.discard_draft_btn.show()
+            self.preview_canvas.set_draft_badge(f"Bản nháp v{draft.get('version_num')}")
+        else:
+            self.draft_status_lbl.setText(f"● Bản chính v{proj.get('version', 1)}")
+            self.draft_status_lbl.setStyleSheet("color: #34D399; font-size: 11px; font-weight: 600; background: transparent;")
+            self.approve_draft_btn.hide()
+            self.discard_draft_btn.hide()
+            self.preview_canvas.set_draft_badge("")
+
+        # Aspect ratio sync
+        self.aspect_combo.blockSignals(True)
+        ai = self.aspect_combo.findData(ar)
+        self.aspect_combo.setCurrentIndex(max(0, ai))
+        self.aspect_combo.blockSignals(False)
+        self.preview_canvas.set_aspect_ratio(ar)
+
+        # Undo/Redo enablement
+        self.btn_undo.setEnabled(bool(proj.get("can_undo")))
+        self.btn_redo.setEnabled(bool(proj.get("can_redo")))
+
+        # Timeline, Library, Chat, Notes, Inspector, Preview
+        highlights = draft.get("highlights") if draft else []
+        self.timeline_canvas.set_data(
+            tl.get("tracks") or [],
+            (proj.get("library") or {}).get("assets") or [],
+            proj.get("notes") or [],
+            highlights,
+        )
+        self._render_library()
+        self._render_chat()
+        self._render_notes()
+        self._render_inspector()
+        self._update_timecode_label()
+        self._refresh_preview_frame()
+
+        # Check active AI run
+        run = proj.get("agent_run") or {}
+        if run.get("status") == "running":
+            self.send_ai_btn.setEnabled(False)
+            self.stop_ai_btn.setEnabled(True)
+            if not self.agent_poll_timer.isActive():
+                self.agent_poll_timer.start()
+
+    # ------------------------------------------------------------------ Shared Command Dispatcher (UI -> Unified Backend)
+    def _dispatch_command(self, cmd_type: str, params: dict[str, Any], *, toast_ok: str = ""):
         if not self.project_id:
-            self.toast("Hãy phân tích nguồn trước khi lập kế hoạch dựng.", True)
             return
-        payload = {
-            "project_id": self.project_id,
-            "mode": self.mode_combo.currentData(),
-            "trim_preset": self.preset_combo.currentData(),
-            "original_audio_mode": self.orig_audio_combo.currentData(),
-            "lock_timeline_duration": self.lock_dur_chk.isChecked(),
-            "allow_transitions": self.allow_trans_chk.isChecked(),
-            "allow_freeze_frame": self.allow_freeze_chk.isChecked(),
-            "allow_speed_adjust": self.allow_speed_chk.isChecked(),
-            "allow_reuse": self.allow_reuse_chk.isChecked(),
-            "ducking_db": self.ducking_spin.value(),
-        }
+        did = str((self.project or {}).get("active_draft_id") or "")
+        body = {"project_id": self.project_id, "type": cmd_type, "params": params, "draft_id": did}
+
+        def ok(r):
+            if r.get("project"):
+                self._apply_project(r["project"])
+            if toast_ok:
+                self.toast(toast_ok)
+
+        run_async(lambda: self.api.post("/api/editor/command", body), ok, lambda e: self.toast(str(e), True))
+
+    def undo(self):
+        if not self.project_id:
+            return
+        did = str((self.project or {}).get("active_draft_id") or "")
         run_async(
-            lambda: self.api.post("/api/editor/plan", payload),
-            lambda p: (self._apply_project(p), self.toast("Đã tạo EDL & Multitrack Timeline.")),
+            lambda: self.api.post("/api/editor/undo", {"project_id": self.project_id, "draft_id": did}),
+            lambda r: self._apply_project(r.get("project") or {}),
             lambda e: self.toast(str(e), True),
         )
 
-    def _apply_project(self, proj: dict):
-        if not isinstance(proj, dict):
+    def redo(self):
+        if not self.project_id:
             return
-        self.project_data = proj
-        cfg = proj.get("config") or {}
-        if cfg.get("script_path"):
-            self.script_path_in.setText(str(cfg["script_path"]))
-        if cfg.get("video_folder"):
-            self.video_dir_in.setText(str(cfg["video_folder"]))
-        if cfg.get("voiceover_folder"):
-            self.voice_dir_in.setText(str(cfg["voiceover_folder"]))
-        if cfg.get("music_folder"):
-            self.music_dir_in.setText(str(cfg["music_folder"]))
-        if cfg.get("sfx_folder"):
-            self.sfx_dir_in.setText(str(cfg["sfx_folder"]))
-        if cfg.get("output_folder"):
-            self.out_dir_in.setText(str(cfg["output_folder"]))
+        did = str((self.project or {}).get("active_draft_id") or "")
+        run_async(
+            lambda: self.api.post("/api/editor/redo", {"project_id": self.project_id, "draft_id": did}),
+            lambda r: self._apply_project(r.get("project") or {}),
+            lambda e: self.toast(str(e), True),
+        )
 
-        counts = ((proj.get("inputs") or {}).get("counts") or {})
-        self.stat_scenes.set(str(counts.get("scenes", 0)))
-        self.stat_videos.set(str(counts.get("videos", 0)))
-        self.stat_voices.set(str(counts.get("voiceovers", 0)))
-        self.stat_music.set(str(counts.get("music", 0)))
+    # ------------------------------------------------------------------ Timeline & Preview Actions
+    def _on_selection_changed(self, ids: list[str]):
+        self.selected_clip_ids = list(ids)
+        self._render_inspector()
+        self._sync_preview_text_overlays()
 
-        aln = proj.get("alignment_report") or {}
-        cat = proj.get("video_catalog") or {}
-        mus = proj.get("music_report") or {}
-        vo = proj.get("voice_report") or {}
-        if aln:
-            self.analysis_summary.setText(
-                f"Đối chiếu ({aln.get('mode', '—')}): {len(aln.get('alignments') or [])} cảnh · "
-                f"Độ tin cậy TB {aln.get('avg_confidence', 0)} · Cần xác nhận: {len(aln.get('needs_confirmation') or [])} · "
-                f"Video hợp lệ: {cat.get('usable_count', 0)}/{cat.get('clip_count', 0)} · "
-                f"Trùng lặp: {len(cat.get('duplicate_clips') or [])} · Lỗi file: {len(cat.get('corrupted_files') or [])} · "
-                f"Tổng thoại: {vo.get('total_duration', 0)}s · Nhạc: {mus.get('track_count', 0)} track."
-            )
+    def _on_canvas_clip_selected(self, clip_id: str):
+        self.selected_clip_ids = [clip_id]
+        self.timeline_canvas.selected_ids = [clip_id]
+        self.timeline_canvas.update()
+        self._render_inspector()
 
-        edl = proj.get("edl") or {}
-        edl_rows = []
-        for e in edl.get("entries") or []:
-            edl_rows.append([
-                e.get("entry_id", ""),
-                e.get("scene_id", ""),
-                e.get("track", "V1"),
-                e.get("status", ""),
-                Path(e["source_video"]).name if e.get("source_video") else "—",
-                f"{e.get('source_in', 0):.1f}→{e.get('source_out', 0):.1f}s",
-                f"{e.get('timeline_in', 0):.1f}→{e.get('timeline_out', 0):.1f}s",
-                e.get("transition", ""),
-                f"{e.get('confidence_score', 0):.2f}",
-                e.get("reason_for_selection", ""),
-            ])
-        fill(self.edl_table, edl_rows)
+    def _on_preview_text_moved(self, clip_id: str, nx: float, ny: float):
+        self._dispatch_command("update_clip", {"clip_id": clip_id, "fields": {"x": nx, "y": ny}})
 
-        tl = proj.get("timeline") or {}
-        self._tl_rows = []
-        tl_display = []
-        tracks = tl.get("tracks") or {}
-        for tid in ("V1", "V2", "V3", "A1", "A2", "A3", "A4"):
-            tr = tracks.get(tid) or {}
-            t_tag = f"{tid}{' [M]' if tr.get('muted') else ''}{' [S]' if tr.get('solo') else ''}"
+    def _on_clip_moved(self, clip_id: str, new_start: float, target_track_id: str):
+        self._dispatch_command("move_clip", {"clip_id": clip_id, "start": new_start, "target_track_id": target_track_id})
+
+    def _on_clip_trimmed(self, clip_id: str, new_start: float, new_duration: float):
+        self._dispatch_command("trim_clip", {"clip_id": clip_id, "start": new_start, "duration": new_duration})
+
+    def _on_track_lock(self, track_id: str, locked: bool):
+        self._dispatch_command("set_track_state", {"track_id": track_id, "locked": locked})
+
+    def _on_track_mute(self, track_id: str, muted: bool):
+        self._dispatch_command("set_track_state", {"track_id": track_id, "muted": muted})
+
+    def _on_aspect_changed(self, _idx: int):
+        ar = self.aspect_combo.currentData()
+        if ar and self.project:
+            _tl, cur_ar, _d = self._active_timeline()
+            if ar != cur_ar:
+                self._dispatch_command("set_aspect_ratio", {"aspect_ratio": ar})
+
+    def split_selected_at_playhead(self):
+        if not self.project:
+            return
+        tl, _ar, _d = self._active_timeline()
+        target_id = ""
+        if self.selected_clip_ids:
+            target_id = self.selected_clip_ids[0]
+        else:
+            # Find first unlocked clip intersecting playhead
+            for tr in tl.get("tracks") or []:
+                if tr.get("locked"):
+                    continue
+                for c in tr.get("clips") or []:
+                    st = float(c.get("start") or 0.0)
+                    if st + 0.05 < self.playhead < st + float(c.get("duration") or 0.0) - 0.05:
+                        target_id = c["clip_id"]
+                        break
+                if target_id:
+                    break
+        if not target_id:
+            return self.toast("Đặt playhead bên trong một clip (hoặc chọn clip) để tách.", True)
+        self._dispatch_command("split_clip", {"clip_id": target_id, "at_time": round(self.playhead, 3)}, toast_ok="Đã tách clip tại playhead.")
+
+    def delete_selected(self):
+        if not self.selected_clip_ids:
+            return self.toast("Chọn ít nhất một clip để xóa.", True)
+        self._dispatch_command("delete_clips", {"clip_ids": list(self.selected_clip_ids)})
+        self.selected_clip_ids = []
+
+    def copy_selected(self):
+        if not self.selected_clip_ids or not self.project:
+            return
+        tl, _ar, _d = self._active_timeline()
+        sel = set(self.selected_clip_ids)
+        self.clipboard_clips = [
+            dict(c) for tr in (tl.get("tracks") or []) for c in (tr.get("clips") or []) if c.get("clip_id") in sel
+        ]
+        if self.clipboard_clips:
+            self.toast(f"Đã sao chép {len(self.clipboard_clips)} clip.")
+
+    def paste_clipboard(self):
+        if not self.clipboard_clips:
+            return self.toast("Chưa có clip nào trong bộ nhớ tạm (Ctrl+C trước).", True)
+        self._dispatch_command("paste_clips", {"clips": self.clipboard_clips, "at_time": round(self.playhead, 3)})
+
+    def duplicate_selected(self):
+        if not self.selected_clip_ids:
+            return self.toast("Chọn clip cần nhân bản.", True)
+        self._dispatch_command("duplicate_clips", {"clip_ids": list(self.selected_clip_ids)})
+
+    def _on_library_item_dropped(self, payload: dict[str, Any], track_id: str, drop_time: float):
+        dkind = str(payload.get("drag_kind") or payload.get("kind") or "")
+        if dkind == "text":
+            self._dispatch_command("add_text", {
+                "track_id": track_id if track_id.startswith("T") else "T1",
+                "text": payload.get("text") or "Tiêu đề mới",
+                "start": round(drop_time, 3),
+                "duration": 3.0,
+                "font_size": payload.get("font_size", 44),
+                "color": payload.get("color", "#FFFFFF"),
+                "bg_color": payload.get("bg_color", "#00000099"),
+                "x": payload.get("x", 0.5),
+                "y": payload.get("y", 0.8),
+                "bold": payload.get("bold", True),
+                "align": payload.get("align", "center"),
+            }, toast_ok="Đã thêm văn bản lên timeline.")
+        elif dkind == "effect":
+            self._dispatch_command("add_effect", {
+                "track_id": track_id if track_id.startswith("FX") else "FX1",
+                "preset_id": payload.get("preset_id"),
+                "start": round(drop_time, 3),
+                "duration": 3.0,
+                "params": payload.get("defaults") or {},
+            }, toast_ok=f"Đã thêm hiệu ứng {payload.get('name', '')}.")
+        elif payload.get("asset_id"):
+            self._dispatch_command("add_clip", {
+                "asset_id": payload["asset_id"],
+                "track_id": track_id,
+                "start": round(drop_time, 3),
+            })
+
+    # ------------------------------------------------------------------ Playback & Preview Rendering
+    def seek(self, sec: float):
+        self.playhead = round(max(0.0, float(sec or 0.0)), 3)
+        self.timeline_canvas.set_playhead(self.playhead)
+        self._update_timecode_label()
+        self._sync_preview_text_overlays()
+        self._refresh_preview_frame()
+
+    def toggle_play(self):
+        if self.playing:
+            self.stop_play()
+        else:
+            dur = self._current_duration()
+            if dur <= 0.05:
+                return
+            if self.playhead >= dur - 0.05:
+                self.playhead = 0.0
+            self.playing = True
+            self._last_tick = time.monotonic()
+            self.play_btn.setText("⏸")
+            self._sync_media_player_audio(start=True)
+            self.play_timer.start()
+
+    def stop_play(self):
+        self.playing = False
+        self.play_timer.stop()
+        self.play_btn.setText("▶")
+        if self._media_player is not None:
+            try:
+                self._media_player.pause()
+            except Exception:
+                pass
+
+    def _on_play_tick(self):
+        now = time.monotonic()
+        dt = max(0.01, min(0.25, now - self._last_tick))
+        self._last_tick = now
+        dur = self._current_duration()
+        nxt = self.playhead + dt
+        if nxt >= dur:
+            self.seek(dur)
+            self.stop_play()
+            return
+        self.playhead = round(nxt, 3)
+        self.timeline_canvas.set_playhead(self.playhead)
+        self._update_timecode_label()
+        self._sync_preview_text_overlays()
+        self._refresh_preview_frame()
+
+    def _sync_media_player_audio(self, start: bool = False):
+        if self._media_player is None or not self.project:
+            return
+        tl, _ar, _d = self._active_timeline()
+        # Pick primary active audio or video clip with audio at playhead for live sound
+        src_path, offset_ms = "", 0
+        for kind in ("audio", "video"):
+            for tr in tl.get("tracks") or []:
+                if tr.get("kind") != kind or tr.get("muted"):
+                    continue
+                for c in tr.get("clips") or []:
+                    st = float(c.get("start") or 0.0)
+                    if not c.get("muted") and st <= self.playhead < st + float(c.get("duration") or 0.0):
+                        sp = str(c.get("source_path") or "")
+                        if sp and Path(sp).is_file():
+                            src_path = sp
+                            offset_ms = int(round((float(c.get("source_in") or 0.0) + (self.playhead - st)) * 1000))
+                            break
+                if src_path:
+                    break
+            if src_path:
+                break
+        if src_path and start:
+            try:
+                self._media_player.setSource(QUrl.fromLocalFile(src_path))
+                self._media_player.setPosition(max(0, offset_ms))
+                self._media_player.play()
+            except Exception:
+                pass
+
+    def _on_preview_volume_changed(self, val: int):
+        if self._audio_output is not None:
+            try:
+                self._audio_output.setVolume(max(0.0, min(1.0, val / 100.0)))
+            except Exception:
+                pass
+
+    def _update_timecode_label(self):
+        fps = float((self.project or {}).get("fps") or 30.0)
+        self.timecode_lbl.setText(f"{format_timecode(self.playhead, fps)} / {format_timecode(self._current_duration(), fps)}")
+
+    def _sync_preview_text_overlays(self):
+        tl, _ar, _d = self._active_timeline()
+        active_texts = []
+        for tr in tl.get("tracks") or []:
+            if tr.get("kind") != "text" or tr.get("muted"):
+                continue
             for c in tr.get("clips") or []:
-                self._tl_rows.append((tid, c))
-                tl_display.append([
-                    t_tag,
-                    c.get("clip_id", ""),
-                    c.get("scene_id", ""),
-                    Path(c["source"]).name if c.get("source") else "—",
-                    f"{c.get('source_in', 0):.2f}→{c.get('source_out', 0):.2f}s",
-                    f"{c.get('timeline_in', 0):.2f}→{c.get('timeline_out', 0):.2f}s",
-                    c.get("status", "OK") + (f" · {c['transition']}" if c.get("transition") in ("dip_to_black", "fade_from_black") else ""),
-                ])
-        fill(self.tl_table, tl_display)
+                st = float(c.get("start") or 0.0)
+                if not c.get("muted") and st <= self.playhead < st + float(c.get("duration") or 0.0):
+                    active_texts.append(c)
+        sel = self.selected_clip_ids[0] if self.selected_clip_ids else ""
+        self.preview_canvas.set_text_overlays(active_texts, selected_id=sel)
 
-        if proj.get("last_qc"):
-            self.qc_box.setPlainText(json.dumps(proj["last_qc"], ensure_ascii=False, indent=2))
-
-    def _selected_tl_clip(self):
-        idx = self.tl_table.currentRow()
-        if idx < 0 or idx >= len(self._tl_rows):
-            self.toast("Chọn một clip trên Multitrack Timeline trước.", True)
-            return None, None
-        return self._tl_rows[idx]
-
-    def _tl_op(self, op: str, payload: dict):
-        if not self.project_id:
+    def _refresh_preview_frame(self):
+        if not self.project_id or self._preview_busy or not getattr(self.api, "ready", True):
             return
-        run_async(
-            lambda: self.api.post("/api/editor/edit", {"project_id": self.project_id, "op": op, "payload": payload}),
-            lambda p: (self._apply_project(p), self.toast(f"Đã thực hiện {op} trên timeline.")),
-            lambda e: self.toast(str(e), True),
-        )
-
-    def _tl_trim(self):
-        _tid, clip = self._selected_tl_clip()
-        if not clip:
-            return
-        cur_in = float(clip.get("source_in") or 0.0)
-        cur_out = float(clip.get("source_out") or 5.0)
-        new_in, ok = QInputDialog.getDouble(self, "Trim Clip — điểm vào", "Điểm bắt đầu trên file nguồn (giây):", cur_in, 0.0, 3600.0, 2)
-        if not ok:
-            return
-        new_out, ok = QInputDialog.getDouble(self, "Trim Clip — điểm ra", "Điểm kết thúc trên file nguồn (giây):", max(cur_out, new_in + 0.2), new_in + 0.1, 3600.0, 2)
-        if ok:
-            self._tl_op("trim", {"clip_id": clip["clip_id"], "source_in": new_in, "source_out": new_out})
-
-    def _scene_order(self) -> list:
-        tracks = (((self.project_data or {}).get("timeline") or {}).get("tracks") or {})
-        items = []
-        for order, tid in enumerate(("V1", "V2")):
-            for c in (tracks.get(tid) or {}).get("clips") or []:
-                items.append((float(c.get("timeline_in") or 0.0), order, str(c.get("scene_id") or "")))
-        seen = []
-        for _t, _o, sid in sorted(items):
-            if sid and sid not in seen:
-                seen.append(sid)
-        return seen
-
-    def _selected_scene(self):
-        _tid, clip = self._selected_tl_clip()
-        if not clip:
-            return ""
-        sid = str(clip.get("scene_id") or "")
-        if not sid or sid not in self._scene_order():
-            self.toast("Clip này không thuộc cảnh nào trên chuỗi hình.", True)
-            return ""
-        return sid
-
-    def _tl_move_scene(self, step: int):
-        sid = self._selected_scene()
-        if not sid:
-            return
-        order = self._scene_order()
-        target = order.index(sid) + step
-        if target < 0 or target >= len(order):
-            return
-        self._tl_op("move_scene", {"scene_id": sid, "index": target})
-
-    def _tl_delete_scene(self):
-        sid = self._selected_scene()
-        if sid:
-            self._tl_op("delete_scene", {"scene_id": sid})
-
-    def _tl_dip(self):
-        tid, clip = self._selected_tl_clip()
-        if not clip:
-            return
-        if tid not in ("V1", "V2"):
-            self.toast("Chọn một clip hình (V1 / V2).", True)
-            return
-        new = "hard_cut" if clip.get("transition") == "dip_to_black" else "dip_to_black"
-        self._tl_op("transition", {"clip_id": clip["clip_id"], "type": new})
-
-    def _tl_split(self):
-        _tid, clip = self._selected_tl_clip()
-        if not clip:
-            return
-        dur = max(0.4, float(clip.get("source_out") or 2.0) - float(clip.get("source_in") or 0.0))
-        val, ok = QInputDialog.getDouble(self, "Split Clip", "Tách tại giây (tính từ đầu clip):", round(dur / 2.0, 2), 0.2, dur - 0.1, 2)
-        if ok:
-            self._tl_op("split", {"clip_id": clip["clip_id"], "split_offset_sec": val})
-
-    def _tl_replace(self):
-        _tid, clip = self._selected_tl_clip()
-        if not clip:
-            return
-        path, _ = QFileDialog.getOpenFileName(self, "Chọn clip thay thế", "", "Media (*.mp4 *.mov *.mkv *.webm *.wav *.mp3 *.m4a)")
-        if path:
-            self._tl_op("replace", {"clip_id": clip["clip_id"], "new_source": path})
-
-    def _tl_delete(self):
-        _tid, clip = self._selected_tl_clip()
-        if not clip:
-            return
-        self._tl_op("delete", {"clip_id": clip["clip_id"]})
-
-    def _tl_toggle_mute(self):
-        tid = self.track_ctrl_combo.currentData()
-        cur = bool((((self.project_data or {}).get("timeline") or {}).get("tracks") or {}).get(tid, {}).get("muted", False))
-        self._tl_op("track_control", {"track_id": tid, "muted": not cur})
-
-    def _export_otio(self):
-        if not self.project_id:
-            return
-        path, _ = QFileDialog.getSaveFileName(self, "Xuất OpenTimelineIO JSON", "timeline.otio", "OTIO JSON (*.otio *.json)")
-        if not path:
-            return
-        def save_otio(data):
-            Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            self.toast(f"Đã xuất OTIO timeline ra {path}.")
-        run_async(lambda: self.api.get(f"/api/editor/otio/{self.project_id}"), save_otio, lambda e: self.toast(str(e), True))
-
-    def _start_render(self):
-        if not self.project_id:
-            self.toast("Chưa có dự án để render.", True)
-            return
-        payload = {
-            "project_id": self.project_id,
-            "output_filename": self.out_name_in.text().strip() or "final_edit.mp4",
-            "resolution": self.res_combo.currentData(),
-            "aspect_ratio": self.aspect_combo.currentData(),
-            "codec": self.codec_combo.currentData(),
-            "use_hardware": self.hw_chk.isChecked(),
-            "audio_options": {
-                "ducking_enabled": True,
-                "voice_denoise": self.denoise_chk.isChecked(),
-                "target_lufs": self.lufs_spin.value(),
-            },
-            "run_qc_after": True,
-        }
-        def started(job):
-            self.render_job_id = job["job_id"]
-            self.render_bar.setValue(2)
-            self.render_status.setText(job.get("message") or "Đang render nền...")
-            self.poll_timer.start()
-        run_async(lambda: self.api.post("/api/editor/render", payload), started, lambda e: self.toast(str(e), True))
-
-    def _poll_render(self):
-        if not self.render_job_id or self._poll_busy or not self.visible_now:
-            return
-        self._poll_busy = True
-        jid = self.render_job_id
-        def updated(job):
-            self._poll_busy = False
-            self.render_bar.setValue(int(float(job.get("progress") or 0.0)))
-            self.render_status.setText(f"[{job.get('status')}] {job.get('message', '')} {job.get('error', '')}".strip())
-            if job.get("status") in ("completed", "cancelled", "error"):
-                self.poll_timer.stop()
-                self._fetch_project(self.project_id)
-                if job.get("status") == "completed":
-                    self.toast("Render & QC hoàn tất.")
-                elif job.get("error"):
-                    self.toast(job["error"], True)
-        def failed(_e):
-            self._poll_busy = False
-        run_async(lambda: self.api.get(f"/api/editor/render/{jid}"), updated, failed)
-
-    def _cancel_render(self):
-        if not self.render_job_id:
-            self.toast("Không có tác vụ render nào đang chạy.", True)
-            return
-        run_async(
-            lambda: self.api.post("/api/editor/cancel-render", {"job_id": self.render_job_id}),
-            lambda _r: self.toast("Đã gửi yêu cầu hủy render."),
-            lambda e: self.toast(str(e), True),
-        )
-
-    def _run_qc_only(self):
-        if not self.project_id:
-            return
-        run_async(
-            lambda: self.api.post("/api/editor/qc", {"project_id": self.project_id}),
-            lambda qc: (self.qc_box.setPlainText(json.dumps(qc, ensure_ascii=False, indent=2)),
-                        self.toast(f"QC: {qc.get('status')} ({len(qc.get('critical_issues') or [])} lỗi nghiêm trọng).")),
-            lambda e: self.toast(str(e), True),
-        )
-
-    # ---- Agent CLI ----
-    def _agent_run(self):
-        if not self.project_id:
-            self.toast("Chưa có dự án.", True)
-            return
-        text = self.agent_req_in.toPlainText().strip()
-        if not text:
-            self.toast("Nhập yêu cầu sửa video cho Agent.", True)
-            return
-        payload = {"project_id": self.project_id, "engine": self.agent_engine_combo.currentData(), "instruction": text,
-                   "auto_apply": self.agent_auto_chk.isChecked()}
-
-        def started(st):
-            self._apply_agent_status(st)
-            self.agent_timer.start()
-        run_async(lambda: self.api.post("/api/editor/agent-run", payload), started, lambda e: self.toast(str(e), True))
-
-    def _agent_stop(self):
-        if self.project_id:
-            run_async(lambda: self.api.post("/api/editor/agent-stop", {"project_id": self.project_id}),
-                      self._apply_agent_status, lambda e: self.toast(str(e), True))
-
-    def _agent_apply(self):
-        if not self.project_id:
-            return
-        run_async(lambda: self.api.post("/api/editor/agent-apply", {"project_id": self.project_id}),
-                  lambda p: (self._apply_project(p), self.toast(f"Đã áp {len(p.get('applied_ops') or [])} thao tác của Agent."),
-                             self._poll_agent(force=True)),
-                  lambda e: self.toast(str(e), True))
-
-    def _agent_apply_file(self):
-        if not self.project_id:
-            return
-        run_async(lambda: self.api.post("/api/editor/agent-apply-file", {"project_id": self.project_id}),
-                  lambda p: (self._apply_project(p), self.toast(f"Đã áp {len(p.get('applied_ops') or [])} thao tác từ edit_ops.json.")),
-                  lambda e: self.toast(str(e), True))
-
-    def _agent_copy_command(self):
-        if not self.project_id:
-            return
-        engine = self.agent_engine_combo.currentData()
-        text = self.agent_req_in.toPlainText().strip()
-
-        def ready(info):
-            cmd = (info.get("commands") or {}).get(engine, "")
-            QGuiApplication.clipboard().setText(cmd)
-            self.agent_log.setPlainText(
-                f"Thư mục Agent: {info.get('workspace')}\n\nĐã chép lệnh — dán vào terminal để chạy:\n{cmd}\n\n"
-                "Chạy xong, bấm «Áp dụng edit_ops.json».")
-            self.toast("Đã chép lệnh chạy Agent.")
-        run_async(lambda: self.api.post("/api/editor/agent-prepare", {"project_id": self.project_id, "instruction": text}),
-                  ready, lambda e: self.toast(str(e), True))
-
-    def _poll_agent(self, force: bool = False):
-        if not self.project_id or self._agent_busy or (not force and not self.visible_now):
-            return
-        self._agent_busy = True
+        self._preview_busy = True
         pid = self.project_id
+        did = str((self.project or {}).get("active_draft_id") or "")
+        tc = round(self.playhead, 2)
 
-        def got(st):
-            self._agent_busy = False
-            was_running = self._agent_last_state == "running"
-            self._apply_agent_status(st)
-            if not st.get("running"):
-                self.agent_timer.stop()
-                if was_running and st.get("state") == "applied":
-                    self._fetch_project(pid)  # chỉ tải lại khi Agent vừa chạy xong (tránh vòng lặp tải ↔ hỏi trạng thái)
+        def fetch():
+            if hasattr(self.api, "get_bytes"):
+                return self.api.get_bytes(f"/api/editor/preview/{pid}?t={tc}&draft={did}&text=0")
+            return b""
 
-        def failed(_e):
-            self._agent_busy = False
-        run_async(lambda: self.api.get(f"/api/editor/agent/{pid}"), got, failed)
+        def ok(raw: bytes):
+            self._preview_busy = False
+            if raw:
+                pm = QPixmap()
+                if pm.loadFromData(raw):
+                    self.preview_canvas.set_frame_pixmap(pm)
 
-    def _apply_agent_status(self, st: dict):
-        if not isinstance(st, dict):
+        def fail(_e):
+            self._preview_busy = False
+
+        run_async(fetch, ok, fail)
+
+    # ------------------------------------------------------------------ Library Rendering & Import
+    def _clear_grid(self, grid: QGridLayout):
+        while grid.count():
+            item = grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+    def _render_library(self):
+        q = self.lib_search.text().strip().lower()
+        assets = ((self.project or {}).get("library") or {}).get("assets") or []
+
+        # 1. Phương tiện (Video + Image)
+        self._clear_grid(self.media_grid)
+        media_items = [a for a in assets if a.get("kind") in ("video", "image") and (not q or q in str(a.get("name", "")).lower())]
+        for idx, a in enumerate(media_items):
+            dur_s = format_short_time(float(a.get("duration") or 0.0)) if a.get("kind") == "video" else "Ảnh"
+            payload = dict(a, drag_kind=a["kind"])
+            tile = DraggableAssetTile(payload, thumb_path=str(a.get("thumbnail_path") or ""), badge=dur_s, subtitle=a.get("license", ""))
+            tile.doubleClicked.connect(lambda p: self._on_library_item_dropped(p, "V1", self.playhead))
+            self.media_grid.addWidget(tile, idx // 2, idx % 2)
+        if not media_items:
+            self.media_grid.addWidget(label("Chưa có video/ảnh. Bấm '+ Nhập file' hoặc chọn thư mục.", "muted"), 0, 0, 1, 2)
+
+        # 2. Âm thanh
+        self._clear_grid(self.audio_grid)
+        audio_items = [a for a in assets if a.get("kind") == "audio" and (not q or q in str(a.get("name", "")).lower())]
+        for idx, a in enumerate(audio_items):
+            dur_s = format_short_time(float(a.get("duration") or 0.0))
+            payload = dict(a, drag_kind="audio")
+            tile = DraggableAssetTile(payload, badge=dur_s, subtitle=a.get("license", ""))
+            tile.doubleClicked.connect(lambda p: self._on_library_item_dropped(p, "A1", self.playhead))
+            self.audio_grid.addWidget(tile, idx // 2, idx % 2)
+        if not audio_items:
+            self.audio_grid.addWidget(label("Chưa có tệp âm thanh/nhạc nền trong thư viện.", "muted"), 0, 0, 1, 2)
+
+        # 3. Văn bản
+        self._clear_grid(self.text_grid)
+        templates = (self.project or {}).get("text_templates") or self.capabilities.get("text_templates") or []
+        for idx, tpl in enumerate(templates):
+            if q and q not in str(tpl.get("name", "")).lower():
+                continue
+            payload = dict(tpl, drag_kind="text")
+            tile = DraggableAssetTile(payload, badge="Text", subtitle=str(tpl.get("text") or "")[:18])
+            tile.doubleClicked.connect(lambda p: self._on_library_item_dropped(p, "T1", self.playhead))
+            self.text_grid.addWidget(tile, idx // 2, idx % 2)
+
+        # 4. Hiệu ứng (Validated presets)
+        self._clear_grid(self.fx_grid)
+        presets = (self.project or {}).get("effect_presets") or self.capabilities.get("effect_presets") or []
+        for idx, fx in enumerate(presets):
+            if q and q not in str(fx.get("name", "")).lower() and q not in str(fx.get("preset_id", "")).lower():
+                continue
+            payload = dict(fx, drag_kind="effect")
+            tile = DraggableAssetTile(payload, badge=str(fx.get("category") or "FX"), subtitle=str(fx.get("description") or "")[:20])
+            tile.doubleClicked.connect(lambda p: self._on_library_item_dropped(p, "FX1", self.playhead))
+            self.fx_grid.addWidget(tile, idx // 2, idx % 2)
+
+    def import_files_dialog(self):
+        if not self.project_id:
             return
-        labels = {
-            "idle": "Agent chưa chạy.",
-            "running": "Agent đang làm việc...",
-            "applied": "Đã áp kế hoạch của Agent lên timeline (bấm Undo để hoàn tác).",
-            "proposed": "Agent đã đề xuất — xem bên dưới rồi bấm «Áp dụng đề xuất».",
-            "no_changes": "Agent không đề xuất thay đổi nào.",
-            "stopped": "Đã dừng Agent.",
-            "error": "Agent lỗi.",
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Nhập tệp phương tiện / âm thanh",
+            "",
+            "Media (*.mp4 *.mov *.mkv *.webm *.png *.jpg *.jpeg *.webp *.mp3 *.wav *.m4a *.aac *.flac *.ogg);;Tất cả (*.*)",
+        )
+        if not files:
+            return
+        run_async(
+            lambda: self.api.post("/api/editor/import-files", {"project_id": self.project_id, "paths": files}),
+            lambda r: (self._apply_project(r.get("project") or {}), self.toast(f"Đã nhập {len(r.get('added') or [])} tệp vào thư viện.")),
+            lambda e: self.toast(str(e), True),
+        )
+
+    def import_folder_dialog(self):
+        folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục chứa video / ảnh / âm thanh")
+        if folder:
+            self.folder_paste.setText(folder)
+            self.import_pasted_folder()
+
+    def import_pasted_folder(self):
+        folder = self.folder_paste.text().strip().strip('"')
+        if not folder or not self.project_id:
+            return self.toast("Nhập hoặc dán đường dẫn thư mục trước khi quét.", True)
+        run_async(
+            lambda: self.api.post("/api/editor/import-folder", {"project_id": self.project_id, "folder": folder}),
+            lambda r: (self._apply_project(r.get("project") or {}), self.toast(f"Đã quét {r.get('scanned', 0)} tệp (thêm mới {len(r.get('added') or [])}).")),
+            lambda e: self.toast(str(e), True),
+        )
+
+    # ------------------------------------------------------------------ Online Library Search & Preview-Before-Import
+    def search_online(self):
+        q = self.online_query.text().strip()
+        if not q:
+            return self.toast("Nhập từ khóa tìm kiếm hoặc URL kho GitHub.", True)
+        self.online_status.setText("Đang tìm kiếm nguồn công khai…")
+        body = {
+            "query": q,
+            "provider": self.online_provider.currentData() or "wikimedia",
+            "kind": self.online_kind.currentData() or "all",
+            "limit": 12,
         }
-        state = st.get("state", "idle")
-        self._agent_last_state = state
-        msg = labels.get(state, state)
-        if st.get("error"):
-            msg += f" {st['error']}"
-        self.agent_status_lbl.setText(msg)
-        parts = [st.get("log") or ""]
-        prop = st.get("proposal") or {}
-        if prop:
-            parts.append(f"\n— Đề xuất: {prop.get('summary', '')}")
-            parts.extend(f"  {i}. {json.dumps(op, ensure_ascii=False)}" for i, op in enumerate(prop.get("ops") or [], 1))
-        if st.get("applied"):
-            parts.append("\n— Đã áp: " + "; ".join(st["applied"]))
-        text = "\n".join(p for p in parts if p)
-        if text:
-            self.agent_log.setPlainText(text)
-            self.agent_log.verticalScrollBar().setValue(self.agent_log.verticalScrollBar().maximum())
+
+        def ok(r):
+            self._online_results = r.get("items") or []
+            if not r.get("ok"):
+                self.online_status.setText(str(r.get("error") or "Không tìm được tài nguyên."))
+            else:
+                self.online_status.setText(f"Tìm thấy {len(self._online_results)} tài nguyên có giấy phép từ {r.get('provider')}.")
+            self._render_online_results()
+
+        run_async(lambda: self.api.post("/api/editor/search-online", body), ok, lambda e: self.online_status.setText(str(e)))
+
+    def _render_online_results(self):
+        while self.online_lay.count() > 1:
+            item = self.online_lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for it in self._online_results:
+            card = QFrame()
+            card.setStyleSheet("QFrame { background: #161B27; border: 1px solid #263044; border-radius: 6px; }")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(8, 6, 8, 6)
+            cl.setSpacing(3)
+            t = QLabel(f"[{it.get('kind', '')}] {it.get('title', '')[:48]}")
+            t.setStyleSheet("color: #F1F5F9; font-weight: 600; font-size: 11px; border: none;")
+            cl.addWidget(t)
+            meta = QLabel(f"Tác giả: {it.get('author', '—')} · Nguồn: {it.get('source', '—')} · Giấy phép: {it.get('license', '—')}")
+            meta.setWordWrap(True)
+            meta.setStyleSheet("color: #94A3B8; font-size: 10px; border: none;")
+            cl.addWidget(meta)
+
+            btns = QHBoxLayout()
+            if it.get("kind") == "github_repo":
+                open_b = button("Mở xem tệp kho này", slot=lambda _=False, u=it.get("source_url", ""): (self.online_query.setText(u), self.search_online()))
+                open_b.setObjectName("small")
+                btns.addWidget(open_b)
+            else:
+                prev_b = button("Xem thử", slot=lambda _=False, item=it: self._preview_online_item(item))
+                imp_b = button("Nhập", primary=True, slot=lambda _=False, item=it: self._import_online_item(item))
+                prev_b.setObjectName("small")
+                imp_b.setObjectName("small")
+                btns.addWidget(prev_b)
+                btns.addWidget(imp_b)
+            btns.addStretch(1)
+            cl.addLayout(btns)
+            self.online_lay.insertWidget(self.online_lay.count() - 1, card)
+
+    def _preview_online_item(self, item: dict[str, Any]):
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Xem thử tài nguyên — {item.get('title', '')}")
+        dlg.resize(440, 320)
+        lay = QVBoxLayout(dlg)
+        info = QLabel(
+            f"<b>Tên:</b> {item.get('title', '')}<br>"
+            f"<b>Loại:</b> {item.get('kind', '')}<br>"
+            f"<b>Tác giả:</b> {item.get('author', '')}<br>"
+            f"<b>Nguồn:</b> {item.get('source', '')}<br>"
+            f"<b>Giấy phép:</b> {item.get('license', '')}<br>"
+            f"<b>URL nguồn:</b> {item.get('source_url', '')}"
+        )
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        btns.addWidget(button("Nhập vào thư viện", primary=True, slot=lambda: (dlg.accept(), self._import_online_item(item))))
+        btns.addWidget(button("Đóng", slot=dlg.reject))
+        lay.addLayout(btns)
+        dlg.exec()
+
+    def _import_online_item(self, item: dict[str, Any]):
+        if not self.project_id:
+            return
+
+        def ok(r):
+            if r.get("project"):
+                self._apply_project(r["project"])
+            imp = r.get("imported") or {}
+            if imp.get("kind") == "effect_preset":
+                self._dispatch_command("add_effect", {"preset_id": imp["preset_id"], "start": self.playhead, "duration": 3.0, "params": imp.get("params") or {}})
+                self.toast(f"Đã nhập và gắn preset hiệu ứng {imp.get('name', '')}.")
+            else:
+                self.toast(f"Đã nhập '{imp.get('name', '')}' ({imp.get('license', '')}) vào thư viện cục bộ.")
+
+        run_async(
+            lambda: self.api.post("/api/editor/import-online", {"project_id": self.project_id, "item": item}),
+            ok,
+            lambda e: self.toast(str(e), True),
+        )
+
+    # ------------------------------------------------------------------ Inspector Properties
+    def _render_inspector(self):
+        self._inspector_guard = True
+        try:
+            tl, _ar, _d = self._active_timeline()
+            clip = None
+            if self.selected_clip_ids:
+                cid = self.selected_clip_ids[0]
+                for tr in tl.get("tracks") or []:
+                    for c in tr.get("clips") or []:
+                        if c.get("clip_id") == cid:
+                            clip = c
+                            break
+                    if clip:
+                        break
+            has = clip is not None
+            for w in (self.sp_start, self.sp_dur, self.sp_vol, self.sp_x, self.sp_y, self.sp_scale,
+                      self.ed_text, self.sp_font, self.ed_color, self.ed_bg, self.chk_bold, self.ed_fx_params, self.insp_apply_btn):
+                w.setEnabled(has)
+            if not clip:
+                self.insp_title.setText("Chọn một clip trên timeline để chỉnh thuộc tính.")
+                return
+            self.insp_title.setText(f"[{clip.get('track_id')}] {clip.get('name')} ({clip.get('kind')})")
+            self.sp_start.setValue(float(clip.get("start") or 0.0))
+            self.sp_dur.setValue(float(clip.get("duration") or 1.0))
+            self.sp_vol.setValue(float(clip.get("volume_db") or 0.0))
+            self.sp_x.setValue(float(clip.get("x") if clip.get("x") is not None else 0.5))
+            self.sp_y.setValue(float(clip.get("y") if clip.get("y") is not None else 0.5))
+            self.sp_scale.setValue(float(clip.get("scale") if clip.get("scale") is not None else 1.0))
+            is_txt = clip.get("kind") == "text"
+            is_fx = clip.get("kind") == "effect"
+            self.ed_text.setEnabled(is_txt)
+            self.sp_font.setEnabled(is_txt)
+            self.ed_color.setEnabled(is_txt)
+            self.ed_bg.setEnabled(is_txt)
+            self.chk_bold.setEnabled(is_txt)
+            self.ed_fx_params.setEnabled(is_fx)
+            self.ed_text.setText(str(clip.get("text") or ""))
+            self.sp_font.setValue(int(clip.get("font_size") or 44))
+            self.ed_color.setText(str(clip.get("color") or "#FFFFFF"))
+            self.ed_bg.setText(str(clip.get("bg_color") or "#00000099"))
+            self.chk_bold.setChecked(bool(clip.get("bold", True)))
+            self.ed_fx_params.setText(json.dumps(clip.get("params") or {}, ensure_ascii=False) if is_fx else "")
+        finally:
+            self._inspector_guard = False
+
+    def apply_inspector_changes(self):
+        if not self.selected_clip_ids or not self.project:
+            return
+        cid = self.selected_clip_ids[0]
+        fields: dict[str, Any] = {
+            "duration": round(self.sp_dur.value(), 3),
+            "volume_db": round(self.sp_vol.value(), 1),
+            "x": round(self.sp_x.value(), 3),
+            "y": round(self.sp_y.value(), 3),
+            "scale": round(self.sp_scale.value(), 2),
+        }
+        if self.ed_text.isEnabled():
+            fields["text"] = self.ed_text.text().strip()
+            fields["font_size"] = self.sp_font.value()
+            fields["color"] = self.ed_color.text().strip()
+            fields["bg_color"] = self.ed_bg.text().strip()
+            fields["bold"] = self.chk_bold.isChecked()
+        if self.ed_fx_params.isEnabled() and self.ed_fx_params.text().strip():
+            try:
+                fields["params"] = json.loads(self.ed_fx_params.text().strip())
+            except ValueError:
+                return self.toast("Tham số hiệu ứng JSON không hợp lệ.", True)
+
+        # Also update start time if changed
+        tl, _ar, _d = self._active_timeline()
+        cur_clip = next((c for tr in (tl.get("tracks") or []) for c in (tr.get("clips") or []) if c["clip_id"] == cid), None)
+        if cur_clip and abs(self.sp_start.value() - float(cur_clip.get("start") or 0.0)) > 0.01:
+            self._dispatch_command("move_clip", {"clip_id": cid, "start": round(self.sp_start.value(), 3)})
+        self._dispatch_command("update_clip", {"clip_id": cid, "fields": fields}, toast_ok="Đã cập nhật thuộc tính clip.")
+
+    # ------------------------------------------------------------------ AI Chat, Timecode Notes & Draft Review
+    def _update_agent_status_banner(self):
+        agents = self.capabilities.get("agents") or {}
+        aid = self.agent_combo.currentData() or "claude"
+        info = agents.get(aid) or {}
+        if not info:
+            return
+        if info.get("ready"):
+            self.agent_status_lbl.setText(f"● {info.get('name')} đã sẵn sàng ({info.get('binary', '')})")
+            self.agent_status_lbl.setStyleSheet("color: #34D399; font-size: 11px; padding: 4px 6px; background: #0C1A16; border-radius: 5px;")
+        else:
+            self.agent_status_lbl.setText(f"⚠ {info.get('guide') or 'CLI chưa sẵn sàng.'}")
+            self.agent_status_lbl.setStyleSheet("color: #FBBF24; font-size: 11px; padding: 4px 6px; background: #1E190C; border-radius: 5px;")
+
+    def send_ai_chat(self):
+        if not self.project_id:
+            return
+        txt = self.chat_input.toPlainText().strip()
+        if not txt:
+            return self.toast("Nhập yêu cầu dựng video cho AI trước khi gửi.", True)
+        aid = self.agent_combo.currentData() or "claude"
+        self.chat_input.clear()
+        self.send_ai_btn.setEnabled(False)
+        self.stop_ai_btn.setEnabled(True)
+
+        def ok(r):
+            if r.get("project"):
+                self._apply_project(r["project"])
+            self._render_agent_run(r.get("run") or {})
+            if not self.agent_poll_timer.isActive():
+                self.agent_poll_timer.start()
+
+        def fail(e):
+            self.send_ai_btn.setEnabled(True)
+            self.stop_ai_btn.setEnabled(False)
+            self.toast(str(e), True)
+
+        run_async(
+            lambda: self.api.post("/api/editor/agent-chat", {"project_id": self.project_id, "agent": aid, "message": txt}),
+            ok,
+            fail,
+        )
+
+    def stop_ai_chat(self):
+        if not self.project_id:
+            return
+        run_async(lambda: self.api.post("/api/editor/agent-stop", {"project_id": self.project_id}), lambda r: self._render_agent_run(r or {}), lambda e: self.toast(str(e), True))
+
+    def _poll_agent_run(self):
+        if not self.project_id:
+            self.agent_poll_timer.stop()
+            return
+
+        def ok(r):
+            run = r.get("run") or {}
+            if r.get("agents"):
+                self.capabilities["agents"] = r["agents"]
+                self._update_agent_status_banner()
+            self._render_agent_run(run)
+            if run.get("status") != "running":
+                self.agent_poll_timer.stop()
+                self.send_ai_btn.setEnabled(True)
+                self.stop_ai_btn.setEnabled(False)
+                self.load_project(self.project_id)
+
+        run_async(lambda: self.api.get(f"/api/editor/agent/{self.project_id}"), ok, lambda _e: self.agent_poll_timer.stop())
+
+    def _render_agent_run(self, run: dict[str, Any]):
+        self.ai_prog_bar.setValue(int(run.get("progress") or 0))
+        steps = run.get("steps") or []
+        if steps:
+            self.ai_steps_box.setPlainText("\n".join(f"• {s}" for s in steps))
+
+    def _render_chat(self):
+        while self.chat_lay.count() > 1:
+            it = self.chat_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        msgs = (self.project or {}).get("chat") or []
+        for m in msgs:
+            role = m.get("role", "assistant")
+            bubble = QFrame()
+            bg = "#1D283A" if role == "user" else ("#161B26" if role == "assistant" else "#1E1A10")
+            bd = "#2E4366" if role == "user" else ("#293246" if role == "assistant" else "#6B5516")
+            bubble.setStyleSheet(f"QFrame {{ background: {bg}; border: 1px solid {bd}; border-radius: 8px; }}")
+            bl = QVBoxLayout(bubble)
+            bl.setContentsMargins(8, 6, 8, 6)
+            bl.setSpacing(4)
+
+            txt = QLabel(str(m.get("text") or ""))
+            txt.setWordWrap(True)
+            txt.setStyleSheet("color: #F1F5F9; font-size: 12px; border: none; background: transparent;")
+            bl.addWidget(txt)
+
+            # Clickable timestamp highlight chips (like OC Video Editor image.png!)
+            hls = m.get("highlights") or []
+            if hls:
+                for h in hls:
+                    tc = float(h.get("timecode") or 0.0)
+                    h_row = QHBoxLayout()
+                    pill = QPushButton(format_short_time(tc))
+                    pill.setStyleSheet("background: #1E3A8A; color: #93C5FD; border-radius: 4px; padding: 2px 6px; font-family: Consolas; font-size: 11px;")
+                    pill.clicked.connect(lambda _=False, t=tc: self.seek(t))
+                    lbl = QLabel(str(h.get("label") or ""))
+                    lbl.setWordWrap(True)
+                    lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; border: none; background: transparent;")
+                    h_row.addWidget(pill)
+                    h_row.addWidget(lbl, 1)
+                    bl.addLayout(h_row)
+
+            # Inline Approve / Discard buttons on assistant draft messages
+            did = str(m.get("draft_id") or "")
+            if role == "assistant" and did:
+                draft = next((d for d in ((self.project or {}).get("drafts") or []) if d.get("draft_id") == did), None)
+                if draft and draft.get("status") in ("pending", "conflict"):
+                    act_row = QHBoxLayout()
+                    act_row.addWidget(button("✓ Duyệt bản này", primary=True, slot=lambda _=False, d_id=did: self.approve_draft(d_id)))
+                    act_row.addWidget(button("Xem nháp", slot=lambda _=False, d_id=did: self.select_draft(d_id)))
+                    act_row.addWidget(button("Bỏ nháp", slot=lambda _=False, d_id=did: self.discard_draft(d_id)))
+                    bl.addLayout(act_row)
+
+            self.chat_lay.insertWidget(self.chat_lay.count() - 1, bubble)
+
+    def _on_draft_switched(self, _idx: int):
+        did = self.draft_combo.currentData() or ""
+        if self.project and did != (self.project.get("active_draft_id") or ""):
+            self.select_draft(did)
+
+    def select_draft(self, draft_id: str):
+        if not self.project_id:
+            return
+        run_async(
+            lambda: self.api.post("/api/editor/draft-select", {"project_id": self.project_id, "draft_id": draft_id}),
+            lambda r: self._apply_project(r.get("project") or {}),
+            lambda e: self.toast(str(e), True),
+        )
+
+    def approve_active_draft(self):
+        did = str((self.project or {}).get("active_draft_id") or "")
+        if did:
+            self.approve_draft(did)
+
+    def approve_draft(self, draft_id: str, force: bool = False):
+        if not self.project_id:
+            return
+
+        def ok(r):
+            if r.get("conflict"):
+                ans = QMessageBox.warning(
+                    self,
+                    "Xung đột phiên bản bản nháp",
+                    str(r.get("error") or "Timeline chính đã thay đổi từ lúc AI bắt đầu dựng.") + "\n\nBạn có muốn VẪN ÁP DỤNG bản nháp (ghi đè thay đổi trên timeline chính)?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if ans == QMessageBox.Yes:
+                    self.approve_draft(draft_id, force=True)
+                elif r.get("project"):
+                    self._apply_project(r["project"])
+                return
+            if r.get("project"):
+                self._apply_project(r["project"])
+            self.toast("Đã duyệt và áp dụng bản nháp vào timeline chính!")
+
+        run_async(
+            lambda: self.api.post("/api/editor/draft-approve", {"project_id": self.project_id, "draft_id": draft_id, "force": force}),
+            ok,
+            lambda e: self.toast(str(e), True),
+        )
+
+    def discard_active_draft(self):
+        did = str((self.project or {}).get("active_draft_id") or "")
+        if did:
+            self.discard_draft(did)
+
+    def discard_draft(self, draft_id: str):
+        if not self.project_id:
+            return
+        run_async(
+            lambda: self.api.post("/api/editor/draft-discard", {"project_id": self.project_id, "draft_id": draft_id}),
+            lambda r: (self._apply_project(r.get("project") or {}), self.toast("Đã bỏ bản nháp, quay lại timeline chính.")),
+            lambda e: self.toast(str(e), True),
+        )
+
+    # ------------------------------------------------------------------ Timecode Notes
+    def quick_add_note_dialog(self):
+        tc_txt = format_short_time(self.playhead)
+        txt, ok = QInputDialog.getText(self, f"Ghi chú tại {tc_txt}", f"Nội dung ghi chú tại mốc {tc_txt}:")
+        if ok and txt.strip():
+            self._submit_note(self.playhead, txt.strip())
+
+    def add_note_from_input(self):
+        txt = self.note_input.text().strip()
+        if not txt:
+            return
+        self.note_input.clear()
+        self._submit_note(self.playhead, txt)
+
+    def _submit_note(self, tc: float, text: str):
+        if not self.project_id:
+            return
+        did = str((self.project or {}).get("active_draft_id") or "")
+        run_async(
+            lambda: self.api.post("/api/editor/note-add", {"project_id": self.project_id, "timecode": round(tc, 3), "text": text, "draft_id": did}),
+            lambda r: (self._apply_project(r.get("project") or {}), self.toast(f"Đã thêm ghi chú tại {format_short_time(tc)}.")),
+            lambda e: self.toast(str(e), True),
+        )
+
+    def _on_note_clicked(self, note: dict[str, Any]):
+        self.ai_tabs.setCurrentIndex(1)
+        self.toast(f"Ghi chú · {format_short_time(float(note.get('timecode') or 0.0))}: {note.get('text', '')}")
+
+    def _render_notes(self):
+        while self.notes_lay.count() > 1:
+            it = self.notes_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        notes = sorted((self.project or {}).get("notes") or [], key=lambda n: float(n.get("timecode") or 0.0))
+        for n in notes:
+            card = QFrame()
+            card.setStyleSheet("QFrame { background: #1E1A0F; border: 1px solid #6B5516; border-radius: 6px; }")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(8, 6, 8, 6)
+            cl.setSpacing(4)
+            top = QHBoxLayout()
+            tc = float(n.get("timecode") or 0.0)
+            jump = QPushButton(f"📝 {format_short_time(tc)}")
+            jump.setStyleSheet("background: #854D0E; color: #FEF08A; border-radius: 4px; padding: 2px 6px; font-size: 11px;")
+            jump.clicked.connect(lambda _=False, t=tc: self.seek(t))
+            top.addWidget(jump)
+            top.addStretch(1)
+            chk = QCheckBox("Xong")
+            chk.setChecked(bool(n.get("resolved")))
+            chk.toggled.connect(lambda v, nid=n["note_id"]: run_async(
+                lambda: self.api.post("/api/editor/note-toggle", {"project_id": self.project_id, "note_id": nid, "resolved": v}),
+                lambda r: self._apply_project(r.get("project") or {}),
+                lambda e: self.toast(str(e), True),
+            ))
+            top.addWidget(chk)
+            del_b = QPushButton("✕")
+            del_b.setFixedSize(22, 22)
+            del_b.clicked.connect(lambda _=False, nid=n["note_id"]: run_async(
+                lambda: self.api.post("/api/editor/note-delete", {"project_id": self.project_id, "note_id": nid}),
+                lambda r: self._apply_project(r.get("project") or {}),
+                lambda e: self.toast(str(e), True),
+            ))
+            top.addWidget(del_b)
+            cl.addLayout(top)
+            lbl = QLabel(str(n.get("text") or ""))
+            lbl.setWordWrap(True)
+            lbl.setStyleSheet("color: #FEF3C7; font-size: 11px; border: none; background: transparent;")
+            cl.addWidget(lbl)
+            self.notes_lay.insertWidget(self.notes_lay.count() - 1, card)
+
+    # ------------------------------------------------------------------ MP4 Export
+    def export_video_dialog(self):
+        if not self.project_id or not self.project:
+            return
+        default_name = f"{(self.project.get('name') or 'video').replace(' ', '_')}.mp4"
+        out_path, _ = QFileDialog.getSaveFileName(self, "Xuất video MP4", default_name, "MP4 Video (*.mp4)")
+        if not out_path:
+            return
+        did = str(self.project.get("active_draft_id") or "")
+        self.export_bar_wrap.show()
+        self.export_bar.setValue(0)
+        self.export_lbl.setText("Đang khởi tạo FFmpeg…")
+        self.export_btn.setEnabled(False)
+
+        def started(job):
+            self._export_job_id = str(job.get("job_id") or "")
+            if not self.export_poll_timer.isActive():
+                self.export_poll_timer.start()
+
+        def fail(e):
+            self.export_btn.setEnabled(True)
+            self.export_bar_wrap.hide()
+            self.toast(str(e), True)
+
+        run_async(
+            lambda: self.api.post("/api/editor/export", {
+                "project_id": self.project_id,
+                "output_path": out_path,
+                "draft_id": did,
+                "resolution": "720p",
+            }),
+            started,
+            fail,
+        )
+
+    def cancel_export(self):
+        if self._export_job_id:
+            run_async(lambda: self.api.post("/api/editor/export-cancel", {"job_id": self._export_job_id}), lambda _r: None, lambda _e: None)
+
+    def _poll_export_job(self):
+        if not self._export_job_id:
+            self.export_poll_timer.stop()
+            return
+
+        def ok(job):
+            self.export_bar.setValue(int(job.get("progress") or 0))
+            self.export_lbl.setText(str(job.get("message") or ""))
+            st = job.get("status")
+            if st != "running":
+                self.export_poll_timer.stop()
+                self.export_btn.setEnabled(True)
+                if st == "completed":
+                    res = job.get("result") or {}
+                    ver = res.get("verification") or {}
+                    self.toast(
+                        f"Xuất MP4 thành công ({res.get('width')}x{res.get('height')}, {res.get('duration', 0):.2f}s, "
+                        f"kiểm chứng: {'ĐẠT' if ver.get('passed') else 'Cảnh báo'}) → {res.get('path')}"
+                    )
+                else:
+                    self.toast(f"Xuất video thất bại: {job.get('error') or st}", True)
+
+        run_async(lambda: self.api.get(f"/api/editor/export/{self._export_job_id}"), ok, lambda _e: self.export_poll_timer.stop())

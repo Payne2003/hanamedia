@@ -1,30 +1,18 @@
 # AI Video Editor Architecture (`runner/editor/` & `hanaqt/pages/editor.py`)
 
-## 1. Tổng quan
-AI Video Editor của HanaMedia được thiết kế theo nguyên tắc **Local-First, Non-Destructive, Zero Forced AI Spend**:
-- Người dùng đưa trực tiếp **kịch bản**, **thư mục video**, **thư mục lời thoại có sẵn**, **thư mục nhạc nền có sẵn** và **thư mục SFX tùy chọn** vào dự án.
-- **Không bắt buộc Text-to-Speech (TTS)** và **không bắt buộc AI Music Generation** (`tts_required = False`, `ai_music_required = False`).
-- **Không tự động tạo thêm video tốn quota** khi thiếu cảnh (đánh dấu `MISSING ASSET` để người dùng quyết định).
-- **Không bao giờ ghi đè file gốc** và **không bao giờ chạy lệnh shell tùy ý do AI sinh ra**.
+Trình dựng video tích hợp trực tiếp trong **HanaMedia** (`AI Video Editor`) được thiết kế theo mô hình **Local-First + Shared Command Engine + AI CLI Draft & Review**:
 
-## 2. Kiến trúc Module (`runner/editor/`)
+## 1. Cấu trúc mô-đun
 
-| Module | Vai trò |
-|---|---|
-| `inputs.py` | Đọc kịch bản (TXT, MD, JSON, DOCX bằng stdlib XML, Clipboard) và quét 4 thư mục media theo Natural Sort |
-| `voice_analysis.py` | Phân tích âm học FFmpeg (`silencedetect`, `volumedetect`, `ebur128`), đọc sidecar SRT/TXT, tùy chọn `faster-whisper`/`whisper`, cache SHA-256 |
-| `alignment.py` | Đối chiếu ngữ nghĩa kịch bản ↔ lời thoại (exact + fuzzy + token + monotonic + per-scene + acoustic fallback) |
-| `music_analysis.py` | Giải mã PCM 8kHz qua FFmpeg tính BPM, beats, onsets, RMS, LUFS, dynamic range, intro/outro, mood suy luận |
-| `video_assets.py` | Quét metadata FFprobe, dò ranh giới shot (`gt(scene,0.32)`), PIL 8×8 dHash phát hiện clip trùng & file lỗi |
-| `matching.py` | Chấm điểm đa tiêu chí (40/20/15/10/10/5 mặc định, tùy chỉnh được), tìm B-roll, đánh dấu `MISSING ASSET` |
-| `edl.py` | AI Editing Agent tạo EDL 17 trường cho 5 chế độ dựng + preset Muse (10s→8s), Flow/Veo (8s), Custom |
-| `timeline.py` | Multitrack Timeline 7 track (`V1–V3`, `A1–A4`), chỉnh sửa thủ công, Undo/Redo, xuất OTIO JSON |
-| `audio_mix.py` | Hòa âm A1–A4, sidechain ducking nhạc dưới lời thoại, two-pass `loudnorm` (-14 LUFS / -1 dBTP) |
-| `render.py` | Render FFmpeg nền (720p/1080p/2K/4K, 16:9/9:16/1:1/21:9, H.264/H.265/AAC), dò HW encoder, tiến độ, hủy, dọn tạm |
-| `qc.py` | QC 4 lớp (Visual, Narrative, Audio, Export) — chặn đánh dấu hoàn thành nếu có lỗi CRITICAL |
-| `service.py` | `VideoEditorService` điều phối lưu trữ dự án JSON, cache và hàng đợi render nền |
+- **[`runner/editor/schema.py`](../../runner/editor/schema.py)**: Định nghĩa schema dự án `hanamedia.editor.v3`, tỷ lệ khung hình (`16:9`, `9:16`, `1:1`), track mặc định (`V1`, `V2`, `A1`, `A2`, `T1`, `FX1`), 8 preset hiệu ứng được kiểm tra tham số (`EFFECT_PRESETS`), 4 mẫu văn bản (`TEXT_TEMPLATES`), và hàm chuyển đổi tự động từ dự án cũ `hanamedia.timeline.v1` (`migrate_legacy_v1`, có sao lưu `.v1.bak`).
+- **[`runner/editor/commands.py`](../../runner/editor/commands.py)**: **Bộ lệnh chỉnh sửa dùng chung duy nhất** cho cả thao tác chuột/phím trên giao diện và AI CLI Agent (`read_timeline`, `read_library`, `search_library`, `detect_silence`, `set_aspect_ratio`, `add_clip`, `add_text`, `add_effect`, `move_clip`, `trim_clip`, `split_clip`, `delete_clips`, `duplicate_clips`, `paste_clips`, `update_clip`, `set_track_state`, `add_track`, `remove_leading_silence`, `duck_audio`, `add_note`). Mọi lệnh kiểm tra nghiêm ngặt ID, thời gian, giới hạn độ dài nguồn và trạng thái khóa track (`locked`).
+- **[`runner/editor/media_library.py`](../../runner/editor/media_library.py)**: Quét file/thư mục cục bộ, dò metadata bằng FFmpeg, tạo thumbnail JPEG & sóng âm 48-bin; tìm kiếm và nhập tài nguyên trực tuyến qua **Wikimedia Commons** và **GitHub** (bắt buộc có giấy phép SPDX rõ ràng, chỉ nạp media được hỗ trợ hoặc preset JSON có tham số đã kiểm chứng — tuyệt đối không tải hay chạy mã bên ngoài); thư viện cục bộ vẫn chạy đầy đủ khi ngoại tuyến.
+- **[`runner/editor/ai_adapters.py`](../../runner/editor/ai_adapters.py)**: Giao diện adapter có thể thay thế (`EditorAgentAdapter`) với **Claude Code** (`ClaudeCodeAdapter`) và **Codex CLI** (`CodexAdapter`) chạy ở chế độ chỉ đọc qua `stdin`, chỉ trả về JSON kế hoạch lệnh hợp lệ để thực thi trên một **Bản nháp có phiên bản** (không bao giờ chạy lệnh shell tùy ý do AI sinh ra).
+- **[`runner/editor/exporter.py`](../../runner/editor/exporter.py)**: Xuất MP4 đa track bằng FFmpeg, render lớp chữ tiếng Việt Unicode bằng Pillow PNG overlay, áp dụng bộ lọc hiệu ứng đã kiểm chứng, trộn nhiều lớp âm thanh (có giới hạn `alimiter`), chặn ghi đè media nguồn, và kiểm chứng tự động file MP4 sau khi xuất (`verify_exported_mp4`).
+- **[`runner/editor/service.py`](../../runner/editor/service.py)**: `VideoEditorService` quản lý vòng đời dự án, ghi file nguyên tử, Undo/Redo tách riêng cho bản chính và bản nháp, ghi chú theo timecode, phiên chạy AI nền (có dừng giữa chừng), phát hiện xung đột phiên bản (`base_version`) trước khi Duyệt bản nháp, khung xem trước JPEG và tiến trình xuất MP4 nền.
+- **[`hanaqt/pages/editor.py`](../../hanaqt/pages/editor.py)** & **[`hanaqt/pages/editor_widgets.py`](../../hanaqt/pages/editor_widgets.py)**: Giao diện PySide6 tích hợp sẵn trong thanh điều hướng trái (`AI Video Editor`), gồm AI Chat/Ghi chú/Bản nháp, Thư viện (Phương tiện / Âm thanh / Văn bản / Hiệu ứng / Trực tuyến), Màn hình xem trước kéo chữ trực tiếp, Timeline đa track tự vẽ (thumbnail, sóng âm, lane ghi chú, snap, trim hai đầu, chọn nhiều clip, kéo đổi track), Thuộc tính, phím tắt an toàn không chặn gõ chữ, và ẩn/hiện panel có ghi nhớ bố cục.
 
-## 3. HTTP API & Giao diện PySide6
-- **GET**: `/api/editor/capabilities`, `/api/editor/projects`, `/api/editor/project/<id>`, `/api/editor/otio/<id>`, `/api/editor/render/<job_id>`.
-- **POST** (bảo vệ tập trung bởi `runner/authz.py` với quyền `create_jobs`): `/api/editor/{create,scan,plan,edit,render,render-sync,cancel-render,qc}`.
-- **Desktop GUI**: trang **`AI Video Editor`** (`hanaqt/pages/editor.py`, tab `editor` trong mục `SẢN XUẤT` của `hanaqt/app.py`).
+## 2. Đường dẫn API (`app.py`)
+
+- `GET /api/editor/capabilities`, `/api/editor/projects`, `/api/editor/project/<id>`, `/api/editor/agent/<id>`, `/api/editor/export/<job_id>`, `/api/editor/preview/<id>`
+- `POST /api/editor/{create,delete,import-files,import-folder,search-online,import-online,command,undo,redo,note-add,note-toggle,note-delete,agent-chat,agent-stop,draft-select,draft-approve,draft-discard,export,export-cancel}`
