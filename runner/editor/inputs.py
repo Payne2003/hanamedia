@@ -34,7 +34,9 @@ def extract_chapter_scene(filename: str) -> dict[str, int | None]:
     nums = [int(n) for n in re.findall(r"\d+", stem)]
     return {
         "chapter": int(ch.group(1)) if ch else None,
-        "scene": int(sc.group(1)) if sc else (nums[-1] if nums and not ch else None),
+        # Không có chữ scene/cảnh: chỉ tin số khi tên file gọn (≤ 2 cụm số, số ≤ 4 chữ số) — tên tải từ Muse thường có
+        # số ngẫu nhiên dài, đoán theo đó dễ ghép nhầm cảnh.
+        "scene": int(sc.group(1)) if sc else (nums[-1] if nums and not ch and len(nums) <= 2 and nums[-1] < 10000 else None),
     }
 
 

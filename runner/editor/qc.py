@@ -72,6 +72,17 @@ def _check_audio_qc(path: Path) -> dict[str, Any]:
     }
 
 
+def _video_sequence(timeline_state: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """V1 + V2 theo thứ tự timeline (B-roll nối tiếp, không phải khoảng trống)."""
+    tracks = (timeline_state or {}).get("tracks") or {}
+    items = []
+    for order, tid in enumerate(("V1", "V2")):
+        for pos, c in enumerate((tracks.get(tid) or {}).get("clips") or []):
+            items.append((float(c.get("timeline_in") or 0.0), order, pos, c))
+    items.sort(key=lambda it: it[:3])
+    return [it[3] for it in items]
+
+
 def run_video_qc(
     output_path: str | Path,
     *,
@@ -119,11 +130,12 @@ def run_video_qc(
     bf = _check_black_and_freeze(target) if export_qc["readable"] else {"black_segments": [], "freeze_segments": []}
     gaps: list[dict[str, float]] = []
     duplicate_clips: list[str] = []
+    video_seq = _video_sequence(timeline_state)
+    voice_overlaps: list[dict[str, Any]] = []
     if timeline_state:
-        v1 = ((timeline_state.get("tracks") or {}).get("V1") or {}).get("clips") or []
         prev_end = 0.0
         seen_src: set[str] = set()
-        for c in v1:
+        for c in video_seq:
             t_in = float(c.get("timeline_in") or 0.0)
             t_out = float(c.get("timeline_out") or 0.0)
             if t_in - prev_end > 0.15:
@@ -134,10 +146,17 @@ def run_video_qc(
                 if src in seen_src:
                     duplicate_clips.append(Path(src).name)
                 seen_src.add(src)
+        a1 = sorted(((timeline_state.get("tracks") or {}).get("A1") or {}).get("clips") or [],
+                    key=lambda c: float(c.get("timeline_in") or 0.0))
+        for a, b in zip(a1, a1[1:]):
+            overlap = float(a.get("timeline_out") or 0.0) - float(b.get("timeline_in") or 0.0)
+            if overlap > 0.15 and a.get("scene_id") != b.get("scene_id"):
+                voice_overlaps.append({"scene_a": a.get("scene_id"), "scene_b": b.get("scene_id"), "overlap_sec": round(overlap, 3)})
     visual_qc = {
         "black_segments": bf["black_segments"],
         "freeze_segments": bf["freeze_segments"],
         "timeline_gaps": gaps,
+        "voice_overlaps": voice_overlaps,
         "duplicate_clips": duplicate_clips,
         "resolution": f"{export_qc['width']}x{export_qc['height']}",
         "fps": export_qc["fps"],
@@ -147,6 +166,8 @@ def run_video_qc(
         warnings.append("VISUAL_WARN: Phát hiện đoạn màn hình đen kéo dài >= 2 giây.")
     if bf["freeze_segments"]:
         warnings.append(f"VISUAL_WARN: Phát hiện {len(bf['freeze_segments'])} đoạn khung hình đứng yên >= 3 giây.")
+    if voice_overlaps:
+        warnings.append(f"AUDIO_WARN: Lời thoại {len(voice_overlaps)} chỗ chồng lên cảnh sau (hình cảnh đã bị cắt ngắn hơn thoại).")
     if gaps:
         critical_issues.append(f"VISUAL_CRITICAL: Timeline có {len(gaps)} khoảng trống (gap) chưa lấp đầy.")
 
@@ -155,9 +176,8 @@ def run_video_qc(
     scene_ids_present: list[str] = []
     chapter_out_of_order = False
     if timeline_state:
-        v1 = ((timeline_state.get("tracks") or {}).get("V1") or {}).get("clips") or []
         last_ch = 0
-        for c in v1:
+        for c in video_seq:
             sid = str(c.get("scene_id") or "")
             if sid:
                 scene_ids_present.append(sid)
@@ -200,7 +220,7 @@ def run_video_qc(
     sync_error_sec = 0.0
     if timeline_state and export_qc["readable"]:
         tl_end = 0.0
-        for c in ((timeline_state.get("tracks") or {}).get("V1") or {}).get("clips") or []:
+        for c in video_seq:
             tl_end = max(tl_end, float(c.get("timeline_out") or 0.0))
         if tl_end > 0.1:
             sync_error_sec = round(abs(export_qc["duration"] - tl_end), 3)
