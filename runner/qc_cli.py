@@ -11,8 +11,8 @@ from pathlib import Path
 
 from .agent_cli import FLAGS, find, model_for
 
-ENGINES = ("claude", "codex")
-NAMES = {"claude": "Claude Code", "codex": "Codex"}
+ENGINES = ("claude", "codex", "gemini")
+NAMES = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}
 TIMEOUT = 600
 SKILL_NAME = "reference-image-qc"
 
@@ -43,14 +43,14 @@ description: Kiểm duyệt ảnh tham chiếu (ảnh Master nhân vật nhiều
 
 
 def pick(engine, finder=find):
-    """'cli' = Claude Code nếu có, không thì Codex. Trả (engine, đường dẫn) hoặc ValueError."""
+    """'cli' = Claude Code → Codex → Gemini CLI. Trả (engine, đường dẫn) hoặc ValueError."""
     order = ENGINES if engine == "cli" else (engine,)
     for name in order:
         exe = finder(name)
         if exe:
             return name, exe
     if engine == "cli":
-        raise ValueError("Máy chưa cài Claude Code hoặc Codex. Vào Không gian Agent › Kiểm tra máy để cài và đăng nhập, "
+        raise ValueError("Máy chưa cài Claude Code, Codex hoặc Gemini CLI. Vào Không gian Agent › Kiểm tra máy để cài và đăng nhập, "
                          "hoặc chọn AI dùng khóa API cho Agent QC.")
     raise ValueError(f"Máy chưa cài {NAMES[engine]}. Vào Không gian Agent › Kiểm tra máy để cài và đăng nhập.")
 
@@ -60,6 +60,9 @@ def command(engine, exe, images, answer_file, model=""):
         args = [exe, "exec", "--skip-git-repo-check", "-s", "read-only", "-C", ".",
                 "--image", ",".join(images), "--output-last-message", str(answer_file)]
         return args + (["-m", model] if model else []) + ["-"]
+    if engine == "gemini":
+        args = [exe, "-p", "", "--output-format", "json", "--approval-mode", "plan"]
+        return args + (["-m", model] if model else [])
     args = [exe, "-p", "--output-format", "json", "--allowedTools", "Read", "--permission-mode", "default"]
     return args + (["--model", model] if model else [])
 
@@ -77,6 +80,26 @@ def answer_of(engine, result, answer_file):
         if result.returncode != 0 or not text:
             raise ValueError(f"Codex QC lỗi (mã {result.returncode}): {tail(output)}")
         return text
+    if engine == "gemini":
+        raw = (result.stdout or "").strip()
+        if result.returncode != 0:
+            raise ValueError(f"Gemini CLI QC lỗi (mã {result.returncode}): {tail(output)}")
+        if not raw:
+            raise ValueError(f"Gemini CLI QC không trả về kết quả: {tail(output)}")
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            try:
+                data = json.loads(raw.splitlines()[-1])
+            except (ValueError, IndexError):
+                return raw
+        if isinstance(data, dict):
+            if data.get("error"):
+                raise ValueError(f"Gemini CLI QC lỗi: {tail(str(data.get('error')))}")
+            resp = data.get("response") or data.get("result")
+            if resp:
+                return str(resp)
+        return raw
     try:
         data = json.loads((result.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):

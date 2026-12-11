@@ -101,8 +101,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("output/_status/phim-hoat-hinh.json", prompt)
         self.assertIn("KHÔNG chạy workflow", self.flows.prompt("phim-hoat-hinh", "apply"))
         done = self.flows.sync("phim-hoat-hinh")
-        self.assertEqual(done, {"claude": 3, "codex": 3, "zip": 3})
+        self.assertEqual(done, {"claude": 3, "codex": 3, "gemini": 3, "zip": 3})
         self.assertTrue((self.home / ".claude" / "skills" / "cartoon-writer" / "SKILL.md").is_file())
+        self.assertTrue((self.home / ".gemini" / "skills" / "cartoon-writer" / "SKILL.md").is_file())
         self.assertTrue((self.fake_user / ".codex" / "skills" / "reviewer" / "SKILL.md").is_file())
         self.assertTrue((self.home / "workflows" / "phim-hoat-hinh" / "dist" / "reviewer.zip").is_file())
         with self.assertRaises(WorkflowError):

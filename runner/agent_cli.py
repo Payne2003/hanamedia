@@ -16,10 +16,16 @@ WINDOWS = os.name == "nt"
 
 
 
-# Model Claude Code / Codex chọn ở AI Skill Center › Cài đặt (lưu trong <HanaMedia>/skillcenter/models.json, không chứa bí mật).
+# Model Claude Code / Codex / Gemini CLI chọn ở AI Skill Center › Cài đặt (lưu trong <HanaMedia>/skillcenter/models.json, không chứa bí mật).
 # Biến môi trường HANAMEDIA_MODEL (nếu có) vẫn được ưu tiên như trước. Trống = để CLI tự dùng model mặc định của nó.
+ENGINES = ("claude", "codex", "gemini")
+ENGINE_NAMES = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}
 MODEL_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]/-]{0,79}")
-MODEL_PRESETS = {"claude": ["opus", "sonnet", "haiku"], "codex": []}
+MODEL_PRESETS = {
+    "claude": ["opus", "sonnet", "haiku"],
+    "codex": [],
+    "gemini": ["gemini-2.5-pro", "gemini-2.5-flash"],
+}
 
 
 def _models_file(home):
@@ -32,17 +38,17 @@ def models(home):
     except (OSError, ValueError):
         data = {}
     data = data if isinstance(data, dict) else {}
-    return {e: (str(data.get(e) or "") if MODEL_PATTERN.fullmatch(str(data.get(e) or "")) else "") for e in ("claude", "codex")}
+    return {e: (str(data.get(e) or "") if MODEL_PATTERN.fullmatch(str(data.get(e) or "")) else "") for e in ENGINES}
 
 
 def save_models(home, values):
     current = models(home)
-    for engine in ("claude", "codex"):
+    for engine in ENGINES:
         if engine not in (values or {}):
             continue
         value = str(values.get(engine) or "").strip()
         if value and not MODEL_PATTERN.fullmatch(value):
-            raise ValueError(f"Tên model {'Claude Code' if engine == 'claude' else 'Codex'} không hợp lệ.")
+            raise ValueError(f"Tên model {ENGINE_NAMES[engine]} không hợp lệ.")
         current[engine] = value
     path = _models_file(home)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,7 +68,7 @@ def _home():
 
 
 def candidates(name):
-    """Các chỗ hay có claude / codex ngoài PATH (app desktop thường không thấy PATH mới cài)."""
+    """Các chỗ hay có claude / codex / gemini ngoài PATH (app desktop thường không thấy PATH mới cài)."""
     home = _home()
     out = []
     if WINDOWS:
@@ -70,6 +76,9 @@ def candidates(name):
         if name == "claude":
             out += [home / ".local" / "bin" / "claude.exe", Path(appdata) / "npm" / "claude.cmd",
                     Path(local) / "AnthropicClaude" / "claude.exe"]
+        elif name == "gemini":
+            out += [Path(appdata) / "npm" / "gemini.cmd", Path(appdata) / "npm" / "gemini.exe",
+                    home / ".local" / "bin" / "gemini.exe", Path(local) / "npm" / "gemini.cmd"]
         else:
             out += [Path(appdata) / "npm" / "codex.cmd"]
             # codex.exe đi kèm app Codex: thư mục con đổi tên mỗi lần app cập nhật → lấy bản mới nhất
@@ -85,8 +94,8 @@ def candidates(name):
 
 
 def find(name, which=shutil.which):
-    """Đường dẫn chạy được của 'claude' hoặc 'codex', hoặc None."""
-    if name not in ("claude", "codex"):
+    """Đường dẫn chạy được của 'claude', 'codex' hoặc 'gemini', hoặc None."""
+    if name not in ENGINES:
         return None
     found = which(name)
     if found:
@@ -110,6 +119,18 @@ def find_python(which=shutil.which):
 
 def logged_in(name, path, run=subprocess.run):
     """True / False theo lệnh kiểm tra của CLI; None nếu bản CLI này không có lệnh kiểm tra."""
+    if name == "gemini":
+        if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+            return True
+        gdir = _home() / ".gemini"
+        for fname in ("oauth_creds.json", "google_accounts.json"):
+            try:
+                p = gdir / fname
+                if p.is_file() and p.stat().st_size > 2:
+                    return True
+            except OSError:
+                continue
+        return None
     args = [path, "auth", "status"] if name == "claude" else [path, "login", "status"]
     try:
         result = run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25,
@@ -127,7 +148,7 @@ def logged_in(name, path, run=subprocess.run):
 
 def status(which=shutil.which, run=subprocess.run, check_login=True):
     out = {"python": bool(find_python(which)), "engines": {}}
-    for name in ("claude", "codex"):
+    for name in ENGINES:
         path = find(name, which)
         out["engines"][name] = {"found": bool(path), "path": path or "",
                                 "login": logged_in(name, path, run) if path and check_login else None}
@@ -135,11 +156,11 @@ def status(which=shutil.which, run=subprocess.run, check_login=True):
 
 
 def pick(prefer="auto", which=shutil.which):
-    """Engine dùng cho lần chạy tự động: theo lựa chọn, không thì Claude trước rồi Codex."""
-    order = [prefer] if prefer in ("claude", "codex") else ["claude", "codex"]
+    """Engine dùng cho lần chạy tự động: theo lựa chọn, không thì Claude → Codex → Gemini CLI."""
+    order = [prefer] if prefer in ENGINES else list(ENGINES)
     env = os.environ.get("HANAMEDIA_ENGINE", "").strip().lower()
-    if prefer not in ("claude", "codex") and env in ("claude", "codex"):
-        order = [env, "codex" if env == "claude" else "claude"]
+    if prefer not in ENGINES and env in ENGINES:
+        order = [env] + [e for e in ENGINES if e != env]
     for name in order:
         if find(name, which):
             return name
@@ -151,9 +172,10 @@ INSTALL = {
     "claude": {"nt": 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://claude.ai/install.ps1 | iex"',
                "posix": "curl -fsSL https://claude.ai/install.sh | bash"},
     "codex": {"nt": "npm install -g @openai/codex", "posix": "npm install -g @openai/codex"},
+    "gemini": {"nt": "npm install -g @google/gemini-cli", "posix": "npm install -g @google/gemini-cli"},
     "python": {"nt": "winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements",
                "posix": "echo Cai Python 3 tu python.org"},
-    # Node.js (để cài Codex bằng npm) và Git: gói chính thức qua winget trên Windows; Mac / Linux tự cài theo trang chủ
+    # Node.js (để cài Codex / Gemini CLI bằng npm) và Git: gói chính thức qua winget trên Windows; Mac / Linux tự cài theo trang chủ
     "node": {"nt": "winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements",
              "posix": "echo Cai Node.js LTS tu https://nodejs.org"},
     "git": {"nt": "winget install -e --id Git.Git --accept-source-agreements --accept-package-agreements",
@@ -167,7 +189,6 @@ def _safe_title(title):
 
 def open_terminal(command, title="HanaMedia"):
     """Mở một cửa sổ dòng lệnh thấy được để chủ máy theo dõi / nhập (đăng nhập, cài đặt)."""
-    import shlex
     safe_title = _safe_title(title)
     if WINDOWS:
         new_console = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
@@ -195,14 +216,19 @@ def login(name):
     import shlex
     path = find(name)
     if not path:
-        raise ValueError(f"Máy chưa có {'Claude Code' if name == 'claude' else 'Codex'}. Bấm Cài trước.")
-    args = [path, "auth", "login"] if name == "claude" else [path, "login"]
+        raise ValueError(f"Máy chưa có {ENGINE_NAMES.get(name, name)}. Bấm Cài trước.")
+    if name == "claude":
+        args = [path, "auth", "login"]
+    elif name == "gemini":
+        args = [path]  # Gemini CLI tự mở quy trình đăng nhập tài khoản Google / API khi chạy lần đầu
+    else:
+        args = [path, "login"]
     cmd = subprocess.list2cmdline(args) if WINDOWS else shlex.join(args)
     open_terminal(cmd, "HanaMedia - dang nhap")
 
 
-def watch_log(path, title="HanaMedia - Claude / Codex dang chay"):
-    """Cửa sổ dòng lệnh hiện trực tiếp nhật ký lần chạy (Claude / Codex vẫn chạy nền, cửa sổ chỉ để xem)."""
+def watch_log(path, title="HanaMedia - Agent CLI dang chay"):
+    """Cửa sổ dòng lệnh hiện trực tiếp nhật ký lần chạy (Claude / Codex / Gemini CLI vẫn chạy nền, cửa sổ chỉ để xem)."""
     import shlex
     path = str(path)
     if WINDOWS:

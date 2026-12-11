@@ -45,7 +45,7 @@ AGENTS = (
 )
 BY_ID = {a["id"]: a for a in AGENTS}
 SLOT_AGENT = {a["slot"]: a["id"] for a in AGENTS if a["slot"]}
-ENGINE_CHOICES = ("auto", "claude", "codex")
+ENGINE_CHOICES = ("auto", "claude", "codex", "gemini")
 
 
 class AgentError(ValueError):

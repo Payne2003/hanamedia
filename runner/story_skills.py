@@ -113,7 +113,7 @@ def manifests():
     return {
         EXTRACTOR: {
             "id": f"{SLUG}/{EXTRACTOR}", "name": EXTRACTOR, "version": "1.0.0", "category": "content", "state": "Published",
-            "status": "implemented", "engines": ["claude", "codex"], "permissions": ["read_input", "write_output"],
+            "status": "implemented", "engines": ["claude", "codex", "gemini"], "permissions": ["read_input", "write_output"],
             "description": "Tách sườn kịch bản theo hồi từ truyện / đoạn chat / bản phân tích video.",
             "input_schema": {"source_file": "đường dẫn file nguồn trong thư mục HanaMedia", "output_file": "outlines/_drafts/<mã>.json"},
             "output_schema": {"name": "str", "acts": "[{title, purpose, events[], emotion, share, turning_point}]",
@@ -126,7 +126,7 @@ def manifests():
         },
         WRITER: {
             "id": f"{SLUG}/{WRITER}", "name": WRITER, "version": "1.1.0", "category": "content", "state": "Published",
-            "status": "implemented", "engines": ["claude", "codex"], "permissions": ["read_input", "write_output"],
+            "status": "implemented", "engines": ["claude", "codex", "gemini"], "permissions": ["read_input", "write_output"],
             "description": "Viết kịch bản mới bám đúng sườn theo hồi, xuất hanamedia_<dự án>.json chờ duyệt.",
             "input_schema": {"outline": "outlines/<tên>/outline.json", "topic": "str", "characters": "str",
                              "duration": "giây", "language": "vi|en", "project": "tên dự án"},

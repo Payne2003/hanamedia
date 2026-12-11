@@ -59,7 +59,7 @@ def environment(which=shutil.which, run=subprocess.run, check_login=True):
         "Agent chạy script phân tích bằng Python.")
     node = which("node")
     add("node", "Node.js", node, _version([node, "--version"], run) if node else "", False, "node",
-        "Cần để cài Codex bằng npm.")
+        "Cần để cài Codex và Gemini CLI bằng npm.")
     git = which("git")
     add("git", "Git", git, _version([git, "--version"], run) if git else "", False, "git", "Codex dùng git để theo dõi thay đổi.")
     try:
@@ -70,15 +70,16 @@ def environment(which=shutil.which, run=subprocess.run, check_login=True):
     add("ffmpeg", "FFmpeg", ffmpeg, _version([ffmpeg, "-version"], run) if ffmpeg else "", True, "",
         "Đi kèm app (imageio-ffmpeg); thiếu thì cài lại requirements.")
     engines = agent_cli.status(which, run, check_login)["engines"]
-    for key, name in (("claude", "Claude Code"), ("codex", "Codex")):
+    for key, name in (("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini CLI")):
         info = engines[key]
         login = info["login"]
         add(key, name, info["found"], _version([info["path"], "--version"], run) if info["found"] else "", False, key,
             "Chưa đăng nhập: bấm Đăng nhập." if login is False else "Đã đăng nhập." if login else
+            "Bấm Đăng nhập hoặc dùng GEMINI_API_KEY." if (key == "gemini" and info["found"]) else
             "Không kiểm tra được đăng nhập." if info["found"] else "Chưa cài.")
         checks[-1]["login"] = login
     return {"checks": checks, "ready": all(c["ok"] for c in checks if c["required"])
-            and any(c["ok"] for c in checks if c["key"] in ("claude", "codex"))}
+            and any(c["ok"] for c in checks if c["key"] in ("claude", "codex", "gemini"))}
 
 
 # ---- nhập an toàn ----

@@ -205,8 +205,8 @@ class SettingsPage(Page):
         self.review_on.clicked.connect(lambda on: self.save_review({"enabled": on}))
         bl.addWidget(row(label("Bật Agent kiểm duyệt video", wrap=False), None, self.review_on, stretch_end=False))
         self.review_provider = QComboBox()
-        for value, name in (("cli", "Claude Code / Codex trên máy"), ("claude_cli", "Claude Code"), ("codex_cli", "Codex"),
-                            ("gemini", "Gemini (khóa API)"), ("chatgpt", "ChatGPT (khóa API)"), ("claude", "Claude (khóa API)")):
+        for value, name in (("cli", "Claude Code / Codex / Gemini CLI trên máy"), ("claude_cli", "Claude Code"), ("codex_cli", "Codex"),
+                            ("gemini_cli", "Gemini CLI"), ("gemini", "Gemini (khóa API)"), ("chatgpt", "ChatGPT (khóa API)"), ("claude", "Claude (khóa API)")):
             self.review_provider.addItem(name, value)
         self.review_provider.activated.connect(lambda _i: self.save_review({"provider": self.review_provider.currentData()}))
         bl.addWidget(field("AI xem video", self.review_provider))

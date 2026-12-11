@@ -105,7 +105,7 @@ class Learning:
         return "\n".join([
             "Bạn là kỹ sư kỹ năng (skill) của HanaMedia. Nhiệm vụ: sửa MỘT bản ứng viên kỹ năng để lỗi video dưới đây không lặp lại.",
             f"- Bản ứng viên: {rel}/SKILL.md (và file trong cùng thư mục). CHỈ sửa trong thư mục này.",
-            "- KHÔNG sửa thư mục workflows/, .claude/, .agents/ hay bất cứ file nào khác. KHÔNG chạy workflow, KHÔNG tạo video.",
+            "- KHÔNG sửa thư mục workflows/, .claude/, .agents/, .gemini/ hay bất cứ file nào khác. KHÔNG chạy workflow, KHÔNG tạo video.",
             f"- Lỗi người dùng báo: {info.get('description', '')}",
             f"- Nguyên nhân gốc đã chọn: {info.get('cause', '')}" + (f" · Scene ID: {info['scene_id']}" if info.get("scene_id") else ""),
             "- Sửa ĐÚNG phần gây lỗi, giữ nguyên định dạng và khối frontmatter name/description, không viết lại phần khác.",

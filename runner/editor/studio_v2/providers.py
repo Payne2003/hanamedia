@@ -81,7 +81,7 @@ PROVIDER_CAPABILITIES: dict[str, dict[str, Any]] = {
         "context_window_hint": 32_000,
     },
     "cli": {
-        "name": "Installed Agent CLI (Claude Code / Codex)",
+        "name": "Installed Agent CLI (Claude Code / Codex / Gemini CLI)",
         "key_vault_name": "",
         "image_understanding": True,
         "video_understanding": False,
@@ -90,6 +90,17 @@ PROVIDER_CAPABILITIES: dict[str, dict[str, Any]] = {
         "computer_use_native": False,
         "streaming": False,
         "context_window_hint": 128_000,
+    },
+    "gemini_cli": {
+        "name": "Gemini CLI (@google/gemini-cli)",
+        "key_vault_name": "",
+        "image_understanding": True,
+        "video_understanding": False,
+        "structured_output": True,
+        "tool_calling": True,
+        "computer_use_native": False,
+        "streaming": False,
+        "context_window_hint": 1_000_000,
     },
     "local_deterministic": {
         "name": "Local FFmpeg / PIL Deterministic Engine (No Cloud Key Required)",
@@ -123,11 +134,15 @@ class ProviderAdapterRegistry:
 
     def _provider_configured(self, provider: str) -> tuple[bool, str, str]:
         """Return (available, source, configured_model) WITHOUT ever returning the secret key."""
+        from runner import agent_cli
         if provider == "local_deterministic":
             return True, "builtin", "ffmpeg-pil-v2"
+        if provider == "gemini_cli":
+            exe = agent_cli.find("gemini")
+            return (True, "cli:gemini", "gemini") if exe else (False, "missing_cli", "")
         if provider == "cli":
-            for bin_name in ("claude", "codex"):
-                if shutil.which(bin_name):
+            for bin_name in ("claude", "codex", "gemini"):
+                if agent_cli.find(bin_name):
                     return True, f"cli:{bin_name}", bin_name
             return False, "missing_cli", ""
         if provider == "local_vision":
@@ -164,7 +179,7 @@ class ProviderAdapterRegistry:
         if avail:
             return {"provider_id": preferred, "model": model, "source": src, "capabilities": PROVIDER_CAPABILITIES[preferred]}
         # Try any other configured cloud/CLI provider before deterministic local fallback
-        for alt in ("gemini", "openai", "claude", "cli"):
+        for alt in ("gemini", "openai", "claude", "gemini_cli", "cli"):
             ok, a_src, a_mod = self._provider_configured(alt)
             if ok:
                 return {"provider_id": alt, "model": a_mod, "source": a_src, "fallback_from": preferred, "capabilities": PROVIDER_CAPABILITIES[alt]}
@@ -197,8 +212,8 @@ class ProviderAdapterRegistry:
                 "latency_ms": round((time.time() - t0) * 1000, 2),
             }
 
-        if pid == "cli":
-            return self._invoke_cli(system_prompt, user_prompt, timeout_sec=timeout_sec)
+        if pid in ("cli", "gemini_cli"):
+            return self._invoke_cli(system_prompt, user_prompt, timeout_sec=timeout_sec, prefer="gemini" if pid == "gemini_cli" else "auto")
 
         if pid == "openai":
             key, _ = self.key_vault.credential("chatgpt")
@@ -258,26 +273,38 @@ class ProviderAdapterRegistry:
             "latency_ms": round((time.time() - t0) * 1000, 2),
         }
 
-    def _invoke_cli(self, system_prompt: str, user_prompt: str, *, timeout_sec: int = 45) -> dict[str, Any]:
+    def _invoke_cli(self, system_prompt: str, user_prompt: str, *, timeout_sec: int = 45, prefer: str = "auto") -> dict[str, Any]:
+        from runner import agent_cli
         t0 = time.time()
-        exe = shutil.which("claude") or shutil.which("codex")
+        order = ("gemini",) if prefer == "gemini" else ("claude", "codex", "gemini")
+        chosen_name, exe = "", None
+        for name in order:
+            exe = agent_cli.find(name)
+            if exe:
+                chosen_name = name
+                break
         if not exe:
-            return {"ok": False, "provider": "cli", "model": "", "error": "No supported CLI binary found on PATH.", "latency_ms": 0.0}
+            return {"ok": False, "provider": "gemini_cli" if prefer == "gemini" else "cli", "model": "", "error": "No supported CLI binary found on PATH.", "latency_ms": 0.0}
         prompt = f"{system_prompt}\n\n{user_prompt}"
-        cmd = [exe, "-p", prompt] if Path(exe).stem.lower() == "claude" else [exe, "exec", prompt]
+        if chosen_name == "claude":
+            cmd = [exe, "-p", prompt]
+        elif chosen_name == "gemini":
+            cmd = [exe, "-p", prompt, "--output-format", "text"]
+        else:
+            cmd = [exe, "exec", prompt]
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_sec)
             return {
                 "ok": proc.returncode == 0,
-                "provider": "cli",
-                "model": Path(exe).stem,
+                "provider": "gemini_cli" if chosen_name == "gemini" else "cli",
+                "model": chosen_name,
                 "content": (proc.stdout or "").strip(),
                 "error": "" if proc.returncode == 0 else (proc.stderr or "CLI error")[:300],
                 "tokens_estimated": max(1, (len(prompt) + len(proc.stdout or "")) // 4),
                 "latency_ms": round((time.time() - t0) * 1000, 2),
             }
         except subprocess.TimeoutExpired:
-            return {"ok": False, "provider": "cli", "model": Path(exe).stem, "error": "CLI timeout", "latency_ms": round((time.time() - t0) * 1000, 2)}
+            return {"ok": False, "provider": "gemini_cli" if chosen_name == "gemini" else "cli", "model": chosen_name, "error": "CLI timeout", "latency_ms": round((time.time() - t0) * 1000, 2)}
 
     @staticmethod
     def _post_json(url: str, payload: dict[str, Any], *, headers: dict[str, str], provider: str, model: str, timeout_sec: int) -> dict[str, Any]:

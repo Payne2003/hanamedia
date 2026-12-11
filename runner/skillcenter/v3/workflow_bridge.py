@@ -290,7 +290,7 @@ def sync_v3_skills_to_targets(home: str | Path, sync_targets: list[tuple[str, Pa
             "category": "prompt" if "prompt" in sid or sid.startswith(("model-", "mode-")) else "other",
             "state": "Published",
             "status": "implemented",
-            "engines": ["claude", "codex"],
+            "engines": ["claude", "codex", "gemini"],
             "permissions": ["read_input", "write_output"],
             "input_schema": sk.get("input_schema") if isinstance(sk.get("input_schema"), dict) else {},
             "output_schema": sk.get("output_schema") if isinstance(sk.get("output_schema"), dict) else {},

@@ -375,7 +375,15 @@ class ScreenStateManager:
         with self._lock:
             return dict(self._latest)
 
-    def refresh(self, roi: Rect | None = None, *, force: bool = False) -> dict[str, Any]:
+    def refresh(
+        self,
+        roi: Rect | None = None,
+        *,
+        window: WindowInfo | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        if roi is None and window is not None:
+            roi = window.rect
         with self._lock:
             now = time.time()
             if not force and self._latest.get("ok") and (now - float(self._latest.get("captured_at") or 0.0)) < self.min_interval_sec:
@@ -386,6 +394,8 @@ class ScreenStateManager:
                     self._revision += 1
                 snap["revision"] = self._revision
                 self._latest = snap
+            else:
+                snap.setdefault("revision", self._revision)
             return dict(snap)
 
     def is_revision_current(self, expected_rev: int) -> bool:
@@ -431,13 +441,20 @@ class CapCutWindowDetector:
                 buf = ctypes.create_unicode_buffer(length + 1)
                 user32.GetWindowTextW(hwnd, buf, length + 1)
                 title = buf.value.strip()
+                if user32.IsIconic(hwnd):
+                    return True
                 low = title.lower()
+                if "hanamedia" in low or "reelix" in low:
+                    return True
                 is_capcut = any(h in low for h in self.CAPCUT_TITLE_HINTS)
                 is_dialog = any(low == d or low.startswith(d + " ") for d in VERIFIED_SYSTEM_DIALOG_TITLES)
                 if not (is_capcut or is_dialog):
                     return True
                 rect = wintypes.RECT()
                 if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    return True
+                w_rect = Rect(rect.left, rect.top, rect.right, rect.bottom)
+                if is_capcut and not is_dialog and (w_rect.width < 200 or w_rect.height < 150):
                     return True
                 try:
                     dpi = user32.GetDpiForWindow(hwnd)
@@ -447,7 +464,7 @@ class CapCutWindowDetector:
                 windows.append(WindowInfo(
                     hwnd=int(hwnd),
                     title=title,
-                    rect=Rect(rect.left, rect.top, rect.right, rect.bottom),
+                    rect=w_rect,
                     dpi_scale=scale,
                     is_dialog=is_dialog,
                     focused=(int(hwnd) == int(fg)),
@@ -460,16 +477,33 @@ class CapCutWindowDetector:
         return windows
 
     def find_capcut(self) -> WindowInfo | None:
-        for w in self.list_windows():
-            if not w.is_dialog and any(h in w.title.lower() for h in self.CAPCUT_TITLE_HINTS):
-                return w
-        return None
+        matches = [
+            w for w in self.list_windows()
+            if not w.is_dialog and any(h in w.title.lower() for h in self.CAPCUT_TITLE_HINTS)
+        ]
+        if not matches:
+            return None
+        matches.sort(key=lambda w: (1 if w.focused else 0, w.rect.width * w.rect.height), reverse=True)
+        return matches[0]
 
     def find_verified_dialog(self) -> WindowInfo | None:
         for w in self.list_windows():
             if w.is_dialog:
                 return w
         return None
+
+    def focus_window(self, window: WindowInfo | None) -> bool:
+        if window is None or os.name != "nt" or not window.hwnd:
+            return False
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            SW_RESTORE = 9
+            if user32.IsIconic(window.hwnd):
+                user32.ShowWindow(window.hwnd, SW_RESTORE)
+            return bool(user32.SetForegroundWindow(window.hwnd))
+        except Exception:
+            return False
 
 
 class DesktopVisionService:
@@ -729,6 +763,7 @@ class ActionValidator:
             str(v or "") for v in (
                 action.payload.get("text"),
                 action.payload.get("element"),
+                action.payload.get("element_anchor"),
                 action.expected_ui_state,
             )
         ).lower()
@@ -740,12 +775,15 @@ class ActionValidator:
         if set(hk) in ({"win", "r"}, {"winleft", "r"}, {"alt", "f4"}):
             errors.append(f"Chặn tổ hợp phím hệ thống nguy hiểm: {'+'.join(hk)}")
         # Window boundary check for pointer coordinates
-        if action.target_coords is not None and action.action_type in ("move", "click", "double_click", "right_click", "drag", "scroll"):
-            x, y = action.target_coords
-            if not authorized_windows:
-                errors.append("Không tìm thấy cửa sổ CapCut hoặc hộp thoại hệ thống hợp lệ nào được cấp quyền.")
-            elif not any(w.rect.contains(x, y) for w in authorized_windows):
-                errors.append(f"Tọa độ ({x}, {y}) nằm ngoài cửa sổ CapCut/hộp thoại được cấp quyền.")
+        if action.action_type in ("move", "click", "double_click", "right_click", "drag", "scroll"):
+            if action.target_coords is None:
+                errors.append("Không xác định được tọa độ mục tiêu hợp lệ trong cửa sổ CapCut.")
+            else:
+                x, y = action.target_coords
+                if not authorized_windows:
+                    errors.append("Không tìm thấy cửa sổ CapCut hoặc hộp thoại hệ thống hợp lệ nào được cấp quyền.")
+                elif not any(w.rect.contains(x, y) for w in authorized_windows):
+                    errors.append(f"Tọa độ ({x}, {y}) nằm ngoài cửa sổ CapCut/hộp thoại được cấp quyền.")
         if action.end_coords is not None and action.action_type == "drag":
             ex, ey = action.end_coords
             if authorized_windows and not any(w.rect.contains(ex, ey) for w in authorized_windows):
@@ -888,8 +926,9 @@ class DesktopActionExecutor:
         # 2. UNDERSTAND & 3. PLAN
         trace.extend(["UNDERSTAND", "PLAN"])
         self._emit_cursor(action.agent_id, "PLANNING", action.target_coords, action.action_type)
-        if action.target_coords is None and action.payload.get("element") and capcut is not None:
-            loc = self.element_detector.locate(str(action.payload["element"]), capcut, screenshot=before_snap.get("image"))
+        element_name = action.payload.get("element") or action.payload.get("element_anchor")
+        if action.target_coords is None and element_name and capcut is not None:
+            loc = self.element_detector.locate(str(element_name), capcut, screenshot=before_snap.get("image"))
             if loc["found"]:
                 action.target_coords = (loc["x"], loc["y"])
 
@@ -924,6 +963,9 @@ class DesktopActionExecutor:
 
                 # 7. EXECUTE
                 trace.append("EXECUTE")
+                if capcut is not None and not capcut.focused and action.action_type in ("click", "double_click", "right_click", "drag", "scroll", "keypress", "hotkey", "type_text", "paste_text"):
+                    self.window_detector.focus_window(capcut)
+                    time.sleep(0.05)
                 self._emit_cursor(action.agent_id, "CONTROLLING", action.target_coords, action.action_type)
                 self._dispatch_input(action)
 
@@ -946,11 +988,13 @@ class DesktopActionExecutor:
                     self.recovery.record_success()
                     self._emit_cursor(action.agent_id, "COMPLETED", action.target_coords, action.action_type)
                     status = "VERIFIED"
+                    err_msg = ""
                 else:
                     rec = self.recovery.record_failure()
                     self._emit_cursor(action.agent_id, "RECOVERING", action.target_coords, action.action_type)
                     ver["recovery"] = rec
                     status = "FAILED"
+                    err_msg = str(ver.get("note") or "Không xác minh được thay đổi trên giao diện CapCut.")
                 trace.append("RELEASE_MOUSE_LOCK")
                 return {
                     "ok": bool(ver.get("verified")),
@@ -958,6 +1002,7 @@ class DesktopActionExecutor:
                     "action_id": action.action_id,
                     "revision": int(after_snap.get("revision") or before_rev),
                     "verification": ver,
+                    "error": err_msg,
                     "trace": trace,
                     "latency_ms": round((time.time() - t0) * 1000, 2),
                 }
@@ -997,7 +1042,9 @@ class DesktopActionExecutor:
             self.keyboard.type_text(str(action.payload.get("text") or ""))
         elif t == "paste_text":
             self.keyboard.hotkey(["ctrl", "v"])
-        elif t in ("wait_until", "locate_element", "verify_result", "focus_window"):
+        elif t == "focus_window":
+            self.window_detector.focus_window(self.window_detector.find_capcut())
+        elif t in ("wait_until", "locate_element", "verify_result"):
             return
 
 

@@ -195,7 +195,8 @@ class AgentsPage(Page):
         ol.addLayout(pair)
         self.ol_claude = button("Viết kịch bản bằng Claude Code", primary=True, icon="play", slot=lambda: self.outline_run("claude"))
         self.ol_codex = button("Viết kịch bản bằng Codex", icon="play", slot=lambda: self.outline_run("codex"))
-        ol.addWidget(row(self.ol_claude, self.ol_codex))
+        self.ol_gemini = button("Viết kịch bản bằng Gemini CLI", icon="play", slot=lambda: self.outline_run("gemini"))
+        ol.addWidget(row(self.ol_claude, self.ol_codex, self.ol_gemini))
         self.outlines = []
         self.ol_panel.hide()
         lay.addWidget(self.ol_panel)
@@ -254,10 +255,11 @@ class AgentsPage(Page):
         self.wf_engines = label("", "small", wrap=False)
         self.run_claude = button("Chạy bằng Claude Code", primary=True, icon="play", slot=lambda: self.wf_run("claude", "run"))
         self.run_codex = button("Chạy bằng Codex", icon="play", slot=lambda: self.wf_run("codex", "run"))
+        self.run_gemini = button("Chạy bằng Gemini CLI", icon="play", slot=lambda: self.wf_run("gemini", "run"))
         self.wf_apply = button("Chỉ áp dụng yêu cầu", icon="pen",
-                               slot=lambda: self.wf_run("claude" if self.wf["engines"].get("claude") else "codex", "apply"),
+                               slot=lambda: self.wf_run("claude" if self.wf["engines"].get("claude") else ("codex" if self.wf["engines"].get("codex") else "gemini"), "apply"),
                                tip="AI chỉ sửa kỹ năng theo yêu cầu, không chạy workflow")
-        wl.addWidget(row(self.run_claude, self.run_codex, self.wf_apply,
+        wl.addWidget(row(self.run_claude, self.run_codex, self.run_gemini, self.wf_apply,
                          button("Chép lệnh cho Claude desktop", icon="copy", slot=self.wf_copy), None, self.wf_engines,
                          stretch_end=False))
         self.wf_run_info = label("", "small")
@@ -404,12 +406,12 @@ class AgentsPage(Page):
         q = c.get("queue") or {"queue": [], "history": []}
         engines = c.get("engines") or {}
         items = []
-        if engines and not engines.get("claude") and not engines.get("codex") and c.get("autorun") is not False:
-            items.append((label("Máy này chưa có Claude Code hay Codex nên chưa tự chạy được — bấm Kiểm tra máy để cài / đăng nhập. "
+        if engines and not any(engines.get(k) for k in ("claude", "codex", "gemini")) and c.get("autorun") is not False:
+            items.append((label("Máy này chưa có Claude Code, Codex hay Gemini CLI nên chưa tự chạy được — bấm Kiểm tra máy để cài / đăng nhập. "
                                 "Video gửi đi vẫn được chép vào input/.", "error"),))
         cur = q.get("current")
         if cur:
-            eng = {"claude": "Claude Code", "codex": "Codex"}.get(cur.get("engine"), "")
+            eng = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}.get(cur.get("engine"), "")
             what = ("đang chép video, đo điểm cắt, làm tờ ảnh…" if cur.get("phase") == "prepare" else
                     f"{eng} {'đang làm trong cửa sổ trò chuyện' if cur.get('chat') else 'đang chạy workflow'}"
                     + (f" «{cur.get('slug')}»" if cur.get("slug") != "wildlife" else ""))
@@ -512,11 +514,12 @@ class AgentsPage(Page):
                            bool(failed) and not q.get("items"))
             elif r.get("queued"):
                 qd = r["queued"]
+                en_name = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}.get(qd.get("engine"), "Claude Code")
                 self.toast(f"Đã nhận \"{qd.get('name')}\". " + (f"Đang xếp hàng thứ {qd['position']}. " if (qd.get("position") or 0) > 1 else "")
-                           + f"Tool tự chạy workflow bằng {'Codex' if qd.get('engine') == 'codex' else 'Claude Code'}.")
-            elif r.get("sent") and r.get("autorun") and r.get("engines") and not r["engines"].get("claude") and not r["engines"].get("codex"):
-                self.toast(f"Đã chép \"{r['sent'].get('name')}\" vào input nhưng CHƯA tự chạy: tool không tìm thấy Claude Code (bản dòng lệnh) "
-                           "hay Codex trên máy này. Bấm Kiểm tra máy để cài và đăng nhập.", True)
+                           + f"Tool tự chạy workflow bằng {en_name}.")
+            elif r.get("sent") and r.get("autorun") and r.get("engines") and not any(r["engines"].get(k) for k in ("claude", "codex", "gemini")):
+                self.toast(f"Đã chép \"{r['sent'].get('name')}\" vào input nhưng CHƯA tự chạy: tool không tìm thấy Claude Code, Codex "
+                           "hay Gemini CLI trên máy này. Bấm Kiểm tra máy để cài và đăng nhập.", True)
                 self.check_machine()
             elif r.get("sent"):
                 s = r["sent"]
@@ -643,7 +646,8 @@ class AgentsPage(Page):
             msg = None
             if act == "open":
                 r = self.api.post("/api/claude/open-chat", {"workflow": self.wf["slug"] if owner else "wildlife"})
-                msg = f"Đã mở {'Codex' if r.get('engine') == 'codex' else 'Claude Code'} với lệnh chạy workflow. Theo dõi trong cửa sổ đó."
+                en_name = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}.get(r.get("engine"), "Claude Code")
+                msg = f"Đã mở {en_name} với lệnh chạy workflow. Theo dõi trong cửa sổ đó."
             self.api.post("/api/claude/notice-seen", {"id": nid})
             return msg
 
@@ -666,19 +670,22 @@ class AgentsPage(Page):
         def ok(m):
             self._clear(self.machine_box)
             e = m.get("engines") or {}
-            cl, cx = e.get("claude") or {}, e.get("codex") or {}
+            cl, cx, gm = e.get("claude") or {}, e.get("codex") or {}, e.get("gemini") or {}
             rows = [(bool(m.get("python")), "Python", "có" if m.get("python") else "chưa cài — workflow dùng Python để tạo file JSON",
                      [] if m.get("python") else [("Cài Python", "install", "python")])]
-            for name, x, what in (("Claude Code", cl, "claude"), ("Codex", cx, "codex")):
+            for name, x, what in (("Claude Code", cl, "claude"), ("Codex", cx, "codex"), ("Gemini CLI", gm, "gemini")):
                 found = bool(x.get("found"))
+                hint = ("chưa cài" if what == "claude" else
+                        "chưa cài (npm install -g @google/gemini-cli hoặc bấm Cài)" if what == "gemini" else
+                        "chưa cài (cài app Codex hoặc bấm Cài)")
                 rows.append((found and x.get("login") is not False, name,
-                             f"{x.get('path')} · {login(x)}" if found else ("chưa cài" if what == "claude" else "chưa cài (cài app Codex hoặc bấm Cài)"),
+                             f"{x.get('path')} · {login(x)}" if found else hint,
                              [("Đăng nhập", "login", what)] if found else [(f"Cài {name}", "install", what)]))
             for good, name, detail, actions in rows:
                 btns = [button(t, slot=lambda _=False, k=k, v=v: self.machine_action(k, v)) for t, k, v in actions]
                 self.machine_box.addWidget(row(label(f"{'✓' if good else '✕'} {name} · {detail}", "ok" if good else "error"), None, *btns,
                                                stretch_end=False))
-            self.machine_box.addWidget(label("Chỉ cần một trong hai: Claude Code hoặc Codex. Cài / đăng nhập mở một cửa sổ dòng lệnh — "
+            self.machine_box.addWidget(label("Chỉ cần một trong ba: Claude Code, Codex hoặc Gemini CLI. Cài / đăng nhập mở một cửa sổ dòng lệnh — "
                                              "chủ máy tự đăng nhập tài khoản của mình. Cài xong bấm Kiểm tra máy lại.", "muted"))
 
         def fail(e):
@@ -757,7 +764,8 @@ class AgentsPage(Page):
             self.render_wf_status()
         w = self.current_wf() if self.wf["owner"] else None
         eng = (self.wf["status"] or {}).get("engine")
-        self.ap_sub.setText(" · ".join(x for x in ((w or {}).get("name") or "", "Claude Code" if eng == "claude" else "Codex" if eng == "codex" else "") if x)
+        eng_lbl = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}.get(eng, "")
+        self.ap_sub.setText(" · ".join(x for x in ((w or {}).get("name") or "", eng_lbl) if x)
                             or "Master Agent")
         self.focus_name = (focus or {}).get("name") or ""
         self.render_script_summary()
@@ -943,6 +951,7 @@ class AgentsPage(Page):
         self.send_btn.setVisible(not on)
         self.run_claude.setText("Viết kịch bản bằng Claude Code" if on else "Chạy bằng Claude Code")
         self.run_codex.setText("Viết kịch bản bằng Codex" if on else "Chạy bằng Codex")
+        self.run_gemini.setText("Viết kịch bản bằng Gemini CLI" if on else "Chạy bằng Gemini CLI")
         if on:
             self.load_outlines()
         self.render_agents()  # các bước ở thẻ «Dự án đang xử lý» theo đúng workflow đang chọn
@@ -980,12 +989,21 @@ class AgentsPage(Page):
         else:
             self.wf_requests.setText("Chưa có yêu cầu nào. Lần chạy tới, AI sẽ sửa kỹ năng theo các yêu cầu ở đây trước rồi mới chạy.")
         eng = self.wf["engines"]
-        self.wf_engines.setText(f"Claude Code: {'có' if eng.get('claude') else 'chưa cài'} · Codex: {'có' if eng.get('codex') else 'chưa cài'}")
-        self.engine_pill.set(*(("Claude Code · Đã cài", "ok") if eng.get("claude") else ("Codex · Đã cài", "ok") if eng.get("codex")
-                               else ("Chưa cài Claude Code / Codex", "warn")))
+        self.wf_engines.setText(
+            f"Claude Code: {'có' if eng.get('claude') else 'chưa cài'} · "
+            f"Codex: {'có' if eng.get('codex') else 'chưa cài'} · "
+            f"Gemini CLI: {'có' if eng.get('gemini') else 'chưa cài'}"
+        )
+        self.engine_pill.set(*(
+            ("Claude Code · Đã cài", "ok") if eng.get("claude")
+            else ("Codex · Đã cài", "ok") if eng.get("codex")
+            else ("Gemini CLI · Đã cài", "ok") if eng.get("gemini")
+            else ("Chưa cài Claude / Codex / Gemini CLI", "warn")
+        ))
         self.run_claude.setEnabled(bool(eng.get("claude")))
         self.run_codex.setEnabled(bool(eng.get("codex")))
-        self.wf_apply.setEnabled(bool(eng.get("claude") or eng.get("codex")))
+        self.run_gemini.setEnabled(bool(eng.get("gemini")))
+        self.wf_apply.setEnabled(bool(eng.get("claude") or eng.get("codex") or eng.get("gemini")))
         self.wf_new.setVisible(not limited)
         # máy khách cũng có Yêu cầu thay đổi + Chạy & nhật ký cho mọi workflow được phép (kể cả Động vật hoang dã)
         self.wf_panel.show()
@@ -1165,11 +1183,12 @@ class AgentsPage(Page):
 
     def _outline_picked(self, *_):
         has = bool(self.outlines)
-        for w in (self.ol_pick, self.ol_topic, self.ol_chars, self.ol_seconds, self.ol_claude, self.ol_codex):
+        for w in (self.ol_pick, self.ol_topic, self.ol_chars, self.ol_seconds, self.ol_claude, self.ol_codex, self.ol_gemini):
             w.setEnabled(has)
         eng = self.wf["engines"]
         self.ol_claude.setEnabled(has and bool(eng.get("claude")))
         self.ol_codex.setEnabled(has and bool(eng.get("codex")))
+        self.ol_gemini.setEnabled(has and bool(eng.get("gemini")))
         if not has:
             self.ol_info.setText("Thư viện chưa có sườn nào. Bấm «Mở thư viện sườn» (AI Skill Center › Sườn kịch bản) để học sườn "
                                  "từ một câu chuyện / video rồi lưu vào thư viện.")

@@ -299,8 +299,8 @@ class EditorPage(Page):
         ))
         lay.addWidget(box_rnd)
 
-        # --- 5. Sửa bằng AI Agent (Codex / Claude Code CLI) ---
-        box_ag, bl_ag = section("5. Sửa video bằng AI Agent (Codex / Claude Code)")
+        # --- 5. Sửa bằng AI Agent (Codex / Claude Code / Gemini CLI) ---
+        box_ag, bl_ag = section("5. Sửa video bằng AI Agent (Codex / Claude Code / Gemini CLI)")
         bl_ag.addWidget(note(
             "Gõ yêu cầu bằng lời (vd: «thay clip cảnh 3 bằng cảnh có con hổ, bỏ cảnh 7, nhạc nhỏ lại»). Agent đọc kịch bản, "
             "thoại, kho video và timeline rồi ghi danh sách thao tác; app kiểm tra và áp lên timeline (bấm Undo để hoàn tác). "
@@ -311,6 +311,7 @@ class EditorPage(Page):
         self.agent_engine_combo = QComboBox()
         self.agent_engine_combo.addItem("Codex CLI", "codex")
         self.agent_engine_combo.addItem("Claude Code", "claude")
+        self.agent_engine_combo.addItem("Gemini CLI", "gemini")
         self.agent_auto_chk = QCheckBox("Tự áp dụng khi Agent xong")
         self.agent_auto_chk.setChecked(True)
         self.agent_req_in = QPlainTextEdit()

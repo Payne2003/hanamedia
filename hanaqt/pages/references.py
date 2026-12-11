@@ -324,9 +324,9 @@ class ReferencesPage(Page):
         self.qc_on = Switch("Tự QC mọi ảnh mới")
         self.qc_on.clicked.connect(self.save_qc)
         self.qc_provider = QComboBox()
-        for key, name in (("cli", "Claude Code / Codex trên máy (tự chọn)"), ("claude_cli", "Claude Code trên máy"),
-                          ("codex_cli", "Codex trên máy"), ("gemini", "Gemini (khóa API)"), ("chatgpt", "ChatGPT (khóa API)"),
-                          ("claude", "Claude (khóa API)")):
+        for key, name in (("cli", "Claude Code / Codex / Gemini CLI trên máy (tự chọn)"), ("claude_cli", "Claude Code trên máy"),
+                          ("codex_cli", "Codex trên máy"), ("gemini_cli", "Gemini CLI trên máy"), ("gemini", "Gemini (khóa API)"),
+                          ("chatgpt", "ChatGPT (khóa API)"), ("claude", "Claude (khóa API)")):
             self.qc_provider.addItem(name, key)
         self.qc_provider.activated.connect(lambda _i: self.save_qc())
         self.qc_score = QSpinBox()

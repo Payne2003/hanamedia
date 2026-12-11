@@ -162,6 +162,7 @@ class AgentEditRunner:
         text = rules_text()
         (ws / "AGENTS.md").write_text(text, encoding="utf-8")
         (ws / "CLAUDE.md").write_text(text, encoding="utf-8")
+        (ws / "GEMINI.md").write_text(text, encoding="utf-8")
         (ws / "project.json").write_text(json.dumps(build_context(project), ensure_ascii=False, indent=1), encoding="utf-8")
         (ws / "request.md").write_text(f"# Yêu cầu của người dùng\n\n{instruction.strip()}\n", encoding="utf-8")
         (ws / "edit_ops.json").unlink(missing_ok=True)
@@ -170,7 +171,7 @@ class AgentEditRunner:
     @staticmethod
     def prompt(instruction: str) -> str:
         return (
-            "Bạn đang ở thư mục làm việc của HanaMedia AI Video Editor. Đọc AGENTS.md (luật + thao tác được phép), "
+            "Bạn đang ở thư mục làm việc của HanaMedia AI Video Editor. Đọc AGENTS.md / GEMINI.md (luật + thao tác được phép), "
             "project.json (dữ liệu dự án) và request.md. Thực hiện yêu cầu dưới đây bằng cách ghi edit_ops.json đúng định dạng "
             "— không sửa file nguồn, không render.\n\nYÊU CẦU: " + instruction.strip() + "\n"
         )
@@ -190,6 +191,11 @@ class AgentEditRunner:
             if model:
                 args += ["--model", model]
             return args
+        if engine == "gemini":
+            args = [exe, "-p", "", "--output-format", "stream-json", "--approval-mode", "auto_edit"]
+            if model:
+                args += ["-m", model]
+            return args
         args = [exe, "exec", "--json", "-s", "workspace-write", "--skip-git-repo-check", "-C", str(ws)]
         if model:
             args += ["-m", model]
@@ -200,19 +206,19 @@ class AgentEditRunner:
         return bool(run and run["process"].poll() is None)
 
     def start(self, project_id: str, engine: str, instruction: str, *, auto_apply: bool = True) -> dict[str, Any]:
-        if engine not in ("claude", "codex"):
-            raise ValueError("Chọn Claude Code hoặc Codex.")
+        from ..agent_cli import ENGINE_NAMES, ENGINES, find
+        if engine not in ENGINES:
+            raise ValueError("Chọn Claude Code, Codex hoặc Gemini CLI.")
         instruction = str(instruction or "").strip()
         if not instruction:
             raise ValueError("Nhập yêu cầu sửa video cho Agent (vd: «thay clip cảnh 3 bằng cảnh có con hổ, bỏ cảnh 7»).")
         if len(instruction) > 8000:
             raise ValueError("Yêu cầu quá dài (tối đa 8000 ký tự).")
-        from ..agent_cli import find
-        from ..workflows import codex_line, pump_stream, run_env, stream_line
+        from ..workflows import line_parser_for, pump_stream, run_env
 
         exe = find(engine)
         if not exe:
-            raise ValueError(("Máy chưa cài Claude Code (lệnh claude)." if engine == "claude" else "Máy chưa cài Codex CLI (lệnh codex).")
+            raise ValueError(f"Máy chưa cài {ENGINE_NAMES[engine]} (lệnh {engine})."
                              + " Cài và đăng nhập ở Skill Center › Cài đặt & đồng bộ.")
         with self.lock:
             if self.running(project_id):
@@ -220,7 +226,7 @@ class AgentEditRunner:
             ws = self.prepare(project_id, instruction)
             log_path = ws / "runs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{engine}.log"
             log = open(log_path, "w", encoding="utf-8", errors="replace")
-            log.write(f"# {'Claude Code' if engine == 'claude' else 'Codex'} · sửa video · bắt đầu {time.strftime('%H:%M:%S %d/%m/%Y')}\n"
+            log.write(f"# {ENGINE_NAMES[engine]} · sửa video · bắt đầu {time.strftime('%H:%M:%S %d/%m/%Y')}\n"
                       f"# Yêu cầu: {instruction[:300]}\n\n")
             log.flush()
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -235,7 +241,7 @@ class AgentEditRunner:
             run = {"process": process, "engine": engine, "log": log_path, "handle": log, "started": time.time(),
                    "instruction": instruction, "auto_apply": bool(auto_apply), "state": "running", "result": None, "error": ""}
             self.runs[project_id] = run
-            threading.Thread(target=pump_stream, args=(process.stdout, log, stream_line if engine == "claude" else codex_line),
+            threading.Thread(target=pump_stream, args=(process.stdout, log, line_parser_for(engine)),
                              daemon=True).start()
             threading.Thread(target=self._finish, args=(project_id, run), daemon=True).start()
         return self.status(project_id)
@@ -316,6 +322,7 @@ class AgentEditRunner:
             "commands": {
                 "codex": f'cd "{ws}" && codex exec -s workspace-write --skip-git-repo-check "{quoted}"',
                 "claude": f'cd "{ws}" && claude -p --permission-mode acceptEdits "{quoted}"',
+                "gemini": f'cd "{ws}" && gemini -p "{quoted}" --approval-mode auto_edit',
             },
         }
 

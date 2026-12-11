@@ -2,7 +2,22 @@
 
 Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chuẩn [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — HANA AI EDITING STUDIO V2.0 (20-Agent Multi-Agent Visual CapCut Editing System)
+## [Unreleased] — Google Gemini CLI Integration (`@google/gemini-cli`)
+
+### Added
+- **Tích hợp Google Gemini CLI (`gemini`) ngang hàng Claude Code & Codex trên toàn hệ thống**:
+  - **Core CLI & Phát hiện tự động (`runner/agent_cli.py`, `runner/autorun.py`)**: Hỗ trợ tìm kiếm `gemini` trên Windows (`%APPDATA%\npm\gemini.cmd`, `.exe`, `~/.local/bin`) và macOS/Linux, kiểm tra trạng thái đăng nhập (Google OAuth `~/.gemini/oauth_creds.json` / `GEMINI_API_KEY`), nút cài đặt 1 chạm (`npm install -g @google/gemini-cli`), đăng nhập qua cửa sổ terminal, chọn model (`gemini-2.5-pro`, `gemini-2.5-flash` hoặc nhập tự do) và biến môi trường `HANAMEDIA_ENGINE=gemini`.
+  - **Workflow & Skill Sync (`.gemini/skills`) (`runner/workflows.py`, `runner/skillcenter/`)**: Tự động đồng bộ bảo vệ kỹ năng sang `<HanaMedia>/.gemini/skills`, parser `stream-json` thời gian thực (`gemini_line`), hỗ trợ chạy tự động (`gemini -p "" --output-format stream-json --approval-mode auto_edit`) và mở cửa sổ chat tương tác (`gemini --approval-mode auto_edit`).
+  - **Kiểm duyệt Ảnh & Video đọc-chỉ (`runner/qc_cli.py`, `runner/reference_qc.py`, `runner/video_review.py`)**: Thêm provider `gemini_cli` chạy chế độ read-only (`--approval-mode plan --output-format json`) để kiểm duyệt ảnh tham chiếu và kiểm duyệt video Muse mà không cần dán API key.
+  - **AI Video Editor & Studio V2.0 (`runner/editor/agent.py`, `runner/editor/studio_v2/providers.py`)**: Tự tạo file ngữ cảnh `GEMINI.md` bên cạnh `AGENTS.md`/`CLAUDE.md`, thêm `Gemini CLI` vào thanh chọn Agent sửa dựng cục bộ và thêm provider `gemini_cli` (ngữ cảnh 1M token) vào bảng phân tuyến 20 Agent Studio V2.0.
+  - **Giao diện Desktop PySide6 (`hanaqt/pages/{agents,skills,editor,editor_studio_v2,references,settings,narration}.py`)**: Đầy đủ nút cài/đăng nhập/chọn model Gemini CLI trong Skill Center & Không gian Agent, nút viết kịch bản / chạy workflow bằng Gemini CLI, cùng tùy chọn `Gemini CLI` ở Reference QC, Kiểm duyệt Video, Thoại phim và AI Video Editor.
+
+### Fixed
+- **HANA AI Editing Studio V2.0 — Sửa lỗi chạy CapCut Desktop trực tiếp trên Windows (`runner/editor/studio_v2/computer_use.py`, `runner/editor/studio_v2/agents.py`)**:
+  - Sửa lỗi `ScreenStateManager.refresh() got an unexpected keyword argument 'window'` bằng cách hỗ trợ tham số `window` và truyền đúng `roi=capcut.rect`.
+  - Sửa khóa payload `element_anchor` / `element` và chặn click khi chưa xác định được tọa độ (ngăn click nhầm về `(0, 0)`), lọc bỏ cửa sổ ẩn/thu nhỏ của CapCut & tự động đưa CapCut lên nền trước khi thao tác.
+
+## [1.1.442] — HANA AI EDITING STUDIO V2.0 (20-Agent Multi-Agent Visual CapCut Editing System)
 
 ### Added
 - **HANA AI EDITING STUDIO V2.0 (`runner/editor/studio_v2/`, `hanaqt/pages/editor_studio_v2.py`, `hanaqt/cursor_overlay.py`)**:

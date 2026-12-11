@@ -48,6 +48,10 @@ class EngineRunner:
         if engine == "claude":
             args = [exe] + ([] if chat else ["-p"]) + ["--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS]
             return args + (["--model", model] if model else [])
+        if engine == "gemini":
+            if chat:
+                return [exe, "--approval-mode", "auto_edit"] + (["-m", model] if model else [])
+            return [exe, "-p", "", "--output-format", "stream-json", "--approval-mode", "auto_edit"] + (["-m", model] if model else [])
         if chat:
             return [exe, "-s", "workspace-write", "-a", "on-request", "-C", str(self.home)] + (["-m", model] if model else [])
         return [exe, "exec", "--json", "-s", "workspace-write", "--skip-git-repo-check", "-C", str(self.home)] + \
@@ -55,11 +59,12 @@ class EngineRunner:
 
     def start(self, kind, engine, prompt, label="", on_finish=None, chat=False, meta=None):
         """Chạy nền (chat=False) hoặc mở cửa sổ trò chuyện có sẵn lệnh (chat=True, người dùng tự theo dõi / chat tiếp)."""
-        if engine not in ("claude", "codex"):
-            raise EngineError("Chọn Claude Code hoặc Codex.")
+        from ..agent_cli import ENGINE_NAMES, ENGINES
+        if engine not in ENGINES:
+            raise EngineError("Chọn Claude Code, Codex hoặc Gemini CLI.")
         exe = self.find(engine)
         if not exe:
-            raise EngineError(("Máy chưa cài Claude Code." if engine == "claude" else "Máy chưa cài Codex.")
+            raise EngineError(f"Máy chưa cài {ENGINE_NAMES[engine]}."
                               + " Vào AI Skill Center › Cài đặt để cài, hoặc chép lệnh chạy tay.")
         task_id = uuid.uuid4().hex[:12]
         folder = self.root / task_id
@@ -76,7 +81,7 @@ class EngineRunner:
         log.flush()
         args = self.command(engine, exe)
         stdin_prompt = prompt
-        from ..workflows import codex_line, pump_stream, run_env, stream_line
+        from ..workflows import line_parser_for, pump_stream, run_env
         if engine == "claude":
             args += ["--output-format", "stream-json", "--verbose"]
         try:
@@ -98,8 +103,8 @@ class EngineRunner:
             pass
         with self.lock:
             self.tasks[task_id] = {"process": process, "info": info}
-        # nhật ký dễ đọc cho cả hai engine (Codex --json / Claude stream-json → chữ tiếng Việt, không hiện dòng lệnh)
-        threading.Thread(target=pump_stream, args=(process.stdout, log, stream_line if engine == "claude" else codex_line),
+        # nhật ký dễ đọc cho cả 3 engine (Claude / Codex / Gemini CLI → chữ tiếng Việt, không hiện dòng lệnh)
+        threading.Thread(target=pump_stream, args=(process.stdout, log, line_parser_for(engine)),
                          daemon=True).start()
         threading.Thread(target=self._finish, args=(folder, info, process, log, on_finish), daemon=True).start()
         return dict(info)

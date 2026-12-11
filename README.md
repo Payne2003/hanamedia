@@ -1,6 +1,6 @@
 # HanaMedia / Reelix AI Video Studio
 
-Ứng dụng Desktop **Python + PySide6** giúp tự động hóa quy trình sản xuất video AI trên **Muse** và **Google Flow / Veo 3**, tích hợp **AI Skill Center** (Claude Code / Codex), **Reference Studio**, **Thư viện Video & Ảnh**, **AI Voice (F5-TTS cục bộ)**, **Thoại phim (Narration)** và **Proxy Store**.
+Ứng dụng Desktop **Python + PySide6** giúp tự động hóa quy trình sản xuất video AI trên **Muse** và **Google Flow / Veo 3**, tích hợp **AI Skill Center** (Claude Code / Codex / Gemini CLI), **Reference Studio**, **Thư viện Video & Ảnh**, **AI Voice (F5-TTS cục bộ)**, **Thoại phim (Narration)**, **AI Video Editor** và **Proxy Store**.
 
 > **Lưu ý kiến trúc:** Giao diện duy nhất hiện tại là **Desktop GUI PySide6 (`hanaqt/`)** kết nối tới backend HTTP loopback nội bộ (`127.0.0.1`, yêu cầu `Origin` + `X-Runner-Key`). Giao diện Web UI cũ (`web/`) đã bị loại bỏ.
 
@@ -12,9 +12,9 @@
 |---|---|
 | **Studio Video Queue** | Hàng đợi tạo video hàng loạt trên nhiều tài khoản Muse (xoay vòng nick, ảnh nhân vật cố định, tối đa 10 ảnh/prompt, tự ghép video, nâng 4K) và Google Flow / Veo 3 (Chrome hoặc Google API). |
 | **Prompt Studio** | Chỉnh sửa chi tiết từng cảnh (prompt, góc máy, bối cảnh, hành động, thời lượng, tỉ lệ, ảnh tham chiếu) ngay trong cửa sổ Desktop. |
-| **Không gian Agent** | Gửi video mẫu vào thư mục làm việc chung, tự cắt cảnh & trích tờ ảnh cho Claude Code / Codex phân tích, theo dõi tiến độ từng bước và tự đưa kết quả vào Studio. |
-| **Reference Studio** | Tạo, kiểm duyệt (Agent QC) và phê duyệt ảnh Master nhân vật & ảnh tham chiếu cảnh (Muse / Google Flow / Google API), tự động ánh xạ vào prompt Studio. |
-| **AI Skill Center & Engine V3.0** | Quản lý vòng đời kỹ năng (`Draft → Testing → Approved → Published / Disabled`), **Skill Engine V3.0** (17 skill modular 18 trường, Progressive Disclosure L1/L2/L3), **Prompt Engineering V4.0** (Rubric 100 điểm, 7 Model Skills, bảo vệ prompt khóa/ChatGPT), **14-Agent Orchestrator**, **GitHub Skill Update Engine** (24 nguồn xác minh, kiểm tra License & Security, Diff Preview, Rollback) và đồng bộ `.claude/skills`, `.agents/skills`, `~/.codex/skills`. |
+| **Không gian Agent** | Gửi video mẫu vào thư mục làm việc chung, tự cắt cảnh & trích tờ ảnh cho Claude Code / Codex / Gemini CLI phân tích, theo dõi tiến độ từng bước và tự đưa kết quả vào Studio. |
+| **Reference Studio** | Tạo, kiểm duyệt (Agent QC qua Claude Code / Codex / Gemini CLI hoặc API) và phê duyệt ảnh Master nhân vật & ảnh tham chiếu cảnh (Muse / Google Flow / Google API), tự động ánh xạ vào prompt Studio. |
+| **AI Skill Center & Engine V3.0** | Quản lý vòng đời kỹ năng (`Draft → Testing → Approved → Published / Disabled`), **Skill Engine V3.0** (17 skill modular 18 trường, Progressive Disclosure L1/L2/L3), **Prompt Engineering V4.0** (Rubric 100 điểm, 7 Model Skills, bảo vệ prompt khóa/ChatGPT), **14-Agent Orchestrator**, **GitHub Skill Update Engine** (24 nguồn xác minh, kiểm tra License & Security, Diff Preview, Rollback) và đồng bộ `.claude/skills`, `.agents/skills`, `.gemini/skills`, `~/.codex/skills`. |
 | **AI Video Editor & HANA AI Editing Studio V2.0** | Gồm 2 chế độ trong cùng tab: **(1) HANA AI Editing Studio V2.0** (20 AI Agent `A01–A20` với `1/3/5/10/20` worker, Visual Computer Use 15 thành phần cho CapCut Desktop Windows, 20 Virtual AI Cursors Overlay click-through, học Style Profile từ video mẫu, EDL chính xác từng frame bằng `Fraction`, 20 luồng Agent Chat, A19/A20 QC & Persistent Skill Library) và **(2) Local FFmpeg Editor** (dựng đa track 7 track `V1–V3/A1–A4` từ kịch bản, video, lời thoại & nhạc nền có sẵn — không bắt buộc TTS/AI Music). |
 | **Thư viện Video & Ảnh** | Lưu trữ tập trung ảnh & video với cơ chế bảo vệ tham chiếu (`jobs`, `character_assets`, `scene_refs`, `reference_tasks`, `reference_qc`), xóa an toàn (soft-hide + khôi phục) và kiểm tra toàn vẹn. |
 | **AI Voice & Thoại phim** | Tạo giọng nói tiếng Việt cục bộ bằng F5-TTS, nhân bản giọng có xác nhận quyền, ghép thoại tự động vào video. |

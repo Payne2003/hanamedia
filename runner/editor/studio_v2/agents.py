@@ -1003,17 +1003,28 @@ class MasterOrchestrator:
         skill_id, anchor = skill_map.get(aid, ("capcut_save_project", "timeline_area"))
 
         if capcut_live:
-            self.cursor_bus.update(aid, state="OBSERVING", target_label=f"Quan sát CapCut ({anchor})", active=True)
-            cap = self.desktop_executor.screen_state.refresh(window=self.desktop_executor.window_detector.find_capcut())
+            capcut_win = self.desktop_executor.window_detector.find_capcut()
+            roi = capcut_win.rect if capcut_win else None
+            self.desktop_executor.screen_state.refresh(roi=roi)
+            loc_preview = (
+                self.desktop_executor.element_detector.locate(anchor, capcut_win)
+                if capcut_win is not None
+                else {"found": False, "x": 0, "y": 0}
+            )
+            cx = int(loc_preview["x"]) if loc_preview.get("found") else 0
+            cy = int(loc_preview["y"]) if loc_preview.get("found") else 0
+            self.cursor_bus.update(aid, state="OBSERVING", x=cx, y=cy, target_label=f"Quan sát CapCut ({anchor})", active=True)
+            is_locate_only = aid in ("A10", "A17")
             action = DesktopAction(
                 action_id=f"act_{uuid.uuid4().hex[:8]}",
                 agent_id=aid,
-                action_type="locate_element" if aid in ("A10", "A17") else "click",
+                action_type="locate_element" if is_locate_only else "click",
                 target_window="CapCut",
-                screenshot_rev=cap["revision"],
+                screenshot_rev=0,
                 expected_ui_state="CapCut editor workspace",
-                payload={"element_anchor": anchor, "skill_id": skill_id},
-                expected_postcondition="visual_change" if aid not in ("A10", "A17") else "none",
+                target_coords=(cx, cy) if loc_preview.get("found") else None,
+                payload={"element": anchor, "element_anchor": anchor, "skill_id": skill_id},
+                expected_postcondition="none" if (is_locate_only or anchor in ("preview_canvas", "inspector_panel", "timeline_area")) else "visual_change",
             )
             res = self.desktop_executor.execute(action)
             self.memory.record_action({
@@ -1022,8 +1033,8 @@ class MasterOrchestrator:
                 "agent_id": aid,
                 "action_type": action.action_type,
                 "target_window": action.target_window,
-                "screenshot_rev": action.screenshot_rev,
-                "payload": {"anchor": anchor, "skill_id": skill_id},
+                "screenshot_rev": int(res.get("revision") or action.screenshot_rev),
+                "payload": {"anchor": anchor, "skill_id": skill_id, "coords": list(action.target_coords) if action.target_coords else []},
                 "status": "VERIFIED" if res.get("ok") else "FAILED",
                 "verification": res.get("verification") or {},
                 "latency_ms": res.get("latency_ms", 0.0),
@@ -1032,7 +1043,8 @@ class MasterOrchestrator:
             self.memory.record_metric(project_id, "action_execution_ms", float(res.get("latency_ms", 0.0)), {"agent_id": aid})
             ctx["capcut_desktop_status"] = "EXECUTED_VERIFIED" if res.get("ok") else "NEEDS_RECOVERY"
             if not res.get("ok"):
-                raise RuntimeError(f"CapCut visual action failed ({aid}): {res.get('error')}")
+                err_detail = res.get("error") or (res.get("verification") or {}).get("note") or res.get("status") or "unknown"
+                raise RuntimeError(f"CapCut visual action failed ({aid}): {err_detail}")
             return {
                 "summary": f"{aid} thực thi & xác minh CapCut skill `{skill_id}` ({res.get('latency_ms', 0)} ms).",
                 "skill_id": skill_id,

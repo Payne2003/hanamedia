@@ -13,9 +13,9 @@ def explain(engine, code, log):
     """Lý do dừng đọc được từ cuối nhật ký (khách không xem được khung nhật ký của Super Admin)."""
     lines = [line.strip() for line in log.splitlines() if line.strip() and not line.startswith("# ")]
     tail = " · ".join(lines[-3:])[-260:]
-    name = "Claude Code" if engine == "claude" else "Codex"
+    name = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}.get(engine, str(engine or "Agent CLI"))
     if any(word in tail.lower() for word in LOGIN_WORDS):
-        return (f"{name} chưa đăng nhập trên máy này (đăng nhập app Claude / ChatGPT trên web hay app desktop không tính) — "
+        return (f"{name} chưa đăng nhập trên máy này (đăng nhập trên web hay app desktop không tính) — "
                 f"bấm Kiểm tra máy → Đăng nhập cạnh {name}. Chi tiết: {tail}")
     return f"{name} dừng với mã {code}: {tail or 'không có thông báo'}"
 
@@ -93,7 +93,7 @@ class AutoRunner:
         try:
             engine = self.engine()
             if not engine:
-                raise ValueError("Máy chưa có Claude Code hay Codex. Mở Cài đặt workflow → Kiểm tra máy để cài.")
+                raise ValueError("Máy chưa có Claude Code, Codex hay Gemini CLI. Mở Cài đặt workflow → Kiểm tra máy để cài.")
             sent = self.prepare(item["video"])
             project = (sent or {}).get("name", "")
             self.current.update(phase="running", engine=engine, project=project)
