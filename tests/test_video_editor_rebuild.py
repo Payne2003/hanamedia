@@ -98,6 +98,10 @@ def _write_cli_stub(path: Path) -> Path:
     returning a valid structured JSON command plan over stdout after reading stdin."""
     script = f"""#!{sys.executable}
 import json, re, sys
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 prompt = sys.stdin.read()
 vid_match = re.search(r'"clip_id":\\s*"([^"]+)"[^\\}}]*?"kind":\\s*"video"', prompt, re.S)

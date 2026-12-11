@@ -108,6 +108,7 @@ class EditorAgentAdapter(abc.ABC):
         if os.name == "nt" and str(exe).lower().endswith((".cmd", ".bat")):
             argv = ["cmd.exe", "/c", *argv]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
         proc = subprocess.Popen(
             argv,
             cwd=str(cwd),
@@ -117,6 +118,7 @@ class EditorAgentAdapter(abc.ABC):
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=child_env,
             creationflags=flags,
         )
         if on_process:
