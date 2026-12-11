@@ -356,10 +356,11 @@ class AgentsPage(Page):
 
         self.sm_style = QLineEdit()
         self.sm_style.setPlaceholderText("Ghi chú phong cách (tùy chọn): vd BBC wildlife realistic, natural daylight, fast action")
-        self.sm_attach_ref = QCheckBox("Kèm ảnh đầu cụm làm ảnh tham chiếu khi đưa vào Studio")
+        self.sm_attach_ref = QCheckBox("Tự lấy khung ảnh nét nhất từ tờ ảnh làm ảnh tham chiếu")
+        self.sm_attach_ref.setChecked(True)
         l.addWidget(row(self.sm_style, self.sm_attach_ref))
 
-        self.sm_summary = label("Sẵn sàng quét ma trận tờ ảnh.", "muted")
+        self.sm_summary = label("Sẵn sàng quét ma trận tờ ảnh (kết quả tự lưu vào output/ trạng thái Chưa duyệt → Duyệt kịch bản).", "muted")
         l.addWidget(self.sm_summary)
         self.sm_bar = QProgressBar()
         self.sm_bar.setRange(0, 100)
@@ -370,9 +371,10 @@ class AgentsPage(Page):
         self.sm_run_btn = button("Tạo hết prompt từ tờ ảnh", primary=True, icon="sparkles", slot=self.sm_generate)
         self.sm_stop_btn = button("Dừng", slot=self.sm_stop)
         self.sm_stop_btn.setEnabled(False)
+        self.sm_review_btn = button("Mở trang Duyệt kịch bản", icon="file", slot=self.sm_open_review)
         self.sm_copy_btn = button("Chép tất cả prompt", icon="copy", slot=self.sm_copy_all)
-        self.sm_enqueue_btn = button("Đưa hết vào Hàng đợi Studio", icon="play", slot=self.sm_enqueue)
-        l.addWidget(row(self.sm_run_btn, self.sm_stop_btn, self.sm_copy_btn, self.sm_enqueue_btn))
+        self.sm_enqueue_btn = button("Đưa vào Hàng đợi Studio", icon="play", slot=self.sm_enqueue)
+        l.addWidget(row(self.sm_run_btn, self.sm_stop_btn, self.sm_review_btn, self.sm_copy_btn, self.sm_enqueue_btn))
 
         self.sm_table = QTableWidget(0, 4)
         self.sm_table.setHorizontalHeaderLabels(["#", "Vị trí ma trận", "Trạng thái", "Prompt tạo video (nhấp đúp để sửa)"])
@@ -1450,8 +1452,8 @@ class AgentsPage(Page):
             "running": f"Đang tạo prompt {st.get('current_index', 0)}/{total} ({st.get('current_label', '')}) qua {st.get('active_provider', '')}…",
             "stopping": "Đang dừng…",
             "stopped": f"Đã dừng ({done}/{total} prompt).",
-            "completed": f"Hoàn tất {done}/{total} prompt! File JSON: {st.get('output_json', '')}",
-            "completed_with_errors": f"Xong {done}/{total} prompt, {failed} cụm lỗi. File JSON: {st.get('output_json', '')}",
+            "completed": f"Hoàn tất {done}/{total} prompt + ảnh tham chiếu! Đã lưu vào output/ (Chưa duyệt → Duyệt kịch bản): {st.get('output_json', '')}",
+            "completed_with_errors": f"Xong {done}/{total} prompt, {failed} cụm lỗi. Đã lưu output/ (Chưa duyệt): {st.get('output_json', '')}",
             "failed": f"Lỗi: {st.get('error') or 'Không tạo được prompt.'}",
         }
         self.sm_summary.setText(label_map.get(status, status))
@@ -1495,6 +1497,16 @@ class AgentsPage(Page):
                     "first_frame_path": str(cell.data(Qt.UserRole) or "") if cell is not None else "",
                 })
         return items
+
+    def sm_open_review(self):
+        out_file = str((self.sm_state or {}).get("output_json") or "").strip()
+        skills = self.window.pages.get("skills")
+        self.window.show_page("skills")
+        if skills is not None:
+            if out_file and hasattr(skills, "ui"):
+                skills.ui["review_file"] = out_file
+            if hasattr(skills, "_tab_clicked"):
+                skills._tab_clicked("review")
 
     def sm_copy_all(self):
         items = self._sm_collect_table_items()

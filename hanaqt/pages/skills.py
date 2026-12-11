@@ -9,7 +9,7 @@ import re
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QSizePolicy,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMenu, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTextEdit, QToolButton,
                                QVBoxLayout, QWidget)
@@ -1918,6 +1918,18 @@ class SkillsPage(Page):
                     art.set("art", seed=str(entry), caption=short_name)
                     if is_token:
                         load_pixmap(self.api, f"/api/library/image/{entry}", art.set_pixmap)
+                    else:
+                        try:
+                            from pathlib import Path
+                            from PySide6.QtGui import QPixmap
+                            base_dir = Path(str(file)).resolve().parent
+                            cand = (base_dir / str(entry)).resolve()
+                            if cand.is_file() and str(cand).startswith(str(base_dir)):
+                                pm = QPixmap(str(cand))
+                                if not pm.isNull():
+                                    art.set_pixmap(pm)
+                        except OSError:
+                            pass
                     tl.addWidget(art)
                     if editable:
                         rm = QToolButton(art)

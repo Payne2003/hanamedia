@@ -41,6 +41,9 @@ EXACT_PERMISSIONS = {
     "/api/claude/login": "engine_login",
     "/api/claude/unqueue": "create_jobs",
     "/api/claude/characters": "create_jobs",
+    # Cài đặt proxy Muse & kiểm duyệt video (Samwise Sweep SWEEP-05)
+    "/api/settings/muse-proxy": "create_jobs",
+    "/api/video-review/settings": "create_jobs",
 }
 
 # Route chỉ dành cho máy Super Admin (giữ khóa ký gốc)

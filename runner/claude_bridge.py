@@ -46,17 +46,18 @@ Dành cho Claude hoặc Codex khi được yêu cầu "Chạy hanamedia-wildlife
   sheet_matrix_manifest.json (ma trận tờ ảnh: cứ 3 ảnh liên tiếp cột 1–3 rồi cột 4–6, từng hàng từ trên xuống dưới = 1 cảnh / 1 prompt),
   motion.txt, groups.json (gộp cảnh 8–10 giây đúng script Lock 01). Dùng luôn các file này, không cần cài Python /
   opencv. Xem đủ TẤT CẢ các tờ ảnh trong sheets/. Khi chạy chế độ Ma trận Tờ ảnh (3 ảnh = 1 prompt), tạo ĐỦ 1 prompt cho mỗi cụm 3 ảnh không đen trong sheet_matrix_manifest.json, không bỏ sót cụm nào.
-- Ghi kết quả vào output/<ten-ngan>/: Wildlife_Prompts_EN_<ten-ngan>.txt (mỗi dòng một cảnh, dòng N = cảnh N)
-  và hanamedia_<ten-ngan>.json nếu làm được. Tool tự đưa prompt vào hàng đợi Studio khi thấy file.
+- Ghi kết quả BẮT BUỘC vào output/<ten-ngan>/: hanamedia_<ten-ngan>.json (+ Wildlife_Prompts_EN_<ten-ngan>.txt nếu cần).
+  Mọi dự án trong output/ mặc định ở trạng thái CHƯA DUYỆT và đi vào trang Duyệt kịch bản trước khi đưa sang Studio.
   KHÔNG ghi kết quả (phân tích, prompt, hanamedia_*.json, kịch bản) vào input/ — input/ chỉ để đọc video và gói _pack của tool.
-- hanamedia_<ten-ngan>.json: mỗi cảnh trong "scenes" PHẢI có "scene", "duration" (số giây) và "prompt" (tiếng Anh).
+  KHÔNG tạo thêm thư mục thừa bên ngoài input/ và output/<ten-ngan>/ (ảnh tham chiếu để trong output/<ten-ngan>/anh-tham-chieu/).
+- hanamedia_<ten-ngan>.json: mỗi cảnh trong "scenes" PHẢI có "scene", "duration" (số giây), "prompt" (tiếng Anh) và "images" (nếu có ảnh tham chiếu).
 - Cảnh khó (hai con áp sát / giao nhau / bị che / chưa rõ chủ thể, hướng, kết quả tiếp xúc): XIN XEM KỸ, đừng đoán. Đọc
   input/<ten-ngan>_pack/REVIEW.md: ghi review_request.json → HanaMedia trích dải khung liên tiếp (ảnh lớn có giây thật) vào
   review/ + review_status.json → bạn ghi review_conclusions.json (kèm mức chắc chắn). Phân biệt "lao về phía" / "chạm" / "bắt
   giữ"; điểm tiếp xúc bị che = "chưa xác định tiếp xúc". Agent Viết prompt đọc review_handoff.md và giữ đúng mức chắc chắn đó.
 - Trong hanamedia_<ten-ngan>.json thêm "character": tên nhân vật chính (tiếng Việt, vd "Báo mẹ và đàn con") — tool
   dùng để đặt tên thư mục kết quả.
-- Không sửa hay xoá video trong input/. Dự án cũ đã chuyển sang input-done/ (không đọc input-done/). Input/ có thể có NHIỀU
+- Khi dự án xong hoặc có video mới đưa vào, tool tự XÓA HẲN dự án cũ khỏi input/ (không giữ thư mục input-done/). Input/ có thể có NHIỀU
   video khi người dùng gửi hàng loạt: nếu người dùng nêu tên dự án (vd "cho dự án X") thì CHỈ làm video input/X.* và ghi
   kết quả vào output/X/, không đụng các video khác; không nêu tên thì làm video đang có trong input/ (nếu có nhiều video, hỏi lại).
 """
@@ -139,13 +140,13 @@ def input_group(path):
 
 
 def archive_inputs(root, keep=None, source=None, only=None):
-    """Chuyển các dự án cũ trong input/ sang input-done/<ten>/ (không xoá) để Claude / Codex chỉ đọc dự án mới."""
+    """Xóa hẳn các dự án cũ / đã hoàn thành khỏi input/ (KHÔNG tạo hay lưu lại trong thư mục input-done/)."""
     root = Path(root)
-    moved = []
+    removed = []
     try:
         items = list((root / "input").iterdir())
     except OSError:
-        return moved
+        return removed
     for path in items:
         group = input_group(path)
         keeping = group in keep if isinstance(keep, (set, frozenset, list, tuple)) else group == keep
@@ -153,20 +154,27 @@ def archive_inputs(root, keep=None, source=None, only=None):
             continue
         try:
             if source is not None and path.resolve() == Path(source).resolve():
-                continue  # người dùng chọn chính file trong input/: không chuyển đi
+                continue  # người dùng chọn chính file trong input/: không xóa
         except OSError:
             pass
-        destination = root / "input-done" / group
         try:
-            destination.mkdir(parents=True, exist_ok=True)
-            final = destination / path.name
-            if final.exists():
-                final = destination / f"{path.stem} ({time.strftime('%Y%m%d-%H%M%S')}){path.suffix}"
-            shutil.move(str(path), str(final))
-            moved.append(group)
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+            if not path.exists():
+                removed.append(group)
         except OSError:
             continue
-    return sorted(set(moved))
+    # Dọn thư mục input-done cũ nếu đang rỗng (không tạo lại bao giờ)
+    legacy_done = root / "input-done"
+    if legacy_done.is_dir():
+        try:
+            if not any(legacy_done.iterdir()):
+                legacy_done.rmdir()
+        except OSError:
+            pass
+    return sorted(set(removed))
 
 
 MARKER = ".hanamedia-source"
@@ -328,8 +336,8 @@ def has_prompts(path):
 
 
 def archive_finished(folder, settle=60):
-    """Dự án đã có kết quả ở output/ (có prompt, không ghi thêm trong settle giây, không còn yêu cầu xem kỹ) → dọn các file của
-    dự án đó khỏi input/ (chuyển sang input-done/<ten>/ để Thoại phim vẫn tìm được video gốc). Trả về tên dự án đã dọn."""
+    """Dự án đã có kết quả ở output/ (có prompt, không ghi thêm trong settle giây, không còn yêu cầu xem kỹ) → xóa hẳn các file của
+    dự án đó khỏi input/ (KHÔNG chuyển sang input-done/). Trả về tên dự án đã xóa khỏi input/."""
     root = Path(folder).expanduser()
     try:
         groups = {input_group(p) for p in (root / "input").iterdir() if not p.name.startswith(".")}
@@ -425,7 +433,7 @@ def build_pack(source, target, cuts, duration, stop=None, status=lambda text: No
     from . import frames as framelib
     from . import scene_review
     from . import video_tools as video
-    from .reverse_engineer import clock, frame_differences
+    from .reverse_engineer import frame_differences
     target = Path(target)
     if target.exists():
         shutil.rmtree(target, ignore_errors=True)
@@ -471,7 +479,6 @@ def build_pack(source, target, cuts, duration, stop=None, status=lambda text: No
         for item, name in zip(row, names):
             item["slot"] = name
         frame_rows.append({"scene": number + 1, "start": start, "end": end, "valid_frames": valid, "frames": row})
-    per_sheet = SHEET_SCENES * 3
     for sheet, first in enumerate(range(0, total, SHEET_SCENES)):
         group = shots[first:first + SHEET_SCENES]
         name = f"s{sheet + 1:02d}.jpg"

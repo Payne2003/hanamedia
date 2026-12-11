@@ -1956,7 +1956,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(paths, str):
                 paths = [paths]
             folder = Path(store.setting("claude_folder") or bridge.default_folder()).expanduser()
-            out_root = (folder / "output") if body.get("save_to_workspace", True) else None
+            out_root = folder / "output"
             st = sm.start_generate(
                 paths,
                 cols=int(body.get("cols") or 6),
@@ -1967,6 +1967,8 @@ class Handler(BaseHTTPRequestHandler):
                 default_duration=float(body.get("duration") or 8.0),
                 project_name=str(body.get("project_name") or ""),
                 output_root=out_root,
+                workspace_root=folder,
+                on_review_register=lambda p: self.server.skills.review.require(p, "Reviewing", actor="sheet_matrix"),
                 background=body.get("background", True) is not False,
             )
             return self.reply({"ok": True, "state": st})

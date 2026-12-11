@@ -192,11 +192,11 @@ class SkillHTTPTests(unittest.TestCase):
         project.mkdir(parents=True)
         file = project / "hanamedia_cao.json"
         file.write_text(json.dumps(SCRIPT), encoding="utf-8")
-        # chưa mở duyệt, chưa bắt buộc: chạy như cũ
+        # mặc định bắt buộc duyệt: kịch bản mới trong output/ ở trạng thái chưa duyệt và bị chặn vào Studio
         status, data = self.post("/api/claude/read", {"path": str(file)})
-        self.assertEqual(status, 200, data)
-        self.assertEqual(len(data["prompts"]), 2)
-        # mở bản duyệt → chặn
+        self.assertEqual(status, 400, data)
+        self.assertIn("bắt buộc duyệt", data["error"])
+        # mở bản duyệt → vẫn chặn ở trạng thái Reviewing
         self.assertEqual(self.post("/api/skills/review-open", {"file": str(file)})[0], 200)
         status, data = self.post("/api/claude/read", {"path": str(file)})
         self.assertEqual(status, 400)

@@ -242,7 +242,8 @@ class ManualBatchSendTests(unittest.TestCase):
             for n in ("Truyện một", "Truyện hai"):
                 bridge.send(home, source / f"{n}.mp4", keep=names)
             self.assertEqual(sorted(p.name for p in (home / "input").glob("*.mp4")), sorted(f"{n}.mp4" for n in names))
-            self.assertTrue(list((home / "input-done" / old["name"]).glob("*.mp4")))  # dự án cũ chuyển sang input-done
+            self.assertFalse((home / "input-done").exists())  # dự án cũ bị xóa hẳn, không tạo input-done/
+            self.assertFalse((home / "input" / f"{old['name']}.mp4").exists())
             self.assertEqual(sorted(p["name"] for p in bridge.pending(home)), sorted(names))
             single = bridge.send(home, source / "Cũ.mp4")  # gửi một video như trước: dọn các dự án khác
             self.assertEqual([p.name for p in (home / "input").glob("*.mp4")], [f"{single['name']}.mp4"])

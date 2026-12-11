@@ -98,7 +98,6 @@ class TestSheetMatrixPromptEngine(unittest.TestCase):
             self.assertEqual(g["sheet_path"], str(sheet_path.resolve()))
 
     def test_generate_all_prompts_1_to_1_with_continuity_and_clean_output(self):
-        sheet_path = _make_contact_sheet(self.root / "sheets" / "s01.jpg", rows=2, cols=6, active_groups=4)
         reg = ProviderAdapterRegistry(self.root / "data")
         mgr = SheetMatrixManager(self.root / "data", provider_registry=reg)
 
@@ -112,45 +111,47 @@ class TestSheetMatrixPromptEngine(unittest.TestCase):
             idx = len(seen_user_prompts) + 1
             seen_user_prompts.append(user_prompt)
             seen_images.append(len(image_bytes or b""))
-            # Include a forbidden header to verify sanitizer strips it cleanly
+            payload_obj = {
+                "prompt": (
+                    f"SCENE {idx} | Duration 8s | Snow leopard on a steep rocky ridge, medium tracking shot, realistic like BBC. "
+                    f"1. The snow leopard crouches low in frame one of cell {idx}. "
+                    f"2. It lunges forward rapidly across the rocks. "
+                    f"3. Dust flies as it lands cleanly."
+                ),
+                "best_ref_frame": 2,
+                "subject": "snow leopard",
+                "action_summary": f"leopard leaps across ridge in scene {idx}",
+                "camera": "medium tracking shot",
+            }
             return {
                 "ok": True,
                 "provider_id": "gemini",
-                "content": json.dumps({
-                    "prompt": (
-                        f"SCENE {idx} | Duration 8s | Snow leopard on a steep rocky ridge, medium tracking shot, realistic like BBC. "
-                        f"1. The snow leopard crouches low in frame one of cell {idx}. "
-                        f"2. It lunges forward rapidly across the rocks. "
-                        f"3. Dust flies as it lands cleanly."
-                    ),
-                    "subject": "snow leopard",
-                    "action_summary": f"leopard leaps across ridge in scene {idx}",
-                    "camera": "medium tracking shot",
-                }),
-                "parsed": {
-                    "prompt": (
-                        f"SCENE {idx} | Duration 8s | Snow leopard on a steep rocky ridge, medium tracking shot, realistic like BBC. "
-                        f"1. The snow leopard crouches low in frame one of cell {idx}. "
-                        f"2. It lunges forward rapidly across the rocks. "
-                        f"3. Dust flies as it lands cleanly."
-                    ),
-                    "subject": "snow leopard",
-                    "action_summary": f"leopard leaps across ridge in scene {idx}",
-                    "camera": "medium tracking shot",
-                },
+                "content": json.dumps(payload_obj),
+                "parsed": payload_obj,
             }
+
+        # Place the sheet inside workspace/input/leopard_pack/sheets/ to test auto input cleanup + ScriptReview Reviewing!
+        ws = self.root / "HanaMedia"
+        pack_sheet = _make_contact_sheet(ws / "input" / "leopard_pack" / "sheets" / "s01.jpg", rows=2, cols=6, active_groups=4)
+        (ws / "input" / "leopard.mp4").write_bytes(b"fake-video")
+        (ws / "input" / "leopard_cuts.txt").write_text("4.0\n8.0\n", encoding="utf-8")
+
+        from runner.skillcenter.script_review import ScriptReview
+        review = ScriptReview(lambda: ws)
 
         with mock.patch.object(reg, "list_providers", side_effect=fake_list_providers), \
              mock.patch.object(reg, "invoke_structured", side_effect=fake_invoke):
             st = mgr.start_generate(
-                [sheet_path],
+                [pack_sheet],
                 cols=6,
                 rows=0,
                 frames_per_prompt=3,
                 provider="auto",
                 style_hint="BBC wildlife documentary",
                 project_name="Leopard Sheet",
-                output_root=self.root / "output",
+                output_root=ws / "output",
+                workspace_root=ws,
+                on_review_register=lambda p: review.require(p, "Reviewing", actor="sheet_matrix"),
                 background=False,
             )
 
@@ -158,21 +159,30 @@ class TestSheetMatrixPromptEngine(unittest.TestCase):
         self.assertEqual(st["total"], 4)
         self.assertEqual(st["done"], 4)
         self.assertEqual(st["failed"], 0)
-        # All 4 calls received real JPEG image bytes and continuity context from prompt 2 onward
+        self.assertEqual(st["review_state"], "Reviewing")
         self.assertTrue(all(sz > 500 for sz in seen_images))
         self.assertIn("Continuity from previous scene", seen_user_prompts[1])
-        # Sanitizer stripped "SCENE n | Duration 8s |"
-        for r in st["results"]:
-            self.assertNotIn("SCENE ", r["prompt"])
-            self.assertNotIn("Duration 8s", r["prompt"])
-            self.assertIn("Snow leopard", r["prompt"])
 
         out_json = Path(st["output_json"])
         out_txt = Path(st["output_txt"])
         self.assertTrue(out_json.is_file())
         self.assertTrue(out_txt.is_file())
+        self.assertEqual(review.status(out_json), "Reviewing")  # Bắt buộc ở trạng thái Chưa duyệt!
+
+        # Verify every scene carries its auto-extracted reference image inside output/<slug>/anh-tham-chieu/
         data = json.loads(out_json.read_text(encoding="utf-8"))
         self.assertEqual(len(data["scenes"]), 4)
+        for idx, sc in enumerate(data["scenes"], start=1):
+            self.assertNotIn("SCENE ", sc["prompt"])
+            self.assertNotIn("Duration 8s", sc["prompt"])
+            self.assertEqual(sc["best_ref_frame"], 2)
+            self.assertEqual(sc["images"], [f"anh-tham-chieu/scene_{idx:03d}.jpg"])
+            self.assertTrue((out_json.parent / sc["images"][0]).is_file())
+
+        # Verify processed input project was deleted permanently and input-done/ was NEVER created!
+        self.assertFalse((ws / "input" / "leopard.mp4").exists())
+        self.assertFalse((ws / "input" / "leopard_pack").exists())
+        self.assertFalse((ws / "input-done").exists())
         self.assertEqual(len(out_txt.read_text(encoding="utf-8").strip().splitlines()), 4)
 
     def test_refuses_fake_prompts_when_no_provider_available(self):
@@ -194,13 +204,15 @@ class TestSheetMatrixPromptEngine(unittest.TestCase):
         self.assertEqual(mf["groups"][14]["sheet"], "s02.jpg")
         self.assertEqual((mf["groups"][14]["row"], mf["groups"][14]["col_start"], mf["groups"][14]["col_end"]), (1, 1, 3))
 
-        # Built-in V3 skill & agent rules & RBAC
+        # Built-in V3 skill & agent rules & RBAC (including Samwise Sweep SWEEP-05 guards)
         ids = {s["skill_id"] for s in builtin_skills_v3()}
         self.assertIn("sheet-matrix-prompt-v3", ids)
         self.assertIn("sheet_matrix", agent_rules.BLOCKS)
         self.assertIn("Ma trận Tờ ảnh", agent_rules.render("writer"))
         self.assertEqual(authz.required_permission("POST", "/api/sheet-matrix/generate"), "create_jobs")
         self.assertEqual(authz.required_permission("POST", "/api/sheet-matrix/enqueue"), "create_jobs")
+        self.assertEqual(authz.required_permission("POST", "/api/settings/muse-proxy"), "create_jobs")
+        self.assertEqual(authz.required_permission("POST", "/api/video-review/settings"), "create_jobs")
 
 
 if __name__ == "__main__":

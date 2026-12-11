@@ -68,7 +68,9 @@ __all__ = [
     "build_subtitles_from_alignments",
     "builtin_capcut_skills",
     "compute_style_similarity",
+    "create_capcut_draft",
     "desktop_environment_status",
+    "detect_capcut_drafts_root",
     "detect_dependency_deadlock",
     "final_review_v2",
     "inspect_quality_v2",
@@ -77,4 +79,5 @@ __all__ = [
     "parse_subtitle_file",
     "read_system_monitor",
     "validate_edl_v2",
+    "write_srt",
 ]
