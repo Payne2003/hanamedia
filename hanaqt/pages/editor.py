@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -94,30 +94,275 @@ class _ShortcutFilter(QObject):
         return False
 
 
+EDITOR_DARK_QSS = """
+QWidget#editorRoot {
+    background: #0A0D12;
+    color: #E6EDF3;
+}
+QWidget#editorRoot QFrame, QWidget#editorRoot QWidget {
+    color: #E6EDF3;
+}
+QWidget#editorRoot QLabel, QWidget#editorRoot QLabel#h3 {
+    color: #E6EDF3;
+    background: transparent;
+}
+QWidget#editorRoot QPushButton, QWidget#editorRoot QToolButton, QWidget#editorRoot QPushButton#small {
+    background: #171C26;
+    color: #E2E8F0;
+    border: 1px solid #283142;
+    border-radius: 7px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QWidget#editorRoot QPushButton:hover, QWidget#editorRoot QToolButton:hover, QWidget#editorRoot QPushButton#small:hover {
+    background: #222938;
+    border-color: #3B4963;
+    color: #FFFFFF;
+}
+QWidget#editorRoot QPushButton:checked, QWidget#editorRoot QPushButton#small:checked {
+    background: #1D2C49;
+    border-color: #3B82F6;
+    color: #93C5FD;
+}
+QWidget#editorRoot QPushButton:disabled, QWidget#editorRoot QPushButton#small:disabled {
+    background: #11151E;
+    color: #4B5563;
+    border-color: #1B212E;
+}
+QWidget#editorRoot QPushButton#edPrimary, QWidget#editorRoot QPushButton#primary {
+    background: #2563EB;
+    color: #FFFFFF;
+    border: 1px solid #3B82F6;
+}
+QWidget#editorRoot QPushButton#edPrimary:hover, QWidget#editorRoot QPushButton#primary:hover {
+    background: #1D4ED8;
+}
+QWidget#editorRoot QPushButton#edApprove {
+    background: #172554;
+    color: #93C5FD;
+    border: 1px solid #2563EB;
+    border-radius: 16px;
+    padding: 6px 14px;
+    font-weight: 700;
+}
+QWidget#editorRoot QPushButton#edApprove:hover {
+    background: #1E3A8A;
+    color: #FFFFFF;
+}
+QWidget#editorRoot QPushButton#edNoteBtn {
+    background: #1B180D;
+    color: #FACC15;
+    border: 1px solid #854D0E;
+    border-radius: 8px;
+    padding: 4px 12px;
+}
+QWidget#editorRoot QPushButton#edNoteBtn:hover {
+    background: #2B240F;
+    border-color: #CA8A04;
+}
+QWidget#editorRoot QPushButton#edGhost {
+    background: transparent;
+    color: #CBD5E1;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 3px 6px;
+    font-size: 14px;
+}
+QWidget#editorRoot QPushButton#edGhost:hover {
+    background: #1C2331;
+    color: #FFFFFF;
+}
+QWidget#editorRoot QPushButton#edPlayCircle {
+    background: #FFFFFF;
+    color: #0B0E15;
+    border: none;
+    border-radius: 17px;
+    font-size: 14px;
+    font-weight: 800;
+    padding: 0px;
+}
+QWidget#editorRoot QPushButton#edPlayCircle:hover {
+    background: #E2E8F0;
+}
+QWidget#editorRoot QPushButton#edSendRound {
+    background: #2563EB;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 14px;
+    font-size: 14px;
+    font-weight: 800;
+    padding: 0px;
+}
+QWidget#editorRoot QPushButton#edSendRound:hover {
+    background: #3B82F6;
+}
+QWidget#editorRoot QPushButton#edSendRound:disabled {
+    background: #1E2430;
+    color: #4B5563;
+}
+QWidget#editorRoot QComboBox {
+    background: #151A24;
+    color: #E6EDF3;
+    border: 1px solid #283142;
+    border-radius: 7px;
+    padding: 4px 10px;
+    font-size: 12px;
+    min-height: 22px;
+}
+QWidget#editorRoot QComboBox:hover {
+    border-color: #3B82F6;
+}
+QWidget#editorRoot QComboBox::drop-down {
+    border: none;
+    width: 18px;
+}
+QWidget#editorRoot QComboBox QAbstractItemView {
+    background: #141923;
+    color: #E6EDF3;
+    border: 1px solid #2D3748;
+    selection-background-color: #1E3A8A;
+    selection-color: #FFFFFF;
+}
+QWidget#editorRoot QLineEdit, QWidget#editorRoot QPlainTextEdit,
+QWidget#editorRoot QSpinBox, QWidget#editorRoot QDoubleSpinBox {
+    background: #11151E;
+    color: #F1F5F9;
+    border: 1px solid #263044;
+    border-radius: 7px;
+    padding: 5px 8px;
+    font-size: 12px;
+}
+QWidget#editorRoot QLineEdit:focus, QWidget#editorRoot QPlainTextEdit:focus {
+    border-color: #3B82F6;
+}
+QWidget#editorRoot QCheckBox {
+    color: #CBD5E1;
+    spacing: 6px;
+    background: transparent;
+}
+QWidget#editorRoot QTabWidget::pane {
+    border: none;
+    background: transparent;
+}
+QWidget#editorRoot QTabBar {
+    background: transparent;
+}
+QWidget#editorRoot QTabBar::tab {
+    background: transparent;
+    color: #8B949E;
+    border: none;
+    border-radius: 7px;
+    padding: 5px 10px;
+    margin-right: 3px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QWidget#editorRoot QTabBar::tab:hover {
+    color: #E6EDF3;
+    background: #161C27;
+}
+QWidget#editorRoot QTabBar::tab:selected {
+    background: #1E2533;
+    color: #FFFFFF;
+}
+QWidget#editorRoot QScrollArea {
+    background: transparent;
+    border: none;
+}
+QWidget#editorRoot QScrollBar:vertical, QWidget#editorRoot QScrollBar:horizontal {
+    background: #0D1017;
+    width: 8px;
+    height: 8px;
+    margin: 0px;
+}
+QWidget#editorRoot QScrollBar::handle:vertical, QWidget#editorRoot QScrollBar::handle:horizontal {
+    background: #283142;
+    border-radius: 4px;
+    min-height: 24px;
+    min-width: 24px;
+}
+QWidget#editorRoot QScrollBar::add-line, QWidget#editorRoot QScrollBar::sub-line {
+    width: 0px;
+    height: 0px;
+}
+QWidget#editorRoot QSlider::groove:horizontal {
+    height: 4px;
+    background: #242C3D;
+    border-radius: 2px;
+}
+QWidget#editorRoot QSlider::handle:horizontal {
+    width: 12px;
+    height: 12px;
+    margin: -4px 0;
+    border-radius: 6px;
+    background: #E2E8F0;
+}
+QWidget#editorRoot QProgressBar {
+    background: #151A24;
+    border: 1px solid #263044;
+    border-radius: 5px;
+    text-align: center;
+    color: #E2E8F0;
+    height: 14px;
+    font-size: 10px;
+}
+QWidget#editorRoot QProgressBar::chunk {
+    background: #3B82F6;
+    border-radius: 4px;
+}
+QWidget#editorRoot QSplitter::handle {
+    background: #161C28;
+    width: 3px;
+    height: 3px;
+}
+"""
+
+
+class _ChatComposerEdit(QPlainTextEdit):
+    """Chat input that sends on Enter and inserts newline on Shift+Enter."""
+
+    sendRequested = Signal()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not (event.modifiers() & Qt.ShiftModifier):
+            self.sendRequested.emit()
+            return
+        super().keyPressEvent(event)
+
+
 class EditorPage(Page):
     key = "editor"
     title = "AI Video Editor"
 
     def __init__(self, window):
         super().__init__(window)
+        self.setObjectName("editorRoot")
+        self.setStyleSheet(EDITOR_DARK_QSS)
+
         self.project_id: str = ""
         self.project: dict[str, Any] | None = None
         self.capabilities: dict[str, Any] = {}
         self.selected_clip_ids: list[str] = []
         self.clipboard_clips: list[dict[str, Any]] = []
+        self.chat_attachments: list[str] = []
         self.playhead: float = 0.0
+        self.playback_rate: float = 1.0
         self.playing: bool = False
         self._last_tick: float = 0.0
         self._preview_busy: bool = False
+        self._active_media_clip_id: str = ""
+        self._active_media_src: str = ""
         self._export_job_id: str = ""
         self._online_results: list[dict[str, Any]] = []
         self._inspector_guard: bool = False
         self._media_player = None
         self._audio_output = None
+        self._video_sink = None
         self._init_audio_player()
 
         # Timers (cleanly stopped on hide)
-        self.play_timer = QTimer(self, interval=60, timeout=self._on_play_tick)
+        self.play_timer = QTimer(self, interval=33, timeout=self._on_play_tick)
         self.agent_poll_timer = QTimer(self, interval=1200, timeout=self._poll_agent_run)
         self.export_poll_timer = QTimer(self, interval=900, timeout=self._poll_export_job)
 
@@ -131,62 +376,81 @@ class EditorPage(Page):
 
     def _init_audio_player(self):
         try:
-            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
             self._audio_output = QAudioOutput(self)
             self._audio_output.setVolume(0.8)
             self._media_player = QMediaPlayer(self)
             self._media_player.setAudioOutput(self._audio_output)
+            self._video_sink = QVideoSink(self)
+            self._media_player.setVideoSink(self._video_sink)
+            self._video_sink.videoFrameChanged.connect(self._on_video_frame)
         except Exception:
             self._media_player = None
             self._audio_output = None
+            self._video_sink = None
+
+    def _on_video_frame(self, frame):
+        try:
+            if frame is not None and frame.isValid():
+                img = frame.toImage()
+                if not img.isNull():
+                    self.preview_canvas.set_frame_image(img)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ UI Construction
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 6, 8, 6)
+        root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(6)
 
-        # 1. TOP BAR (Project + Draft Review Banner + Panel Toggles + Export)
+        # 1. TOP BAR (Project + OC-style Draft Review Progress Banner + Panel Toggles + Export)
         top_bar = QFrame()
         top_bar.setObjectName("editorTopBar")
         top_bar.setStyleSheet(
-            "#editorTopBar { background: #121722; border: 1px solid #242D40; border-radius: 8px; }"
+            "#editorTopBar { background: #10131A; border: 1px solid #1E2433; border-radius: 10px; }"
         )
         tb = QHBoxLayout(top_bar)
         tb.setContentsMargins(10, 6, 10, 6)
         tb.setSpacing(8)
 
         self.proj_combo = QComboBox()
-        self.proj_combo.setMinimumWidth(170)
+        self.proj_combo.setMinimumWidth(155)
         self.proj_combo.currentIndexChanged.connect(self._on_project_selected)
         tb.addWidget(self.proj_combo)
 
-        self.new_proj_btn = button("+ Dự án mới", slot=self.create_new_project)
-        self.new_proj_btn.setObjectName("small")
+        self.new_proj_btn = QPushButton("+ Video mới")
+        self.new_proj_btn.clicked.connect(self.create_new_project)
         tb.addWidget(self.new_proj_btn)
 
-        # Draft status banner (matches OC Video Editor reference)
+        # Draft status banner (matching OC Video Editor reference)
         self.draft_banner = QFrame()
-        self.draft_banner.setStyleSheet("background: #1B2436; border: 1px solid #2E3B56; border-radius: 6px;")
+        self.draft_banner.setObjectName("draftBanner")
+        self.draft_banner.setStyleSheet("#draftBanner { background: #141923; border: 1px solid #232B3D; border-radius: 8px; }")
         dbl = QHBoxLayout(self.draft_banner)
-        dbl.setContentsMargins(8, 3, 8, 3)
-        dbl.setSpacing(6)
+        dbl.setContentsMargins(10, 3, 8, 3)
+        dbl.setSpacing(8)
         self.draft_status_lbl = QLabel("● Bản chính")
-        self.draft_status_lbl.setStyleSheet("color: #E2E8F0; font-size: 11px; font-weight: 600; background: transparent;")
+        self.draft_status_lbl.setStyleSheet("color: #E2E8F0; font-size: 11px; font-weight: 700; background: transparent;")
         dbl.addWidget(self.draft_status_lbl)
 
+        self.draft_hint_lbl = QLabel("Chọn bản nháp để xem, sau đó nhấn Xuất video.")
+        self.draft_hint_lbl.setStyleSheet("color: #8B949E; font-size: 11px; background: transparent;")
+        dbl.addWidget(self.draft_hint_lbl, 1)
+
         self.draft_combo = QComboBox()
-        self.draft_combo.setMinimumWidth(135)
+        self.draft_combo.setMinimumWidth(130)
         self.draft_combo.currentIndexChanged.connect(self._on_draft_switched)
         dbl.addWidget(self.draft_combo)
 
-        self.approve_draft_btn = button("✓ Duyệt bản này", primary=True, slot=self.approve_active_draft)
-        self.approve_draft_btn.setObjectName("small")
+        self.approve_draft_btn = QPushButton("✓ Phê duyệt")
+        self.approve_draft_btn.setObjectName("edApprove")
+        self.approve_draft_btn.clicked.connect(self.approve_active_draft)
         self.approve_draft_btn.hide()
         dbl.addWidget(self.approve_draft_btn)
 
-        self.discard_draft_btn = button("Bỏ nháp", slot=self.discard_active_draft)
-        self.discard_draft_btn.setObjectName("small")
+        self.discard_draft_btn = QPushButton("Bỏ nháp")
+        self.discard_draft_btn.clicked.connect(self.discard_active_draft)
         self.discard_draft_btn.hide()
         dbl.addWidget(self.discard_draft_btn)
         tb.addWidget(self.draft_banner, 1)
@@ -204,42 +468,46 @@ class EditorPage(Page):
         ):
             btn.setCheckable(True)
             btn.setChecked(True)
-            btn.setObjectName("small")
             btn.toggled.connect(lambda checked, k=key: self.set_panel_visible(k, checked))
             tb.addWidget(btn)
 
-        self.export_btn = button("Xuất video MP4", primary=True, icon="upload", slot=self.export_video_dialog)
+        self.export_btn = QPushButton("⬆ Xuất video")
+        self.export_btn.setObjectName("edPrimary")
+        self.export_btn.clicked.connect(self.export_video_dialog)
         tb.addWidget(self.export_btn)
         root.addWidget(top_bar)
 
-        # 2. MAIN VERTICAL SPLITTER (Top Workspace / Bottom Timeline)
+        # 2. MAIN HORIZONTAL SPLIT (Left AI Chat | Right Studio Workspace matching image_3.png!)
+        self.main_h_splitter = QSplitter(Qt.Horizontal)
+
+        # 2A. LEFT PANEL: AI Chat, Timecode Notes, Transcript & Progress (full height like image_3.png!)
+        self.ai_panel = self._build_ai_panel()
+        self.main_h_splitter.addWidget(self.ai_panel)
+
+        # 2B. RIGHT STUDIO: Top (Library + Preview + Inspector) / Bottom (Timeline)
         self.v_splitter = QSplitter(Qt.Vertical)
         self.h_splitter = QSplitter(Qt.Horizontal)
 
-        # 2A. LEFT PANEL: AI Chat, Timecode Notes & Progress
-        self.ai_panel = self._build_ai_panel()
-        self.h_splitter.addWidget(self.ai_panel)
-
-        # 2B. RESOURCE LIBRARY PANEL (CapCut-style)
         self.library_panel = self._build_library_panel()
         self.h_splitter.addWidget(self.library_panel)
 
-        # 2C. CENTER PREVIEW MONITOR
         self.preview_panel = self._build_preview_panel()
         self.h_splitter.addWidget(self.preview_panel)
 
-        # 2D. RIGHT PROPERTIES INSPECTOR
         self.inspector_panel = self._build_inspector_panel()
         self.h_splitter.addWidget(self.inspector_panel)
 
-        self.h_splitter.setSizes([310, 310, 480, 240])
+        self.h_splitter.setSizes([250, 560, 230])
         self.v_splitter.addWidget(self.h_splitter)
 
         # 3. BOTTOM TIMELINE + TOOLBAR
         self.timeline_panel = self._build_timeline_panel()
         self.v_splitter.addWidget(self.timeline_panel)
-        self.v_splitter.setSizes([430, 310])
-        root.addWidget(self.v_splitter, 1)
+        self.v_splitter.setSizes([410, 310])
+
+        self.main_h_splitter.addWidget(self.v_splitter)
+        self.main_h_splitter.setSizes([340, 1020])
+        root.addWidget(self.main_h_splitter, 1)
 
         # Export progress bar (shown only while exporting)
         self.export_bar_wrap = QFrame()
@@ -249,8 +517,8 @@ class EditorPage(Page):
         self.export_lbl = QLabel("Đang xuất MP4…")
         self.export_bar = QProgressBar()
         self.export_bar.setRange(0, 100)
-        self.export_cancel_btn = button("Hủy xuất", slot=self.cancel_export)
-        self.export_cancel_btn.setObjectName("small")
+        self.export_cancel_btn = QPushButton("Hủy xuất")
+        self.export_cancel_btn.clicked.connect(self.cancel_export)
         ebl.addWidget(self.export_lbl, 1)
         ebl.addWidget(self.export_bar, 1)
         ebl.addWidget(self.export_cancel_btn)
@@ -259,75 +527,142 @@ class EditorPage(Page):
 
     def _build_ai_panel(self) -> QFrame:
         panel = QFrame()
-        panel.setMinimumWidth(250)
-        panel.setStyleSheet("QFrame { background: #111520; border: 1px solid #222B3E; border-radius: 8px; }")
+        panel.setMinimumWidth(290)
+        panel.setStyleSheet("QFrame#aiPanelRoot { background: #0E1117; border: 1px solid #1D2330; border-radius: 10px; }")
+        panel.setObjectName("aiPanelRoot")
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(8, 8, 8, 8)
-        lay.setSpacing(6)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(8)
 
-        head = QHBoxLayout()
-        head.addWidget(label("Trợ lý AI Dựng Video", "h3"))
-        self.agent_combo = QComboBox()
-        self.agent_combo.addItem("Claude Code", "claude")
-        self.agent_combo.addItem("Codex CLI", "codex")
-        self.agent_combo.currentIndexChanged.connect(self._update_agent_status_banner)
-        head.addWidget(self.agent_combo)
-        lay.addLayout(head)
-
-        self.agent_status_lbl = QLabel("Đang kiểm tra trạng thái CLI…")
+        # Compact CLI status pill
+        self.agent_status_lbl = QLabel("● Đang kiểm tra trạng thái CLI…")
         self.agent_status_lbl.setWordWrap(True)
-        self.agent_status_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; padding: 4px 6px; background: #0C1018; border-radius: 5px;")
+        self.agent_status_lbl.setStyleSheet(
+            "color: #94A3B8; font-size: 11px; padding: 5px 8px; background: #131822; border: 1px solid #1F2736; border-radius: 7px;"
+        )
         lay.addWidget(self.agent_status_lbl)
 
+        # 4 clean pill tabs matching image_5.png: Trò chuyện | Ghi chú | Bản ghi | Tiến độ
         self.ai_tabs = QTabWidget()
 
         # Tab 1: Trò chuyện
         chat_tab = QWidget()
         cl = QVBoxLayout(chat_tab)
-        cl.setContentsMargins(4, 4, 4, 4)
-        cl.setSpacing(6)
+        cl.setContentsMargins(0, 6, 0, 0)
+        cl.setSpacing(8)
+
         self.chat_scroll = QScrollArea()
         self.chat_scroll.setWidgetResizable(True)
         self.chat_scroll.setFrameShape(QFrame.NoFrame)
         self.chat_host = QWidget()
+        self.chat_host.setStyleSheet("background: transparent;")
         self.chat_lay = QVBoxLayout(self.chat_host)
-        self.chat_lay.setContentsMargins(2, 2, 2, 2)
-        self.chat_lay.setSpacing(8)
+        self.chat_lay.setContentsMargins(2, 2, 4, 2)
+        self.chat_lay.setSpacing(10)
         self.chat_lay.addStretch(1)
         self.chat_scroll.setWidget(self.chat_host)
         cl.addWidget(self.chat_scroll, 1)
 
-        self.chat_input = QPlainTextEdit()
-        self.chat_input.setPlaceholderText("Giao việc bằng tiếng Việt… VD: Dựng short 9:16, bỏ khoảng lặng đầu, thêm tiêu đề ở giây 1 và giảm nhạc nền dưới giọng.")
-        self.chat_input.setFixedHeight(68)
-        cl.addWidget(self.chat_input)
+        # Upgraded OC-style Composer Box (Attachments + Input + Model Picker + Timecode + Send/Stop)
+        composer = QFrame()
+        composer.setObjectName("chatComposer")
+        composer.setStyleSheet(
+            "#chatComposer { background: #141821; border: 1px solid #283144; border-radius: 14px; }"
+        )
+        cpl = QVBoxLayout(composer)
+        cpl.setContentsMargins(10, 8, 10, 8)
+        cpl.setSpacing(6)
 
-        chat_btns = QHBoxLayout()
-        self.send_ai_btn = button("Gửi AI dựng nháp", primary=True, icon="sparkles", slot=self.send_ai_chat)
-        self.stop_ai_btn = button("Dừng", slot=self.stop_ai_chat)
-        self.stop_ai_btn.setEnabled(False)
-        chat_btns.addWidget(self.send_ai_btn, 1)
-        chat_btns.addWidget(self.stop_ai_btn)
-        cl.addLayout(chat_btns)
+        # Pending attachments chips strip
+        self.attach_strip = QWidget()
+        self.attach_strip.setStyleSheet("background: transparent;")
+        self.attach_lay = QHBoxLayout(self.attach_strip)
+        self.attach_lay.setContentsMargins(0, 0, 0, 0)
+        self.attach_lay.setSpacing(4)
+        self.attach_lay.addStretch(1)
+        self.attach_strip.hide()
+        cpl.addWidget(self.attach_strip)
+
+        self.chat_input = _ChatComposerEdit()
+        self.chat_input.setPlaceholderText("Gửi tin nhắn để tiếp tục phiên này… (Enter để gửi, Shift+Enter xuống dòng)")
+        self.chat_input.setFixedHeight(60)
+        self.chat_input.setStyleSheet(
+            "QPlainTextEdit { background: transparent; border: none; color: #F1F5F9; font-size: 12px; padding: 2px; }"
+        )
+        self.chat_input.sendRequested.connect(self.send_ai_chat)
+        cpl.addWidget(self.chat_input)
+
+        # Composer footer: + Attach | 🕒 Timecode | Agent | Model | Stop / Send
+        c_row = QHBoxLayout()
+        c_row.setSpacing(5)
+
+        self.attach_btn = QPushButton("+")
+        self.attach_btn.setObjectName("edGhost")
+        self.attach_btn.setFixedSize(28, 28)
+        self.attach_btn.setToolTip("Đính kèm tệp (video, ảnh, âm thanh, kịch bản .txt/.md/.srt/.json)")
+        self.attach_btn.clicked.connect(self.pick_chat_attachments)
+        c_row.addWidget(self.attach_btn)
+
+        self.insert_tc_btn = QPushButton("🕒")
+        self.insert_tc_btn.setObjectName("edGhost")
+        self.insert_tc_btn.setFixedSize(28, 28)
+        self.insert_tc_btn.setToolTip("Chèn mốc thời gian playhead hiện tại vào tin nhắn")
+        self.insert_tc_btn.clicked.connect(self.insert_playhead_into_chat)
+        c_row.addWidget(self.insert_tc_btn)
+
+        self.agent_combo = QComboBox()
+        self.agent_combo.addItem("Claude Code", "claude")
+        self.agent_combo.addItem("Codex", "codex")
+        self.agent_combo.addItem("Gemini CLI", "gemini")
+        self.agent_combo.setMinimumWidth(96)
+        self.agent_combo.currentIndexChanged.connect(self._on_agent_changed)
+        c_row.addWidget(self.agent_combo)
+
+        self.model_combo = QComboBox()
+        self.model_combo.setEditable(True)
+        self.model_combo.setMinimumWidth(104)
+        self.model_combo.setToolTip("Chọn hoặc nhập model AI dùng cho lượt chat này")
+        self.model_combo.addItem("Mặc định", "")
+        c_row.addWidget(self.model_combo, 1)
+
+        self.stop_ai_btn = QPushButton("■")
+        self.stop_ai_btn.setFixedSize(28, 28)
+        self.stop_ai_btn.setToolTip("Dừng lượt AI đang chạy")
+        self.stop_ai_btn.clicked.connect(self.stop_ai_chat)
+        self.stop_ai_btn.hide()
+        c_row.addWidget(self.stop_ai_btn)
+
+        self.send_ai_btn = QPushButton("↑")
+        self.send_ai_btn.setObjectName("edSendRound")
+        self.send_ai_btn.setFixedSize(28, 28)
+        self.send_ai_btn.setToolTip("Gửi yêu cầu dựng bản nháp cho AI")
+        self.send_ai_btn.clicked.connect(self.send_ai_chat)
+        c_row.addWidget(self.send_ai_btn)
+
+        cpl.addLayout(c_row)
+        cl.addWidget(composer)
         self.ai_tabs.addTab(chat_tab, "Trò chuyện")
 
         # Tab 2: Ghi chú (Timecode notes)
         notes_tab = QWidget()
         nl = QVBoxLayout(notes_tab)
-        nl.setContentsMargins(4, 4, 4, 4)
+        nl.setContentsMargins(0, 6, 0, 0)
         nl.setSpacing(6)
         add_note_row = QHBoxLayout()
         self.note_input = QLineEdit()
         self.note_input.setPlaceholderText("Ghi chú tại mốc playhead hiện tại…")
         self.note_input.returnPressed.connect(self.add_note_from_input)
         add_note_row.addWidget(self.note_input, 1)
-        add_note_row.addWidget(button("+ Thêm", slot=self.add_note_from_input))
+        add_n_btn = QPushButton("+ Thêm")
+        add_n_btn.clicked.connect(self.add_note_from_input)
+        add_note_row.addWidget(add_n_btn)
         nl.addLayout(add_note_row)
 
         self.notes_scroll = QScrollArea()
         self.notes_scroll.setWidgetResizable(True)
         self.notes_scroll.setFrameShape(QFrame.NoFrame)
         self.notes_host = QWidget()
+        self.notes_host.setStyleSheet("background: transparent;")
         self.notes_lay = QVBoxLayout(self.notes_host)
         self.notes_lay.setSpacing(6)
         self.notes_lay.addStretch(1)
@@ -335,10 +670,20 @@ class EditorPage(Page):
         nl.addWidget(self.notes_scroll, 1)
         self.ai_tabs.addTab(notes_tab, "Ghi chú")
 
-        # Tab 3: Tiến độ
+        # Tab 3: Bản ghi (Nhật ký lệnh & phiên bản nháp)
+        log_tab = QWidget()
+        ll = QVBoxLayout(log_tab)
+        ll.setContentsMargins(0, 6, 0, 0)
+        self.draft_log_box = QPlainTextEdit()
+        self.draft_log_box.setReadOnly(True)
+        self.draft_log_box.setPlaceholderText("Bản ghi các phiên bản nháp và lệnh chỉnh sửa đã áp dụng sẽ hiện ở đây…")
+        ll.addWidget(self.draft_log_box, 1)
+        self.ai_tabs.addTab(log_tab, "Bản ghi")
+
+        # Tab 4: Tiến độ
         prog_tab = QWidget()
         pl = QVBoxLayout(prog_tab)
-        pl.setContentsMargins(4, 4, 4, 4)
+        pl.setContentsMargins(0, 6, 0, 0)
         self.ai_prog_bar = QProgressBar()
         self.ai_prog_bar.setRange(0, 100)
         pl.addWidget(self.ai_prog_bar)
@@ -455,7 +800,7 @@ class EditorPage(Page):
 
     def _build_preview_panel(self) -> QFrame:
         panel = QFrame()
-        panel.setStyleSheet("QFrame { background: #0B0E15; border: 1px solid #222B3E; border-radius: 8px; }")
+        panel.setStyleSheet("QFrame { background: #090C11; border: 1px solid #1C2331; border-radius: 10px; }")
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
@@ -463,42 +808,57 @@ class EditorPage(Page):
         self.preview_canvas = PreviewCanvasWidget()
         self.preview_canvas.clipSelected.connect(self._on_canvas_clip_selected)
         self.preview_canvas.textMoved.connect(self._on_preview_text_moved)
+        self.preview_canvas.playToggled.connect(self.toggle_play)
         lay.addWidget(self.preview_canvas, 1)
 
-        # Transport & Ratio Bar
+        # Transport & Ratio Bar (matching OC Video Editor image_3.png!)
         bar = QHBoxLayout()
         bar.setSpacing(6)
         self.timecode_lbl = QLabel("00:00:00:00 / 00:00:00:00")
-        self.timecode_lbl.setStyleSheet("color: #E2E8F0; font-family: Consolas, monospace; font-size: 11px;")
+        self.timecode_lbl.setStyleSheet("color: #CBD5E1; font-family: Consolas, monospace; font-size: 11px;")
         bar.addWidget(self.timecode_lbl)
+
+        self.speed_btn = QPushButton("1×")
+        self.speed_btn.setObjectName("edGhost")
+        self.speed_btn.setFixedHeight(26)
+        self.speed_btn.setToolTip("Đổi tốc độ xem trước (0.5× / 1× / 1.5× / 2×)")
+        self.speed_btn.clicked.connect(self.cycle_playback_rate)
+        bar.addWidget(self.speed_btn)
         bar.addStretch(1)
 
-        for txt, slot in (
-            ("⏮", lambda: self.seek(0.0)),
-            ("⏪", lambda: self.seek(max(0.0, self.playhead - 0.5))),
+        for txt, tip, slot in (
+            ("⏮", "Về đầu timeline", lambda: self.seek(0.0)),
+            ("⏪", "Lùi 0.5 giây", lambda: self.seek(max(0.0, self.playhead - 0.5))),
         ):
             b = QPushButton(txt)
-            b.setFixedSize(28, 28)
+            b.setObjectName("edGhost")
+            b.setFixedSize(30, 30)
+            b.setToolTip(tip)
             b.clicked.connect(slot)
             bar.addWidget(b)
 
         self.play_btn = QPushButton("▶")
-        self.play_btn.setFixedSize(36, 36)
-        self.play_btn.setStyleSheet("background: #FFFFFF; color: #0B0E15; border-radius: 18px; font-weight: bold; font-size: 14px;")
+        self.play_btn.setObjectName("edPlayCircle")
+        self.play_btn.setFixedSize(34, 34)
+        self.play_btn.setToolTip("Phát / Tạm dừng (Space)")
         self.play_btn.clicked.connect(self.toggle_play)
         bar.addWidget(self.play_btn)
 
-        for txt, slot in (
-            ("⏩", lambda: self.seek(self.playhead + 0.5)),
-            ("⏭", lambda: self.seek(self._current_duration())),
+        for txt, tip, slot in (
+            ("⏩", "Tiến 0.5 giây", lambda: self.seek(self.playhead + 0.5)),
+            ("⏭", "Tới cuối timeline", lambda: self.seek(self._current_duration())),
         ):
             b = QPushButton(txt)
-            b.setFixedSize(28, 28)
+            b.setObjectName("edGhost")
+            b.setFixedSize(30, 30)
+            b.setToolTip(tip)
             b.clicked.connect(slot)
             bar.addWidget(b)
 
         bar.addStretch(1)
-        bar.addWidget(QLabel("🔊"))
+        vol_ic = QLabel("🔊")
+        vol_ic.setStyleSheet("color: #94A3B8; font-size: 13px;")
+        bar.addWidget(vol_ic)
         self.vol_slider = QSlider(Qt.Horizontal)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(80)
@@ -512,8 +872,9 @@ class EditorPage(Page):
         self.aspect_combo.currentIndexChanged.connect(self._on_aspect_changed)
         bar.addWidget(self.aspect_combo)
 
-        self.quick_note_btn = button("📝 Ghi chú", slot=self.quick_add_note_dialog)
-        self.quick_note_btn.setObjectName("small")
+        self.quick_note_btn = QPushButton("📝 Lưu ý")
+        self.quick_note_btn.setObjectName("edNoteBtn")
+        self.quick_note_btn.clicked.connect(self.quick_add_note_dialog)
         bar.addWidget(self.quick_note_btn)
         lay.addLayout(bar)
         return panel
@@ -820,14 +1181,16 @@ class EditorPage(Page):
         self.draft_combo.blockSignals(False)
 
         if draft and draft.get("status") in ("pending", "conflict"):
-            self.draft_status_lbl.setText(f"● Chờ bạn duyệt · Bản nháp v{draft.get('version_num')} ({draft.get('agent', 'AI')})")
-            self.draft_status_lbl.setStyleSheet("color: #FD780F; font-size: 11px; font-weight: 700; background: transparent;")
+            self.draft_status_lbl.setText(f"● Đang chờ đánh giá của bạn · Bản nháp v{draft.get('version_num')}")
+            self.draft_status_lbl.setStyleSheet("color: #F59E0B; font-size: 11px; font-weight: 700; background: transparent;")
+            self.draft_hint_lbl.setText("Xem bản nháp, thêm ghi chú hoặc bấm Phê duyệt rồi Xuất video.")
             self.approve_draft_btn.show()
             self.discard_draft_btn.show()
             self.preview_canvas.set_draft_badge(f"Bản nháp v{draft.get('version_num')}")
         else:
             self.draft_status_lbl.setText(f"● Bản chính v{proj.get('version', 1)}")
-            self.draft_status_lbl.setStyleSheet("color: #34D399; font-size: 11px; font-weight: 600; background: transparent;")
+            self.draft_status_lbl.setStyleSheet("color: #34D399; font-size: 11px; font-weight: 700; background: transparent;")
+            self.draft_hint_lbl.setText("Giao việc trong Trò chuyện để AI dựng bản nháp, hoặc chỉnh trực tiếp trên timeline.")
             self.approve_draft_btn.hide()
             self.discard_draft_btn.hide()
             self.preview_canvas.set_draft_badge("")
@@ -842,6 +1205,22 @@ class EditorPage(Page):
         # Undo/Redo enablement
         self.btn_undo.setEnabled(bool(proj.get("can_undo")))
         self.btn_redo.setEnabled(bool(proj.get("can_redo")))
+
+        # Drafts history log ("Bản ghi" tab)
+        log_lines: list[str] = []
+        for d in reversed(proj.get("drafts") or []):
+            m_tag = f" / {d.get('model')}" if d.get("model") else ""
+            log_lines.append(
+                f"=== Bản nháp v{d.get('version_num')} [{d.get('status')}] · {d.get('agent', 'AI')}{m_tag} ==="
+            )
+            log_lines.append(f"Yêu cầu: {d.get('prompt', '')}")
+            log_lines.append(f"Tóm tắt: {d.get('summary', '')}")
+            for c in d.get("commands_applied") or []:
+                log_lines.append(f"  ✓ {c.get('type')} {json.dumps(c.get('params') or {}, ensure_ascii=False)}")
+            for rej in d.get("commands_rejected") or []:
+                log_lines.append(f"  ✕ {rej.get('type')}: {rej.get('error')}")
+            log_lines.append("")
+        self.draft_log_box.setPlainText("\n".join(log_lines) if log_lines else "Chưa có bản nháp AI nào trong dự án này.")
 
         # Timeline, Library, Chat, Notes, Inspector, Preview
         highlights = draft.get("highlights") if draft else []
@@ -861,10 +1240,14 @@ class EditorPage(Page):
         # Check active AI run
         run = proj.get("agent_run") or {}
         if run.get("status") == "running":
-            self.send_ai_btn.setEnabled(False)
-            self.stop_ai_btn.setEnabled(True)
+            self.send_ai_btn.hide()
+            self.stop_ai_btn.show()
             if not self.agent_poll_timer.isActive():
                 self.agent_poll_timer.start()
+        else:
+            self.stop_ai_btn.hide()
+            self.send_ai_btn.show()
+            self.send_ai_btn.setEnabled(True)
 
     # ------------------------------------------------------------------ Shared Command Dispatcher (UI -> Unified Backend)
     def _dispatch_command(self, cmd_type: str, params: dict[str, Any], *, toast_ok: str = ""):
@@ -1017,12 +1400,52 @@ class EditorPage(Page):
             })
 
     # ------------------------------------------------------------------ Playback & Preview Rendering
+    def _find_active_playable_clip(self, sec: float) -> tuple[dict[str, Any] | None, str]:
+        """Return (active_clip, kind) preferring video/image clips on V1/V2, else audio on A1/A2."""
+        tl, _ar, _d = self._active_timeline()
+        for track_kind in ("video", "audio"):
+            for tr in tl.get("tracks") or []:
+                if tr.get("kind") != track_kind or tr.get("muted"):
+                    continue
+                for c in tr.get("clips") or []:
+                    st = float(c.get("start") or 0.0)
+                    dur = float(c.get("duration") or 0.0)
+                    if not c.get("muted") and st <= sec < st + dur:
+                        sp = str(c.get("source_path") or "")
+                        if sp and Path(sp).is_file():
+                            return c, str(c.get("kind") or track_kind)
+        return None, ""
+
+    def cycle_playback_rate(self):
+        rates = (0.5, 1.0, 1.5, 2.0)
+        try:
+            idx = rates.index(self.playback_rate)
+            self.playback_rate = rates[(idx + 1) % len(rates)]
+        except ValueError:
+            self.playback_rate = 1.0
+        lbl = f"{self.playback_rate:g}×"
+        self.speed_btn.setText(lbl)
+        if self._media_player is not None:
+            try:
+                self._media_player.setPlaybackRate(self.playback_rate)
+            except Exception:
+                pass
+
     def seek(self, sec: float):
         self.playhead = round(max(0.0, float(sec or 0.0)), 3)
         self.timeline_canvas.set_playhead(self.playhead)
         self._update_timecode_label()
         self._sync_preview_text_overlays()
-        self._refresh_preview_frame()
+        if self.playing:
+            self._sync_media_player_playback(force_seek=True)
+        else:
+            clip, kind = self._find_active_playable_clip(self.playhead)
+            if clip and kind == "image":
+                pm = QPixmap(str(clip.get("source_path") or ""))
+                if not pm.isNull():
+                    self.preview_canvas.set_frame_pixmap(pm)
+                    return
+            self._refresh_preview_frame()
 
     def toggle_play(self):
         if self.playing:
@@ -1034,15 +1457,18 @@ class EditorPage(Page):
             if self.playhead >= dur - 0.05:
                 self.playhead = 0.0
             self.playing = True
+            self._active_media_clip_id = ""
             self._last_tick = time.monotonic()
             self.play_btn.setText("⏸")
-            self._sync_media_player_audio(start=True)
+            self.preview_canvas.set_playing(True)
+            self._sync_media_player_playback(force_seek=True)
             self.play_timer.start()
 
     def stop_play(self):
         self.playing = False
         self.play_timer.stop()
         self.play_btn.setText("▶")
+        self.preview_canvas.set_playing(False)
         if self._media_player is not None:
             try:
                 self._media_player.pause()
@@ -1051,47 +1477,71 @@ class EditorPage(Page):
 
     def _on_play_tick(self):
         now = time.monotonic()
-        dt = max(0.01, min(0.25, now - self._last_tick))
+        dt = max(0.005, min(0.2, now - self._last_tick)) * self.playback_rate
         self._last_tick = now
         dur = self._current_duration()
         nxt = self.playhead + dt
         if nxt >= dur:
-            self.seek(dur)
             self.stop_play()
+            self.seek(dur)
             return
         self.playhead = round(nxt, 3)
         self.timeline_canvas.set_playhead(self.playhead)
         self._update_timecode_label()
         self._sync_preview_text_overlays()
-        self._refresh_preview_frame()
+        # Drive native in-process QMediaPlayer (NO per-frame FFmpeg subprocess!)
+        self._sync_media_player_playback(force_seek=False)
 
-    def _sync_media_player_audio(self, start: bool = False):
-        if self._media_player is None or not self.project:
+    def _sync_media_player_playback(self, *, force_seek: bool = False):
+        if not self.project:
             return
-        tl, _ar, _d = self._active_timeline()
-        # Pick primary active audio or video clip with audio at playhead for live sound
-        src_path, offset_ms = "", 0
-        for kind in ("audio", "video"):
-            for tr in tl.get("tracks") or []:
-                if tr.get("kind") != kind or tr.get("muted"):
-                    continue
-                for c in tr.get("clips") or []:
-                    st = float(c.get("start") or 0.0)
-                    if not c.get("muted") and st <= self.playhead < st + float(c.get("duration") or 0.0):
-                        sp = str(c.get("source_path") or "")
-                        if sp and Path(sp).is_file():
-                            src_path = sp
-                            offset_ms = int(round((float(c.get("source_in") or 0.0) + (self.playhead - st)) * 1000))
-                            break
-                if src_path:
-                    break
-            if src_path:
-                break
-        if src_path and start:
+        clip, kind = self._find_active_playable_clip(self.playhead)
+        if clip is None:
+            self._active_media_clip_id = ""
+            if self._media_player is not None:
+                try:
+                    self._media_player.pause()
+                except Exception:
+                    pass
+            return
+
+        cid = str(clip.get("clip_id") or "")
+        src_path = str(clip.get("source_path") or "")
+
+        # Instant in-memory QPixmap display for image clips (zero subprocess)
+        if kind == "image":
+            if cid != self._active_media_clip_id or force_seek:
+                self._active_media_clip_id = cid
+                if self._media_player is not None:
+                    try:
+                        self._media_player.pause()
+                    except Exception:
+                        pass
+                pm = QPixmap(src_path)
+                if not pm.isNull():
+                    self.preview_canvas.set_frame_pixmap(pm)
+            return
+
+        if self._media_player is None:
+            # Fallback only when QtMultimedia is unavailable
+            self._refresh_preview_frame()
+            return
+
+        clip_changed = (cid != self._active_media_clip_id) or (src_path != self._active_media_src)
+        if clip_changed or force_seek:
+            self._active_media_clip_id = cid
+            st = float(clip.get("start") or 0.0)
+            src_in = float(clip.get("source_in") or 0.0)
+            clip_speed = float(clip.get("speed") or 1.0)
+            offset_ms = max(0, int(round((src_in + (self.playhead - st) * clip_speed) * 1000)))
             try:
-                self._media_player.setSource(QUrl.fromLocalFile(src_path))
-                self._media_player.setPosition(max(0, offset_ms))
-                self._media_player.play()
+                if src_path != self._active_media_src:
+                    self._active_media_src = src_path
+                    self._media_player.setSource(QUrl.fromLocalFile(src_path))
+                self._media_player.setPlaybackRate(self.playback_rate * clip_speed)
+                self._media_player.setPosition(offset_ms)
+                if self.playing:
+                    self._media_player.play()
             except Exception:
                 pass
 
@@ -1410,30 +1860,123 @@ class EditorPage(Page):
             self._dispatch_command("move_clip", {"clip_id": cid, "start": round(self.sp_start.value(), 3)})
         self._dispatch_command("update_clip", {"clip_id": cid, "fields": fields}, toast_ok="Đã cập nhật thuộc tính clip.")
 
-    # ------------------------------------------------------------------ AI Chat, Timecode Notes & Draft Review
+    # ------------------------------------------------------------------ AI Chat, Model Picker, Attachments & Draft Review
+    def _on_agent_changed(self):
+        self._populate_model_combo()
+        self._update_agent_status_banner()
+
+    def _populate_model_combo(self):
+        agents = self.capabilities.get("agents") or {}
+        aid = self.agent_combo.currentData() or "claude"
+        info = agents.get(aid) or {}
+        models = list(info.get("models") or [])
+        default_m = str(info.get("default_model") or "")
+        cur_txt = self.model_combo.currentText().strip()
+        self.model_combo.blockSignals(True)
+        self.model_combo.clear()
+        self.model_combo.addItem(f"Mặc định ({default_m})" if default_m else "Mặc định", "")
+        for m in models:
+            self.model_combo.addItem(str(m), str(m))
+        if cur_txt and cur_txt != "Mặc định" and not cur_txt.startswith("Mặc định ("):
+            idx = self.model_combo.findData(cur_txt)
+            if idx >= 0:
+                self.model_combo.setCurrentIndex(idx)
+            else:
+                self.model_combo.setCurrentIndex(0)
+        else:
+            self.model_combo.setCurrentIndex(0)
+        if self.model_combo.lineEdit() is not None:
+            self.model_combo.lineEdit().setCursorPosition(0)
+        self.model_combo.blockSignals(False)
+
+    def _selected_chat_model(self) -> str:
+        txt = self.model_combo.currentText().strip()
+        if not txt or txt == "Mặc định" or txt.startswith("Mặc định ("):
+            return ""
+        data = self.model_combo.currentData()
+        if data and str(data) == txt:
+            return str(data)
+        return txt
+
     def _update_agent_status_banner(self):
+        self._populate_model_combo()
         agents = self.capabilities.get("agents") or {}
         aid = self.agent_combo.currentData() or "claude"
         info = agents.get(aid) or {}
         if not info:
             return
         if info.get("ready"):
-            self.agent_status_lbl.setText(f"● {info.get('name')} đã sẵn sàng ({info.get('binary', '')})")
-            self.agent_status_lbl.setStyleSheet("color: #34D399; font-size: 11px; padding: 4px 6px; background: #0C1A16; border-radius: 5px;")
+            self.agent_status_lbl.setText(f"● {info.get('name')} đã sẵn sàng")
+            self.agent_status_lbl.setToolTip(str(info.get("binary") or ""))
+            self.agent_status_lbl.setStyleSheet(
+                "color: #34D399; font-size: 11px; font-weight: 600; padding: 5px 8px; "
+                "background: #0B1915; border: 1px solid #164E3B; border-radius: 7px;"
+            )
         else:
             self.agent_status_lbl.setText(f"⚠ {info.get('guide') or 'CLI chưa sẵn sàng.'}")
-            self.agent_status_lbl.setStyleSheet("color: #FBBF24; font-size: 11px; padding: 4px 6px; background: #1E190C; border-radius: 5px;")
+            self.agent_status_lbl.setStyleSheet(
+                "color: #FBBF24; font-size: 11px; padding: 5px 8px; "
+                "background: #1C160A; border: 1px solid #6B4D12; border-radius: 7px;"
+            )
+
+    def pick_chat_attachments(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Chọn tệp đính kèm cho AI Agent",
+            "",
+            "Tất cả hỗ trợ (*.mp4 *.mov *.mkv *.webm *.avi *.mp3 *.wav *.m4a *.aac *.flac *.ogg *.png *.jpg *.jpeg *.webp *.txt *.md *.srt *.vtt *.json *.csv);;Tất cả tệp (*)",
+        )
+        if not files:
+            return
+        for f in files:
+            if f not in self.chat_attachments and len(self.chat_attachments) < 12:
+                self.chat_attachments.append(f)
+        self._render_attachment_chips()
+
+    def remove_chat_attachment(self, path_str: str):
+        self.chat_attachments = [p for p in self.chat_attachments if p != path_str]
+        self._render_attachment_chips()
+
+    def _render_attachment_chips(self):
+        while self.attach_lay.count() > 1:
+            it = self.attach_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if not self.chat_attachments:
+            self.attach_strip.hide()
+            return
+        for p in self.chat_attachments:
+            chip = QPushButton(f"📎 {Path(p).name[:22]}  ×")
+            chip.setStyleSheet(
+                "background: #1B2538; color: #93C5FD; border: 1px solid #2E4266; "
+                "border-radius: 10px; padding: 2px 8px; font-size: 11px;"
+            )
+            chip.setToolTip(f"Bấm để gỡ tệp: {p}")
+            chip.clicked.connect(lambda _=False, fp=p: self.remove_chat_attachment(fp))
+            self.attach_lay.insertWidget(self.attach_lay.count() - 1, chip)
+        self.attach_strip.show()
+
+    def insert_playhead_into_chat(self):
+        tc_str = format_short_time(self.playhead)
+        cur = self.chat_input.toPlainText()
+        sep = " " if cur and not cur.endswith((" ", "\n")) else ""
+        self.chat_input.insertPlainText(f"{sep}tại mốc {tc_str} ")
+        self.chat_input.setFocus()
 
     def send_ai_chat(self):
         if not self.project_id:
             return
         txt = self.chat_input.toPlainText().strip()
-        if not txt:
-            return self.toast("Nhập yêu cầu dựng video cho AI trước khi gửi.", True)
+        atts = list(self.chat_attachments)
+        if not txt and not atts:
+            return self.toast("Nhập yêu cầu hoặc đính kèm tệp cho AI trước khi gửi.", True)
         aid = self.agent_combo.currentData() or "claude"
+        model_sel = self._selected_chat_model()
         self.chat_input.clear()
-        self.send_ai_btn.setEnabled(False)
-        self.stop_ai_btn.setEnabled(True)
+        self.chat_attachments.clear()
+        self._render_attachment_chips()
+        self.send_ai_btn.hide()
+        self.stop_ai_btn.show()
 
         def ok(r):
             if r.get("project"):
@@ -1443,20 +1986,28 @@ class EditorPage(Page):
                 self.agent_poll_timer.start()
 
         def fail(e):
+            self.stop_ai_btn.hide()
+            self.send_ai_btn.show()
             self.send_ai_btn.setEnabled(True)
-            self.stop_ai_btn.setEnabled(False)
             self.toast(str(e), True)
 
-        run_async(
-            lambda: self.api.post("/api/editor/agent-chat", {"project_id": self.project_id, "agent": aid, "message": txt}),
-            ok,
-            fail,
-        )
+        payload = {
+            "project_id": self.project_id,
+            "agent": aid,
+            "model": model_sel,
+            "message": txt,
+            "attachments": atts,
+        }
+        run_async(lambda: self.api.post("/api/editor/agent-chat", payload), ok, fail)
 
     def stop_ai_chat(self):
         if not self.project_id:
             return
-        run_async(lambda: self.api.post("/api/editor/agent-stop", {"project_id": self.project_id}), lambda r: self._render_agent_run(r or {}), lambda e: self.toast(str(e), True))
+        run_async(
+            lambda: self.api.post("/api/editor/agent-stop", {"project_id": self.project_id}),
+            lambda r: self._render_agent_run(r or {}),
+            lambda e: self.toast(str(e), True),
+        )
 
     def _poll_agent_run(self):
         if not self.project_id:
@@ -1471,8 +2022,9 @@ class EditorPage(Page):
             self._render_agent_run(run)
             if run.get("status") != "running":
                 self.agent_poll_timer.stop()
+                self.stop_ai_btn.hide()
+                self.send_ai_btn.show()
                 self.send_ai_btn.setEnabled(True)
-                self.stop_ai_btn.setEnabled(False)
                 self.load_project(self.project_id)
 
         run_async(lambda: self.api.get(f"/api/editor/agent/{self.project_id}"), ok, lambda _e: self.agent_poll_timer.stop())
@@ -1489,49 +2041,133 @@ class EditorPage(Page):
             if it.widget():
                 it.widget().deleteLater()
         msgs = (self.project or {}).get("chat") or []
+        notes = (self.project or {}).get("notes") or []
         for m in msgs:
             role = m.get("role", "assistant")
-            bubble = QFrame()
-            bg = "#1D283A" if role == "user" else ("#161B26" if role == "assistant" else "#1E1A10")
-            bd = "#2E4366" if role == "user" else ("#293246" if role == "assistant" else "#6B5516")
-            bubble.setStyleSheet(f"QFrame {{ background: {bg}; border: 1px solid {bd}; border-radius: 8px; }}")
-            bl = QVBoxLayout(bubble)
-            bl.setContentsMargins(8, 6, 8, 6)
-            bl.setSpacing(4)
+            wrap = QWidget()
+            wrap.setStyleSheet("background: transparent;")
+            wl = QVBoxLayout(wrap)
+            wl.setContentsMargins(0, 0, 0, 0)
+            wl.setSpacing(6)
 
-            txt = QLabel(str(m.get("text") or ""))
-            txt.setWordWrap(True)
-            txt.setStyleSheet("color: #F1F5F9; font-size: 12px; border: none; background: transparent;")
-            bl.addWidget(txt)
+            if role == "user":
+                # Right-aligned dark rounded bubble matching image_5.png!
+                row = QHBoxLayout()
+                row.addStretch(1)
+                bubble = QFrame()
+                bubble.setStyleSheet(
+                    "QFrame { background: #1A1F2B; border: 1px solid #2A3244; border-radius: 12px; }"
+                )
+                bl = QVBoxLayout(bubble)
+                bl.setContentsMargins(11, 8, 11, 8)
+                bl.setSpacing(5)
+                atts = m.get("attachments") or []
+                if atts:
+                    arow = QHBoxLayout()
+                    arow.setSpacing(4)
+                    for a in atts:
+                        albl = QLabel(f"📎 {a.get('name', 'tệp')}")
+                        albl.setStyleSheet(
+                            "background: #122038; color: #93C5FD; border-radius: 6px; padding: 2px 6px; font-size: 10px;"
+                        )
+                        arow.addWidget(albl)
+                    arow.addStretch(1)
+                    bl.addLayout(arow)
+                txt = QLabel(str(m.get("text") or ""))
+                txt.setWordWrap(True)
+                txt.setStyleSheet("color: #F1F5F9; font-size: 12px; border: none; background: transparent;")
+                bl.addWidget(txt)
+                if m.get("model"):
+                    mlbl = QLabel(f"{m.get('agent', '')} · {m.get('model')}")
+                    mlbl.setStyleSheet("color: #64748B; font-size: 10px; border: none; background: transparent;")
+                    bl.addWidget(mlbl)
+                row.addWidget(bubble, 5)
+                wl.addLayout(row)
+            elif role == "assistant":
+                # Clean open dark assistant block matching image_5.png!
+                steps = m.get("steps") or []
+                if steps:
+                    m_info = f" · {m.get('model')}" if m.get("model") else ""
+                    st_lbl = QLabel(f"Đã hoàn thành {len(steps)} bước{m_info}  ▸")
+                    st_lbl.setStyleSheet("color: #8B949E; font-size: 11px; padding: 2px 0px;")
+                    st_lbl.setToolTip("\n".join(steps))
+                    wl.addWidget(st_lbl)
 
-            # Clickable timestamp highlight chips (like OC Video Editor image.png!)
-            hls = m.get("highlights") or []
-            if hls:
-                for h in hls:
-                    tc = float(h.get("timecode") or 0.0)
-                    h_row = QHBoxLayout()
-                    pill = QPushButton(format_short_time(tc))
-                    pill.setStyleSheet("background: #1E3A8A; color: #93C5FD; border-radius: 4px; padding: 2px 6px; font-family: Consolas; font-size: 11px;")
-                    pill.clicked.connect(lambda _=False, t=tc: self.seek(t))
-                    lbl = QLabel(str(h.get("label") or ""))
-                    lbl.setWordWrap(True)
-                    lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; border: none; background: transparent;")
-                    h_row.addWidget(pill)
-                    h_row.addWidget(lbl, 1)
-                    bl.addLayout(h_row)
+                txt = QLabel(str(m.get("text") or ""))
+                txt.setWordWrap(True)
+                txt.setStyleSheet("color: #F1F5F9; font-size: 12px; font-weight: 600; background: transparent;")
+                wl.addWidget(txt)
 
-            # Inline Approve / Discard buttons on assistant draft messages
-            did = str(m.get("draft_id") or "")
-            if role == "assistant" and did:
-                draft = next((d for d in ((self.project or {}).get("drafts") or []) if d.get("draft_id") == did), None)
-                if draft and draft.get("status") in ("pending", "conflict"):
-                    act_row = QHBoxLayout()
-                    act_row.addWidget(button("✓ Duyệt bản này", primary=True, slot=lambda _=False, d_id=did: self.approve_draft(d_id)))
-                    act_row.addWidget(button("Xem nháp", slot=lambda _=False, d_id=did: self.select_draft(d_id)))
-                    act_row.addWidget(button("Bỏ nháp", slot=lambda _=False, d_id=did: self.discard_draft(d_id)))
-                    bl.addLayout(act_row)
+                hls = m.get("highlights") or []
+                if hls:
+                    h_head = QLabel("Đáng để xem xét kỹ:")
+                    h_head.setStyleSheet("color: #CBD5E1; font-size: 11px; font-weight: 600; margin-top: 2px;")
+                    wl.addWidget(h_head)
+                    for h in hls:
+                        tc = float(h.get("timecode") or 0.0)
+                        h_row = QHBoxLayout()
+                        h_row.setSpacing(6)
+                        pill = QPushButton(format_short_time(tc))
+                        pill.setStyleSheet(
+                            "background: #172554; color: #93C5FD; border: 1px solid #1E40AF; "
+                            "border-radius: 5px; padding: 2px 7px; font-family: Consolas; font-size: 11px;"
+                        )
+                        pill.clicked.connect(lambda _=False, t=tc: self.seek(t))
+                        lbl = QLabel(str(h.get("label") or ""))
+                        lbl.setWordWrap(True)
+                        lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; background: transparent;")
+                        h_row.addWidget(pill, 0, Qt.AlignTop)
+                        h_row.addWidget(lbl, 1)
+                        wl.addLayout(h_row)
 
-            self.chat_lay.insertWidget(self.chat_lay.count() - 1, bubble)
+                # Inline Amber Note Card + Dark-Blue Approve Draft Pill (matching image_5.png!)
+                did = str(m.get("draft_id") or "")
+                if did:
+                    draft = next((d for d in ((self.project or {}).get("drafts") or []) if d.get("draft_id") == did), None)
+                    draft_notes = [n for n in notes if n.get("draft_id") == did]
+                    if draft and draft.get("status") in ("pending", "conflict"):
+                        act_row = QHBoxLayout()
+                        act_row.setSpacing(8)
+                        if draft_notes:
+                            n0 = draft_notes[-1]
+                            ncard = QFrame()
+                            ncard.setStyleSheet(
+                                "QFrame { background: #211B0B; border: 1px solid #6B4D12; border-radius: 10px; }"
+                            )
+                            ncl = QVBoxLayout(ncard)
+                            ncl.setContentsMargins(8, 6, 8, 6)
+                            ncl.setSpacing(2)
+                            nt_hd = QLabel(f"📝 Ghi chú · {format_short_time(float(n0.get('timecode') or 0.0))}")
+                            nt_hd.setStyleSheet("color: #FACC15; font-size: 11px; font-weight: 700;")
+                            nt_tx = QLabel(str(n0.get("text") or ""))
+                            nt_tx.setWordWrap(True)
+                            nt_tx.setStyleSheet("color: #FEF08A; font-size: 11px;")
+                            ncl.addWidget(nt_hd)
+                            ncl.addWidget(nt_tx)
+                            act_row.addWidget(ncard, 1)
+                        btn_app = QPushButton("✓ Phê duyệt")
+                        btn_app.setObjectName("edApprove")
+                        btn_app.setToolTip("Phê duyệt và áp dụng bản nháp này vào bản chính")
+                        btn_app.clicked.connect(lambda _=False, d_id=did: self.approve_draft(d_id))
+                        act_row.addWidget(btn_app)
+                        btn_disc = QPushButton("×")
+                        btn_disc.setFixedSize(28, 28)
+                        btn_disc.setToolTip("Bỏ bản nháp này")
+                        btn_disc.clicked.connect(lambda _=False, d_id=did: self.discard_draft(d_id))
+                        act_row.addWidget(btn_disc)
+                        wl.addLayout(act_row)
+            else:
+                bubble = QFrame()
+                bubble.setStyleSheet("QFrame { background: #1F190D; border: 1px solid #6B5014; border-radius: 8px; }")
+                bl = QVBoxLayout(bubble)
+                bl.setContentsMargins(9, 6, 9, 6)
+                txt = QLabel(str(m.get("text") or ""))
+                txt.setWordWrap(True)
+                txt.setStyleSheet("color: #FDE68A; font-size: 11px; border: none; background: transparent;")
+                bl.addWidget(txt)
+                wl.addWidget(bubble)
+
+            self.chat_lay.insertWidget(self.chat_lay.count() - 1, wrap)
 
     def _on_draft_switched(self, _idx: int):
         did = self.draft_combo.currentData() or ""

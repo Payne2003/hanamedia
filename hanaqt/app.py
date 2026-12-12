@@ -3,13 +3,14 @@ import sys
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QMainWindow, QMessageBox, QPushButton, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from runner.paths import DISPLAY_NAME
 
 from . import icons, theme
 from .api import ApiClient, run_async
+from .settings_store import prefs
 from .widgets import Pill, Toast, button, set_icon, set_theme, themed
 
 NAV = [("SẢN XUẤT", ["studio", "agents", "editor", "references", "narration", "voice"]),
@@ -83,16 +84,17 @@ class MainWindow(QMainWindow):
         lay.setSpacing(0)
         self.setCentralWidget(root)
 
-        side = QFrame()
-        side.setObjectName("sidebar")
-        side.setFixedWidth(236)
-        sl = QVBoxLayout(side)
-        sl.setContentsMargins(16, 26, 16, 14)
-        sl.setSpacing(10)
-        sl.addWidget(self._brand(icon))
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("sidebar")
+        self.sidebar.setFixedWidth(236)
+        self._sidebar_layout = QVBoxLayout(self.sidebar)
+        self._sidebar_layout.setContentsMargins(16, 26, 16, 14)
+        self._sidebar_layout.setSpacing(10)
+        self._sidebar_layout.addWidget(self._brand(icon))
         self.nav = QButtonGroup(self)
         self.nav.setExclusive(True)
         self.nav_buttons = {}
+        self._sidebar_collapsed = False
 
         body = QWidget()
         body.setObjectName("body")
@@ -136,14 +138,16 @@ class MainWindow(QMainWindow):
         nav_scroll.setWidget(nav_box)
         nav_scroll.setStyleSheet("QScrollArea#navScroll, QWidget#navBox { background: transparent; }")
         nav_scroll.viewport().setAutoFillBackground(False)
-        sl.addWidget(nav_scroll, 1)
-        sl.addWidget(self._side_footer())
-        lay.addWidget(side)
+        self._sidebar_layout.addWidget(nav_scroll, 1)
+        self._sidebar_layout.addWidget(self._side_footer())
+        lay.addWidget(self.sidebar)
         lay.addWidget(body, 1)
 
         self._toast = Toast(root)
         self.current = None
         self.apply_theme("dark")
+        if prefs.get("hq-sidebar-collapsed", "") == "1":
+            self.set_sidebar_collapsed(True, persist=False)
         self.show_page("studio")
 
         self.timer = QTimer(self, interval=2000, timeout=self.refresh)  # như setInterval(refresh,2000)
@@ -159,12 +163,14 @@ class MainWindow(QMainWindow):
         lay = QHBoxLayout(w)
         lay.setContentsMargins(6, 0, 0, 8)
         lay.setSpacing(10)
-        logo = QLabel()
-        logo.setFixedSize(42, 42)
+        self._brand_logo = QLabel()
+        self._brand_logo.setFixedSize(40, 40)
         if icon:
-            logo.setPixmap(QPixmap(icon).scaled(42, 42, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        lay.addWidget(logo)
-        col = QVBoxLayout()
+            self._brand_logo.setPixmap(QPixmap(icon).scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        lay.addWidget(self._brand_logo)
+        self._brand_text_wrap = QWidget()
+        col = QVBoxLayout(self._brand_text_wrap)
+        col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
         name = QLabel(DISPLAY_NAME)
         name.setObjectName("brand")
@@ -172,13 +178,16 @@ class MainWindow(QMainWindow):
         sub.setObjectName("brandSub")
         col.addWidget(name)
         col.addWidget(sub)
-        lay.addLayout(col, 1)
+        lay.addWidget(self._brand_text_wrap, 1)
         return w
 
     def _nav_button(self, key):
         page = self.pages[key]
-        b = QPushButton(NAV_TITLES.get(key, page.title).replace("&", "&&"))
+        label = NAV_TITLES.get(key, page.title).replace("&", "&&")
+        b = QPushButton(label)
         b.setObjectName("nav")
+        b.setProperty("fullText", label)
+        b.setToolTip(NAV_TITLES.get(key, page.title))
         b.setCheckable(True)
         b.setCursor(Qt.PointingHandCursor)
         set_icon(b, NAV_ICONS.get(key, "box"), "muted", "accent_fg", 18)
@@ -202,12 +211,17 @@ class MainWindow(QMainWindow):
         fl = QVBoxLayout(foot)
         fl.setContentsMargins(4, 14, 4, 0)
         fl.setSpacing(4)
+        self._side_status_wrap = QWidget()
+        swl = QVBoxLayout(self._side_status_wrap)
+        swl.setContentsMargins(0, 0, 0, 0)
+        swl.setSpacing(4)
         self.connection = QLabel("● Đang kết nối bộ chạy…")
         self.connection.setObjectName("statusDot")
         self.threads_label = QLabel()
         self.threads_label.setObjectName("small")
-        fl.addWidget(self.connection)
-        fl.addWidget(self.threads_label)
+        swl.addWidget(self.connection)
+        swl.addWidget(self.threads_label)
+        fl.addWidget(self._side_status_wrap)
         user = QHBoxLayout()
         user.setContentsMargins(0, 10, 0, 0)
         user.setSpacing(10)
@@ -216,7 +230,9 @@ class MainWindow(QMainWindow):
         self.avatar.setFixedSize(36, 36)
         self.avatar.setAlignment(Qt.AlignCenter)
         user.addWidget(self.avatar)
-        col = QVBoxLayout()
+        self._side_user_wrap = QWidget()
+        col = QVBoxLayout(self._side_user_wrap)
+        col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
         self.user_name = QLabel(DISPLAY_NAME)
         self.user_name.setObjectName("userName")
@@ -227,17 +243,50 @@ class MainWindow(QMainWindow):
         col.addWidget(self.user_name)
         col.addWidget(self.role_label)
         col.addWidget(self.version)
-        user.addLayout(col, 1)
+        user.addWidget(self._side_user_wrap, 1)
         fl.addLayout(user)
         return foot
+
+    def set_sidebar_collapsed(self, collapsed: bool, *, persist: bool = True):
+        """Thu gọn thanh chức năng bên trái xuống 64px (chỉ hiện biểu tượng) hoặc mở rộng lại 236px."""
+        self._sidebar_collapsed = bool(collapsed)
+        c = self._sidebar_collapsed
+        self.sidebar.setFixedWidth(64 if c else 236)
+        self._sidebar_layout.setContentsMargins(8 if c else 16, 18 if c else 26, 8 if c else 16, 12 if c else 14)
+        self._brand_text_wrap.setVisible(not c)
+        self._side_status_wrap.setVisible(not c)
+        self._side_user_wrap.setVisible(not c)
+        for head in self.section_labels:
+            head.setVisible(not c)
+        for b in self.nav_buttons.values():
+            b.setText("" if c else str(b.property("fullText") or ""))
+            b.setStyleSheet("text-align: center; padding: 10px 0px;" if c else "")
+            if c:
+                b.badge.hide()
+        if hasattr(self, "sidebar_toggle_btn"):
+            self.sidebar_toggle_btn.setText("»" if c else "«")
+            self.sidebar_toggle_btn.setToolTip("Mở rộng thanh chức năng" if c else "Thu gọn thanh chức năng")
+        if persist:
+            prefs.set("hq-sidebar-collapsed", "1" if c else "0")
+
+    def toggle_sidebar(self):
+        self.set_sidebar_collapsed(not self._sidebar_collapsed, persist=True)
 
     def _topbar(self):
         bar = QFrame()
         bar.setObjectName("topbar")
-        bar.setFixedHeight(56)
+        bar.setFixedHeight(52)
         lay = QHBoxLayout(bar)
-        lay.setContentsMargins(28, 0, 20, 0)
+        lay.setContentsMargins(14, 0, 20, 0)
         lay.setSpacing(10)
+        self.sidebar_toggle_btn = QToolButton()
+        self.sidebar_toggle_btn.setObjectName("topIcon")
+        self.sidebar_toggle_btn.setText("«")
+        self.sidebar_toggle_btn.setFixedSize(32, 32)
+        self.sidebar_toggle_btn.setToolTip("Thu gọn thanh chức năng")
+        self.sidebar_toggle_btn.setCursor(Qt.PointingHandCursor)
+        self.sidebar_toggle_btn.clicked.connect(self.toggle_sidebar)
+        lay.addWidget(self.sidebar_toggle_btn)
         crumb = QLabel(DISPLAY_NAME)
         crumb.setObjectName("crumb")
         arrow = QLabel()
@@ -359,7 +408,7 @@ class MainWindow(QMainWindow):
         badge = self.nav_buttons.get("studio") and self.nav_buttons["studio"].badge
         if badge:
             badge.setText(str(running))
-            badge.setVisible(running > 0)
+            badge.setVisible(running > 0 and not self._sidebar_collapsed)
         self.apply_theme(state.get("theme") or "dark")
         self._render_license(state.get("license") or {})
         self._render_update(state)

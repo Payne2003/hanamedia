@@ -553,6 +553,7 @@ def render_preview_frame_image(
                          "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
                         capture_output=True,
                         timeout=6,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
                     if proc.stdout:
                         import io
