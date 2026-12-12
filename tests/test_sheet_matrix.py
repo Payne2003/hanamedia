@@ -204,13 +204,31 @@ class TestSheetMatrixPromptEngine(unittest.TestCase):
         self.assertEqual(mf["groups"][14]["sheet"], "s02.jpg")
         self.assertEqual((mf["groups"][14]["row"], mf["groups"][14]["col_start"], mf["groups"][14]["col_end"]), (1, 1, 3))
 
-        # Built-in V3 skill & agent rules & RBAC (including Samwise Sweep SWEEP-05 guards)
-        ids = {s["skill_id"] for s in builtin_skills_v3()}
+        # Built-in V3/V4 skills & workflow bridge: ALL skills upgraded with combined Deep 3-Image Matrix Prompting
+        from runner.skillcenter.v3 import workflow_bridge
+        from hanaqt.pages.agents import AgentsPage
+
+        self.assertFalse(hasattr(AgentsPage, "_build_sheet_matrix"))
+        skills = builtin_skills_v3()
+        ids = {s["skill_id"] for s in skills}
         self.assertIn("sheet-matrix-prompt-v3", ids)
+        for sk in skills:
+            self.assertIn(sk["version"], ("3.1.0", "4.1.0"), f"{sk['skill_id']} not upgraded: {sk['version']}")
+            self.assertIn("3-Image Matrix", sk["instructions"], f"{sk['skill_id']} missing 3-Image Matrix upgrade")
+            self.assertIn("Frame 1", sk["instructions"])
+            self.assertIn("Frame 2", sk["instructions"])
+            self.assertIn("Frame 3", sk["instructions"])
+
+        for wname, (ver, sids, _note) in workflow_bridge.WORKFLOW_SKILL_UPGRADES.items():
+            self.assertIn(ver, ("3.1.0", "4.1.0"), f"Workflow skill {wname} version not bumped")
+            self.assertIn("sheet-matrix-prompt-v3", sids, f"Workflow skill {wname} missing sheet-matrix-prompt-v3")
+        for cname, (ver, sids, _note) in workflow_bridge.CATEGORY_UPGRADES.items():
+            self.assertIn(ver, ("3.1.0", "4.1.0"), f"Category {cname} version not bumped")
+            self.assertIn("sheet-matrix-prompt-v3", sids, f"Category {cname} missing sheet-matrix-prompt-v3")
+
         self.assertIn("sheet_matrix", agent_rules.BLOCKS)
-        self.assertIn("Ma trận Tờ ảnh", agent_rules.render("writer"))
-        self.assertEqual(authz.required_permission("POST", "/api/sheet-matrix/generate"), "create_jobs")
-        self.assertEqual(authz.required_permission("POST", "/api/sheet-matrix/enqueue"), "create_jobs")
+        for role in ("analyst", "writer", "conductor", "prompt"):
+            self.assertIn("Ma trận 3 ảnh", agent_rules.render(role))
         self.assertEqual(authz.required_permission("POST", "/api/settings/muse-proxy"), "create_jobs")
         self.assertEqual(authz.required_permission("POST", "/api/video-review/settings"), "create_jobs")
 

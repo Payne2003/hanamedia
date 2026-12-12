@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import simple_prompt
 
-VERSION = 7
+VERSION = 8
 MARK = "HANAMEDIA:action-analysis"
 
 
@@ -21,16 +21,24 @@ def end(role):
     return f"<!-- {MARK}:{role} END -->"
 
 
-SHEET_MATRIX = """## Quy tắc Ma trận Tờ ảnh (3 ảnh = 1 prompt tạo video) — bổ sung của HanaMedia
+SHEET_MATRIX = """## Nâng cấp Ma trận 3 ảnh — Phân tích kỹ 3 khung & Viết Prompt chi tiết (Kết hợp bản cũ + bản mới)
 
-Khi làm việc theo tờ ảnh (`sheets/sNN.jpg` hoặc `sheet_matrix_manifest.json`):
-- Đọc tờ ảnh theo đúng thứ tự ma trận **từ trái sang phải, từ trên xuống dưới**:
-  - Hàng 1, cột 1–3 (3 ảnh đầu: đầu · giữa · cuối) = **Prompt 1**
-  - Hàng 1, cột 4–6 (3 ảnh tiếp theo) = **Prompt 2**
-  - Hàng 2, cột 1–3 = **Prompt 3**; Hàng 2, cột 4–6 = **Prompt 4**; tiếp tục cho tới hết tất cả các hàng và tất cả các tờ ảnh.
-- Bỏ qua cụm 3 ô đen hoàn toàn ở cuối tờ; cụm có 1–2 ảnh thật + ô đen vẫn tạo 1 prompt từ các ảnh thật.
-- Mỗi cụm 3 ảnh chuyển thành 1 prompt tiếng Anh kiểu đơn giản (1 câu bối cảnh + 2–3 tình tiết «1. … 2. … 3. …» đi đúng từ Khung 1 → Khung 2 → Khung 3), giữ nhất quán nhân vật & bối cảnh với cảnh liền trước. Không bỏ sót cụm nào.
-"""
+Khi nhận tờ ảnh (`sheets/sNN.jpg`, ảnh lưới storyboard hoặc `sheet_matrix_manifest.json`) qua CLI:
+1. **Duyệt đúng Ma trận 3 ảnh (Trái → Phải, Trên → Dưới, không bỏ sót ô nào):**
+   - Hàng 1: Ô 1–3 (Ảnh 1 · Ảnh 2 · Ảnh 3) → **Prompt 1**; Ô 4–6 → **Prompt 2**.
+   - Hàng 2: Ô 1–3 → **Prompt 3**; Ô 4–6 → **Prompt 4**; tiếp tục lần lượt hết mọi hàng và mọi tờ ảnh.
+   - Chỉ bỏ qua cụm mà cả 3 ô đều đen hoàn toàn (padding cuối tờ). Cụm có 1–2 ảnh thật vẫn phân tích kỹ và tạo đúng 1 prompt.
+2. **Phân tích cực kỹ bên trong từng cụm 3 ảnh trước khi viết prompt (không đoán mò):**
+   - **Ảnh 1 (Khởi đầu / Initial State):** Đếm chính xác số lượng chủ thể, nhận diện ngoại hình/màu lông/trang phục/đặc điểm riêng, vị trí trong khung, tư thế, biểu cảm, bối cảnh (địa hình, vật thể, ánh sáng, thời điểm trong ngày).
+   - **Ảnh 2 (Diễn biến & Tương tác / Action Beat):** Quan sát rõ dịch chuyển cơ thể/bộ phận nào, hướng di chuyển (trái→phải, lao về máy, bật lên...), điểm tiếp xúc vật lý (phân biệt rõ *tiến tới* < *chạm* < *bắt giữ*, bị che khuất thì không bịa), suy luận chuyển động camera từ độ dịch chuyển hậu cảnh (đứng yên / lia theo / bám sát / đẩy máy).
+   - **Ảnh 3 (Kết thúc & Phản ứng / Final State):** Trạng thái kết thúc của chủ thể, phản ứng của đối tượng và môi trường (bụi bay, nước bắn, cỏ rạp, ánh sáng đổi), giữ móc nối liên tục sang cụm 3 ảnh liền sau.
+3. **Chọn Ảnh tham chiếu (Reference Image):** Khi xuất JSON có trường ảnh tham chiếu cho Studio, chọn khung sắc nét và rõ chủ thể nhất trong 3 ảnh của cụm đó (không bị nhòe chuyển động).
+4. **Viết Prompt tạo video chi tiết (kết hợp chuẩn bản cũ + Prompt Engineering V4.0):**
+   - Giữ trọn phong cách, cấu trúc file và quy tắc chuyên môn của skill bản cũ; mỗi cụm 3 ảnh viết thành **1 prompt tiếng Anh chi tiết, giàu hình ảnh, tự nhiên**:
+     - **Câu mở bối cảnh:** Chủ thể cụ thể + ngoại hình/số lượng + môi trường chi tiết + cỡ cảnh + góc quay/chuyển động camera + ánh sáng tự nhiên & chất phim.
+     - **2–3 nhịp hành động đánh số (`1. ... 2. ... 3. ...`):** Bám sát đúng diễn biến vật lý Ảnh 1 → Ảnh 2 → Ảnh 3, kèm phản ứng môi trường và nhịp độ (`fast continuous action` cho cảnh kịch tính, `smooth steady motion` cho cảnh êm).
+   - **Tuyệt đối không chèn thẻ kỹ thuật rác** (`SCENE 1 |`, `Duration:`, `Setting:`, `Camera:`, `Action:`) vào nội dung prompt gửi cho Studio/Muse/Veo.
+   - Lưu kết quả cuối vào thư mục `output/` (trạng thái **Chưa duyệt**) để mở trực tiếp trên trang **Duyệt kịch bản**."""
 
 
 ANALYST = """## Nhận diện hành động — bổ sung của HanaMedia (bắt buộc)
@@ -119,7 +127,7 @@ def library_block():
 
 
 def story_prompt_block():
-    return DRAMA + library_block() + simple_prompt.RULES
+    return DRAMA + SHEET_MATRIX + "\n\n" + library_block() + simple_prompt.RULES
 
 
 BLOCKS = {"analyst": ANALYST, "writer": WRITER, "conductor": CONDUCTOR, "prompt": simple_prompt.RULES, "sheet_matrix": SHEET_MATRIX}
@@ -130,6 +138,8 @@ PROMPT_SKILLS = {"kich-ban": "story-outline-writer", "universal": "universal-pro
 def render(role):
     body = {
         "prompt": story_prompt_block,
+        "analyst": lambda: ANALYST + "\n\n" + SHEET_MATRIX,
+        "conductor": lambda: CONDUCTOR + "\n\n" + SHEET_MATRIX,
         "writer": lambda: WRITER + "\n\n" + SHEET_MATRIX + "\n" + library_block(),
     }.get(role, lambda: BLOCKS[role])()
     return f"{begin(role)}\n{body}\n{end(role)}\n"
