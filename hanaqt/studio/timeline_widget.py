@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,21 @@ from .timeline_model import CLIP_PALETTE, TRACK_META, TimelineController
 from .tokens import QmlStudioTokens, STUDIO_TOKENS
 
 MIME_EDITOR_ITEM = "application/x-hana-editor-item"
-QML_PATH = Path(__file__).resolve().parent / "qml" / "StudioTimeline.qml"
+
+
+def _resolve_qml_path() -> Path:
+    here = Path(__file__).resolve().parent / "qml" / "StudioTimeline.qml"
+    if here.is_file():
+        return here
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        cand = Path(meipass) / "hanaqt" / "studio" / "qml" / "StudioTimeline.qml"
+        if cand.is_file():
+            return cand
+    return here
+
+
+QML_PATH = _resolve_qml_path()
 
 
 def _resolve_drop_track(tracks: list[dict[str, Any]], hovered_track: dict[str, Any] | None, payload: dict[str, Any]) -> str:

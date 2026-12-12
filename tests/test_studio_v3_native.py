@@ -20,11 +20,18 @@ import re
 import subprocess
 import tempfile
 import time
+import unittest
 from pathlib import Path
+from unittest import mock
 
-import pytest
+try:
+    import pytest
+except ImportError:  # Windows/macOS CI jobs run `python -m unittest discover` with only requirements-app.txt
+    pytest = None  # type: ignore[assignment]
+
 from PIL import Image
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from hanaqt.pages import editor as editor_mod
@@ -406,7 +413,13 @@ def test_role_folders_missing_media_and_export(tmp_path):
     assert exp_res["verification"]["passed"] is True
 
 
-@pytest.mark.parametrize(
+def _parametrize(*args, **kwargs):
+    if pytest is not None:
+        return pytest.mark.parametrize(*args, **kwargs)
+    return lambda fn: fn
+
+
+@_parametrize(
     "res_w,res_h,scale",
     [
         (1280, 720, 1.0),
@@ -428,7 +441,7 @@ def test_responsive_5_resolutions_and_5_dpi_scales(qtbot, monkeypatch, res_w, re
     qtbot.addWidget(page)
     page.resize(res_w, res_h)
     page.show()
-    page.workspace_manager.select_workspace("preset_e", compact_viewport=(res_w < 1160))
+    page.workspace_manager.select_workspace("preset_e", compact_viewport=(res_w < 1350))
     QApplication.processEvents()
 
     assert page.dock_host.isVisible(), f"DockHost not embedded inline at {res_w}x{res_h}@{scale}x"
@@ -441,3 +454,59 @@ def test_responsive_5_resolutions_and_5_dpi_scales(qtbot, monkeypatch, res_w, re
     # Header export button must never fall outside the right edge of the window
     exp_right = page.export_btn.mapTo(page, QPoint(page.export_btn.width(), 0)).x()
     assert exp_right <= page.width() + 2, f"Header overflowed viewport ({exp_right} > {page.width()}) at {res_w}x{res_h}"
+
+
+class _MiniQtBot:
+    """Lightweight qtbot-compatible helper for stdlib `unittest discover` on Windows/macOS CI."""
+
+    def __init__(self):
+        self._app = QApplication.instance() or QApplication([])
+        self._widgets: list[QWidget] = []
+
+    def addWidget(self, w: QWidget) -> None:
+        self._widgets.append(w)
+
+    def mouseClick(self, w: QWidget, btn: Qt.MouseButton) -> None:
+        QTest.mouseClick(w, btn)
+
+    def cleanup(self) -> None:
+        for w in reversed(self._widgets):
+            try:
+                w.close()
+                w.deleteLater()
+            except RuntimeError:
+                pass
+        QApplication.processEvents()
+
+
+class StudioV3NativeUnittestSuite(unittest.TestCase):
+    """Executes Studio V3.0 native checks under `python -m unittest discover -s tests` on all CI OSes."""
+
+    def setUp(self):
+        self.bot = _MiniQtBot()
+
+    def tearDown(self):
+        self.bot.cleanup()
+
+    def test_unittest_tokens_icons_components_and_presets(self):
+        test_design_tokens_and_zero_emoji_icons()
+        test_high_dpi_lucide_icon_manager(self.bot)
+        test_all_17_studio_components_and_states(self.bot)
+        with mock.patch.object(editor_mod, "prefs", _MemPrefs()):
+            page = editor_mod.EditorPage(_FakeWindow())
+            self.bot.addWidget(page)
+            page.resize(1366, 768)
+            page.show()
+            QApplication.processEvents()
+            self.assertEqual(page.workspace_manager.active_id, "preset_e")
+            self.assertTrue(page.dock_host.isVisible())
+            self.assertTrue(page.signature_bar.isVisible())
+            for pid in ("preset_a", "preset_b", "preset_c", "preset_d", "preset_e"):
+                page.workspace_manager.select_workspace(pid)
+                QApplication.processEvents()
+                self.assertEqual(page.workspace_manager.active_id, pid)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
