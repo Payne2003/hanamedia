@@ -433,21 +433,26 @@ class EditorPage(Page):
         lay.setContentsMargins(4, 8, 4, 8)
         lay.setSpacing(6)
 
+        self._rail_btns: dict[str, StudioIconButton] = {}
         items = [
-            ("bot", "Mở / Đưa lên trước bảng AI Agent", lambda: self._focus_dock("ai")),
-            ("folder-open", "Mở / Đưa lên trước Thư viện Media", lambda: self._focus_dock("media")),
-            ("bookmark", "Mở Ghi chú theo Timecode", lambda: (self._focus_dock("notes"), self.notes_tabs.setCurrentIndex(0))),
-            ("settings", "Mở Cài đặt dự án (Tỷ lệ, FPS, Chất lượng xem trước)", lambda: (self._focus_dock("notes"), self.notes_tabs.setCurrentIndex(1))),
-            ("sliders-horizontal", "Mở Inspector & Keyframe", lambda: self._focus_dock("inspector")),
+            ("ai", "bot", "Mở / Đưa lên trước bảng AI Agent", lambda: self._focus_dock("ai", rail_key="ai")),
+            ("media", "folder-open", "Mở / Đưa lên trước Thư viện Media", lambda: self._focus_dock("media", rail_key="media")),
+            ("notes", "bookmark", "Mở Ghi chú theo Timecode", lambda: (self._focus_dock("notes", rail_key="notes"), self.notes_tabs.setCurrentIndex(0))),
+            ("settings", "settings", "Mở Cài đặt dự án (Tỷ lệ, FPS, Chất lượng xem trước)", lambda: (self._focus_dock("notes", rail_key="settings"), self.notes_tabs.setCurrentIndex(1))),
+            ("inspector", "sliders-horizontal", "Mở Inspector & Keyframe", lambda: self._focus_dock("inspector", rail_key="inspector")),
         ]
-        for ic_name, tip, slot in items:
-            lay.addWidget(StudioIconButton(ic_name, tooltip=tip, size=30, icon_size=16, slot=slot))
+        for r_key, ic_name, tip, slot in items:
+            b = StudioIconButton(ic_name, tooltip=tip, size=30, icon_size=16, checkable=True, slot=slot)
+            if r_key == "media":
+                b.setChecked(True)
+            self._rail_btns[r_key] = b
+            lay.addWidget(b)
 
         lay.addStretch(1)
         lay.addWidget(
             StudioIconButton(
                 "rotate-ccw",
-                tooltip="Reset Workspace hiện tại về bố cục chuẩn",
+                tooltip="Reset Workspace hiện tại về bố cục chuẩn (Preset E — HanaMedia Signature)",
                 size=30,
                 icon_size=15,
                 slot=self._reset_current_workspace,
@@ -1128,12 +1133,17 @@ class EditorPage(Page):
         return panel
 
     # ------------------------------------------------------------------ Workspace Presets & Responsive Docking
-    def _focus_dock(self, dock_key: str) -> None:
+    def _focus_dock(self, dock_key: str, *, rail_key: str = "") -> None:
         dock = self.dock_host.docks.get(dock_key)
         if dock is not None:
             dock.ensure_expanded()
             dock.show()
             dock.raise_()
+        target_rk = rail_key or dock_key
+        for rk, rbtn in getattr(self, "_rail_btns", {}).items():
+            rbtn.blockSignals(True)
+            rbtn.setChecked(rk == target_rk)
+            rbtn.blockSignals(False)
 
     def _refresh_workspace_combo(self) -> None:
         self.workspace_combo.blockSignals(True)
@@ -1393,6 +1403,19 @@ class EditorPage(Page):
         if (key == Qt.Key.Key_S and not ctrl) or (ctrl and key == Qt.Key.Key_B):
             self.split_selected_at_playhead()
             return True
+        alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+        if alt and not ctrl and not shift:
+            preset_hotkeys = {
+                Qt.Key.Key_1: "preset_e",
+                Qt.Key.Key_2: "preset_a",
+                Qt.Key.Key_3: "preset_b",
+                Qt.Key.Key_4: "preset_c",
+                Qt.Key.Key_5: "preset_d",
+            }
+            if key in preset_hotkeys:
+                self.workspace_manager.select_workspace(preset_hotkeys[key], compact_viewport=(self.width() < 1350))
+                self._refresh_workspace_combo()
+                return True
         return False
 
     # ------------------------------------------------------------------ Project Loading & State Sync

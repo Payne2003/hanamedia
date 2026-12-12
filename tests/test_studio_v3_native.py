@@ -255,6 +255,12 @@ def test_workspace_manager_5_presets_and_crud(qtbot, monkeypatch):
     QApplication.processEvents()
 
     wm = page.workspace_manager
+    assert wm.PRODUCTION_DEFAULT_LOCKED is True
+    assert wm.PRODUCTION_DEFAULT_PRESET == "preset_e"
+    assert wm.active_id == "preset_e"
+    assert page.signature_bar.isVisible() is True
+    assert page.activity_rail.isVisible() is True
+    assert wm.list_workspaces()[0]["id"] == "preset_e"
     assert set(BUILTIN_PRESETS.keys()) == {"preset_a", "preset_b", "preset_c", "preset_d", "preset_e"}
 
     for pid in ("preset_a", "preset_b", "preset_c", "preset_d", "preset_e"):

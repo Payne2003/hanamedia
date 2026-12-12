@@ -271,9 +271,10 @@ class StudioDockHost(QMainWindow):
 class WorkspaceManager:
     """Manages 5 Built-in Workspace Presets + Custom Saved Workspaces (`Select/Save/Restore/Reset/Rename/Import/Export`)."""
 
-    # Note: Kept False until the user explicitly approves their preferred production preset!
-    PRODUCTION_DEFAULT_LOCKED: bool = False
-    DEV_INITIAL_PRESET: str = "preset_d"
+    # Locked to Preset E — HanaMedia Signature per explicit user selection
+    PRODUCTION_DEFAULT_LOCKED: bool = True
+    PRODUCTION_DEFAULT_PRESET: str = "preset_e"
+    DEV_INITIAL_PRESET: str = "preset_e"
 
     def __init__(
         self,
@@ -285,7 +286,7 @@ class WorkspaceManager:
         self.host = dock_host
         self.prefs = prefs_store
         self.on_preset_applied = on_preset_applied
-        self.active_id: str = self.DEV_INITIAL_PRESET
+        self.active_id: str = self.PRODUCTION_DEFAULT_PRESET
         self._custom_workspaces: dict[str, dict[str, Any]] = {}
         self._load_saved_workspaces()
 
@@ -315,11 +316,14 @@ class WorkspaceManager:
 
     def list_workspaces(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for pid, spec in BUILTIN_PRESETS.items():
+        ordered_ids = ("preset_e", "preset_a", "preset_b", "preset_c", "preset_d")
+        for pid in ordered_ids:
+            spec = BUILTIN_PRESETS[pid]
             out.append({
                 "id": pid,
                 "name": spec.name,
                 "builtin": True,
+                "default": pid == self.PRODUCTION_DEFAULT_PRESET,
                 "inspiration": spec.inspiration,
                 "description": spec.description,
             })
@@ -328,6 +332,7 @@ class WorkspaceManager:
                 "id": cid,
                 "name": str(data.get("name") or cid),
                 "builtin": False,
+                "default": False,
                 "base_preset": str(data.get("base_preset") or "preset_e"),
                 "description": "Bố cục tùy chỉnh của người dùng",
             })
@@ -646,10 +651,18 @@ class WorkspaceManager:
             for dock in d.values():
                 dock.show()
 
+            ops_e: list[tuple[QDockWidget, int, Qt.Orientation]] = [
+                (d["media"], 250 if small else 290, Qt.Orientation.Horizontal),
+                (d["ai"], 295 if small else 355, Qt.Orientation.Horizontal),
+                (d["timeline"], max(210, int(h * 0.36)), Qt.Orientation.Vertical),
+            ]
+            if not small:
+                ops_e.extend([
+                    (d["ai"], max(300, int(h * 0.54)), Qt.Orientation.Vertical),
+                    (d["inspector"], max(250, int(h * 0.46)), Qt.Orientation.Vertical),
+                ])
             self._deferred_resize(
-                [(d["media"], 250 if small else 290, Qt.Orientation.Horizontal),
-                 (d["ai"], 295 if small else 355, Qt.Orientation.Horizontal),
-                 (d["timeline"], max(215, int(h * 0.38)), Qt.Orientation.Vertical)],
+                ops_e,
                 raise_docks=[d["media"], d["ai"]],
             )
 
