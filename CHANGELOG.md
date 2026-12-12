@@ -2,7 +2,22 @@
 
 Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chuẩn [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — Dựng lại toàn bộ AI Video Editor (Timeline đa track, AI CLI Draft & Review, Thư viện trực tuyến, Xuất MP4 FFmpeg)
+## [Unreleased] — Sửa lỗi phát video, giao diện AI Video Editor theo mẫu, thu gọn thanh chức năng & nâng cấp Chat AI (chọn model + đính kèm tệp)
+
+### Fixed & Improved
+- **Sửa triệt để lỗi bật cửa sổ trắng `ffmpeg.exe` & nâng cấp phát video mượt (`runner/editor/{media_library,exporter,commands}.py`, `hanaqt/pages/{editor,editor_widgets}.py`)**:
+  - Bổ sung `CREATE_NO_WINDOW` cho toàn bộ lệnh `subprocess.run` FFmpeg (dò media, sóng âm, thumbnail, dò khoảng lặng, khung xem trước).
+  - Nâng cấp trình phát xem trước sang **`QMediaPlayer` + `QVideoSink` + `QAudioOutput`** nội bộ trong tiến trình Qt (phát mượt 30–60fps đồng bộ hình & tiếng, có chọn tốc độ `0.5× / 1× / 1.5× / 2×`, không gọi `ffmpeg.exe` từng khung hình khi đang phát).
+- **Chỉnh giao diện AI Video Editor giống hình mẫu (`hanaqt/pages/{editor,editor_widgets}.py`)**:
+  - Áp dụng bảng QSS tối đồng nhất riêng cho `EditorPage#editorRoot` (chặn hoàn toàn lỗi rò nút trắng hoặc chữ mờ từ giao diện sáng toàn cục).
+  - Bố cục 2 cột chuẩn mẫu: **Cột trái toàn chiều cao** (*Trò chuyện · Ghi chú · Bản ghi · Tiến độ*) với bong bóng chat phải, dòng bước hoàn thành, mốc timecode bấm nhảy xanh dương, thẻ Ghi chú vàng + nút `✓ Phê duyệt bản nháp này` nổi bật; **Bên phải** gồm màn hình xem trước có nút Play tròn giữa khung, thanh điều khiển tối, nút `📝 Lưu ý` viền vàng và timeline đa track header gọn sạch (`Ghi chú`, `Hình ảnh`, `Video 2`, `Âm thanh`, `Âm nhạc`, `Văn bản`, `Hiệu ứng`).
+- **Thu gọn / mở rộng thanh chức năng chính của ứng dụng (`hanaqt/app.py`)**:
+  - Thêm nút `«` / `»` ngay đầu thanh trên để thu gọn thanh menu trái từ `236px` xuống dải biểu tượng `64px` (có tooltip tên đầy đủ khi di chuột) và tự nhớ trạng thái qua `prefs`.
+- **Nâng cấp khung Chat với AI Agent (`runner/editor/{ai_adapters,service}.py`, `app.py`, `hanaqt/pages/editor.py`)**:
+  - Hỗ trợ **chọn Agent** (`Claude Code`, `Codex`, `Gemini CLI`) và **chọn/nhập Model** riêng trực tiếp trong khung chat (có xác thực tên model an toàn).
+  - Hỗ trợ **đính kèm tệp (`+`)**: media (video/ảnh/âm thanh tự nạp vào thư viện dự án kèm `asset_id`) và kịch bản/phụ đề (`.txt`, `.md`, `.srt`, `.vtt`, `.json`, `.csv`) truyền thẳng vào ngữ cảnh AI; nút **`🕒`** chèn nhanh mốc timecode playhead, hỗ trợ `Enter` để gửi / `Shift+Enter` xuống dòng.
+
+## [1.1.453] — Dựng lại toàn bộ AI Video Editor (Timeline đa track, AI CLI Draft & Review, Thư viện trực tuyến, Xuất MP4 FFmpeg)
 
 ### Changed & Added
 - **Thay thế hoàn toàn trình dựng cũ bằng AI Video Editor mới (`runner/editor/{schema,commands,media_library,ai_adapters,exporter,service}.py`, `hanaqt/pages/{editor,editor_widgets}.py`, `app.py`)**:

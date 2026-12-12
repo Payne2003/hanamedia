@@ -1164,10 +1164,15 @@ class Handler(BaseHTTPRequestHandler):
             if action == "note-delete":
                 return self.reply(ed.delete_note(str(body.get("project_id") or ""), str(body.get("note_id") or "")))
             if action == "agent-chat":
+                raw_att = body.get("attachments") or []
+                if isinstance(raw_att, str):
+                    raw_att = [raw_att]
                 return self.reply(ed.start_agent_chat(
                     str(body.get("project_id") or ""),
                     str(body.get("agent") or "claude"),
                     str(body.get("message") or ""),
+                    model=str(body.get("model") or ""),
+                    attachments=[str(x) for x in raw_att if str(x or "").strip()],
                     background=body.get("background", True) is not False,
                 ))
             if action == "agent-stop":

@@ -39,7 +39,7 @@ class EditorAgentAdapter(abc.ABC):
         self._model_home = model_home
 
     def status(self) -> dict[str, Any]:
-        """Return installation, login, and Vietnamese guidance status for this CLI."""
+        """Return installation, login, available models, and Vietnamese guidance status for this CLI."""
         exe = self._find(self.agent_id)
         installed = bool(exe)
         logged_in = False
@@ -55,6 +55,11 @@ class EditorAgentAdapter(abc.ABC):
             except Exception:
                 logged_in = self._detect_login_files()
         guide = self._setup_guide(installed, logged_in)
+        home = self._model_home() if self._model_home else None
+        default_model = agent_cli.model_for(self.agent_id, home) if home else ""
+        presets = list(agent_cli.MODEL_PRESETS.get(self.agent_id, ()))
+        if default_model and default_model not in presets:
+            presets.insert(0, default_model)
         return {
             "agent_id": self.agent_id,
             "name": self.display_name,
@@ -64,6 +69,8 @@ class EditorAgentAdapter(abc.ABC):
             "binary": exe or "",
             "note": note,
             "guide": guide,
+            "models": presets,
+            "default_model": default_model,
         }
 
     def _detect_login_files(self) -> bool:
@@ -72,16 +79,22 @@ class EditorAgentAdapter(abc.ABC):
             return bool(os.environ.get("ANTHROPIC_API_KEY") or (home / ".claude.json").is_file() or (home / ".claude").is_dir())
         if self.agent_id == "codex":
             return bool(os.environ.get("OPENAI_API_KEY") or (home / ".codex" / "auth.json").is_file() or (home / ".codex").is_dir())
+        if self.agent_id == "gemini":
+            return bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or (home / ".gemini" / "oauth_creds.json").is_file())
         return False
 
     def _setup_guide(self, installed: bool, logged_in: bool) -> str:
         if not installed:
             if self.agent_id == "claude":
                 return "Chưa cài Claude Code CLI. Cài bằng `npm install -g @anthropic-ai/claude-code` hoặc mở Skill Center → Cài đặt để cài tự động."
+            if self.agent_id == "gemini":
+                return "Chưa cài Gemini CLI. Cài bằng `npm install -g @google/gemini-cli` hoặc mở Skill Center → Cài đặt để cài tự động."
             return "Chưa cài Codex CLI. Cài bằng `npm install -g @openai/codex` hoặc mở Skill Center → Cài đặt để cài tự động."
         if not logged_in:
             if self.agent_id == "claude":
                 return "Đã cài Claude Code nhưng chưa đăng nhập. Chạy `claude` trong terminal (hoặc nút Đăng nhập trong Skill Center) để đăng nhập."
+            if self.agent_id == "gemini":
+                return "Đã cài Gemini CLI nhưng chưa đăng nhập. Chạy `gemini` trong terminal (hoặc nút Đăng nhập trong Skill Center) để đăng nhập."
             return "Đã cài Codex CLI nhưng chưa đăng nhập. Chạy `codex login` (hoặc nút Đăng nhập trong Skill Center) để đăng nhập."
         return f"{self.display_name} đã sẵn sàng nhận yêu cầu dựng video."
 
@@ -94,6 +107,7 @@ class EditorAgentAdapter(abc.ABC):
         prompt: str,
         *,
         cwd: Path,
+        model_override: str = "",
         stop_event: threading.Event | None = None,
         on_process: Callable[[subprocess.Popen | None], None] | None = None,
         timeout_sec: int = 180,
@@ -102,8 +116,14 @@ class EditorAgentAdapter(abc.ABC):
         if not exe:
             st = self.status()
             raise RuntimeError(st["guide"])
-        home = self._model_home() if self._model_home else None
-        model = agent_cli.model_for(self.agent_id, home) if home else ""
+        chosen = str(model_override or "").strip()
+        if chosen:
+            if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,80}", chosen):
+                raise ValueError(f"Tên model không hợp lệ: '{chosen}'.")
+            model = chosen
+        else:
+            home = self._model_home() if self._model_home else None
+            model = agent_cli.model_for(self.agent_id, home) if home else ""
         argv = self.build_argv(exe, model)
         if os.name == "nt" and str(exe).lower().endswith((".cmd", ".bat")):
             argv = ["cmd.exe", "/c", *argv]
@@ -198,7 +218,25 @@ class CodexAdapter(EditorAgentAdapter):
         return args
 
 
-def build_agent_prompt(project: dict[str, Any], user_instruction: str, *, base_timeline: dict[str, Any]) -> str:
+class GeminiCliAdapter(EditorAgentAdapter):
+    agent_id = "gemini"
+    display_name = "Gemini CLI"
+
+    def build_argv(self, exe: str, model: str) -> list[str]:
+        args = [exe, "-p", "", "--output-format", "text", "--approval-mode", "plan"]
+        if model:
+            args += ["-m", model]
+        return args
+
+
+def build_agent_prompt(
+    project: dict[str, Any],
+    user_instruction: str,
+    *,
+    base_timeline: dict[str, Any],
+    attached_media: list[dict[str, Any]] | None = None,
+    attached_texts: list[dict[str, str]] | None = None,
+) -> str:
     """Build a crisp Vietnamese/English structured prompt teaching the CLI agent the shared command protocol."""
     compact_assets = [
         {
@@ -248,11 +286,23 @@ def build_agent_prompt(project: dict[str, Any], user_instruction: str, *, base_t
     allowed_cmds = {k: v["desc"] for k, v in COMMAND_SPECS.items() if v["mutates"]}
     presets = {pid: {"name": s["name"], "defaults": s["defaults"]} for pid, s in EFFECT_PRESETS.items()}
 
+    attach_section = ""
+    if attached_media or attached_texts:
+        parts: list[str] = ["## TỆP NGƯỜI DÙNG VỪA ĐÍNH KÈM TRONG TIN NHẮN NÀY\n"]
+        if attached_media:
+            parts.append("- Media đã nạp sẵn vào thư viện (có thể dùng ngay bằng `asset_id`):\n")
+            parts.append(json.dumps(attached_media, ensure_ascii=False, indent=1) + "\n")
+        if attached_texts:
+            for td in attached_texts:
+                parts.append(f"- Nội dung tệp `{td['name']}`:\n```\n{td['content']}\n```\n")
+        attach_section = "".join(parts) + "\n"
+
     return (
         "Bạn là trợ lý dựng video của HanaMedia AI Video Editor.\n"
         "TUYỆT ĐỐI KHÔNG chạy lệnh shell hoặc sửa file trên đĩa. Bạn CHỈ trả về DUY NHẤT một đối tượng JSON hợp lệ "
         "mô tả chuỗi lệnh dựng sẽ được hệ thống kiểm tra và chạy trên một BẢN NHÁP có phiên bản.\n\n"
         f"## YÊU CẦU CỦA NGƯỜI DÙNG\n{user_instruction.strip()}\n\n"
+        f"{attach_section}"
         "## HIỆN TRẠNG DỰ ÁN\n"
         f"- Tỷ lệ khung hình hiện tại: {project.get('aspect_ratio', '16:9')} (hỗ trợ: {', '.join(ASPECT_RATIOS.keys())})\n"
         f"- Tổng thời lượng hiện tại: {compute_timeline_duration(base_timeline):.2f}s\n"
@@ -323,6 +373,7 @@ def apply_plan_to_draft(
     base_timeline: dict[str, Any],
     base_aspect_ratio: str,
     base_version: int,
+    model_used: str = "",
 ) -> dict[str, Any]:
     """Execute every AI command through the unified `execute_command()` engine onto a draft copy."""
     draft_tl = copy.deepcopy(base_timeline)
@@ -351,6 +402,7 @@ def apply_plan_to_draft(
         "version_num": next_ver,
         "base_version": int(base_version),
         "agent": agent_id,
+        "model": str(model_used or ""),
         "prompt": instruction.strip(),
         "summary": plan.get("summary") or f"Bản nháp v{next_ver}",
         "highlights": plan.get("highlights") or [],
@@ -369,4 +421,5 @@ def create_default_adapters(*, binary_finder=None, model_home=None) -> dict[str,
     return {
         "claude": ClaudeCodeAdapter(binary_finder=binary_finder, model_home=model_home),
         "codex": CodexAdapter(binary_finder=binary_finder, model_home=model_home),
+        "gemini": GeminiCliAdapter(binary_finder=binary_finder, model_home=model_home),
     }

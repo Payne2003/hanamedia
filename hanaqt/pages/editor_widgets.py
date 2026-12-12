@@ -155,10 +155,11 @@ class DraggableAssetTile(QFrame):
 # 2. Interactive Preview Canvas (Aspect Ratio + Draggable Text Overlays)
 # ---------------------------------------------------------------------------
 class PreviewCanvasWidget(QWidget):
-    """Renders current video frame + active text boxes that can be clicked and dragged directly."""
+    """Renders current video frame (from native QVideoSink or FFmpeg) + draggable text overlays."""
 
     clipSelected = Signal(str)
     textMoved = Signal(str, float, float)  # clip_id, norm_x, norm_y
+    playToggled = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -171,15 +172,28 @@ class PreviewCanvasWidget(QWidget):
         self._dragging_clip_id: str = ""
         self._drag_offset = QPointF(0, 0)
         self._draft_badge = ""
+        self._playing = False
         self._text_rects: dict[str, QRectF] = {}
+        self._play_btn_rect = QRectF()
 
     def set_aspect_ratio(self, ar: str):
         self._aspect_ratio = ar if ar in ("16:9", "9:16", "1:1") else "16:9"
         self.update()
 
+    def set_playing(self, playing: bool):
+        if self._playing != bool(playing):
+            self._playing = bool(playing)
+            self.update()
+
     def set_frame_pixmap(self, pm: QPixmap | None):
         self._frame_pixmap = pm
         self.update()
+
+    def set_frame_image(self, img):
+        """Accept a QImage directly from QVideoSink for smooth 30-60fps native playback."""
+        if img is not None and not img.isNull():
+            self._frame_pixmap = QPixmap.fromImage(img)
+            self.update()
 
     def set_text_overlays(self, clips: list[dict[str, Any]], selected_id: str = ""):
         self._text_clips = [dict(c) for c in clips]
@@ -206,10 +220,10 @@ class PreviewCanvasWidget(QWidget):
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor("#07090F"))
+        p.fillRect(self.rect(), QColor("#06080C"))
 
         stage = self._stage_rect()
-        p.fillRect(stage, QColor("#0F131D"))
+        p.fillRect(stage, QColor("#0C1018"))
 
         if self._frame_pixmap and not self._frame_pixmap.isNull():
             scaled = self._frame_pixmap.scaled(
@@ -219,12 +233,12 @@ class PreviewCanvasWidget(QWidget):
             py = stage.y() + (stage.height() - scaled.height()) / 2.0
             p.drawPixmap(int(px), int(py), scaled)
         else:
-            p.setPen(QColor("#475569"))
-            p.setFont(QFont("Segoe UI", 11))
-            p.drawText(stage, Qt.AlignCenter, f"Màn hình xem trước ({self._aspect_ratio})\nKéo video hoặc ảnh xuống timeline để bắt đầu")
+            p.setPen(QColor("#64748B"))
+            p.setFont(QFont("Segoe UI", 10))
+            p.drawText(stage, Qt.AlignCenter, f"Màn hình xem trước ({self._aspect_ratio})\nKéo video, ảnh hoặc mở Thư viện để bắt đầu")
 
-        # Draw subtle stage border
-        p.setPen(QPen(QColor("#263044"), 1))
+        # Subtle stage border
+        p.setPen(QPen(QColor("#1F2937"), 1))
         p.drawRect(stage)
 
         # Draw interactive draggable text overlays
@@ -247,7 +261,6 @@ class PreviewCanvasWidget(QWidget):
             cx = stage.x() + float(clip.get("x") if clip.get("x") is not None else 0.5) * stage.width()
             cy = stage.y() + float(clip.get("y") if clip.get("y") is not None else 0.8) * stage.height()
             box = QRectF(cx - tw / 2.0, cy - th / 2.0, tw, th)
-            # Clamp box visually inside stage
             box.moveLeft(max(stage.left() + 4, min(stage.right() - box.width() - 4, box.left())))
             box.moveTop(max(stage.top() + 4, min(stage.bottom() - box.height() - 4, box.top())))
             self._text_rects[cid] = box
@@ -265,20 +278,39 @@ class PreviewCanvasWidget(QWidget):
 
             if cid == self._selected_clip_id or cid == self._dragging_clip_id:
                 p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(QColor("#0266EB"), 2, Qt.DashLine))
+                p.setPen(QPen(QColor("#3B82F6"), 1.8, Qt.DashLine))
                 p.drawRect(box.adjusted(-2, -2, 2, 2))
-                p.setBrush(QColor("#0266EB"))
+                p.setBrush(QColor("#3B82F6"))
                 p.setPen(Qt.NoPen)
                 for pt in (box.topLeft(), box.topRight(), box.bottomLeft(), box.bottomRight()):
                     p.drawRect(QRectF(pt.x() - 3, pt.y() - 3, 6, 6))
 
-        if self._draft_badge:
-            pill = QRectF(stage.left() + 10, stage.top() + 10, 126, 24)
-            p.setBrush(QColor(2, 102, 235, 215))
+        # Centered translucent Play icon overlay when paused (like reference)
+        self._play_btn_rect = QRectF()
+        if not self._playing and self._frame_pixmap and not self._frame_pixmap.isNull():
+            r = 26.0
+            cx, cy = stage.center().x(), stage.center().y()
+            self._play_btn_rect = QRectF(cx - r, cy - r, r * 2, r * 2)
+            p.setBrush(QColor(12, 16, 24, 175))
+            p.setPen(QPen(QColor(255, 255, 255, 70), 1.5))
+            p.drawEllipse(self._play_btn_rect)
+            p.setBrush(QColor("#FFFFFF"))
             p.setPen(Qt.NoPen)
-            p.drawRoundedRect(pill, 6, 6)
+            from PySide6.QtGui import QPolygonF
+            tri = QPolygonF([
+                QPointF(cx - 7, cy - 10),
+                QPointF(cx - 7, cy + 10),
+                QPointF(cx + 11, cy),
+            ])
+            p.drawPolygon(tri)
+
+        if self._draft_badge:
+            pill = QRectF(stage.left() + 8, stage.top() + 8, 96, 22)
+            p.setBrush(QColor(37, 99, 235, 220))
+            p.setPen(Qt.NoPen)
+            p.drawRoundedRect(pill, 5, 5)
             p.setPen(QColor("#FFFFFF"))
-            bf = QFont("Segoe UI", 9)
+            bf = QFont("Segoe UI", 8)
             bf.setBold(True)
             p.setFont(bf)
             p.drawText(pill, Qt.AlignCenter, self._draft_badge)
@@ -295,6 +327,12 @@ class PreviewCanvasWidget(QWidget):
                     self.setCursor(Qt.ClosedHandCursor)
                     self.update()
                     return
+            if not self._play_btn_rect.isNull() and self._play_btn_rect.contains(pos):
+                self.playToggled.emit()
+                return
+            if self._stage_rect().contains(pos):
+                self.playToggled.emit()
+                return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent):
@@ -312,7 +350,7 @@ class PreviewCanvasWidget(QWidget):
             self.update()
             return
         hovering = any(r.contains(pos) for r in self._text_rects.values())
-        self.setCursor(Qt.OpenHandCursor if hovering else Qt.ArrowCursor)
+        self.setCursor(Qt.OpenHandCursor if hovering else Qt.PointingHandCursor if self._stage_rect().contains(pos) else Qt.ArrowCursor)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent):
@@ -345,10 +383,10 @@ class TimelineCanvasWidget(QWidget):
     itemDropped = Signal(dict, str, float)    # payload, track_id, timecode
     noteClicked = Signal(dict)
 
-    HEADER_W = 148
-    RULER_H = 28
+    HEADER_W = 160
+    RULER_H = 26
     NOTES_H = 26
-    TRACK_H = 54
+    TRACK_H = 48
     TRIM_EDGE_PX = 8
 
     def __init__(self, parent=None):
@@ -500,8 +538,8 @@ class TimelineCanvasWidget(QWidget):
         p.fillRect(self.rect(), QColor("#0E1118"))
 
         # 1. Ruler background & ticks
-        p.fillRect(0, 0, w, self.RULER_H, QColor("#141925"))
-        p.setPen(QColor("#263044"))
+        p.fillRect(0, 0, w, self.RULER_H, QColor("#0C0F14"))
+        p.setPen(QColor("#1E2430"))
         p.drawLine(0, self.RULER_H - 1, w, self.RULER_H - 1)
         p.drawLine(self.HEADER_W - 1, 0, self.HEADER_W - 1, h)
 
@@ -517,9 +555,9 @@ class TimelineCanvasWidget(QWidget):
         while t_cur <= max_sec:
             x = int(self._time_to_x(t_cur))
             if x >= self.HEADER_W:
-                p.setPen(QColor("#475569"))
-                p.drawLine(x, self.RULER_H - 9, x, self.RULER_H - 1)
-                p.setPen(QColor("#94A3B8"))
+                p.setPen(QColor("#334155"))
+                p.drawLine(x, self.RULER_H - 8, x, self.RULER_H - 1)
+                p.setPen(QColor("#6B7280"))
                 lbl = f"{int(t_cur)//60:02d}:{int(t_cur)%60:02d}" if step >= 1.0 else f"{t_cur:.1f}s"
                 p.drawText(x + 3, 14, lbl)
             t_cur = round(t_cur + step, 3)
@@ -527,69 +565,83 @@ class TimelineCanvasWidget(QWidget):
         # AI Highlight markers on ruler
         for hl in self.highlights:
             hx = int(self._time_to_x(float(hl.get("timecode") or 0.0)))
-            p.setBrush(QColor("#FD780F"))
+            p.setBrush(QColor("#F59E0B"))
             p.setPen(Qt.NoPen)
-            p.drawEllipse(QPointF(hx, self.RULER_H - 5), 4, 4)
+            p.drawEllipse(QPointF(hx, self.RULER_H - 5), 3.5, 3.5)
 
         # 2. Notes Lane (Ghi chú)
         ny = self.RULER_H
-        p.fillRect(0, ny, w, self.NOTES_H, QColor("#121722"))
-        p.setPen(QColor("#232B3D"))
+        p.fillRect(0, ny, w, self.NOTES_H, QColor("#0E1117"))
+        p.setPen(QColor("#1A202C"))
         p.drawLine(0, ny + self.NOTES_H - 1, w, ny + self.NOTES_H - 1)
         p.setPen(QColor("#FACC15"))
-        p.setFont(QFont("Segoe UI", 9))
-        p.drawText(QRect(10, ny, self.HEADER_W - 16, self.NOTES_H), Qt.AlignVCenter | Qt.AlignLeft, "📝 Ghi chú")
+        p.setFont(QFont("Segoe UI", 8))
+        p.drawText(QRect(12, ny, self.HEADER_W - 18, self.NOTES_H), Qt.AlignVCenter | Qt.AlignLeft, "📝  Ghi chú")
         self._note_rects.clear()
         for n in self.notes:
             nx = self._time_to_x(float(n.get("timecode") or 0.0))
             nr = QRectF(nx - 9, ny + 4, 18, 18)
             self._note_rects.append((nr, n))
-            p.setBrush(QColor("#64748B") if n.get("resolved") else QColor("#EAB308"))
-            p.setPen(QPen(QColor("#0F172A"), 1))
+            p.setBrush(QColor("#475569") if n.get("resolved") else QColor("#FACC15"))
+            p.setPen(QPen(QColor("#0B0D12"), 1))
             p.drawRoundedRect(nr, 4, 4)
-            p.setPen(QColor("#0F172A"))
+            p.setPen(QColor("#0B0D12"))
             p.drawText(nr, Qt.AlignCenter, "✓" if n.get("resolved") else "!")
 
-        # 3. Tracks & Clips
+        # 3. Tracks & Clips (clean OC-style labels + compact lock/mute icon buttons)
         self._lock_btns.clear()
         self._mute_btns.clear()
+        clean_labels = {
+            "V1": ("🎞", "Hình ảnh", "#9CA3AF"),
+            "V2": ("🎞", "Video 2", "#9CA3AF"),
+            "A1": ("∿", "Âm thanh", "#38BDF8"),
+            "A2": ("♫", "Âm nhạc", "#34D399"),
+            "T1": ("▤", "Văn bản", "#60A5FA"),
+            "FX1": ("✦", "Hiệu ứng", "#C084FC"),
+        }
         for idx, tr in enumerate(self.tracks):
             ty = self._track_y(idx)
             tid = tr["id"]
             kind = tr.get("kind", "video")
-            bg_row = QColor("#111520") if idx % 2 == 0 else QColor("#0F131C")
+            bg_row = QColor("#0C0F14") if idx % 2 == 0 else QColor("#0A0D12")
             if self._drag_mode == "move" and self._drag_target_track == tid:
-                bg_row = QColor("#182236")
+                bg_row = QColor("#152033")
             p.fillRect(0, ty, w, self.TRACK_H, bg_row)
-            p.fillRect(0, ty, self.HEADER_W - 1, self.TRACK_H, QColor("#151B28"))
-            p.setPen(QColor("#222A3B"))
+            p.fillRect(0, ty, self.HEADER_W - 1, self.TRACK_H, QColor("#0E1117"))
+            p.setPen(QColor("#1A202C"))
             p.drawLine(0, ty + self.TRACK_H - 1, w, ty + self.TRACK_H - 1)
 
-            # Track title + Lock/Mute buttons
-            kind_color = {"video": "#38BDF8", "audio": "#34D399", "text": "#60A5FA", "effect": "#C084FC"}.get(kind, "#94A3B8")
-            p.setPen(QColor(kind_color))
+            icon_ch, label_txt, ic_col = clean_labels.get(
+                tid,
+                ({"video": "🎞", "audio": "∿", "text": "▤", "effect": "✦"}.get(kind, "•"), str(tr.get("name") or tid)[:10], "#9CA3AF"),
+            )
+            p.setPen(QColor(ic_col))
+            p.setFont(QFont("Segoe UI", 10))
+            p.drawText(QRect(10, ty, 20, self.TRACK_H), Qt.AlignVCenter | Qt.AlignLeft, icon_ch)
+            p.setPen(QColor("#CBD5E1"))
             f_tr = QFont("Segoe UI", 9)
-            f_tr.setBold(True)
+            f_tr.setWeight(QFont.Medium)
             p.setFont(f_tr)
-            p.drawText(QRect(10, ty + 6, self.HEADER_W - 16, 20), Qt.AlignVCenter | Qt.AlignLeft, f"{tid} · {tr.get('name', '')[:12]}")
+            p.drawText(QRect(30, ty, 74, self.TRACK_H), Qt.AlignVCenter | Qt.AlignLeft, label_txt)
 
-            lock_rect = QRect(10, ty + 28, 56, 20)
-            mute_rect = QRect(72, ty + 28, 60, 20)
+            # Compact single-row Lock & Mute icon toggles on right of header
+            lock_rect = QRect(self.HEADER_W - 52, ty + (self.TRACK_H - 22) // 2, 22, 22)
+            mute_rect = QRect(self.HEADER_W - 27, ty + (self.TRACK_H - 22) // 2, 22, 22)
             self._lock_btns[tid] = lock_rect
             self._mute_btns[tid] = mute_rect
 
             p.setFont(QFont("Segoe UI", 8))
-            p.setBrush(QColor("#7F1D1D") if tr.get("locked") else QColor("#1E2636"))
-            p.setPen(QColor("#EF4444") if tr.get("locked") else QColor("#334155"))
-            p.drawRoundedRect(lock_rect, 4, 4)
-            p.setPen(QColor("#FCA5A5") if tr.get("locked") else QColor("#94A3B8"))
-            p.drawText(lock_rect, Qt.AlignCenter, "🔒 Khóa" if tr.get("locked") else "🔓 Mở")
+            p.setBrush(QColor("#450A0A") if tr.get("locked") else QColor("#161B26"))
+            p.setPen(QColor("#EF4444") if tr.get("locked") else QColor("#263044"))
+            p.drawRoundedRect(lock_rect, 5, 5)
+            p.setPen(QColor("#FCA5A5") if tr.get("locked") else QColor("#64748B"))
+            p.drawText(lock_rect, Qt.AlignCenter, "🔒" if tr.get("locked") else "🔓")
 
-            p.setBrush(QColor("#78350F") if tr.get("muted") else QColor("#1E2636"))
-            p.setPen(QColor("#F59E0B") if tr.get("muted") else QColor("#334155"))
-            p.drawRoundedRect(mute_rect, 4, 4)
-            p.setPen(QColor("#FDE68A") if tr.get("muted") else QColor("#94A3B8"))
-            p.drawText(mute_rect, Qt.AlignCenter, "🔇 Tắt" if tr.get("muted") else "🔊 Bật")
+            p.setBrush(QColor("#451A03") if tr.get("muted") else QColor("#161B26"))
+            p.setPen(QColor("#F59E0B") if tr.get("muted") else QColor("#263044"))
+            p.drawRoundedRect(mute_rect, 5, 5)
+            p.setPen(QColor("#FDE68A") if tr.get("muted") else QColor("#64748B"))
+            p.drawText(mute_rect, Qt.AlignCenter, "🔇" if tr.get("muted") else "🔊")
 
             # Clips on this track
             for c in tr.get("clips") or []:
@@ -608,17 +660,17 @@ class TimelineCanvasWidget(QWidget):
 
         # 4. Snap guide line
         if self._snap_guide_x is not None:
-            p.setPen(QPen(QColor("#FD780F"), 1, Qt.DashLine))
+            p.setPen(QPen(QColor("#F59E0B"), 1, Qt.DashLine))
             p.drawLine(int(self._snap_guide_x), self.RULER_H, int(self._snap_guide_x), h)
 
-        # 5. Playhead (Red line + top cap)
+        # 5. Playhead (Crisp red line + top marker)
         px = int(self._time_to_x(self.playhead))
         if px >= self.HEADER_W:
-            p.setPen(QPen(QColor("#F90217"), 2))
+            p.setPen(QPen(QColor("#EF4444"), 1.8))
             p.drawLine(px, 0, px, h)
-            p.setBrush(QColor("#F90217"))
+            p.setBrush(QColor("#EF4444"))
             p.setPen(Qt.NoPen)
-            p.drawRoundedRect(QRectF(px - 6, 2, 12, 12), 3, 3)
+            p.drawRoundedRect(QRectF(px - 5, 2, 10, 10), 3, 3)
 
     def _draw_clip(self, p: QPainter, rect: QRectF, clip: dict[str, Any], track: dict[str, Any], *, selected: bool):
         kind = clip.get("kind", "video")

@@ -109,7 +109,15 @@ def detect_media_silences(media_path: str | Path, *, threshold_db: float = -35.0
         "-f", "null", "-",
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=25,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
     except (OSError, subprocess.TimeoutExpired):
         return []
     silences: list[dict[str, float]] = []

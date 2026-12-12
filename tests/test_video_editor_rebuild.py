@@ -655,9 +655,158 @@ class VideoEditorQtGuiTests(unittest.TestCase):
 
                     frame = client.get_bytes(f"/api/editor/preview/{pid}?t=1.0&text=1")
                     self.assertTrue(frame.startswith(b"\xff\xd8"))
+                    self.assertIn("gemini", caps["agents"])
+                    self.assertIsInstance(caps["agents"]["claude"].get("models"), list)
                 finally:
                     server.shutdown()
                     backend.stop_runner(server, engine, instance, wait=2)
+
+    def test_agent_chat_model_selection_and_attachments(self):
+        """Verify model override + attached media & script files reach CLI adapter safely."""
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "editor_data"
+            captured_file = Path(tmp) / "captured_args_and_stdin.json"
+            spy_py = Path(tmp) / "spy_cli.py"
+            spy_py.write_text(
+                f"""#!{sys.executable}
+import json, sys
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+stdin_text = sys.stdin.read()
+with open({str(captured_file)!r}, "w", encoding="utf-8") as f:
+    json.dump({{"argv": sys.argv[1:], "stdin": stdin_text}}, f, ensure_ascii=False)
+print(json.dumps({{"summary": "Đã đọc kịch bản và ảnh đính kèm", "highlights": [], "commands": []}}, ensure_ascii=False))
+""",
+                encoding="utf-8",
+            )
+            if os.name == "nt":
+                spy_exe = spy_py.with_suffix(".cmd")
+                spy_exe.write_text(f'@echo off\r\n"{sys.executable}" "{spy_py}" %*\r\n', encoding="utf-8")
+            else:
+                spy_py.chmod(spy_py.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                spy_exe = spy_py
+
+            script_file = Path(tmp) / "kichban.txt"
+            script_file.write_text("Cảnh 1: Mở đầu ấn tượng trong 2 giây.", encoding="utf-8")
+            img_file = Path(tmp) / "bia.png"
+            from PIL import Image
+            Image.new("RGB", (320, 180), (10, 40, 90)).save(img_file, "PNG")
+
+            adapter = CodexAdapter(binary_finder=lambda _n: str(spy_exe))
+            svc = VideoEditorService(data_dir, adapters={"codex": adapter})
+            pid = svc.create_project("Attach Test")["project_id"]
+
+            # Reject unsafe model name
+            with self.assertRaises(ValueError):
+                adapter.invoke("hi", cwd=Path(tmp), model_override="gpt-5; rm -rf /")
+
+            res = svc.start_agent_chat(
+                pid,
+                "codex",
+                "Dựng theo kịch bản đính kèm",
+                model="gpt-5.4",
+                attachments=[str(script_file), str(img_file)],
+                background=False,
+            )
+            self.assertEqual(res["run"]["status"], "completed")
+            self.assertEqual(res["run"]["model"], "gpt-5.4")
+            captured = json.loads(captured_file.read_text(encoding="utf-8"))
+            self.assertIn("gpt-5.4", captured["argv"])
+            self.assertIn("Cảnh 1: Mở đầu ấn tượng trong 2 giây.", captured["stdin"])
+            self.assertIn("bia.png", captured["stdin"])
+            # Attached media auto-added to library
+            lib_names = [a["name"] for a in res["project"]["library"]["assets"]]
+            self.assertIn("bia.png", lib_names)
+            # Saved user message carries attachment metadata & model
+            user_msg = [m for m in res["project"]["chat"] if m["role"] == "user"][-1]
+            self.assertEqual(user_msg["model"], "gpt-5.4")
+            self.assertEqual(len(user_msg["attachments"]), 2)
+
+    def test_gui_model_picker_attachments_and_collapsible_sidebar(self):
+        """Verify EditorPage model picker/attachments/video frame + MainWindow collapsible sidebar."""
+        from PySide6.QtGui import QImage
+        from hanaqt.pages import editor as editor_mod
+        from hanaqt import app as app_mod
+
+        class DummyAPI:
+            ready = False
+            def get(self, *_a, **_kw):
+                return {}
+            def get_bytes(self, *_a, **_kw):
+                return b""
+            def post(self, *_a, **_kw):
+                return {}
+            def state(self):
+                return {}
+
+        class FakeWindow:
+            api = DummyAPI()
+            toasts: list[str] = []
+            def toast(self, msg, error=False):
+                self.toasts.append(msg)
+            def __getattr__(self, _name):
+                return lambda *_a, **_kw: None
+
+        # 1. EditorPage model picker, attachments, timecode insertion, speed, and QImage frame
+        page = editor_mod.EditorPage(FakeWindow())
+        page.capabilities = {
+            "agents": {
+                "claude": {"name": "Claude Code", "ready": True, "models": ["claude-sonnet-4-5", "claude-opus-4-1"], "default_model": "claude-sonnet-4-5"},
+                "codex": {"name": "Codex", "ready": True, "models": ["gpt-5.4"], "default_model": "gpt-5.4"},
+                "gemini": {"name": "Gemini CLI", "ready": False, "models": ["gemini-2.5-pro"], "guide": "Chưa cài"},
+            }
+        }
+        page._update_agent_status_banner()
+        self.assertGreaterEqual(page.model_combo.findData("claude-sonnet-4-5"), 0)
+        page.model_combo.setCurrentText("claude-opus-4-1")
+        self.assertEqual(page._selected_chat_model(), "claude-opus-4-1")
+
+        page.chat_attachments = ["/tmp/demo.mp4", "/tmp/script.txt"]
+        page._render_attachment_chips()
+        self.assertFalse(page.attach_strip.isHidden())
+        page.remove_chat_attachment("/tmp/demo.mp4")
+        self.assertEqual(page.chat_attachments, ["/tmp/script.txt"])
+
+        page.playhead = 4.2
+        page.insert_playhead_into_chat()
+        self.assertIn("00:04.2", page.chat_input.toPlainText())
+
+        page.cycle_playback_rate()
+        self.assertEqual(page.playback_rate, 1.5)
+        self.assertEqual(page.speed_btn.text(), "1.5×")
+
+        img = QImage(64, 64, QImage.Format_RGB32)
+        img.fill(0xFF112233)
+        page.preview_canvas.set_frame_image(img)
+        self.assertIsNotNone(page.preview_canvas._frame_pixmap)
+        page.close()
+
+        # 2. MainWindow collapsible sidebar
+        class MemPrefs:
+            def __init__(self):
+                self.d: dict[str, str] = {}
+            def get(self, k, default=""):
+                return self.d.get(k, default)
+            def set(self, k, v):
+                self.d[k] = str(v)
+
+        with mock.patch.object(app_mod, "prefs", MemPrefs()), \
+             mock.patch.object(app_mod.MainWindow, "refresh", lambda _s: None), \
+             mock.patch.object(app_mod.MainWindow, "load_features", lambda _s: None):
+            mw = app_mod.MainWindow(DummyAPI(), "Test")
+            self.assertEqual(mw.sidebar.width(), 236)
+            mw.toggle_sidebar()
+            self.assertEqual(mw.sidebar.width(), 64)
+            self.assertTrue(mw._sidebar_collapsed)
+            self.assertEqual(mw.sidebar_toggle_btn.text(), "»")
+            mw.toggle_sidebar()
+            self.assertEqual(mw.sidebar.width(), 236)
+            self.assertFalse(mw._sidebar_collapsed)
+            mw.timer.stop()
+            mw.feature_timer.stop()
+            mw.deleteLater()
 
 
 if __name__ == "__main__":

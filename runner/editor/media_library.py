@@ -61,6 +61,7 @@ def _probe_media_ff(path: Path) -> dict[str, Any]:
         pass
 
     ff = video_tools.ffmpeg()
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if ff:
         try:
             proc = subprocess.run(
@@ -70,6 +71,7 @@ def _probe_media_ff(path: Path) -> dict[str, Any]:
                 encoding="utf-8",
                 errors="replace",
                 timeout=12,
+                creationflags=no_win,
             )
             stderr = proc.stderr or ""
             if info["duration"] <= 0.0:
@@ -97,6 +99,7 @@ def extract_waveform(path: Path, bins: int = 48) -> list[float]:
             [ff, "-v", "error", "-i", str(path), "-ac", "1", "-ar", "4000", "-f", "s16le", "-"],
             capture_output=True,
             timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         raw = proc.stdout or b""
         n_samples = len(raw) // 2
@@ -154,6 +157,7 @@ def generate_thumbnail(path: Path, kind: str, thumbs_dir: Path, duration: float 
                  "-vf", "scale=240:-2:flags=lanczos", "-q:v", "5", str(out)],
                 capture_output=True,
                 timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if out.is_file():
                 return str(out)

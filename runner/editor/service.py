@@ -379,21 +379,90 @@ class VideoEditorService:
         agent_id: str,
         message: str,
         *,
+        model: str = "",
+        attachments: list[str] | None = None,
         background: bool = True,
     ) -> dict[str, Any]:
         aid = str(agent_id or "claude").strip().lower()
         if aid not in self.adapters:
-            raise ValueError(f"Agent không được hỗ trợ: '{aid}'. Chọn 'claude' hoặc 'codex'.")
+            raise ValueError(f"Agent không được hỗ trợ: '{aid}'. Chọn 'claude', 'codex' hoặc 'gemini'.")
         msg = str(message or "").strip()
-        if not msg:
-            raise ValueError("Hãy nhập yêu cầu dựng video cho AI.")
+        raw_files = [str(p).strip() for p in (attachments or []) if str(p or "").strip()]
+        if not msg and not raw_files:
+            raise ValueError("Hãy nhập yêu cầu hoặc đính kèm tệp cho AI.")
+        if not msg and raw_files:
+            msg = "Hãy sử dụng các tệp đính kèm để dựng bản nháp phù hợp."
+        chosen_model = str(model or "").strip()
         adapter = self.adapters[aid]
+
+        # Pre-process attachments outside the project lock (probing media / reading small text files)
+        from .media_library import classify_media_path
+
+        text_exts = {".txt", ".md", ".srt", ".vtt", ".json", ".csv", ".yaml", ".yml"}
+        probed_media: list[dict[str, Any]] = []
+        attached_texts: list[dict[str, str]] = []
+        att_meta: list[dict[str, Any]] = []
+
+        for raw_p in raw_files[:12]:
+            fp = Path(raw_p).expanduser()
+            if not fp.is_file():
+                continue
+            resolved = fp.resolve()
+            mkind = classify_media_path(resolved)
+            if mkind:
+                try:
+                    asset = probe_asset(resolved, self.thumbs_dir, source="chat_attachment", license_name="local")
+                    probed_media.append(asset)
+                    att_meta.append({
+                        "name": resolved.name,
+                        "kind": mkind,
+                        "path": str(resolved),
+                        "asset_id": asset["asset_id"],
+                    })
+                except ValueError:
+                    continue
+            elif resolved.suffix.lower() in text_exts:
+                try:
+                    content = resolved.read_text(encoding="utf-8", errors="replace")[:16000]
+                    attached_texts.append({"name": resolved.name, "content": content})
+                    att_meta.append({
+                        "name": resolved.name,
+                        "kind": "document",
+                        "path": str(resolved),
+                        "asset_id": "",
+                    })
+                except OSError:
+                    continue
+            else:
+                att_meta.append({
+                    "name": resolved.name,
+                    "kind": "file",
+                    "path": str(resolved),
+                    "asset_id": "",
+                })
 
         with self._lock:
             cur_run = self._agent_runs.get(project_id)
             if cur_run and cur_run.get("status") == "running":
                 raise ValueError("AI đang xử lý yêu cầu trước đó — hãy đợi xong hoặc bấm Dừng.")
             proj = self._load_project(project_id)
+            # Merge any attached media into the project library so the AI can reference their asset_id
+            attached_media_brief: list[dict[str, Any]] = []
+            if probed_media:
+                self._merge_assets(proj, probed_media)
+                by_path = {str(Path(a.get("path", "")).resolve()): a for a in (proj["library"].get("assets") or []) if a.get("path")}
+                for item in att_meta:
+                    if item["kind"] in ("video", "audio", "image"):
+                        real_asset = by_path.get(item["path"])
+                        if real_asset:
+                            item["asset_id"] = real_asset["asset_id"]
+                            attached_media_brief.append({
+                                "asset_id": real_asset["asset_id"],
+                                "kind": real_asset["kind"],
+                                "name": real_asset["name"],
+                                "duration": real_asset.get("duration", 0.0),
+                            })
+
             # Determine base timeline (continue refining active pending draft or start from main timeline)
             active_did = str(proj.get("active_draft_id") or "")
             active_draft = next((d for d in (proj.get("drafts") or []) if d.get("draft_id") == active_did and d.get("status") == "pending"), None)
@@ -405,7 +474,9 @@ class VideoEditorService:
                 "msg_id": f"msg_{uuid.uuid4().hex[:8]}",
                 "role": "user",
                 "agent": aid,
+                "model": chosen_model,
                 "text": msg,
+                "attachments": att_meta,
                 "draft_id": active_did,
                 "highlights": [],
                 "steps": [],
@@ -419,12 +490,14 @@ class VideoEditorService:
                 "status": "running",
                 "agent": aid,
                 "agent_name": adapter.display_name,
+                "model": chosen_model,
                 "progress": 10,
-                "steps": ["Đang đọc thư viện tài nguyên, ghi chú và timeline hiện tại…"],
+                "steps": ["Đang đọc thư viện tài nguyên, tệp đính kèm, ghi chú và timeline hiện tại…"],
                 "draft_id": "",
                 "error": "",
                 "started_at": time.time(),
             }
+            proj_snapshot = copy.deepcopy(proj)
 
         def _worker() -> None:
             def _step(pct: int, text: str) -> None:
@@ -435,14 +508,23 @@ class VideoEditorService:
                         r["steps"].append(text)
 
             try:
-                prompt = build_agent_prompt(proj, msg, base_timeline=base_tl)
-                _step(30, f"Đang gửi yêu cầu sang {adapter.display_name} CLI (chế độ chỉ đọc, không chạy shell)…")
+                prompt = build_agent_prompt(
+                    proj_snapshot,
+                    msg,
+                    base_timeline=base_tl,
+                    attached_media=attached_media_brief,
+                    attached_texts=attached_texts,
+                )
+                model_tag = f" ({chosen_model})" if chosen_model else ""
+                _step(30, f"Đang gửi yêu cầu sang {adapter.display_name}{model_tag} CLI (chế độ chỉ đọc, không chạy shell)…")
                 cli_res = adapter.invoke(
                     prompt,
                     cwd=self.root,
+                    model_override=chosen_model,
                     stop_event=stop_ev,
                     on_process=lambda p: self._agent_procs.__setitem__(project_id, p),
                 )
+                used_model = str(cli_res.get("model") or chosen_model or aid)
                 _step(70, "Đang kiểm tra và áp dụng các lệnh dựng lên bản nháp có phiên bản…")
                 plan = parse_agent_plan(cli_res.get("stdout", ""))
 
@@ -456,6 +538,7 @@ class VideoEditorService:
                         base_timeline=base_tl,
                         base_aspect_ratio=base_ar,
                         base_version=base_ver,
+                        model_used=used_model,
                     )
                     fresh["drafts"].append(draft)
                     fresh["active_draft_id"] = draft["draft_id"]
@@ -463,6 +546,7 @@ class VideoEditorService:
                         "msg_id": f"msg_{uuid.uuid4().hex[:8]}",
                         "role": "assistant",
                         "agent": aid,
+                        "model": used_model,
                         "text": draft["summary"],
                         "draft_id": draft["draft_id"],
                         "highlights": draft["highlights"],
@@ -474,6 +558,7 @@ class VideoEditorService:
                     self._agent_runs[project_id].update({
                         "status": "completed",
                         "progress": 100,
+                        "model": used_model,
                         "draft_id": draft["draft_id"],
                         "finished_at": time.time(),
                     })
@@ -497,6 +582,7 @@ class VideoEditorService:
                             "msg_id": f"msg_{uuid.uuid4().hex[:8]}",
                             "role": "system",
                             "agent": aid,
+                            "model": chosen_model,
                             "text": err_txt,
                             "draft_id": "",
                             "highlights": [],
