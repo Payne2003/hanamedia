@@ -167,6 +167,9 @@ class CharacterRegistry:
             if db.execute("""SELECT 1 FROM image_tasks t JOIN characters c ON c.id=t.character_id
                              WHERE c.project_id=? AND t.status='running'""", (project_id,)).fetchone():
                 raise ValueError("Dự án đang có ảnh nhân vật đang tạo. Đợi xong hoặc hủy trước khi xóa.")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reference_tasks'").fetchone():
+                if db.execute("SELECT 1 FROM reference_tasks WHERE project_id=? AND status='running'", (project_id,)).fetchone():
+                    raise ValueError("Dự án đang có tác vụ tạo ảnh đang chạy. Bấm «Dừng tạo ảnh» và đợi xong trước khi xóa.")
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='production_runs'").fetchone():
                 if db.execute("SELECT 1 FROM production_runs WHERE project_id=? AND status='running'", (project_id,)).fetchone():
                     raise ValueError("Dự án đang có agent xử lý. Dừng và đợi agent kết thúc trước khi xóa.")
@@ -174,6 +177,17 @@ class CharacterRegistry:
             if db.execute("DELETE FROM projects WHERE id=?", (project_id,)).rowcount != 1:
                 raise ValueError("Không tìm thấy dự án.")
         self.store.cleanup_images()
+
+    def delete_all_projects(self):
+        """Xóa toàn bộ dự án (bỏ qua dự án đang có tác vụ chạy). Trả về {deleted, skipped}."""
+        deleted, skipped = 0, []
+        for proj in self.projects():
+            try:
+                self.delete_project(proj["id"])
+                deleted += 1
+            except ValueError as err:
+                skipped.append({"id": proj["id"], "name": proj.get("name") or proj["id"], "error": str(err)})
+        return {"deleted": deleted, "skipped": skipped}
 
     # ---------- Nhân vật ----------
     def add_character(self, project_id, name, description="", image_prompt="", code=None):
