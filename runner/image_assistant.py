@@ -92,34 +92,40 @@ class ImagePromptAssistant:
             raise ValueError("Nhập mô tả ý tưởng hoặc prompt trước khi tối ưu.")
 
         # Try real LLM provider first if available
-        if self.ai_providers is not None:
-            llm_prompt = (
-                "You are a Principal AI Image Prompt Engineer.\n"
+        if self.ai_providers is not None and hasattr(self.ai_providers, "invoke_structured"):
+            sys_prompt = (
+                "You are a Principal AI Image Prompt Engineer. Return ONLY the single final optimized image prompt "
+                "(no markdown quotes or preamble). Preserve the core subject and intent while making lighting, framing, "
+                "texture, and visual clarity concrete."
+            )
+            user_prompt = (
                 f"Mode: {mode}\nTarget Model: {model}\nAspect Ratio: {aspect_ratio}\n"
                 f"Output Language: {target_language}\n"
                 f"Camera Angle: {camera or 'auto'}\nLighting: {lighting or 'auto'}\n"
                 f"Composition: {composition or 'auto'}\nLens: {lens or 'auto'}\n"
                 f"Character Consistency Anchor: {character_context or 'none'}\n"
-                f"User Input:\n{base}\n\n"
-                "Return ONLY the single final optimized image prompt (no markdown quotes or preamble). "
-                "Preserve the core subject and intent while making lighting, framing, texture, and visual clarity concrete."
+                f"User Input:\n{base}"
             )
-            for pid in ("gemini", "openai", "claude"):
-                try:
-                    adapter = self.ai_providers.get(pid)
-                    if adapter and adapter.check_availability().get("available"):
-                        res = adapter.generate_text(llm_prompt)
-                        out = str(res.get("text") if isinstance(res, dict) else res or "").strip()
-                        if out:
-                            return {
-                                "prompt": out,
-                                "engine": pid,
-                                "mode": mode,
-                                "model": model,
-                                "language": target_language,
-                            }
-                except Exception:  # noqa: BLE001
-                    continue
+            try:
+                res = self.ai_providers.invoke_structured(
+                    "planning",
+                    system_prompt=sys_prompt,
+                    user_prompt=user_prompt,
+                    timeout_sec=45,
+                    allow_network=True,
+                )
+                pid = str(res.get("provider_id") or res.get("provider") or "")
+                out = str(res.get("content") or "").strip()
+                if res.get("ok") and out and pid != "local_deterministic":
+                    return {
+                        "prompt": out,
+                        "engine": pid,
+                        "mode": mode,
+                        "model": model,
+                        "language": target_language,
+                    }
+            except Exception:  # noqa: BLE001
+                pass
 
         # Deterministic cinematographic prompt builder (explicitly tagged as structured_builder, never fakes LLM)
         parts = [base]

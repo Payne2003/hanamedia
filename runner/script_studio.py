@@ -813,42 +813,41 @@ class ScriptStudioService:
         for m in proj["messages"][-10:]:
             history_lines.append(f"[{m['role'].upper()}]: {m['content'][:1500]}")
         if mode == "continue":
-            prompt = f"{sys_prompt}\n\nConversation:\n" + "\n".join(history_lines) + "\n\nContinue cleanly from the last assistant response without repeating already written sections."
+            user_block = (
+                "Conversation:\n" + "\n".join(history_lines)
+                + "\n\nContinue cleanly from the last assistant response without repeating already written sections."
+            )
         else:
-            prompt = f"{sys_prompt}\n\nConversation:\n" + "\n".join(history_lines) + f"\n\n[USER]: {user_text}"
+            user_block = (
+                ("Conversation:\n" + "\n".join(history_lines) + "\n\n" if history_lines else "")
+                + f"[USER]: {user_text}"
+            )
 
-        # Pick first available configured provider if none explicitly chosen
-        candidates = [provider] if provider else ["gemini", "openai", "claude", "claude_cli", "codex_cli", "gemini_cli"]
-        last_err = ""
-        for pid in candidates:
-            if cancel_ev.is_set():
-                raise RuntimeError("Đã dừng lượt tạo nội dung.")
-            if not pid:
-                continue
-            try:
-                adapter = self.ai_providers.get(pid)
-                if not adapter:
-                    continue
-                status = adapter.check_availability()
-                if not status.get("available"):
-                    last_err = status.get("reason") or f"Provider {pid} chưa sẵn sàng"
-                    continue
-                res = adapter.generate_text(prompt, model=model or None)
-                if isinstance(res, dict):
-                    out = str(res.get("text") or res.get("output") or "").strip()
-                    used = str(res.get("model") or pid)
-                else:
-                    out = str(res or "").strip()
-                    used = model or pid
-                if out:
-                    return out, used
-            except Exception as exc:  # noqa: BLE001
-                last_err = str(exc)
-                continue
-        raise RuntimeError(
-            "Chưa có AI Provider khả dụng để sinh kịch bản thật. "
-            f"Chi tiết: {last_err or 'Hãy cấu hình Gemini/OpenAI/Claude API key trong Cài đặt hoặc đăng nhập Claude/Codex/Gemini CLI.'}"
+        if cancel_ev.is_set():
+            raise RuntimeError("Đã dừng lượt tạo nội dung.")
+
+        res = self.ai_providers.invoke_structured(
+            "planning",
+            system_prompt=sys_prompt,
+            user_prompt=user_block,
+            timeout_sec=120,
+            allow_network=True,
+            provider_override=provider or None,
         )
+        if not isinstance(res, dict):
+            raise RuntimeError("AI Provider trả về kết quả không hợp lệ.")
+        pid = str(res.get("provider_id") or res.get("provider") or "")
+        if pid == "local_deterministic":
+            raise RuntimeError(
+                "Chưa có AI Provider khả dụng để sinh kịch bản thật. "
+                "Hãy cấu hình Gemini/OpenAI/Claude API key trong Cài đặt hoặc cài và đăng nhập Claude Code / Codex / Gemini CLI."
+            )
+        content = str(res.get("content") or "").strip()
+        if not res.get("ok") or not content:
+            err = str(res.get("error") or "AI Provider không trả về nội dung.")
+            raise RuntimeError(f"AI Provider ({pid or provider or 'auto'}) lỗi: {err}")
+        used = str(res.get("model") or pid or model or "ai")
+        return content, used
 
     # ---------------- Quality Review Audit ----------------
     def run_quality_check(self, project_id: str) -> dict[str, Any]:
