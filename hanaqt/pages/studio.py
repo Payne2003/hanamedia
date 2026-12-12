@@ -412,6 +412,10 @@ class StudioPage(Page):
         self.st_error = StatCard("alert", "Cần kiểm tra", "0", "Xem lỗi / kết quả")
         root.addWidget(stat_row(self.st_total, self.st_running, self.st_done, self.st_error))
 
+        from .automation_panel import AutomationEnginePanel
+        self.automation_panel = AutomationEnginePanel(self, kind="video", collapsed_by_default=True)
+        root.addWidget(self.automation_panel)
+
         main = QHBoxLayout()
         main.setSpacing(16)
         root.addLayout(main, 1)
@@ -748,6 +752,8 @@ class StudioPage(Page):
         super().on_show()
         if self.views.currentWidget() is self.detail:
             self.window.crumb_now.setText("Prompt Studio")
+        if hasattr(self, "automation_panel"):
+            self.automation_panel.refresh_status()
         if self.provider == "veo":
             self.load_veo()
             self.veo_timer.start()

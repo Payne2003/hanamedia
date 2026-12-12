@@ -1,0 +1,4 @@
+# Thư viện tùy chọn nâng cao cho HANAMEDIA HYBRID AUTOMATION ENGINE V2.0.
+# Không bắt buộc phải cài đặt để mở app (HanaMedia tự phát hiện qua is_playwright_available() / is_opencv_available()).
+# PlaywrightEngine dùng trực tiếp Google Chrome đã có trên máy người dùng (không cần `playwright install chromium`).
+playwright>=1.45,<2

@@ -300,8 +300,10 @@ class AppServer(ThreadingHTTPServer):
         migrate_remove_legacy_features(self.data_dir, store, self.key_vault)
         from runner.script_studio import ScriptStudioService
         from runner.image_assistant import ImagePromptAssistant
+        from runner.automation import BatchGenerationOrchestrator
         self.script_studio = ScriptStudioService(store, ai_providers=self.ai_providers)
         self.image_assistant = ImagePromptAssistant(ai_providers=self.ai_providers)
+        self.automation = BatchGenerationOrchestrator(store, self.data_dir)
         threading.Thread(target=self.narration_auto_loop, name="narration-auto", daemon=True).start()
         threading.Thread(target=self.review_loop, name="scene-review", daemon=True).start()
         self._skill_refresh_thread = threading.Thread(
@@ -890,6 +892,37 @@ class Handler(BaseHTTPRequestHandler):
                 "compositions": list(COMPOSITIONS),
                 "lens_styles": list(LENS_STYLES),
             })
+        if path == "/api/automation/status":
+            auto = self.server.automation
+            return self.reply({
+                "health": auto.provider_health_matrix(),
+                "queue": auto.queue_summary(),
+                "diagnostics": auto.diagnostics.summary(limit=30),
+            })
+        if path == "/api/automation/models":
+            qs = parse_qs(urlsplit(self.path).query)
+            prov = str((qs.get("provider") or ["muse"])[0])
+            return self.reply(self.server.automation.model_discovery.discover(prov))
+        if path == "/api/automation/jobs":
+            qs = parse_qs(urlsplit(self.path).query)
+            st = str((qs.get("state") or [""])[0])
+            kind = str((qs.get("kind") or [""])[0])
+            prov = str((qs.get("provider") or [""])[0])
+            limit = int((qs.get("limit") or ["100"])[0] or 100)
+            return self.reply({"jobs": self.server.automation.list_jobs(state=st, kind=kind, provider=prov, limit=limit)})
+        auto_job_m = re.fullmatch(r"/api/automation/job/(aj_[a-f0-9]{8,24})", path)
+        if auto_job_m:
+            jid = auto_job_m.group(1)
+            job = self.server.automation.get_job(jid)
+            if not job:
+                return self.reply({"error": f"Không tìm thấy job: {jid}"}, 404)
+            return self.reply({"job": job, "events": self.server.automation.state_machine.events(jid)})
+        if path == "/api/automation/selectors":
+            qs = parse_qs(urlsplit(self.path).query)
+            prov = str((qs.get("provider") or [""])[0])
+            return self.reply({"selectors": self.server.automation.selectors.health_report(prov)})
+        if path == "/api/automation/diagnostics":
+            return self.reply(self.server.automation.diagnostics.summary(limit=80))
         if path.startswith("/api/references/") and not self.can("reference_studio"):
             return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
@@ -1233,6 +1266,103 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return self.reply({"ok": True, "engine": eng, "jobs": added})
             return self.reply({"error": f"Không có thao tác image-studio: {action}"}, 404)
+        except (ValueError, OSError, RuntimeError) as error:
+            return self.reply({"error": str(error)[:800]}, 400)
+
+    def automation_action(self, action, body):
+        """POST /api/automation/<action>: Hybrid Automation Engine V2.0 API."""
+        body = body if isinstance(body, dict) else {}
+        auto = self.server.automation
+        try:
+            if action == "enqueue":
+                res = auto.enqueue_job(
+                    prompt=str(body.get("prompt") or ""),
+                    kind=str(body.get("kind") or "video"),
+                    provider=str(body.get("provider") or "muse"),
+                    model=str(body.get("model") or ""),
+                    engine=str(body.get("engine") or "auto"),
+                    account_id=str(body.get("account_id") or "default"),
+                    references=body.get("references") if isinstance(body.get("references"), list) else [],
+                    settings=body.get("settings") if isinstance(body.get("settings"), dict) else {},
+                    priority=int(body.get("priority") or 50),
+                    project_id=str(body.get("project_id") or ""),
+                    scene_id=str(body.get("scene_id") or ""),
+                    output_dir=str(body.get("output_dir") or ""),
+                    regenerate=bool(body.get("regenerate", False)),
+                )
+                return self.reply(res, 200 if res.get("ok") else 400)
+            if action == "enqueue-batch":
+                items = body.get("items") if isinstance(body.get("items"), list) else []
+                res = auto.enqueue_batch(
+                    items,
+                    kind=str(body.get("kind") or "video"),
+                    provider=str(body.get("provider") or "muse"),
+                    model=str(body.get("model") or ""),
+                    engine=str(body.get("engine") or "auto"),
+                )
+                return self.reply(res, 200 if res.get("ok") else 400)
+            if action == "import-file":
+                res = auto.import_batch_file(
+                    str(body.get("file_path") or ""),
+                    kind=str(body.get("kind") or "video"),
+                    provider=str(body.get("provider") or "muse"),
+                    model=str(body.get("model") or ""),
+                    engine=str(body.get("engine") or "auto"),
+                )
+                return self.reply(res, 200 if res.get("ok") else 400)
+            if action == "enqueue-scenes":
+                res = auto.enqueue_script_scenes(
+                    str(body.get("project_id") or ""),
+                    scene_ids=body.get("scene_ids") if isinstance(body.get("scene_ids"), list) else None,
+                    kind=str(body.get("kind") or "video"),
+                    provider=str(body.get("provider") or "muse"),
+                    model=str(body.get("model") or ""),
+                    engine=str(body.get("engine") or "auto"),
+                    settings=body.get("settings") if isinstance(body.get("settings"), dict) else None,
+                )
+                return self.reply(res, 200 if res.get("ok") else 400)
+            if action == "start":
+                auto.start_workers(headless=bool(body.get("headless", False)))
+                return self.reply({"ok": True, "queue": auto.queue_summary()})
+            if action == "pause-queue":
+                auto.pause_queue()
+                return self.reply({"ok": True, "queue": auto.queue_summary()})
+            if action == "resume-queue":
+                auto.resume_queue()
+                return self.reply({"ok": True, "queue": auto.queue_summary()})
+            if action == "pause-job":
+                return self.reply(auto.pause_job(str(body.get("job_id") or "")))
+            if action == "resume-job":
+                return self.reply(auto.resume_job(str(body.get("job_id") or "")))
+            if action == "cancel-job":
+                return self.reply(auto.cancel_job(str(body.get("job_id") or "")))
+            if action == "retry-job":
+                res = auto.retry_job(str(body.get("job_id") or ""))
+                return self.reply(res, 200 if res.get("ok") else 400)
+            if action == "retry-download":
+                res = auto.retry_job_download(str(body.get("job_id") or ""))
+                return self.reply(res, 200 if res.get("ok") else 400)
+            if action == "resolve-unknown":
+                res = auto.resolve_submission_unknown(
+                    str(body.get("job_id") or ""),
+                    str(body.get("decision") or ""),
+                )
+                return self.reply(res, 200 if res.get("ok") else 400)
+            if action == "regenerate":
+                res = auto.regenerate_job(str(body.get("job_id") or ""))
+                return self.reply(res, 200 if res.get("ok") else 400)
+            if action == "export-diagnostics":
+                out_path = str(body.get("output_path") or "").strip() or None
+                return self.reply(auto.diagnostics.export_redacted_report(out_path))
+            if action == "selector-override":
+                return self.reply(auto.selectors.set_manual_override(
+                    str(body.get("provider") or ""),
+                    str(body.get("element") or ""),
+                    body.get("locator") if isinstance(body.get("locator"), dict) else None,
+                ))
+            return self.reply({"error": f"Không có thao tác automation: {action}"}, 404)
+        except KeyError as error:
+            return self.reply({"error": str(error)}, 404)
         except (ValueError, OSError, RuntimeError) as error:
             return self.reply({"error": str(error)[:800]}, 400)
 
@@ -2229,6 +2359,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.script_studio_action(path[len("/api/script-studio/"):], body)
             elif path.startswith("/api/image-studio/"):
                 return self.image_studio_action(path[len("/api/image-studio/"):], body)
+            elif path.startswith("/api/automation/"):
+                return self.automation_action(path[len("/api/automation/"):], body)
             elif path == "/api/open-folder":
                 folder = store.setting("output_folder")
                 if not folder or not Path(folder).is_dir():
@@ -2294,7 +2426,7 @@ def stop_runner(server, engine, instance, wait=None):
     except KeyboardInterrupt:
         pass
     finally:
-        for svc_name, method in (("veo", "stop"), ("autorun", "stop"), ("voice", "stop")):
+        for svc_name, method in (("automation", "shutdown"), ("veo", "stop"), ("autorun", "stop"), ("voice", "stop")):
             svc = getattr(server, svc_name, None)
             fn = getattr(svc, method, None) if svc is not None else None
             if callable(fn):

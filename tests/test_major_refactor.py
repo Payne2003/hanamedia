@@ -61,7 +61,7 @@ class MajorRefactorRemovalAndMigrationTests(unittest.TestCase):
             with store.connect() as db:
                 chk = integrity_check(db)
             self.assertTrue(chk["ok"])
-            self.assertEqual(chk["schema_versions"].get("studio"), 5)
+            self.assertEqual(chk["schema_versions"].get("studio"), 6)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

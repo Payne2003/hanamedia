@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "HanaMedia Automation Assistant",
+  "version": "2.0.0",
+  "description": "Optional user-installed helper for HanaMedia Desktop on Muse AI and Google Flow (strictly scoped, zero cookie access).",
+  "permissions": [
+    "nativeMessaging",
+    "activeTab",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://www.muse.ai/*",
+    "https://muse.ai/*",
+    "https://flow.google.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.muse.ai/*",
+        "https://muse.ai/*",
+        "https://flow.google.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

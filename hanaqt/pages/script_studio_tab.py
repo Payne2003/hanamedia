@@ -21,6 +21,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
@@ -71,8 +72,9 @@ class ScriptStudioTab(QWidget):
         self.btn_qc = button(tr("script.quality_check"), icon="check", slot=self._run_qc)
         self.btn_send_img = button(tr("script.send_images"), icon="image", slot=self._send_to_images)
         self.btn_send_vid = button(tr("script.send_videos"), primary=True, icon="film", slot=self._send_to_videos)
+        self.btn_auto_v2 = button(tr("script.send_auto_v2"), icon="zap", slot=self._send_to_automation_v2)
         self.btn_toggle_right = button("Ẩn/Hiện Panel phải" if i18n.locale == "vi_VN" else "Toggle Inspector", icon="layers", slot=self._toggle_right)
-        for b in (self.btn_qc, self.btn_send_img, self.btn_send_vid, self.btn_toggle_right):
+        for b in (self.btn_qc, self.btn_send_img, self.btn_send_vid, self.btn_auto_v2, self.btn_toggle_right):
             top.addWidget(b)
         root.addLayout(top)
 
@@ -235,13 +237,20 @@ class ScriptStudioTab(QWidget):
         self.sc_img_p.setMaximumHeight(64)
         self.sc_vid_p = QPlainTextEdit()
         self.sc_vid_p.setMaximumHeight(64)
+        self.sc_prov_cb = QComboBox()
+        self.sc_prov_cb.addItem("Muse AI", "muse")
+        self.sc_prov_cb.addItem("Google Flow", "google_flow")
+        self.sc_prov_cb.addItem("Google Official API", "google_veo_api")
+        self.sc_lock_cb = QCheckBox(tr("script.lock_prompt"))
         sc_form.addRow("Tiêu đề:", self.sc_title)
         sc_form.addRow("Góc máy:", self.sc_camera)
         sc_form.addRow("Thời lượng:", self.sc_dur)
+        sc_form.addRow("Provider V2:", self.sc_prov_cb)
         sc_form.addRow("Voice-over:", self.sc_narr)
         sc_form.addRow("Image Prompt:", self.sc_img_p)
         sc_form.addRow("Video Prompt:", self.sc_vid_p)
         sl.addLayout(sc_form)
+        sl.addWidget(self.sc_lock_cb)
 
         self.btn_save_scene = button("Lưu cảnh này" if i18n.locale == "vi_VN" else "Save Scene", primary=True, icon="check", slot=self._save_scene)
         sl.addWidget(self.btn_save_scene)
@@ -309,6 +318,8 @@ class ScriptStudioTab(QWidget):
         self.btn_qc.setText(tr("script.quality_check"))
         self.btn_send_img.setText(tr("script.send_images"))
         self.btn_send_vid.setText(tr("script.send_videos"))
+        self.btn_auto_v2.setText(tr("script.send_auto_v2"))
+        self.sc_lock_cb.setText(tr("script.lock_prompt"))
         self.btn_new.setText(tr("script.new"))
         self.btn_dup.setText(tr("common.duplicate"))
         self.btn_del.setText(tr("common.delete"))
@@ -608,6 +619,9 @@ class ScriptStudioTab(QWidget):
             self.sc_narr.setPlainText(str(sc.get("narration") or ""))
             self.sc_img_p.setPlainText(str(sc.get("image_prompt") or ""))
             self.sc_vid_p.setPlainText(str(sc.get("video_prompt") or ""))
+            p_idx = self.sc_prov_cb.findData(sc.get("selected_provider") or "muse")
+            self.sc_prov_cb.setCurrentIndex(max(0, p_idx))
+            self.sc_lock_cb.setChecked(bool(sc.get("prompt_locked")))
 
     def _add_scene(self):
         if not self._current_id:
@@ -637,6 +651,9 @@ class ScriptStudioTab(QWidget):
             "narration": self.sc_narr.toPlainText().strip(),
             "image_prompt": self.sc_img_p.toPlainText().strip(),
             "video_prompt": self.sc_vid_p.toPlainText().strip(),
+            "selected_provider": str(self.sc_prov_cb.currentData() or "muse"),
+            "prompt_locked": self.sc_lock_cb.isChecked(),
+            "allow_locked_edit": True,  # Direct user save in Scene Inspector is an explicit edit
         }
         self.page.call(
             lambda: self.api.post("/api/script-studio/scene-upsert", {"project_id": self._current_id, "scene": payload}),
@@ -729,4 +746,22 @@ class ScriptStudioTab(QWidget):
             }),
             lambda res: (self.window.toast(f"Đã gửi {res.get('sent_count', 0)} Video Prompts vào hàng đợi Tạo video AI."),
                          self.window.show_page("studio")),
+        )
+
+    def _send_to_automation_v2(self):
+        if not self._current_id:
+            return
+        prov = str(self.sc_prov_cb.currentData() or "muse")
+        self.page.call(
+            lambda: self.api.post("/api/automation/enqueue-scenes", {
+                "project_id": self._current_id,
+                "kind": "video",
+                "provider": prov,
+                "engine": "auto",
+                "settings": {"aspect_ratio": self.ratio_cb.currentText()},
+            }),
+            lambda res: (
+                self.window.toast(f"Đã đẩy {res.get('created_count', 0)} cảnh vào Hybrid Automation V2 ({prov})."),
+                self.window.show_page("studio"),
+            ),
         )

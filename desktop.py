@@ -73,8 +73,9 @@ def self_check():
         import tkinter  # noqa: F401  hộp chọn thư mục
         from PySide6.QtWidgets import QApplication  # noqa: F401  giao diện mặc định (PySide6)
         import hanaqt.app  # noqa: F401
+        import hanaqt.pages.automation_panel  # noqa: F401
         import app  # noqa: F401
-        from runner import characters, engine, gemini_web, muse  # noqa: F401
+        from runner import automation, characters, engine, gemini_web, muse  # noqa: F401
         result, code = "ok", 0
     except Exception:
         result, code = traceback.format_exc(), 1

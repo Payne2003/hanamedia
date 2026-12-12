@@ -585,13 +585,31 @@ class ScriptStudioService:
         sid = str(scene.get("scene_id") or "").strip() or ("sc_" + uuid.uuid4().hex[:10])
         now = time.time()
         with self._lock, self.store.connect() as db:
-            exists = db.execute("SELECT scene_id FROM script_scenes WHERE scene_id=? AND project_id=?", (sid, project_id)).fetchone()
+            exists = db.execute(
+                "SELECT scene_id, image_prompt, video_prompt, prompt_locked, selected_provider, selected_model, generation_settings_json "
+                "FROM script_scenes WHERE scene_id=? AND project_id=?",
+                (sid, project_id),
+            ).fetchone()
             if exists:
+                currently_locked = bool(exists["prompt_locked"])
+                new_lock = int(bool(scene["prompt_locked"])) if "prompt_locked" in scene else int(currently_locked)
+                # Respect prompt_locked: keep user-locked prompts unless the caller explicitly unlocks them
+                keep_locked = currently_locked and new_lock == 1 and not bool(scene.get("allow_locked_edit"))
+                img_p = str(exists["image_prompt"] or "") if keep_locked else str(scene.get("image_prompt", exists["image_prompt"]) or "")
+                vid_p = str(exists["video_prompt"] or "") if keep_locked else str(scene.get("video_prompt", exists["video_prompt"]) or "")
+                sel_prov = str(scene.get("selected_provider", exists["selected_provider"]) or "muse")
+                sel_mod = str(scene.get("selected_model", exists["selected_model"]) or "")
+                gen_cfg = (
+                    json.dumps(scene["generation_settings"], ensure_ascii=False)
+                    if isinstance(scene.get("generation_settings"), dict)
+                    else str(scene.get("generation_settings_json", exists["generation_settings_json"]) or "{}")
+                )
                 db.execute(
                     """UPDATE script_scenes
                        SET chapter_index=?, scene_index=?, title=?, narration=?, visual_action=?,
                            camera_direction=?, duration_seconds=?, image_prompt=?, video_prompt=?,
-                           reference_token=?, reference_image_path=?, status=?, updated=?
+                           reference_token=?, reference_image_path=?, selected_provider=?, selected_model=?,
+                           generation_settings_json=?, prompt_locked=?, status=?, updated=?
                        WHERE scene_id=? AND project_id=?""",
                     (
                         int(scene.get("chapter_index") or 1),
@@ -601,10 +619,14 @@ class ScriptStudioService:
                         str(scene.get("visual_action") or ""),
                         str(scene.get("camera_direction") or ""),
                         float(scene.get("duration_seconds") or 6.0),
-                        str(scene.get("image_prompt") or ""),
-                        str(scene.get("video_prompt") or ""),
+                        img_p,
+                        vid_p,
                         str(scene.get("reference_token") or ""),
                         str(scene.get("reference_image_path") or ""),
+                        sel_prov,
+                        sel_mod,
+                        gen_cfg,
+                        new_lock,
                         str(scene.get("status") or "draft"),
                         now,
                         sid,
@@ -612,12 +634,21 @@ class ScriptStudioService:
                     ),
                 )
             else:
+                sel_prov = str(scene.get("selected_provider") or "muse")
+                sel_mod = str(scene.get("selected_model") or "")
+                gen_cfg = (
+                    json.dumps(scene["generation_settings"], ensure_ascii=False)
+                    if isinstance(scene.get("generation_settings"), dict)
+                    else str(scene.get("generation_settings_json") or "{}")
+                )
+                new_lock = int(bool(scene.get("prompt_locked", False)))
                 db.execute(
                     """INSERT INTO script_scenes
                        (scene_id, project_id, chapter_index, scene_index, title, narration, visual_action,
                         camera_direction, duration_seconds, image_prompt, video_prompt, reference_token,
-                        reference_image_path, image_job_id, video_job_id, status, updated)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'','',?,?)""",
+                        reference_image_path, image_job_id, video_job_id, selected_provider, selected_model,
+                        generation_settings_json, prompt_locked, status, updated)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'','',?,?,?,?,?,?)""",
                     (
                         sid,
                         project_id,
@@ -632,6 +663,10 @@ class ScriptStudioService:
                         str(scene.get("video_prompt") or ""),
                         str(scene.get("reference_token") or ""),
                         str(scene.get("reference_image_path") or ""),
+                        sel_prov,
+                        sel_mod,
+                        gen_cfg,
+                        new_lock,
                         str(scene.get("status") or "draft"),
                         now,
                     ),
