@@ -30,7 +30,7 @@ jobs:
         run: |
           python -m pip install -r requirements-app.txt -r requirements-dev.txt
       - name: Kiểm tra bảo mật tĩnh (Bandit — chặn lỗi mức HIGH)
-        run: bandit -r runner hanaqt proxy_store_server app.py desktop.py -lll
+        run: bandit -r runner hanaqt app.py desktop.py -lll
       - name: Kiểm thử tự động (Linux offscreen Qt)
         env:
           QT_QPA_PLATFORM: offscreen

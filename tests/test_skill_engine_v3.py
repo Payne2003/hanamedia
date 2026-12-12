@@ -198,27 +198,23 @@ class MultiAgentAndGitHubUpdaterTests(unittest.TestCase):
 
     def test_14_agents_and_selective_task_routing(self):
         agents = self.orchestrator.list_agents()
-        self.assertEqual(len(agents), 14)
+        self.assertEqual(len(agents), 11)
 
-        # Prompt-only task should NOT invoke audio/music/editor agents unnecessarily
+        # Prompt-only task should NOT invoke strategy/QC agents unnecessarily
         plan = self.orchestrator.plan_execution("write_prompt", model="veo", mode="text_to_video")
         selected_roles = [step["role"] for step in plan["steps"]]
         self.assertIn("Prompt Engineer Agent", selected_roles)
         self.assertIn("Prompt Critic Agent", selected_roles)
-        self.assertNotIn("Music Analyst Agent", selected_roles)
-        self.assertNotIn("Audio Engineer Agent", selected_roles)
+        self.assertNotIn("YouTube Strategy & SEO Agent", selected_roles)
 
-        # Full video editing task routes to Voice/Music/Video/Audio/QC agents
-        edit_plan = self.orchestrator.plan_execution("edit_video")
-        edit_roles = [step["role"] for step in edit_plan["steps"]]
-        self.assertIn("Voice Analyst Agent", edit_roles)
-        self.assertIn("Music Analyst Agent", edit_roles)
-        self.assertIn("Video Editor Agent", edit_roles)
-        self.assertIn("Audio Engineer Agent", edit_roles)
-        self.assertIn("Quality Control Agent", edit_roles)
+        # Content review & YouTube strategy routing (AI Video Editor agents permanently removed)
+        rev_plan = self.orchestrator.plan_execution("review_content")
+        rev_roles = [step["role"] for step in rev_plan["steps"]]
+        self.assertIn("Content Quality & Fact-Check Agent", rev_roles)
+        self.assertNotIn("Video Editor Agent", rev_roles)
 
     def test_github_updater_enforces_license_security_and_approval_gates(self):
-        self.assertGreaterEqual(len(VERIFIED_GITHUB_SOURCES), 24)
+        self.assertGreaterEqual(len(VERIFIED_GITHUB_SOURCES), 17)
         # GPL-3.0 repo must be rejected for direct import
         lic_gpl = self.updater.validate_license("GPL-3.0")
         self.assertFalse(lic_gpl["ok"])
@@ -380,7 +376,9 @@ class SkillCenterV3RBACAndUITests(unittest.TestCase):
                 self.assertTrue((target / "prompt-engineering-v4" / "SKILL.md").is_file())
                 self.assertTrue((target / "cinematography-v3" / "SKILL.md").is_file())
                 self.assertTrue((target / "action-analysis-v3" / "SKILL.md").is_file())
-                self.assertTrue((target / "video-editing-v3" / "SKILL.md").is_file())
+                self.assertTrue((target / "content-quality-review-v3" / "SKILL.md").is_file())
+                self.assertTrue((target / "youtube-strategy-seo-v3" / "SKILL.md").is_file())
+                self.assertFalse((target / "video-editing-v3" / "SKILL.md").exists())
 
             # Second refresh_all MUST be 100% idempotent
             self.assertEqual(flows.refresh_all(), [])

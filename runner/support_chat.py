@@ -43,14 +43,14 @@ FAQ = (
     (("them tai khoan muse", "tai khoan muse", "otp", "dang nhap muse"),
      "Vào mục Tài khoản Muse trên thanh bên trái → bấm Thêm tài khoản → dán email (mỗi dòng một email), đặt ngân sách credit "
      "→ bấm Đăng nhập. Tool tự lấy OTP từ hộp thư; nếu lỗi thì nhập mã trực tiếp trên cửa sổ Muse."),
-    (("proxy", "proxy store", "them proxy"),
-     "Vào Cài đặt → Tài khoản Muse & Proxy (hoặc mở trang Proxy Store) → nhập định dạng IP:cổng:user:mật-khẩu hoặc "
+    (("proxy", "them proxy"),
+     "Vào Cài đặt → Proxy Muse (hoặc mục Tài khoản Muse để gắn proxy riêng từng tài khoản) → nhập định dạng IP:cổng:user:mật-khẩu hoặc "
      "http://host:cổng → Lưu proxy rồi đóng và mở lại app để áp dụng."),
-    (("skill", "skill center", "claude code", "codex", "agent"),
-     "Vào AI Skill Center hoặc Không gian Agent ở thanh bên trái để kiểm tra Claude Code / Codex, quản lý bản nháp kỹ năng "
-     "(Draft → Testing → Approved → Published), sườn kịch bản và duyệt kịch bản trước khi đưa vào Studio."),
+    (("skill", "skill center", "claude code", "codex", "agent", "viet kich ban"),
+     "Vào Viết kịch bản hoặc AI Skill Center ở thanh bên trái để kiểm tra Claude Code / Codex, viết kịch bản đa dự án, "
+     "quản lý kỹ năng và đẩy thẳng sang Tạo hình ảnh / Tạo video AI."),
     (("thu muc", "luu video", "video o dau", "khong thay video", "lay video"),
-     "Video tải về thư mục lưu chọn ở thanh trên cùng của Studio (hoặc Cài đặt → Thư mục & hiệu năng). Video đã tạo mà "
+     "Video tải về thư mục lưu chọn ở thanh trên cùng của Tạo video AI (hoặc Cài đặt → Thư mục & hiệu năng). Video đã tạo mà "
      "không thấy: mở tác vụ trong hàng đợi, bấm “⇩ Lấy video”."),
     (("so luong chay", "bao nhieu luong", "luong chay", "chay nhieu tai khoan", "chay cung luc"),
      "Số luồng = số tài khoản Muse chạy cùng lúc; mỗi luồng là 1 Chrome, cần khoảng 1,5 GB RAM. Tool tự tính mức tối đa "
@@ -67,10 +67,10 @@ mã OTP, API key của khách. Nếu không chắc hoặc cần xử lý tài kh
 KIẾN THỨC VỀ Reelix (tên kỹ thuật / tên cũ: HANA MEDIA, khách có thể vẫn gọi tên cũ):
 - Kiến trúc hiện tại: Ứng dụng Desktop PySide6 (`hanaqt/`) kết nối backend nội bộ loopback `127.0.0.1` (`app.py`), không còn dùng Web UI trình duyệt.
 - Thanh điều hướng bên trái gồm 3 nhóm:
-  1. SẢN XUẤT: Studio Video Queue (Muse & Veo 3), Không gian Agent (Claude Code / Codex workflow), Reference Studio (tạo & duyệt ảnh nhân vật/cảnh), Thoại phim (Narration), AI Voice (F5-TTS cục bộ).
-  2. TÀI NGUYÊN: Thư viện Video & Ảnh (Media Library có bảo vệ tham chiếu), Tài khoản Muse (email + OTP, kiểm tra sức khỏe phiên), Proxy Store (quản lý proxy cục bộ & cửa hàng proxy), AI Skill Center (quản lý kỹ năng, bản nháp, duyệt kịch bản, đồng bộ).
-  3. QUẢN TRỊ: Bản quyền (kích hoạt key, mã ngắn, kiểm tra cập nhật key, quản trị Super Admin), Cài đặt (Veo 3 & Google Flow, Proxy Muse, Thư mục & GPU, Agent kiểm duyệt video, Giao diện sáng/tối, Nhật ký lỗi, Cập nhật).
-- Studio Video Queue: dán prompt hoặc nhập .txt; hỗ trợ ảnh nhân vật cố định và tối đa 10 ảnh tham chiếu/prompt; chọn tỉ lệ khung, thời lượng, độ phân giải, xoay vòng nick, tự ghép video; nhấn vào cảnh mở Prompt Studio để sửa chi tiết.
+  1. SẢN XUẤT: Trang chủ (Home), Viết kịch bản (AI Script Writing Studio + Claude Code / Codex workflow), Tạo hình ảnh (Image Generation Studio), Tạo video AI (Muse & Veo 3 Queue), Thoại phim (Narration), AI Voice (F5-TTS cục bộ).
+  2. TÀI NGUYÊN: Thư viện (Media Library có bảo vệ tham chiếu), Lịch sử (History tổng hợp kịch bản/ảnh/video), Tài khoản Muse (email + OTP, proxy riêng từng nick), AI Skill Center (quản lý kỹ năng, bản nháp, duyệt kịch bản).
+  3. QUẢN TRỊ: Bản quyền (kích hoạt key, mã ngắn, kiểm tra cập nhật key), Cài đặt (Ngôn ngữ VI/EN, Veo 3 & Google Flow, Proxy Muse, Thư mục & GPU, Agent kiểm duyệt video, Giao diện, Nhật ký lỗi, Cập nhật).
+- Tạo video AI: dán prompt hoặc nhập .txt; hỗ trợ ảnh nhân vật cố định và tối đa 10 ảnh tham chiếu/prompt; chọn tỉ lệ khung, thời lượng, độ phân giải, xoay vòng nick, tự ghép video; nhấn vào cảnh mở Prompt Studio để sửa chi tiết.
 - Proxy cho Muse: định dạng chuẩn `IP:cổng:user:mật-khẩu` (mật khẩu lưu mã hóa trong KeyVault) hoặc `http://host:cổng`; đổi proxy cần đóng và mở lại app.
 - Cập nhật: thanh “⟳ Cập nhật ngay” hoặc Cài đặt → Kiểm tra cập nhật; bộ cài bắt buộc khớp mã kiểm tra SHA-256 trước khi chạy.
 - Gửi hỗ trợ khi gặp lỗi: Cài đặt → Sao chép nhật ký lỗi rồi gửi Zalo {zalo}."""
@@ -148,8 +148,8 @@ class SupportChat:
             raise ValueError(f"Câu hỏi tối đa {MAX_MESSAGE} ký tự.")
         if GREETING.match(plain(message)):  # chào / cảm ơn: trả lời ngay, không gọi AI
             text = ("Không có gì ạ! Bạn cần hỏi thêm gì về Reelix cứ nhắn nhé." if plain(message).startswith(("cam on", "thank"))
-                    else "Chào bạn! Bạn đang cần giúp phần nào: tài khoản Muse, Proxy Store, Reference Studio, Skill Center hay tạo video "
-                         "hàng loạt? Cứ mô tả vấn đề, mình hướng dẫn ngay.")
+                    else "Chào bạn! Bạn đang cần giúp phần nào: Viết kịch bản, Tạo hình ảnh, Tạo video AI, Tài khoản Muse hay Skill Center? "
+                         "Cứ mô tả vấn đề, mình hướng dẫn ngay.")
             return {"answer": text, "source": "faq", **self.status()}
         answer = faq_answer(message)
         if answer:  # FAQ trả lời miễn phí, không tính lượt

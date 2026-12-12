@@ -5,6 +5,4 @@ certifi>=2024.0.0
 openpyxl>=3.1,<4  # Excel báo cáo phân tích ngược video (Wildlife)
 yt-dlp>=2025.1.1  # tải video gốc từ link (YouTube, TikTok, Facebook…) để phân tích shot
 PySide6>=6.6,<7  # giao diện desktop mặc định (hanaqt/)
-pillow>=10  # xử lý ảnh, phân tích màu & thị giác desktop (AI Video Editor / Studio V2.0)
-mss>=9.0.1  # chụp màn hình tốc độ cao cho Visual Computer Use (Studio V2.0)
-pyautogui>=0.9.54; sys_platform == "win32"  # điều khiển chuột/phím Windows CapCut Desktop (Studio V2.0)
+pillow>=10  # xử lý ảnh, thumbnail & tham chiếu cho Tạo hình ảnh / Tạo video AI

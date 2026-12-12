@@ -17,7 +17,7 @@ from ..visuals import ImagePicker, SceneArt, load_pixmap
 from ..widgets import (Pill, Segmented, StatCard, Switch, button, confirm, fill, label, note, page_header, row, section,
                        table)
 
-TABS = [("overview", "Tổng quan"), ("characters", "Nhân vật"), ("scenes", "Ảnh từng cảnh"), ("mapping", "Gán vào Prompt")]
+TABS = [("studio", "Studio Tạo hình ảnh"), ("overview", "Tổng quan"), ("characters", "Nhân vật"), ("scenes", "Ảnh từng cảnh"), ("mapping", "Gán vào Prompt")]
 SCENE_STATES = {"approved": ("Đã duyệt", "ok"), "stale": ("Ảnh cũ — cần tạo lại", "warn"), "generating": ("Đang tạo", "info"),
                 "waiting": ("Chờ tạo", "muted"), "uncertain": ("Chưa rõ kết quả", "danger"), "error": ("Lỗi", "danger"),
                 "candidate": ("Chờ duyệt", "accent"), "missing": ("Chưa có ảnh", "muted")}
@@ -160,7 +160,7 @@ class CardGrid(QWidget):
 
 class ReferencesPage(Page):
     key = "references"
-    title = "Reference Studio"
+    title = "Tạo hình ảnh"
 
     def __init__(self, window):
         super().__init__(window)
@@ -180,31 +180,35 @@ class ReferencesPage(Page):
         self.reload_btn = button("Làm mới", icon="refresh", slot=self.reload_all,
                                  tip="Tải lại toàn bộ danh sách dự án và trạng thái tạo ảnh")
         self.delete_proj_btn = button("Xóa dự án", icon="trash", slot=self.delete_current_project,
-                                      tip="Xóa dự án đang chọn khỏi Reference Studio")
+                                      tip="Xóa dự án đang chọn khỏi Tạo hình ảnh")
         self.clear_proj_btn = button("Xóa hết", danger=True, icon="trash", slot=self.clear_all_projects,
-                                     tip="Xóa toàn bộ dự án cũ khỏi Reference Studio")
+                                     tip="Xóa toàn bộ dự án cũ")
         # Nút DỪNG chung: dừng tạo ảnh ở mọi dự án (cũng tự bật khi mở lại app để không tự chạy tốn lượt)
         self.stop_btn = button("Dừng tạo ảnh", danger=True, icon="pause", slot=lambda: self.act("stop-all"),
                                tip="Dừng tạo ảnh ở mọi dự án. Ảnh đã gửi Muse / Flow thì chờ xong, không gửi thêm.")
         self.resume_btn = button("Tiếp tục tạo ảnh", primary=True, icon="play", slot=lambda: self.act("resume-all"))
         self.resume_btn.hide()
-        lay.addWidget(page_header("Sản xuất", "Reference Studio",
-                                  "Ảnh Master cho mỗi nhân vật và ảnh mở đầu cho từng cảnh, tự gán vào prompt video.",
+        lay.addWidget(page_header("Image Generation Studio", "Tạo hình ảnh & Tham chiếu",
+                                  "Studio tạo ảnh có Trợ lý Prompt AI, Character Consistency, Canvas xem ảnh và gửi thẳng sang Tạo video AI.",
                                   (self.project_box, self.reload_btn, self.delete_proj_btn, self.clear_proj_btn,
                                    self.stop_btn, self.resume_btn)))
         self.stopped_note = note("<b>Đã dừng tạo ảnh</b> ở mọi dự án (bấm Dừng, hoặc app vừa mở lại). Không có ảnh mới nào được "
                                  "gửi đi. Bấm <b>Tiếp tục tạo ảnh</b> để chạy tiếp đúng chỗ cũ.", "warn", "pause")
         self.stopped_note.hide()
         lay.addWidget(self.stopped_note)
-        self.tabs = Segmented(TABS, "overview")
+        self.tabs = Segmented(TABS, "studio")
         self.tabs.changed.connect(self.show_tab)
         lay.addWidget(row(self.tabs))
-        self.empty = note("Chưa có dự án. Nhập kịch bản ở Không gian Agent (kết quả workflow), dự án sẽ hiện ở đây.",
+        self.empty = note("Chưa có dự án. Gửi Image Prompt từ trang Viết kịch bản, dự án sẽ hiện ở đây.",
                           "accent", "film")
         lay.addWidget(self.empty)
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
         self.views = {}
+        from .image_studio_tab import ImageStudioTab
+        self.image_studio_tab = ImageStudioTab(self)
+        self.views["studio"] = self.image_studio_tab
+        self.stack.addWidget(self.image_studio_tab)
         for key, builder in (("overview", self._overview), ("characters", self._characters), ("scenes", self._scenes),
                              ("mapping", self._mapping)):
             w = QWidget()
@@ -389,6 +393,7 @@ class ReferencesPage(Page):
     # ---------- dữ liệu ----------
     def on_show(self):
         super().on_show()
+        self.image_studio_tab.load_all()
         self.load_projects()
         self.timer.start()
 

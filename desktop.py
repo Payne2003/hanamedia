@@ -72,13 +72,7 @@ def self_check():
         licensing.verify(token, {licensing.key_id(public): public})
         import tkinter  # noqa: F401  hộp chọn thư mục
         from PySide6.QtWidgets import QApplication  # noqa: F401  giao diện mặc định (PySide6)
-        import PySide6.QtQml  # noqa: F401
-        import PySide6.QtQuick  # noqa: F401
-        import PySide6.QtQuickWidgets  # noqa: F401
         import hanaqt.app  # noqa: F401
-        from hanaqt.studio.timeline_widget import QML_PATH
-        if not QML_PATH.is_file():
-            raise RuntimeError(f"Thiếu StudioTimeline.qml trong bản đóng gói: {QML_PATH}")
         import app  # noqa: F401
         from runner import characters, engine, gemini_web, muse  # noqa: F401
         result, code = "ok", 0

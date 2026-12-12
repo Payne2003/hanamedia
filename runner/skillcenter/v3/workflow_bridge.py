@@ -45,8 +45,8 @@ WORKFLOW_SKILL_UPGRADES: dict[str, tuple[str, tuple[str, ...], str]] = {
     ),
     "kiem-duyet-thoai": (
         "3.1.0",
-        ("sheet-matrix-prompt-v3", "video-editing-v3", "continuity-bible-v3"),
-        "Nâng cấp kết hợp bản cũ + kiểm duyệt đối chiếu từng cụm Ma trận 3 ảnh & Audio/Narrative QC V3.1.",
+        ("sheet-matrix-prompt-v3", "content-quality-review-v3", "continuity-bible-v3"),
+        "Nâng cấp kết hợp bản cũ + kiểm duyệt đối chiếu từng cụm Ma trận 3 ảnh & Content/Narrative QC V3.1.",
     ),
     "phan-tich-video-doi-thu": (
         "3.1.0",
@@ -55,13 +55,13 @@ WORKFLOW_SKILL_UPGRADES: dict[str, tuple[str, tuple[str, ...], str]] = {
     ),
     "thoai-phim-workflow": (
         "3.1.0",
-        ("sheet-matrix-prompt-v3", "script-writing-v3", "video-editing-v3"),
+        ("sheet-matrix-prompt-v3", "script-writing-v3", "content-quality-review-v3"),
         "Nâng cấp kết hợp bản cũ + điều phối Thoại phim theo Ma trận 3 ảnh & Multi-Agent V3.1.",
     ),
     # Universal
     "adaptive-quality-control": (
         "3.1.0",
-        ("sheet-matrix-prompt-v3", "prompt-engineering-v4", "continuity-bible-v3", "video-editing-v3"),
+        ("sheet-matrix-prompt-v3", "prompt-engineering-v4", "continuity-bible-v3", "content-quality-review-v3"),
         "Nâng cấp kết hợp bản cũ + kiểm duyệt đủ 1-1 cụm Ma trận 3 ảnh, Rubric 100đ & Continuity Bible V3.1.",
     ),
     "dynamic-style-master": (
@@ -112,12 +112,11 @@ CATEGORY_UPGRADES: dict[str, tuple[str, tuple[str, ...], str]] = {
     "prompt": ("4.1.0", ("sheet-matrix-prompt-v3", "prompt-engineering-v4", "cinematography-v3"), "Nâng cấp kết hợp bản cũ + Prompt theo Ma trận 3 ảnh phân tích kỹ V4.1."),
     "analysis": ("3.1.0", ("sheet-matrix-prompt-v3", "video-analysis-v3", "action-analysis-v3"), "Nâng cấp kết hợp bản cũ + Phân tích kỹ Ma trận 3 ảnh V3.1."),
     "character": ("3.1.0", ("sheet-matrix-prompt-v3", "continuity-bible-v3", "mode-reference-to-video"), "Nâng cấp kết hợp bản cũ + chọn ảnh tham chiếu theo Ma trận 3 ảnh V3.1."),
-    "content": ("3.1.0", ("sheet-matrix-prompt-v3", "script-writing-v3"), "Nâng cấp kết hợp bản cũ + biên kịch theo Ma trận 3 ảnh V3.1."),
-    "qc": ("3.1.0", ("sheet-matrix-prompt-v3", "prompt-engineering-v4", "video-editing-v3"), "Nâng cấp kết hợp bản cũ + QC đủ 1-1 cụm Ma trận 3 ảnh V3.1."),
+    "content": ("3.1.0", ("sheet-matrix-prompt-v3", "script-writing-v3", "youtube-strategy-seo-v3"), "Nâng cấp kết hợp bản cũ + biên kịch & chiến lược nội dung theo Ma trận 3 ảnh V3.1."),
+    "qc": ("3.1.0", ("sheet-matrix-prompt-v3", "prompt-engineering-v4", "content-quality-review-v3"), "Nâng cấp kết hợp bản cũ + QC đủ 1-1 cụm Ma trận 3 ảnh V3.1."),
     "rendering": ("3.1.0", ("sheet-matrix-prompt-v3", "model-muse", "model-veo", "model-flow"), "Nâng cấp kết hợp bản cũ + định tuyến prompt Ma trận 3 ảnh cho model render V3.1."),
-    "narration": ("3.1.0", ("sheet-matrix-prompt-v3", "script-writing-v3", "video-editing-v3"), "Nâng cấp kết hợp bản cũ + đồng bộ lời thoại theo Ma trận 3 ảnh V3.1."),
-    "editing": ("3.1.0", ("sheet-matrix-prompt-v3", "video-editing-v3"), "Nâng cấp kết hợp bản cũ + dựng video đồng bộ Ma trận 3 ảnh V3.1."),
-    "system": ("3.1.0", ("sheet-matrix-prompt-v3", "continuity-bible-v3", "video-editing-v3"), "Nâng cấp kết hợp bản cũ + điều phối workflow Ma trận 3 ảnh V3.1."),
+    "narration": ("3.1.0", ("sheet-matrix-prompt-v3", "script-writing-v3", "content-quality-review-v3"), "Nâng cấp kết hợp bản cũ + đồng bộ lời thoại theo Ma trận 3 ảnh V3.1."),
+    "system": ("3.1.0", ("sheet-matrix-prompt-v3", "continuity-bible-v3", "content-quality-review-v3"), "Nâng cấp kết hợp bản cũ + điều phối workflow Ma trận 3 ảnh V3.1."),
 }
 
 

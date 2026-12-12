@@ -96,8 +96,10 @@ def required_permission(method, path):
         return "create_jobs"
     if method == "POST" and path.startswith("/api/content/"):
         return "create_jobs"
-    if method == "POST" and path.startswith("/api/editor/"):
+    if method == "POST" and path.startswith("/api/script-studio/"):
         return "create_jobs"
+    if method == "POST" and path.startswith("/api/image-studio/"):
+        return "reference_studio"
     if method == "POST" and path in ("/api/workflows/run", "/api/workflows/outline-run", "/api/workflows/sync"):
         return "create_jobs"
     return None

@@ -29,16 +29,23 @@ class Page(QWidget):
     def toast(self, message, error=False):
         self.window.toast(message, error)
 
-    def call(self, fn, done=None, ok_message=None, refresh=True):
-        """Chạy fn() ở nền; lỗi hiện toast. refresh=True thì tải lại /api/state sau khi xong."""
+    def call(self, fn, done=None, ok_message=None, refresh=True, *, on_error=None, quiet=False):
+        """Chạy fn() ở nền; lỗi hiện toast (trừ khi quiet=True). refresh=True thì tải lại /api/state sau khi xong."""
         def finished(result):
             if ok_message:
                 self.toast(ok_message(result) if callable(ok_message) else ok_message)
             if done:
                 done(result)
-            if refresh:
+            if refresh and not quiet:
                 self.window.refresh()
-        return run_async(fn, finished, lambda e: self.toast(e, True))
+
+        def failed(err):
+            if callable(on_error):
+                on_error(err)
+            elif not quiet:
+                self.toast(err, True)
+
+        return run_async(fn, finished, failed)
 
     def post(self, path, body=None, done=None, ok_message=None, refresh=True):
         return self.call(lambda: self.api.post(path, body or {}), done, ok_message, refresh)

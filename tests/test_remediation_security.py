@@ -127,70 +127,6 @@ class High05RBACTests(unittest.TestCase):
         authz.authorize(owner, "POST", "/api/voice/create", is_owner=True)
 
 
-class High06To09ProxyStoreSecurityTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="hana-ps-"))
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def test_high06_trusted_proxy_client_ip_prevents_xff_spoofing(self):
-        from proxy_store_server.http import StoreApp, StoreHandler
-
-        app = StoreApp(None, None, [], "", trusted_proxies=("127.0.0.1", "::1"))
-
-        def make_handler(peer, headers):
-            h = StoreHandler.__new__(StoreHandler)
-            h.store = app
-            h.client_address = (peer, 54321)
-            h.headers = headers
-            return h
-
-        # Direct untrusted peer attempting to spoof X-Forwarded-For must be ignored
-        h1 = make_handler("203.0.113.55", {"X-Forwarded-For": "1.2.3.4"})
-        self.assertEqual(h1._client(), "203.0.113.55")
-        # Trusted Caddy on loopback forwarding client chain: pick rightmost untrusted IP
-        h2 = make_handler("127.0.0.1", {"X-Forwarded-For": "9.9.9.9, 198.51.100.22"})
-        self.assertEqual(h2._client(), "198.51.100.22")
-
-    def test_high07_atomic_fulfillment_rollback_and_idempotent_retry(self):
-        from cryptography.fernet import Fernet
-        from proxy_store_server.db import Database
-        from proxy_store_server.gateway import MockGateway
-        from proxy_store_server.service import StoreService
-
-        db = Database(self.tmp / "store.sqlite3")
-        gw = MockGateway("test-sandbox-secret-0123456789")
-        svc = StoreService(db, gw, Fernet(Fernet.generate_key()))
-        svc.save_product("admin", {"sku": "US-1M", "name": "US 1M", "country": "US", "country_name": "US",
-                                   "protocol": "http", "kind": "datacenter", "duration_days": 30, "price_vnd": 50000})
-        svc.import_stock("admin", "US-1M", "1.1.1.1:8080:u:p:with:colon\n2.2.2.2:8080:u2:p2")
-        svc.ensure_customer("cust1", "Alice")
-        # Duplicate SKU in same order must aggregate quantity cleanly
-        order = svc.create_order("cust1", [{"sku": "US-1M", "quantity": 1}, {"sku": "US-1M", "quantity": 1}], "idem-12345678")
-        self.assertEqual(order["total_vnd"], 100000)
-        order = svc.payment_session("cust1", order["id"])
-        # Simulate one stock item disappearing/disabled before fulfillment -> atomic rollback to paid_pending_fulfillment with 0 entitlements
-        with db.connect() as conn:
-            conn.execute("UPDATE stock_items SET status='disabled' WHERE endpoint='http://2.2.2.2:8080'")
-        body, headers = gw.event(order["payment"]["reference"], 100000, "VND", event_id="evt-1")
-        svc.webhook(body, headers)
-        self.assertEqual(svc.order("cust1", order["id"])["status"], "FULFILLMENT_FAILED")
-        self.assertEqual(len(svc.entitlements("cust1")), 0)
-        # Re-stock and retry fulfillment -> succeeds atomically with exactly 2 entitlements, idempotent on second retry
-        svc.import_stock("admin", "US-1M", "3.3.3.3:8080:u3:p3")
-        svc.retry_fulfillment("admin", order["id"])
-        self.assertEqual(svc.order("cust1", order["id"])["status"], "DELIVERED")
-        self.assertEqual(len(svc.entitlements("cust1")), 2)
-        # Second retry must refuse re-delivery and duplicate webhook must be idempotent (still 2 entitlements)
-        from proxy_store_server.service import StoreError
-        with self.assertRaises(StoreError):
-            svc.retry_fulfillment("admin", order["id"])
-        svc.webhook(body, headers)
-        self.assertEqual(svc.order("cust1", order["id"])["status"], "DELIVERED")
-        self.assertEqual(len(svc.entitlements("cust1")), 2)
-
-
 class High12To16SecurityAndResilienceTests(unittest.TestCase):
     def test_high12_updater_rejects_missing_sha256(self):
         from runner.updater import Updater
@@ -388,7 +324,7 @@ class Phase3And7BackendRegressionTests(unittest.TestCase):
             store = Store(db_path)
             check = store.integrity(full=True)
             self.assertTrue(check["ok"])
-            self.assertEqual(check["schema_versions"]["studio"], 4)
+            self.assertEqual(check["schema_versions"]["studio"], 5)
             # Downgrade guard rejects opening a newer schema version
             conn = sqlite3.connect(db_path)
             try:
