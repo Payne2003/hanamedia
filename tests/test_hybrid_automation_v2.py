@@ -39,7 +39,6 @@ from runner.automation import (
     is_playwright_available,
     validate_loopback_cdp_endpoint,
 )
-from runner.script_studio import ScriptStudioService
 from runner.store import Store
 from runner.video_tools import ffmpeg
 from runner.video_tools import run as run_ffmpeg
@@ -494,41 +493,23 @@ class HybridAutomationCoreTests(unittest.TestCase):
         imp = self.orch.import_batch_file(xlsx_path, provider="muse", kind="video")
         self.assertEqual(imp["created_count"], 2)
 
-        # Script Studio locked prompt protection + batch handoff
-        ss = ScriptStudioService(self.store)
-        proj = ss.create_project("Test Documentary")
-        pid = proj["project_id"]
-        proj = ss.upsert_scene(
-            pid,
-            {
-                "chapter_index": 1,
-                "scene_index": 1,
-                "title": "Locked Opening",
-                "image_prompt": "LOCKED_IMAGE_PROMPT_V1",
-                "video_prompt": "LOCKED_VIDEO_PROMPT_V1",
-                "prompt_locked": True,
-                "selected_provider": "google_flow",
-            },
-        )
-        sid = proj["scenes"][0]["scene_id"]
-        # Subsequent automated upsert without allow_locked_edit must NOT overwrite locked prompts!
-        after = ss.upsert_scene(
-            pid,
-            {
-                "scene_id": sid,
-                "chapter_index": 1,
-                "scene_index": 1,
-                "title": "Updated Title",
-                "image_prompt": "OVERWRITTEN_BY_AI",
-                "video_prompt": "OVERWRITTEN_BY_AI",
-            },
-        )
-        self.assertEqual(after["scenes"][0]["video_prompt"], "LOCKED_VIDEO_PROMPT_V1")
+        # Native CLI workflow project & scenes batch handoff
+        pid = "a" * 32
+        sid = "b" * 32
+        with self.store.connect() as db:
+            db.execute(
+                "INSERT INTO projects(id, name, created, updated) VALUES(?, 'Test CLI Project', 1.0, 1.0)",
+                (pid,),
+            )
+            db.execute(
+                "INSERT INTO scenes(id, project_id, ordinal, prompt, created, updated) VALUES(?, ?, 1, 'NATIVE_WORKFLOW_SCENE_PROMPT', 1.0, 1.0)",
+                (sid, pid),
+            )
 
         pushed = self.orch.enqueue_script_scenes(pid, provider="google_flow", model="Veo 3.1 - Fast")
         self.assertTrue(pushed["ok"])
         self.assertEqual(pushed["created_count"], 1)
-        self.assertEqual(pushed["jobs"][0]["prompt"], "LOCKED_VIDEO_PROMPT_V1")
+        self.assertEqual(pushed["jobs"][0]["prompt"], "NATIVE_WORKFLOW_SCENE_PROMPT")
 
 
 from runner.automation.selenium_engine import _resolve_chrome_binary

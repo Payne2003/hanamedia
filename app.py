@@ -298,10 +298,8 @@ class AppServer(ThreadingHTTPServer):
         self.ai_providers = ProviderAdapterRegistry(self.data_dir, key_vault=self.key_vault)
         from runner.db_schema import migrate_remove_legacy_features
         migrate_remove_legacy_features(self.data_dir, store, self.key_vault)
-        from runner.script_studio import ScriptStudioService
         from runner.image_assistant import ImagePromptAssistant
         from runner.automation import BatchGenerationOrchestrator
-        self.script_studio = ScriptStudioService(store, ai_providers=self.ai_providers)
         self.image_assistant = ImagePromptAssistant(ai_providers=self.ai_providers)
         self.automation = BatchGenerationOrchestrator(store, self.data_dir)
         threading.Thread(target=self.narration_auto_loop, name="narration-auto", daemon=True).start()
@@ -865,23 +863,6 @@ class Handler(BaseHTTPRequestHandler):
             kind = str((qs.get("kind") or ["all"])[0])
             q = str((qs.get("q") or [""])[0])
             return self.reply(self.unified_history(kind=kind, query=q))
-        if path == "/api/script-studio/meta":
-            ss = self.server.script_studio
-            return self.reply({
-                "presets": ss.presets(),
-                "pipeline_steps": ss.pipeline_steps(),
-                "providers": self.server.ai_providers.list_providers() if hasattr(self.server.ai_providers, "list_providers") else [],
-            })
-        if path == "/api/script-studio/projects":
-            qs = parse_qs(urlsplit(self.path).query)
-            q = str((qs.get("q") or [""])[0])
-            return self.reply({"projects": self.server.script_studio.list_projects(q)})
-        ss_proj = re.fullmatch(r"/api/script-studio/project/([A-Za-z0-9_-]{3,40})", path)
-        if ss_proj:
-            try:
-                return self.reply(self.server.script_studio.get_project(ss_proj.group(1)))
-            except KeyError as error:
-                return self.reply({"error": str(error)}, 404)
         if path == "/api/image-studio/capabilities":
             from runner.image_assistant import CAMERA_ANGLES, COMPOSITIONS, LENS_STYLES, LIGHTING_STYLES, PROMPT_MODES, provider_capabilities
             return self.reply({
@@ -1081,14 +1062,21 @@ class Handler(BaseHTTPRequestHandler):
         st = self.server.store
         images = len(st.library_images() or [])
         with st.connect() as db:
-            scripts = db.execute("SELECT COUNT(*) FROM script_projects").fetchone()[0]
-            scenes = db.execute("SELECT COUNT(*) FROM script_scenes").fetchone()[0]
+            scripts = db.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+            scenes = db.execute("SELECT COUNT(*) FROM scenes").fetchone()[0]
             videos_done = db.execute("SELECT COUNT(*) FROM jobs WHERE status='done'").fetchone()[0]
             videos_active = db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running','waiting')").fetchone()[0]
             accounts_on = db.execute("SELECT COUNT(*) FROM accounts WHERE enabled=1").fetchone()[0]
             recent_scripts = [
-                dict(r) for r in db.execute(
-                    "SELECT project_id, name, preset_id, status, updated FROM script_projects ORDER BY updated DESC LIMIT 5"
+                {
+                    "project_id": r["id"],
+                    "name": r["name"],
+                    "preset_id": "workflow",
+                    "status": "ready",
+                    "updated": r["updated"],
+                }
+                for r in db.execute(
+                    "SELECT id, name, updated FROM projects ORDER BY updated DESC LIMIT 5"
                 ).fetchall()
             ]
             recent_jobs = [
@@ -1132,16 +1120,16 @@ class Handler(BaseHTTPRequestHandler):
                     items.append(entry)
         with st.connect() as db:
             if kind in ("all", "scripts"):
-                for r in db.execute("SELECT project_id, name, preset_id, status, updated FROM script_projects ORDER BY updated DESC LIMIT 100"):
+                for r in db.execute("SELECT id, name, updated FROM projects ORDER BY updated DESC LIMIT 100"):
                     entry = {
                         "kind": "script",
-                        "id": r["project_id"],
+                        "id": r["id"],
                         "title": r["name"],
-                        "subtitle": r["preset_id"],
-                        "status": r["status"],
+                        "subtitle": "Workflow CLI",
+                        "status": "ready",
                         "prompt": r["name"],
                         "path": "",
-                        "updated": float(r["updated"]),
+                        "updated": float(r["updated"] or 0),
                     }
                     if not q or q in entry["title"].lower() or q in entry["subtitle"].lower():
                         items.append(entry)
@@ -1161,71 +1149,6 @@ class Handler(BaseHTTPRequestHandler):
                         items.append(entry)
         items.sort(key=lambda x: x["updated"], reverse=True)
         return {"items": items[:200], "total": len(items)}
-
-    def script_studio_action(self, action, body):
-        """POST /api/script-studio/<action>: AI Script Writing Studio API."""
-        ss = self.server.script_studio
-        body = body if isinstance(body, dict) else {}
-        pid = str(body.get("project_id") or "")
-        try:
-            if action == "create":
-                return self.reply(ss.create_project(
-                    str(body.get("name") or "Dự án kịch bản mới"),
-                    preset_id=str(body.get("preset_id") or "cinematic_storytelling"),
-                    config=body.get("config") if isinstance(body.get("config"), dict) else None,
-                ))
-            if action == "update":
-                return self.reply(ss.update_project(pid, body, snapshot_label=str(body.get("snapshot_label") or "")))
-            if action == "delete":
-                return self.reply(ss.delete_project(pid))
-            if action == "duplicate":
-                return self.reply(ss.duplicate_project(pid, str(body.get("name") or "")))
-            if action == "save-version":
-                return self.reply(ss.save_version(pid, str(body.get("label") or "Lưu thủ công")))
-            if action == "restore-version":
-                return self.reply(ss.restore_version(pid, str(body.get("version_id") or "")))
-            if action == "scene-upsert":
-                return self.reply(ss.upsert_scene(pid, body.get("scene") if isinstance(body.get("scene"), dict) else body))
-            if action == "scene-delete":
-                return self.reply(ss.delete_scene(pid, str(body.get("scene_id") or "")))
-            if action == "reference-add":
-                return self.reply(ss.attach_reference(
-                    pid, str(body.get("title") or ""), str(body.get("content") or ""), str(body.get("source_path") or "")
-                ))
-            if action == "reference-delete":
-                return self.reply(ss.remove_reference(pid, str(body.get("ref_id") or "")))
-            if action == "chat":
-                return self.reply(ss.chat(
-                    pid,
-                    str(body.get("message") or ""),
-                    provider=str(body.get("provider") or ""),
-                    model=str(body.get("model") or ""),
-                    attachments=body.get("attachments") if isinstance(body.get("attachments"), list) else [],
-                    edit_message_id=str(body.get("edit_message_id") or ""),
-                    mode=str(body.get("mode") or "chat"),
-                ))
-            if action == "stop":
-                return self.reply(ss.stop_generation(pid))
-            if action == "quality-check":
-                return self.reply(ss.run_quality_check(pid))
-            if action == "export":
-                return self.reply(ss.export_project(pid, str(body.get("format") or "markdown")))
-            if action == "send-to-image":
-                return self.reply(ss.send_to_image_generation(
-                    pid, body.get("scene_ids") if isinstance(body.get("scene_ids"), list) else None
-                ))
-            if action == "send-to-video":
-                return self.reply(ss.send_to_video_generation(
-                    pid,
-                    body.get("scene_ids") if isinstance(body.get("scene_ids"), list) else None,
-                    engine_name=str(body.get("engine") or ""),
-                    duration=int(body["duration"]) if body.get("duration") else None,
-                ))
-            return self.reply({"error": f"Không có thao tác script-studio: {action}"}, 404)
-        except KeyError as error:
-            return self.reply({"error": str(error)}, 404)
-        except (ValueError, OSError, RuntimeError) as error:
-            return self.reply({"error": str(error)[:800]}, 400)
 
     def image_studio_action(self, action, body):
         """POST /api/image-studio/<action>: Image Generation Studio Prompt Assistant & Queue bridge."""
@@ -2355,8 +2278,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.can("reference_studio"):
                     return self.reply({"error": self.REFERENCE_DENIED}, 403)
                 return self.reference_action(path[len("/api/references/"):], body)
-            elif path.startswith("/api/script-studio/"):
-                return self.script_studio_action(path[len("/api/script-studio/"):], body)
             elif path.startswith("/api/image-studio/"):
                 return self.image_studio_action(path[len("/api/image-studio/"):], body)
             elif path.startswith("/api/automation/"):

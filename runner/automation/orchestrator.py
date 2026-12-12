@@ -499,91 +499,58 @@ class BatchGenerationOrchestrator:
         engine: str = "auto",
         settings: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Batch handoff from `Viết kịch bản` (`script_scenes`) preserving `prompt_locked` (Section XXIII)."""
+        """Batch handoff from HanaMedia native `scenes` (`projects` / CLI workflow) into Hybrid Automation V2."""
         media_kind = "image" if str(kind or "").lower() == "image" else "video"
         with self.store.connect() as db:
-            sql = "SELECT * FROM script_scenes WHERE project_id=?"
+            sql = "SELECT * FROM scenes WHERE project_id=?"
             params: list[Any] = [project_id]
             if scene_ids:
                 marks = ",".join("?" * len(scene_ids))
-                sql += f" AND scene_id IN ({marks})"
+                sql += f" AND id IN ({marks})"
                 params.extend(scene_ids)
-            sql += " ORDER BY chapter_index ASC, scene_index ASC"
+            sql += " ORDER BY ordinal ASC"
             scenes = [dict(r) for r in db.execute(sql, params).fetchall()]
+            has_refs_tbl = bool(
+                db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scene_refs'").fetchone()
+            )
+            ref_map: dict[str, list[str]] = {}
+            if has_refs_tbl and scenes:
+                s_ids = [sc["id"] for sc in scenes]
+                marks = ",".join("?" * len(s_ids))
+                for r in db.execute(
+                    f"SELECT scene_id, image_token FROM scene_refs WHERE scene_id IN ({marks}) AND image_token != ''",
+                    s_ids,
+                ).fetchall():
+                    tok = str(r["image_token"])
+                    img_info = self.store.image_file(tok)
+                    ref_map.setdefault(str(r["scene_id"]), []).append(str(img_info[0]) if img_info else tok)
 
         if not scenes:
-            return {"ok": False, "error": "Không tìm thấy cảnh nào trong dự án kịch bản."}
+            return {"ok": False, "error": "Không tìm thấy cảnh nào trong dự án."}
 
         items: list[dict[str, Any]] = []
-        now = time.time()
-        cfg_json = json.dumps(settings or {}, ensure_ascii=False)
-        with self.store.connect() as db:
-            for sc in scenes:
-                prompt_text = (
-                    (sc.get("image_prompt") if media_kind == "image" else sc.get("video_prompt"))
-                    or sc.get("visual_action")
-                    or ""
-                )
-                if not str(prompt_text).strip():
-                    continue
-                # Never overwrite `image_prompt` / `video_prompt` when `prompt_locked == 1`; only update routing metadata
-                eff_prov = provider or sc.get("selected_provider") or "muse"
-                eff_model = model if model else (sc.get("selected_model") or "")
-                db.execute(
-                    """UPDATE script_scenes
-                       SET selected_provider=?, selected_model=?, generation_settings_json=?, updated=?
-                       WHERE scene_id=? AND project_id=?""",
-                    (eff_prov, eff_model, cfg_json, now, sc["scene_id"], project_id),
-                )
-                refs: list[str] = []
-                if sc.get("reference_image_path") and Path(str(sc["reference_image_path"])).is_file():
-                    refs.append(str(sc["reference_image_path"]))
-                elif sc.get("reference_token"):
-                    img_info = self.store.image_file(str(sc["reference_token"]))
-                    if img_info:
-                        refs.append(str(img_info[0]))
-                    else:
-                        refs.append(str(sc["reference_token"]))
-                items.append({
-                    "prompt": str(prompt_text).strip(),
-                    "kind": media_kind,
-                    "provider": eff_prov,
-                    "model": eff_model,
-                    "engine": engine,
-                    "references": refs,
-                    "settings": settings or {},
-                    "project_id": project_id,
-                    "scene_id": sc["scene_id"],
-                })
+        for sc in scenes:
+            prompt_text = str(sc.get("prompt") or sc.get("action") or "").strip()
+            if not prompt_text:
+                continue
+            items.append({
+                "prompt": prompt_text,
+                "kind": media_kind,
+                "provider": provider or "muse",
+                "model": model,
+                "engine": engine,
+                "references": ref_map.get(str(sc["id"]), []),
+                "settings": settings or {},
+                "project_id": project_id,
+                "scene_id": str(sc["id"]),
+            })
 
         if not items:
-            return {"ok": False, "error": f"Các cảnh đã chọn chưa có {media_kind} prompt."}
+            return {"ok": False, "error": "Các cảnh đã chọn chưa có prompt."}
         return self.enqueue_batch(items)
 
     def _record_scene_output(self, job: dict[str, Any], output_path: str, media_id: str) -> None:
-        scene_id = str(job.get("scene_id") or "")
-        if not scene_id:
-            return
-        col = "generated_images_json" if job.get("kind") == "image" else "generated_videos_json"
-        job_col = "image_job_id" if job.get("kind") == "image" else "video_job_id"
-        with self.store.connect() as db:
-            row = db.execute(f"SELECT {col} FROM script_scenes WHERE scene_id=?", (scene_id,)).fetchone()
-            if not row:
-                return
-            try:
-                arr = json.loads(row[0] or "[]")
-            except ValueError:
-                arr = []
-            arr.append({
-                "job_id": job["job_id"],
-                "media_id": media_id,
-                "path": output_path,
-                "created_at": time.time(),
-            })
-            db.execute(
-                f"UPDATE script_scenes SET {col}=?, {job_col}=?, status='generated', updated=? WHERE scene_id=?",
-                (json.dumps(arr, ensure_ascii=False), job["job_id"], time.time(), scene_id),
-            )
+        return
 
     # ---------------- Job Execution Pipeline ----------------
     def execute_job(

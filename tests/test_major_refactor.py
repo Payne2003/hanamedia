@@ -21,6 +21,8 @@ class MajorRefactorRemovalAndMigrationTests(unittest.TestCase):
             ROOT / "runner" / "proxy_store_client.py",
             ROOT / "hanaqt" / "pages" / "proxy.py",
             ROOT / "requirements-computer-use.txt",
+            ROOT / "runner" / "script_studio.py",
+            ROOT / "hanaqt" / "pages" / "script_studio_tab.py",
         ]
         for path in removed:
             self.assertFalse(path.exists(), f"Deprecated path still exists: {path}")
@@ -64,94 +66,6 @@ class MajorRefactorRemovalAndMigrationTests(unittest.TestCase):
             self.assertEqual(chk["schema_versions"].get("studio"), 6)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-
-
-class ScriptStudioAndWorkflowLinkageTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="hana-ss-"))
-        from runner.store import Store
-        from runner.script_studio import ScriptStudioService
-
-        self.store = Store(self.tmp / "studio.sqlite3")
-        self.svc = ScriptStudioService(self.store)
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def test_presets_pipeline_isolation_versions_and_handoff(self):
-        self.assertEqual(len(self.svc.presets()), 10)
-        self.assertEqual(len(self.svc.pipeline_steps()), 21)
-
-        p1 = self.svc.create_project("Kịch bản Wildlife", preset_id="wildlife_documentary")
-        p2 = self.svc.create_project("Kịch bản Engineering", preset_id="mega_engineering")
-        self.assertNotEqual(p1["project_id"], p2["project_id"])
-        self.assertEqual(p1["config"]["genre"], "Documentary")
-        self.assertEqual(p2["config"]["genre"], "Engineering Documentary")
-
-        # Smart skill routing never dumps all skills
-        routed = self.svc.route_skills("wildlife_documentary", "Viết kịch bản và kiểm tra nhất quán")
-        self.assertGreaterEqual(len(routed), 2)
-        self.assertLessEqual(len(routed), 6)
-        self.assertNotIn("video-editing-v3", [s["skill_id"] for s in routed])
-
-        # Upsert scene + version snapshot + restore
-        p1 = self.svc.upsert_scene(p1["project_id"], {
-            "chapter_index": 1,
-            "scene_index": 1,
-            "title": "Eagle Dawn",
-            "narration": "At sunrise in 1998 the eagle dives at 120 km/h.",
-            "camera_direction": "Telephoto tracking shot",
-            "duration_seconds": 6,
-            "image_prompt": "Golden eagle perched on alpine cliff at sunrise, 200mm telephoto",
-            "video_prompt": "Golden eagle spreads wings and dives off sunlit cliff, smooth telephoto tracking",
-        })
-        self.assertEqual(len(p1["scenes"]), 1)
-        snap = self.svc.save_version(p1["project_id"], "Bản 1 cảnh")
-        self.svc.delete_scene(p1["project_id"], p1["scenes"][0]["scene_id"])
-        self.assertEqual(len(self.svc.get_project(p1["project_id"])["scenes"]), 0)
-        restored = self.svc.restore_version(p1["project_id"], snap["version_id"])
-        self.assertEqual(len(restored["scenes"]), 1)
-
-        # Quality check detects unverified numeric claim when no reference attached
-        qc = self.svc.run_quality_check(p1["project_id"])
-        self.assertIn("score", qc)
-        self.assertTrue(any(i["code"] == "unverified_claim" for i in qc["issues"]))
-
-        # Duplicate & Export
-        dup = self.svc.duplicate_project(p1["project_id"])
-        self.assertEqual(len(dup["scenes"]), 1)
-        exp_md = self.svc.export_project(p1["project_id"], "markdown")
-        self.assertIn("Eagle Dawn", exp_md["content"])
-
-        # End-to-end handoff to AI Video Generation Queue
-        vid_res = self.svc.send_to_video_generation(p1["project_id"], engine_name="muse")
-        self.assertTrue(vid_res["ok"])
-        self.assertEqual(vid_res["sent_count"], 1)
-        self.assertEqual(len(vid_res["job_ids"]), 1)
-
-    def test_chat_uses_provider_adapter_registry_invoke_structured(self):
-        from unittest import mock
-        from runner.ai_providers import ProviderAdapterRegistry
-        from runner.script_studio import ScriptStudioService
-
-        reg = ProviderAdapterRegistry(self.tmp)
-        svc = ScriptStudioService(self.store, ai_providers=reg)
-        proj = svc.create_project("Test AI Chat", preset_id="cinematic_storytelling")
-
-        fake_reply = (
-            "Đây là kịch bản mẫu.\n```json\n"
-            '{"outline":{"hook":"Opening hook"},'
-            '"scenes":[{"chapter_index":1,"scene_index":1,"title":"Intro","narration":"Hello",'
-            '"camera_direction":"Wide shot","duration_seconds":5,"image_prompt":"Wide mountain","video_prompt":"Slow drone flyover"}]}\n```'
-        )
-        with mock.patch.object(reg, "invoke_structured", return_value={
-            "ok": True, "provider": "gemini", "provider_id": "gemini", "model": "gemini-2.5-flash", "content": fake_reply, "parsed": {}
-        }) as mocked:
-            res = svc.chat(proj["project_id"], "Viết 1 cảnh mở đầu", provider="gemini")
-            self.assertTrue(mocked.called)
-            self.assertEqual(res["model"], "gemini-2.5-flash")
-            self.assertEqual(len(res["project"]["scenes"]), 1)
-            self.assertEqual(res["project"]["scenes"][0]["title"], "Intro")
 
 
 class ImageAssistantAndDesignSystemTests(unittest.TestCase):

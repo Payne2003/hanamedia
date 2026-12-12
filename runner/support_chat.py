@@ -67,7 +67,7 @@ mã OTP, API key của khách. Nếu không chắc hoặc cần xử lý tài kh
 KIẾN THỨC VỀ Reelix (tên kỹ thuật / tên cũ: HANA MEDIA, khách có thể vẫn gọi tên cũ):
 - Kiến trúc hiện tại: Ứng dụng Desktop PySide6 (`hanaqt/`) kết nối backend nội bộ loopback `127.0.0.1` (`app.py`), không còn dùng Web UI trình duyệt.
 - Thanh điều hướng bên trái gồm 3 nhóm:
-  1. SẢN XUẤT: Trang chủ (Home), Viết kịch bản (AI Script Writing Studio + Claude Code / Codex workflow), Tạo hình ảnh (Image Generation Studio), Tạo video AI (Muse & Veo 3 Queue), Thoại phim (Narration), AI Voice (F5-TTS cục bộ).
+  1. SẢN XUẤT: Trang chủ (Home), Viết kịch bản (Claude Code / Codex workflow), Tạo hình ảnh (Image Generation Studio), Tạo video AI (Muse & Veo 3 Queue), Thoại phim (Narration), AI Voice (F5-TTS cục bộ).
   2. TÀI NGUYÊN: Thư viện (Media Library có bảo vệ tham chiếu), Lịch sử (History tổng hợp kịch bản/ảnh/video), Tài khoản Muse (email + OTP, proxy riêng từng nick), AI Skill Center (quản lý kỹ năng, bản nháp, duyệt kịch bản).
   3. QUẢN TRỊ: Bản quyền (kích hoạt key, mã ngắn, kiểm tra cập nhật key), Cài đặt (Ngôn ngữ VI/EN, Veo 3 & Google Flow, Proxy Muse, Thư mục & GPU, Agent kiểm duyệt video, Giao diện, Nhật ký lỗi, Cập nhật).
 - Tạo video AI: dán prompt hoặc nhập .txt; hỗ trợ ảnh nhân vật cố định và tối đa 10 ảnh tham chiếu/prompt; chọn tỉ lệ khung, thời lượng, độ phân giải, xoay vòng nick, tự ghép video; nhấn vào cảnh mở Prompt Studio để sửa chi tiết.

@@ -206,23 +206,9 @@ CREATE TABLE IF NOT EXISTS automation_engine_stats (
 
 
 def ensure_automation_v2_tables(db) -> None:
-    """Idempotently create Hybrid Automation Engine V2.0 tables and extend `script_scenes`."""
+    """Idempotently create Hybrid Automation Engine V2.0 tables."""
     try:
         db.execute("PRAGMA journal_mode=WAL")
     except Exception:  # noqa: BLE001 — in-memory DB or read-only check
         pass
     db.executescript(AUTOMATION_V2_SCHEMA)
-
-    # Extend script_scenes (Section XXIII) without altering existing locked prompts/data
-    existing_cols = {row[1] for row in db.execute("PRAGMA table_info(script_scenes)").fetchall()}
-    extra_cols = (
-        ("selected_provider", "TEXT NOT NULL DEFAULT 'muse'"),
-        ("selected_model", "TEXT NOT NULL DEFAULT ''"),
-        ("generation_settings_json", "TEXT NOT NULL DEFAULT '{}'"),
-        ("generated_images_json", "TEXT NOT NULL DEFAULT '[]'"),
-        ("generated_videos_json", "TEXT NOT NULL DEFAULT '[]'"),
-        ("prompt_locked", "INTEGER NOT NULL DEFAULT 0"),
-    )
-    for col_name, col_def in extra_cols:
-        if col_name not in existing_cols:
-            db.execute(f"ALTER TABLE script_scenes ADD COLUMN {col_name} {col_def}")
