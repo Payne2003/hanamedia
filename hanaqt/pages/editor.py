@@ -1267,7 +1267,7 @@ class EditorPage(Page):
             return
         self._apply_responsive_chrome()
         compact = self.width() < 1350
-        if compact != self._last_compact_mode:
+        if self._last_compact_mode is not None and compact != self._last_compact_mode:
             if self.workspace_manager.active_id in BUILTIN_PRESETS:
                 self.workspace_manager.select_workspace(self.workspace_manager.active_id, compact_viewport=compact)
         self._last_compact_mode = compact

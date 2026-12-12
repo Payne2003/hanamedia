@@ -518,19 +518,34 @@ class VideoEditorService:
                         r["steps"].append(text)
 
             try:
+                from .style_analyzer import analyze_project_media_for_ai
+
+                analysis_dir = self.root / "cache" / "analysis"
+                _step(15, "Đang phân tích khung hình, nhịp cắt, màu sắc & khoảng lặng âm thanh từ video…")
+                media_analysis, sheet_paths = analyze_project_media_for_ai(
+                    proj_snapshot,
+                    base_tl,
+                    attached_media_brief,
+                    analysis_dir,
+                    max_videos=5,
+                )
                 prompt = build_agent_prompt(
                     proj_snapshot,
                     msg,
                     base_timeline=base_tl,
                     attached_media=attached_media_brief,
                     attached_texts=attached_texts,
+                    media_analysis=media_analysis,
                 )
                 model_tag = f" ({chosen_model})" if chosen_model else ""
-                _step(30, f"Đang gửi yêu cầu sang {adapter.display_name}{model_tag} CLI (chế độ chỉ đọc, không chạy shell)…")
+                vision_note = f" + {len(sheet_paths)} tờ ảnh khung hình" if sheet_paths else ""
+                _step(35, f"Đang gửi hồ sơ style{vision_note} sang {adapter.display_name}{model_tag} CLI (chỉ đọc)…")
                 cli_res = adapter.invoke(
                     prompt,
                     cwd=self.root,
                     model_override=chosen_model,
+                    image_paths=sheet_paths,
+                    extra_dirs=[str(analysis_dir.resolve())] if sheet_paths else [],
                     stop_event=stop_ev,
                     on_process=lambda p: self._agent_procs.__setitem__(project_id, p),
                 )

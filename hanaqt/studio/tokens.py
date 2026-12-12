@@ -204,9 +204,14 @@ QWidget#editorRoot QLabel[role="caption"] {{
     font-size: {t.fs_xs}px;
 }}
 QWidget#editorRoot QLabel[role="mono"], QWidget#editorRoot QLabel#studioTimecode {{
-    font-family: {mono_stack};
+    font-family: "Cascadia Mono", "Consolas", "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: {t.fs_sm}px;
+    font-weight: 600;
     color: {t.text_primary};
+    background: {t.bg};
+    border: 1px solid {t.border};
+    border-radius: {t.r_sm}px;
+    padding: 3px 9px;
 }}
 QWidget#editorRoot QLabel[role="sectionTitle"] {{
     color: {t.text_primary};
@@ -253,7 +258,7 @@ QFrame#studioPanelHeader {{
     border-top-right-radius: {t.r_md}px;
 }}
 QFrame#studioDockTitleBar {{
-    background: #14161C;
+    background: #13151B;
     border-bottom: 1px solid {t.border};
 }}
 QFrame#studioDockTitleBar[activeDock="true"] {{
@@ -266,29 +271,58 @@ QDockWidget {{
     titlebar-close-icon: none;
     titlebar-normal-icon: none;
 }}
-QWidget#editorRoot QTabBar::tab {{
-    background: transparent;
+QWidget#editorRoot QTabBar {{
+    background: {t.panel};
+    border: none;
+    qproperty-drawBase: 0;
+}}
+QWidget#editorRoot QTabWidget::tab-bar {{
+    background: {t.panel};
+    alignment: left;
+}}
+QWidget#editorRoot QTabBar::scroller {{
+    background: {t.panel};
+    width: 24px;
+}}
+QWidget#editorRoot QTabBar QToolButton {{
+    background: {t.surface};
     color: {t.text_secondary};
-    border: 1px solid transparent;
+    border: 1px solid {t.border};
     border-radius: {t.r_sm}px;
-    padding: 5px 10px;
-    margin-right: 2px;
+    padding: 1px;
+}}
+QWidget#editorRoot QTabBar QToolButton:hover {{
+    background: {t.surface_hover};
+    color: {t.text_primary};
+}}
+QWidget#editorRoot QTabBar::tab {{
+    background: {t.bg};
+    color: {t.text_secondary};
+    border: 1px solid {t.border};
+    border-radius: {t.r_md}px;
+    padding: 5px 11px;
+    margin: 2px 3px 2px 0px;
     font-size: {t.fs_sm}px;
     font-weight: 600;
 }}
 QWidget#editorRoot QTabBar::tab:hover:!selected {{
     background: {t.surface};
     color: {t.text_primary};
+    border-color: {t.border_strong};
 }}
 QWidget#editorRoot QTabBar::tab:selected {{
-    background: {t.surface};
-    color: {t.text_primary};
-    border-color: {t.primary_border};
-    border-bottom: 2px solid {t.primary};
+    background: {t.primary_soft_hex};
+    color: #FFFFFF;
+    border-color: {t.primary};
+    border-bottom: 2px solid {t.primary_hover};
 }}
 QWidget#editorRoot QTabWidget::pane {{
     border: none;
-    background: transparent;
+    background: {t.panel};
+}}
+QWidget#editorRoot QScrollArea, QWidget#editorRoot QScrollArea > QWidget > QWidget {{
+    background: {t.panel};
+    border: none;
 }}
 
 /* ================= STUDIO BUTTON & ICON BUTTON ================= */
@@ -328,13 +362,13 @@ QWidget#editorRoot QPushButton:disabled, QWidget#editorRoot QToolButton:disabled
     border-color: {t.border};
 }}
 QWidget#editorRoot QPushButton[variant="primary"], QWidget#editorRoot QPushButton#edPrimary {{
-    background: {t.primary};
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {t.primary}, stop:1 #6344F5);
     color: #FFFFFF;
-    border: 1px solid {t.primary};
+    border: 1px solid {t.primary_hover};
 }}
 QWidget#editorRoot QPushButton[variant="primary"]:hover, QWidget#editorRoot QPushButton#edPrimary:hover {{
-    background: {t.primary_hover};
-    border-color: {t.primary_hover};
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {t.primary_hover}, stop:1 {t.primary});
+    border-color: #A78BFA;
 }}
 QWidget#editorRoot QPushButton[variant="primary"]:pressed {{
     background: {t.primary_active};

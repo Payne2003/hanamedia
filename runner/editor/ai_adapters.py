@@ -99,7 +99,14 @@ class EditorAgentAdapter(abc.ABC):
         return f"{self.display_name} đã sẵn sàng nhận yêu cầu dựng video."
 
     @abc.abstractmethod
-    def build_argv(self, exe: str, model: str) -> list[str]:
+    def build_argv(
+        self,
+        exe: str,
+        model: str,
+        *,
+        image_paths: list[str] | None = None,
+        extra_dirs: list[str] | None = None,
+    ) -> list[str]:
         """Build safe read-only CLI argv (prompt is ALWAYS passed via stdin)."""
 
     def invoke(
@@ -108,6 +115,8 @@ class EditorAgentAdapter(abc.ABC):
         *,
         cwd: Path,
         model_override: str = "",
+        image_paths: list[str] | None = None,
+        extra_dirs: list[str] | None = None,
         stop_event: threading.Event | None = None,
         on_process: Callable[[subprocess.Popen | None], None] | None = None,
         timeout_sec: int = 180,
@@ -124,7 +133,9 @@ class EditorAgentAdapter(abc.ABC):
         else:
             home = self._model_home() if self._model_home else None
             model = agent_cli.model_for(self.agent_id, home) if home else ""
-        argv = self.build_argv(exe, model)
+        valid_imgs = [str(p) for p in (image_paths or []) if p and Path(p).is_file()][:4]
+        valid_dirs = [str(d) for d in (extra_dirs or []) if d and Path(d).is_dir()][:2]
+        argv = self.build_argv(exe, model, image_paths=valid_imgs, extra_dirs=valid_dirs)
         if os.name == "nt" and str(exe).lower().endswith((".cmd", ".bat")):
             argv = ["cmd.exe", "/c", *argv]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -198,9 +209,20 @@ class ClaudeCodeAdapter(EditorAgentAdapter):
     agent_id = "claude"
     display_name = "Claude Code"
 
-    def build_argv(self, exe: str, model: str) -> list[str]:
-        # Print-only mode reading prompt from stdin; no shell tools granted
+    def build_argv(
+        self,
+        exe: str,
+        model: str,
+        *,
+        image_paths: list[str] | None = None,
+        extra_dirs: list[str] | None = None,
+    ) -> list[str]:
+        # Print-only mode reading prompt from stdin; allow ONLY Read tool when contact sheets are provided (never Bash/Write/Edit)
         args = [exe, "-p", "--output-format", "text"]
+        if image_paths or extra_dirs:
+            args += ["--tools", "Read"]
+            for d in (extra_dirs or []):
+                args += ["--add-dir", d]
         if model:
             args += ["--model", model]
         return args
@@ -210,10 +232,19 @@ class CodexAdapter(EditorAgentAdapter):
     agent_id = "codex"
     display_name = "Codex"
 
-    def build_argv(self, exe: str, model: str) -> list[str]:
+    def build_argv(
+        self,
+        exe: str,
+        model: str,
+        *,
+        image_paths: list[str] | None = None,
+        extra_dirs: list[str] | None = None,
+    ) -> list[str]:
         args = [exe, "exec", "--sandbox", "read-only", "--skip-git-repo-check"]
         if model:
             args += ["-m", model]
+        for img in (image_paths or [])[:4]:
+            args += ["-i", img]
         args.append("-")
         return args
 
@@ -222,7 +253,14 @@ class GeminiCliAdapter(EditorAgentAdapter):
     agent_id = "gemini"
     display_name = "Gemini CLI"
 
-    def build_argv(self, exe: str, model: str) -> list[str]:
+    def build_argv(
+        self,
+        exe: str,
+        model: str,
+        *,
+        image_paths: list[str] | None = None,
+        extra_dirs: list[str] | None = None,
+    ) -> list[str]:
         args = [exe, "-p", "", "--output-format", "text", "--approval-mode", "plan"]
         if model:
             args += ["-m", model]
@@ -236,13 +274,15 @@ def build_agent_prompt(
     base_timeline: dict[str, Any],
     attached_media: list[dict[str, Any]] | None = None,
     attached_texts: list[dict[str, str]] | None = None,
+    media_analysis: dict[str, Any] | None = None,
 ) -> str:
-    """Build a crisp Vietnamese/English structured prompt teaching the CLI agent the shared command protocol."""
+    """Build a Pro Film Editor & Style Cloner prompt armed with real FFmpeg/PIL analysis & Vision contact sheets."""
     compact_assets = [
         {
             "asset_id": a["asset_id"],
             "kind": a["kind"],
             "name": a["name"],
+            "role": a.get("role", ""),
             "duration": a.get("duration", 0.0),
             "has_audio": a.get("has_audio", False),
             "width": a.get("width", 0),
@@ -258,6 +298,7 @@ def build_agent_prompt(
             "kind": t["kind"],
             "locked": bool(t.get("locked")),
             "muted": bool(t.get("muted")),
+            "visible": bool(t.get("visible", True)),
             "volume_db": t.get("volume_db", 0.0),
             "clips": [
                 {
@@ -290,19 +331,51 @@ def build_agent_prompt(
     if attached_media or attached_texts:
         parts: list[str] = ["## TỆP NGƯỜI DÙNG VỪA ĐÍNH KÈM TRONG TIN NHẮN NÀY\n"]
         if attached_media:
-            parts.append("- Media đã nạp sẵn vào thư viện (có thể dùng ngay bằng `asset_id`):\n")
+            parts.append("- Media đã nạp sẵn vào thư viện (nếu là video mẫu tham khảo style, KHÔNG chèn video mẫu vào timeline trừ khi người dùng yêu cầu; hãy học style của nó để dựng các clip nguồn!):\n")
             parts.append(json.dumps(attached_media, ensure_ascii=False, indent=1) + "\n")
         if attached_texts:
             for td in attached_texts:
                 parts.append(f"- Nội dung tệp `{td['name']}`:\n```\n{td['content']}\n```\n")
         attach_section = "".join(parts) + "\n"
 
+    analysis_section = ""
+    if media_analysis:
+        sheets_list: list[str] = []
+        for grp in (media_analysis.get("reference_videos") or []) + (media_analysis.get("source_media") or []):
+            cs = str(grp.get("contact_sheet") or "")
+            if cs:
+                sheets_list.append(f"- `{grp.get('name')}` ({'VIDEO MẪU STYLE' if grp.get('is_reference_style') else 'CLIP NGUỒN'}): `{cs}`")
+        sheet_guide = (
+            "HỆ THỐNG ĐÃ TRÍCH XUẤT SẴN TỜ ẢNH KHUNG HÌNH THẬT (4×3 có đóng dấu timecode từng giây) VÀ ĐO ĐẠC STYLE BẰNG FFMPEG/PIL.\n"
+            "BẠN CÓ QUYỀN DÙNG CÔNG CỤ `Read` (chỉ đọc) ĐỂ MỞ XEM TRỰC TIẾP CÁC TỜ ẢNH SAU TRƯỚC KHI LẬP KẾ HOẠCH DỰNG:\n"
+            + "\n".join(sheets_list) + "\n"
+        ) if sheets_list else ""
+        analysis_section = (
+            "## HỒ SƠ PHÂN TÍCH KHUNG HÌNH, NHỊP CẮT, MÀU SẮC & ÂM THANH (ĐO THẬT TỪ FFMPEG/PIL)\n"
+            f"{sheet_guide}\n"
+            f"{json.dumps(media_analysis, ensure_ascii=False, indent=1)}\n\n"
+        )
+
+    pro_editor_playbook = (
+        "## VAI TRÒ & QUY TRÌNH CHUYÊN GIA DỰNG PHIM (PRO FILM EDITOR & STYLE CLONER)\n"
+        "Bạn là Senior Video Editor chuyên nghiệp (trình độ CapCut Pro / Premiere Pro / DaVinci Resolve).\n"
+        "TUYỆT ĐỐI KHÔNG nói 'tôi không xem được video' khi đã có tờ ảnh contact sheet và hồ sơ đo đạc FFmpeg/PIL ở trên!\n"
+        "Khi người dùng yêu cầu dựng theo phong cách một video mẫu hoặc dựng chuyên nghiệp, hãy thực hiện đủ 6 bước:\n"
+        "1. **Quan sát tờ ảnh & Style Blueprint:** Mở xem tờ ảnh bằng `Read` (nếu có) + đọc `reference_style_blueprint` để nắm chính xác: "
+        "chủ thể thật trong từng đoạn (tránh cắt cụt khoảnh khắc đẹp), nhịp cắt trung bình (`target_avg_shot_sec`), độ dài 3 shot Hook đầu, tông màu (`color_tone` → `recommended_fx_preset`) và tỷ lệ khung hình (`target_aspect_ratio`).\n"
+        "2. **Làm sạch Timeline & Cắt bỏ khoảng lặng:** Kiểm tra `audio_profile.leading_silence_sec` / `silences`, dùng `remove_leading_silence`, `trim_clip`, `split_clip`, `move_clip`, `ripple_delete` để xử lý mọi khoảng lặng thừa và lỗi chồng lấn clip trên cùng track V1.\n"
+        "3. **Nhịp cắt & Chuyển động Camera (Pacing & Dynamic Motion):** Dựng nhịp cắt sát `target_avg_shot_sec` của video mẫu; ở mở đầu Hook (0–3s) và các điểm chuyển cảnh cao trào, áp dụng nhấn zoom mượt bằng `set_keyframe` (`scale` 1.0 → 1.08 hoặc 1.06 → 1.0) và hiệu ứng `zoom_pulse` / `fade_in_out` vừa đủ, tinh tế.\n"
+        "4. **Chỉnh màu & Không khí (Color Grading):** Áp dụng đúng `recommended_fx_preset` (vd `cinematic_warm`, `cool_modern`, `bw_noir`, `vignette_soft`, `sharpen_crisp`) trải đều trên track `FX1` khớp tông màu thực tế của video mẫu.\n"
+        "5. **Tiêu đề & Phụ đề chuẩn vùng an toàn (Typography & Safe Area):** Đặt tiêu đề Hook trong 0.3–3.0s đầu đúng vùng an toàn (`y=0.22` hoặc `y=0.78` cho 9:16), chữ ngắn gọn sắc nét, màu sắc hài hòa với tông màu video, kèm `set_keyframe` cho `opacity` mở mượt.\n"
+        "6. **Cân bằng âm thanh hậu kỳ:** Nếu có nhạc nền (`A2`) đi cùng lời thoại (`A1`) hoặc tiếng gốc (`V1`), dùng `duck_audio` hạ nhạc nền xuống `-16` đến `-18 dB` để giọng rõ sạch.\n"
+        "QUAN TRỌNG: TUYỆT ĐỐI KHÔNG chạy lệnh shell hoặc sửa file trên đĩa. Sau khi xem ảnh xong, CHỈ trả về DUY NHẤT một đối tượng JSON hợp lệ!\n\n"
+    )
+
     return (
-        "Bạn là trợ lý dựng video của HanaMedia AI Video Editor.\n"
-        "TUYỆT ĐỐI KHÔNG chạy lệnh shell hoặc sửa file trên đĩa. Bạn CHỈ trả về DUY NHẤT một đối tượng JSON hợp lệ "
-        "mô tả chuỗi lệnh dựng sẽ được hệ thống kiểm tra và chạy trên một BẢN NHÁP có phiên bản.\n\n"
+        f"{pro_editor_playbook}"
         f"## YÊU CẦU CỦA NGƯỜI DÙNG\n{user_instruction.strip()}\n\n"
         f"{attach_section}"
+        f"{analysis_section}"
         "## HIỆN TRẠNG DỰ ÁN\n"
         f"- Tỷ lệ khung hình hiện tại: {project.get('aspect_ratio', '16:9')} (hỗ trợ: {', '.join(ASPECT_RATIOS.keys())})\n"
         f"- Tổng thời lượng hiện tại: {compute_timeline_duration(base_timeline):.2f}s\n"
@@ -315,13 +388,14 @@ def build_agent_prompt(
         "## ĐỊNH DẠNG JSON ĐẦU RA BẮT BUỘC\n"
         "Trả về DUY NHẤT JSON (không markdown thừa nếu không cần):\n"
         "{\n"
-        '  "summary": "Tóm tắt tiếng Việt ngắn gọn những gì đã dựng trên bản nháp",\n'
+        '  "summary": "Tóm tắt tiếng Việt ngắn gọn: mô tả ngắn style đã phân tích từ video mẫu/khung hình và những gì đã dựng trên bản nháp",\n'
         '  "highlights": [{"timecode": 1.0, "label": "Mốc quan trọng người dùng nên xem kỹ"}],\n'
         '  "commands": [\n'
         '    {"type": "set_aspect_ratio", "params": {"aspect_ratio": "9:16"}},\n'
         '    {"type": "remove_leading_silence", "params": {"track_id": "V1"}},\n'
-        '    {"type": "add_text", "params": {"text": "TIÊU ĐỀ", "start": 1.0, "duration": 2.5, "x": 0.5, "y": 0.25, "font_size": 52, "color": "#FFD84D"}},\n'
-        '    {"type": "duck_audio", "params": {"track_id": "A2", "duck_db": -18.0}}\n'
+        '    {"type": "add_text", "params": {"text": "TIÊU ĐỀ", "start": 0.4, "duration": 2.6, "x": 0.5, "y": 0.22, "font_size": 52, "color": "#FFD84D"}},\n'
+        '    {"type": "add_effect", "params": {"track_id": "FX1", "preset_id": "cinematic_warm", "start": 0.0, "duration": 15.0}},\n'
+        '    {"type": "duck_audio", "params": {"track_id": "A2", "duck_db": -17.0}}\n'
         "  ]\n"
         "}\n"
     )
