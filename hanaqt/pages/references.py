@@ -177,7 +177,12 @@ class ReferencesPage(Page):
         self.project_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.project_box.setMinimumContentsLength(16)
         self.project_box.activated.connect(lambda _i: self.choose(self.project_box.currentData()))
-        self.reload_btn = button("Làm mới", icon="refresh", slot=self.load)
+        self.reload_btn = button("Làm mới", icon="refresh", slot=self.reload_all,
+                                 tip="Tải lại toàn bộ danh sách dự án và trạng thái tạo ảnh")
+        self.delete_proj_btn = button("Xóa dự án", icon="trash", slot=self.delete_current_project,
+                                      tip="Xóa dự án đang chọn khỏi Reference Studio")
+        self.clear_proj_btn = button("Xóa hết", danger=True, icon="trash", slot=self.clear_all_projects,
+                                     tip="Xóa toàn bộ dự án cũ khỏi Reference Studio")
         # Nút DỪNG chung: dừng tạo ảnh ở mọi dự án (cũng tự bật khi mở lại app để không tự chạy tốn lượt)
         self.stop_btn = button("Dừng tạo ảnh", danger=True, icon="pause", slot=lambda: self.act("stop-all"),
                                tip="Dừng tạo ảnh ở mọi dự án. Ảnh đã gửi Muse / Flow thì chờ xong, không gửi thêm.")
@@ -185,7 +190,8 @@ class ReferencesPage(Page):
         self.resume_btn.hide()
         lay.addWidget(page_header("Sản xuất", "Reference Studio",
                                   "Ảnh Master cho mỗi nhân vật và ảnh mở đầu cho từng cảnh, tự gán vào prompt video.",
-                                  (self.project_box, self.reload_btn, self.stop_btn, self.resume_btn)))
+                                  (self.project_box, self.reload_btn, self.delete_proj_btn, self.clear_proj_btn,
+                                   self.stop_btn, self.resume_btn)))
         self.stopped_note = note("<b>Đã dừng tạo ảnh</b> ở mọi dự án (bấm Dừng, hoặc app vừa mở lại). Không có ảnh mới nào được "
                                  "gửi đi. Bấm <b>Tiếp tục tạo ảnh</b> để chạy tiếp đúng chỗ cũ.", "warn", "pause")
         self.stopped_note.hide()
@@ -390,7 +396,14 @@ class ReferencesPage(Page):
         super().on_hide()
         self.timer.stop()
 
-    def load_projects(self):
+    def reload_all(self):
+        """Làm mới toàn bộ danh sách dự án, hàng đợi và chi tiết dự án đang chọn."""
+        self._loading = False
+        self._data_sig = None
+        self._projects_sig = None
+        self.load_projects(manual=True)
+
+    def load_projects(self, manual=False):
         def done(data):
             self.apply_projects(data.get("projects") or [], force=True)
             self.render_queue(data.get("queue") or [])
@@ -404,7 +417,51 @@ class ReferencesPage(Page):
             if isinstance(options.get("max_tasks"), int):
                 self.max_tasks.setValue(options["max_tasks"])
             self.auto_approve.setChecked(options.get("auto_approve") is True)
+            if manual:
+                n = len(self.projects)
+                self.toast(f"Đã làm mới ({n} dự án)." if n else "Đã làm mới — hiện không còn dự án nào.")
         run_async(lambda: self.api.get("/api/references/projects"), done, lambda e: self.toast(e, True))
+
+    def delete_current_project(self):
+        if not self.project_id:
+            return self.toast("Chưa có dự án nào để xóa.", True)
+        cur = next((p for p in self.projects if p["id"] == self.project_id), None)
+        name = cur["name"] if cur else self.project_id
+        if not confirm(self, f"Xóa dự án «{name}» khỏi Reference Studio?\n"
+                             "Cảnh, nhân vật và tác vụ tạo ảnh của dự án này sẽ bị xóa (video đã tạo ở Studio vẫn giữ nguyên)."):
+            return
+        pid = self.project_id
+
+        def done(_r):
+            self.project_id = ""
+            self._data_sig = None
+            self._projects_sig = None
+            self.toast(f"Đã xóa dự án «{name}».")
+            self.load_projects()
+
+        run_async(lambda: self.api.post("/api/references/delete-project", {"project_id": pid}),
+                  done, lambda e: self.toast(e, True))
+
+    def clear_all_projects(self):
+        if not self.projects:
+            return self.toast("Không có dự án nào để xóa.", True)
+        if not confirm(self, f"Xóa HẾT {len(self.projects)} dự án khỏi Reference Studio?\n"
+                             "Mọi nhân vật, ảnh cảnh và tác vụ chờ sẽ bị xóa (video đã tạo ở Studio vẫn giữ nguyên)."):
+            return
+
+        def done(r):
+            self.project_id = ""
+            self._data_sig = None
+            self._projects_sig = None
+            deleted = int((r or {}).get("deleted") or 0)
+            skipped = (r or {}).get("skipped") or []
+            if skipped:
+                self.toast(f"Đã xóa {deleted} dự án; còn {len(skipped)} dự án đang chạy chưa xóa được.", True)
+            else:
+                self.toast(f"Đã xóa sạch {deleted} dự án.")
+            self.load_projects()
+
+        run_async(lambda: self.api.post("/api/references/clear-projects", {}), done, lambda e: self.toast(e, True))
 
     def apply_projects(self, projects, force=False):
         """Cập nhật danh sách dự án (ô chọn dự án + trang trống). Gọi cả khi nạp lần đầu lẫn mỗi lần làm mới định kỳ,
@@ -423,11 +480,14 @@ class ReferencesPage(Page):
             if index >= 0:
                 self.project_box.setCurrentIndex(index)
             self.project_box.blockSignals(False)
-        self.empty.setVisible(not ids)
-        self.stack.setVisible(bool(ids))
-        self.tabs.setVisible(bool(ids))
+        has = bool(ids)
+        self.empty.setVisible(not has)
+        self.stack.setVisible(has)
+        self.tabs.setVisible(has)
+        self.delete_proj_btn.setVisible(has)
+        self.clear_proj_btn.setVisible(has)
         if not ids:
-            self.project_id, self.data, self._data_sig = None, None, None
+            self.project_id, self.data, self._data_sig = "", None, None
             return
         fresh = [p for p in projects if p["id"] not in old_ids]
         if self.project_id not in ids:
@@ -472,6 +532,11 @@ class ReferencesPage(Page):
 
         def failed(error):
             self._loading = False
+            if "Không tìm thấy" in str(error):
+                self.project_id = ""
+                self._data_sig = None
+                self.load_projects()
+                return
             self.toast(error, True)
         run_async(lambda: self.api.get(f"/api/references/project/{pid}"), done, failed)
 

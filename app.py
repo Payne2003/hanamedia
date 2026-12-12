@@ -1582,6 +1582,13 @@ class Handler(BaseHTTPRequestHandler):
                 store.characters.approve_asset(str(body.get("asset_id") or ""))
                 refs.map_apply()
                 result = {}
+            elif action == "delete-project":
+                store.characters.delete_project(project)
+                result = {"deleted": project, "projects": store.characters.projects()}
+            elif action == "clear-projects":
+                refs.stop_all()
+                summary = store.characters.delete_all_projects()
+                result = {**summary, "projects": store.characters.projects()}
             else:
                 return self.reply({"error": "Không tìm thấy thao tác."}, 404)
         except NeedsConfirm as question:
