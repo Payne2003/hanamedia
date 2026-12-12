@@ -23,7 +23,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageEnhance, ImageFilter, ImageFo
 
 from .. import video_tools
 from .media_library import _probe_media_ff
-from .schema import EXPORT_RESOLUTIONS, compute_timeline_duration
+from .schema import EXPORT_RESOLUTIONS, compute_timeline_duration, evaluate_clip_property
 
 
 def _find_unicode_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -221,7 +221,10 @@ def export_timeline_mp4(
         expected_audio = False
 
         # 1. Video & Image Tracks (bottom-to-top: V1 then V2...)
-        video_tracks = [t for t in (tl.get("tracks") or []) if t.get("kind") == "video" and not t.get("muted")]
+        video_tracks = [
+            t for t in (tl.get("tracks") or [])
+            if t.get("kind") == "video" and not t.get("muted") and t.get("visible", True) is not False
+        ]
         for tr in video_tracks:
             for clip in tr.get("clips") or []:
                 sp = Path(str(clip.get("source_path") or ""))
@@ -291,7 +294,10 @@ def export_timeline_mp4(
                         expected_audio = True
 
         # 2. Effect Track (FX1)
-        fx_tracks = [t for t in (tl.get("tracks") or []) if t.get("kind") == "effect" and not t.get("muted")]
+        fx_tracks = [
+            t for t in (tl.get("tracks") or [])
+            if t.get("kind") == "effect" and not t.get("muted") and t.get("visible", True) is not False
+        ]
         for tr in fx_tracks:
             for clip in tr.get("clips") or []:
                 if clip.get("muted"):
@@ -303,7 +309,10 @@ def export_timeline_mp4(
                     v_idx += 1
 
         # 3. Text Track (T1) — rendered via Pillow Unicode PNG overlays
-        text_tracks = [t for t in (tl.get("tracks") or []) if t.get("kind") == "text" and not t.get("muted")]
+        text_tracks = [
+            t for t in (tl.get("tracks") or [])
+            if t.get("kind") == "text" and not t.get("muted") and t.get("visible", True) is not False
+        ]
         for tr in text_tracks:
             for clip in tr.get("clips") or []:
                 if clip.get("muted") or not str(clip.get("text") or "").strip():
@@ -528,7 +537,7 @@ def render_preview_frame_image(
 
     # Composite active video/image clips
     for tr in (tl.get("tracks") or []):
-        if tr.get("kind") != "video" or tr.get("muted"):
+        if tr.get("kind") != "video" or tr.get("muted") or tr.get("visible", True) is False:
             continue
         for clip in tr.get("clips") or []:
             st = float(clip.get("start") or 0.0)
@@ -563,12 +572,18 @@ def render_preview_frame_image(
                     frame_img = None
             if frame_img is None:
                 continue
-            c_scale = max(0.1, min(4.0, float(clip.get("scale") or 1.0)))
+            rel_t = max(0.0, tc - st)
+            c_scale = max(0.1, min(4.0, evaluate_clip_property(clip, "scale", rel_t, 1.0)))
+            c_opacity = max(0.0, min(1.0, evaluate_clip_property(clip, "opacity", rel_t, 1.0)))
             tw = max(16, int(round(w * c_scale)))
             th = max(16, int(round(h * c_scale)))
             frame_img.thumbnail((tw, th), Image.Resampling.LANCZOS)
-            cx = int(round(float(clip.get("x") if clip.get("x") is not None else 0.5) * w))
-            cy = int(round(float(clip.get("y") if clip.get("y") is not None else 0.5) * h))
+            if c_opacity < 0.999:
+                r_ch, g_ch, b_ch, a_ch = frame_img.split()
+                a_ch = a_ch.point(lambda px: int(round(px * c_opacity)))
+                frame_img = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
+            cx = int(round(evaluate_clip_property(clip, "x", rel_t, 0.5) * w))
+            cy = int(round(evaluate_clip_property(clip, "y", rel_t, 0.5) * h))
             ox = cx - frame_img.width // 2
             oy = cy - frame_img.height // 2
             canvas.alpha_composite(frame_img, (max(0, ox), max(0, oy)))
@@ -576,7 +591,7 @@ def render_preview_frame_image(
     # Apply active FX presets visually for preview accuracy
     rgb = canvas.convert("RGB")
     for tr in (tl.get("tracks") or []):
-        if tr.get("kind") != "effect" or tr.get("muted"):
+        if tr.get("kind") != "effect" or tr.get("muted") or tr.get("visible", True) is False:
             continue
         for clip in tr.get("clips") or []:
             st = float(clip.get("start") or 0.0)
@@ -600,14 +615,22 @@ def render_preview_frame_image(
         rgba = rgb.convert("RGBA")
         with tempfile.TemporaryDirectory() as td:
             for tr in (tl.get("tracks") or []):
-                if tr.get("kind") != "text" or tr.get("muted"):
+                if tr.get("kind") != "text" or tr.get("muted") or tr.get("visible", True) is False:
                     continue
                 for clip in tr.get("clips") or []:
                     st = float(clip.get("start") or 0.0)
                     dur = float(clip.get("duration") or 0.0)
                     if clip.get("muted") or not (st <= tc < st + dur):
                         continue
-                    p = render_text_overlay_png(clip, w, h, Path(td) / "t.png")
+                    rel_t = max(0.0, tc - st)
+                    eval_clip = dict(
+                        clip,
+                        x=evaluate_clip_property(clip, "x", rel_t, float(clip.get("x") if clip.get("x") is not None else 0.5)),
+                        y=evaluate_clip_property(clip, "y", rel_t, float(clip.get("y") if clip.get("y") is not None else 0.8)),
+                        scale=evaluate_clip_property(clip, "scale", rel_t, float(clip.get("scale") or 1.0)),
+                        opacity=evaluate_clip_property(clip, "opacity", rel_t, float(clip.get("opacity") if clip.get("opacity") is not None else 1.0)),
+                    )
+                    p = render_text_overlay_png(eval_clip, w, h, Path(td) / "t.png")
                     with Image.open(p) as ov:
                         rgba.alpha_composite(ov.convert("RGBA"))
         return rgba.convert("RGB")

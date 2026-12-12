@@ -190,17 +190,27 @@ class VideoEditorService:
             self._save_project(proj)
             return {"ok": True, "added": added, "errors": errors, "project": self._decorate(proj)}
 
-    def import_folder(self, project_id: str, folder: str | Path, *, recursive: bool = False) -> dict[str, Any]:
+    def import_folder(self, project_id: str, folder: str | Path, *, recursive: bool = False, role: str = "") -> dict[str, Any]:
         folder_path = str(Path(str(folder or "")).expanduser().resolve())
         assets = scan_folder_assets(folder_path, self.thumbs_dir, recursive=recursive)
+        clean_role = str(role or "").strip().lower()
+        if clean_role in ("video", "voiceover", "music"):
+            for a in assets:
+                a["role"] = clean_role
         with self._lock:
             proj = self._load_project(project_id)
             added = self._merge_assets(proj, assets)
+            if clean_role in ("video", "voiceover", "music"):
+                # Also tag already-merged assets coming from this folder
+                for a in proj["library"].get("assets") or []:
+                    if str(a.get("path") or "").startswith(folder_path):
+                        a["role"] = clean_role
+                proj["library"].setdefault("role_folders", {})[clean_role] = folder_path
             folders = proj["library"].setdefault("folders", [])
             if folder_path not in folders:
                 folders.append(folder_path)
             self._save_project(proj)
-            return {"ok": True, "folder": folder_path, "scanned": len(assets), "added": added, "project": self._decorate(proj)}
+            return {"ok": True, "folder": folder_path, "role": clean_role, "scanned": len(assets), "added": added, "project": self._decorate(proj)}
 
     def search_online(self, query: str, *, provider: str = "wikimedia", kind: str = "all", limit: int = 12) -> dict[str, Any]:
         return search_online_assets(query, provider=provider, kind=kind, limit=limit)
@@ -669,7 +679,15 @@ class VideoEditorService:
             return {"ok": True, "project": self._decorate(proj)}
 
     # ------------------------------------------------------------------ Preview & Export MP4
-    def preview_frame_bytes(self, project_id: str, timecode: float, *, draft_id: str = "", include_text: bool = False) -> bytes:
+    def preview_frame_bytes(
+        self,
+        project_id: str,
+        timecode: float,
+        *,
+        draft_id: str = "",
+        include_text: bool = False,
+        max_height: int = 420,
+    ) -> bytes:
         with self._lock:
             proj = self._load_project(project_id)
         tl = proj["timeline"]
@@ -679,7 +697,9 @@ class VideoEditorService:
             if d:
                 tl = d["timeline"]
                 ar = d.get("aspect_ratio", ar)
-        img = render_preview_frame_image(proj, timecode, timeline=tl, aspect_ratio=ar, include_text=include_text)
+        img = render_preview_frame_image(
+            proj, timecode, timeline=tl, aspect_ratio=ar, max_height=max_height, include_text=include_text
+        )
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=85)
         return buf.getvalue()

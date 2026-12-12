@@ -875,7 +875,10 @@ class Handler(BaseHTTPRequestHandler):
                 tc = float((qs.get("t") or ["0"])[0])
                 did = str((qs.get("draft") or [""])[0])
                 inc_txt = str((qs.get("text") or ["0"])[0]) in ("1", "true")
-                raw = self.server.editor.preview_frame_bytes(editor_prev.group(1), tc, draft_id=did, include_text=inc_txt)
+                max_h = max(180, min(1080, int((qs.get("max_h") or ["420"])[0])))
+                raw = self.server.editor.preview_frame_bytes(
+                    editor_prev.group(1), tc, draft_id=did, include_text=inc_txt, max_height=max_h
+                )
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Content-Length", str(len(raw)))
@@ -1123,6 +1126,7 @@ class Handler(BaseHTTPRequestHandler):
                     str(body.get("project_id") or ""),
                     str(body.get("folder") or ""),
                     recursive=bool(body.get("recursive")),
+                    role=str(body.get("role") or ""),
                 ))
             if action == "search-online":
                 return self.reply(ed.search_online(
