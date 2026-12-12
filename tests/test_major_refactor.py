@@ -129,6 +129,30 @@ class ScriptStudioAndWorkflowLinkageTests(unittest.TestCase):
         self.assertEqual(vid_res["sent_count"], 1)
         self.assertEqual(len(vid_res["job_ids"]), 1)
 
+    def test_chat_uses_provider_adapter_registry_invoke_structured(self):
+        from unittest import mock
+        from runner.ai_providers import ProviderAdapterRegistry
+        from runner.script_studio import ScriptStudioService
+
+        reg = ProviderAdapterRegistry(self.tmp)
+        svc = ScriptStudioService(self.store, ai_providers=reg)
+        proj = svc.create_project("Test AI Chat", preset_id="cinematic_storytelling")
+
+        fake_reply = (
+            "Đây là kịch bản mẫu.\n```json\n"
+            '{"outline":{"hook":"Opening hook"},'
+            '"scenes":[{"chapter_index":1,"scene_index":1,"title":"Intro","narration":"Hello",'
+            '"camera_direction":"Wide shot","duration_seconds":5,"image_prompt":"Wide mountain","video_prompt":"Slow drone flyover"}]}\n```'
+        )
+        with mock.patch.object(reg, "invoke_structured", return_value={
+            "ok": True, "provider": "gemini", "provider_id": "gemini", "model": "gemini-2.5-flash", "content": fake_reply, "parsed": {}
+        }) as mocked:
+            res = svc.chat(proj["project_id"], "Viết 1 cảnh mở đầu", provider="gemini")
+            self.assertTrue(mocked.called)
+            self.assertEqual(res["model"], "gemini-2.5-flash")
+            self.assertEqual(len(res["project"]["scenes"]), 1)
+            self.assertEqual(res["project"]["scenes"][0]["title"], "Intro")
+
 
 class ImageAssistantAndDesignSystemTests(unittest.TestCase):
     def test_capabilities_and_prompt_assistant(self):

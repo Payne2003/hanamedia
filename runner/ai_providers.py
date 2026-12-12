@@ -265,6 +265,10 @@ class ProviderAdapterRegistry:
     ) -> dict[str, Any]:
         """Invoke resolved provider for structured JSON reasoning; safely supports offline local mode when allow_network=False."""
         t0 = time.time()
+        if provider_override in ("claude_cli", "codex_cli"):
+            if not allow_network:
+                return {"ok": False, "provider": provider_override, "provider_id": provider_override, "model": "", "content": "", "parsed": {}, "error": "Network/CLI disabled.", "tokens_estimated": 0, "tokens_used": 0, "latency_ms": 0.0}
+            return self._invoke_cli(system_prompt, user_prompt, timeout_sec=timeout_sec, prefer="claude" if provider_override == "claude_cli" else "codex")
         if provider_override and provider_override in PROVIDER_CAPABILITIES:
             avail, src, model = self._provider_configured(provider_override)
             if not avail and provider_override != "local_deterministic":
@@ -397,7 +401,7 @@ class ProviderAdapterRegistry:
     def _invoke_cli(self, system_prompt: str, user_prompt: str, *, timeout_sec: int = 45, prefer: str = "auto") -> dict[str, Any]:
         from runner import agent_cli
         t0 = time.time()
-        order = ("gemini",) if prefer == "gemini" else ("claude", "codex", "gemini")
+        order = (prefer,) if prefer in ("claude", "codex", "gemini") else ("claude", "codex", "gemini")
         chosen_name, exe = "", None
         for name in order:
             exe = agent_cli.find(name)

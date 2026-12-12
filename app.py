@@ -868,7 +868,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({
                 "presets": ss.presets(),
                 "pipeline_steps": ss.pipeline_steps(),
-                "providers": self.server.ai_providers.status_all() if hasattr(self.server.ai_providers, "status_all") else [],
+                "providers": self.server.ai_providers.list_providers() if hasattr(self.server.ai_providers, "list_providers") else [],
             })
         if path == "/api/script-studio/projects":
             qs = parse_qs(urlsplit(self.path).query)
