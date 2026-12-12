@@ -230,12 +230,12 @@ class GeminiQtUiTests(unittest.TestCase):
 
     def test_ui_combos_and_buttons_include_gemini(self):
         from hanaqt.pages.agents import AgentsPage
-        from hanaqt.pages.editor import EditorPage
         from hanaqt.pages.references import ReferencesPage
         from hanaqt.pages.settings import SettingsPage
         from hanaqt.pages.skills import SkillsPage, engine_combo
 
         class DummyAPI:
+            ready = False
             def get(self, *a, **kw):
                 return {}
             def get_bytes(self, *a, **kw):
@@ -252,9 +252,10 @@ class GeminiQtUiTests(unittest.TestCase):
                 return lambda *a, **kw: None
 
         win = FakeWindow()
-        ed = EditorPage(win)
-        self.assertGreaterEqual(ed.agent_combo.findData("claude"), 0)
-        self.assertGreaterEqual(ed.agent_combo.findData("codex"), 0)
+        ag = AgentsPage(win)
+        self.assertGreaterEqual(ag.script_studio_tab.provider_cb.findData("claude_cli"), 0)
+        self.assertGreaterEqual(ag.script_studio_tab.provider_cb.findData("codex_cli"), 0)
+        self.assertGreaterEqual(ag.script_studio_tab.provider_cb.findData("gemini_cli"), 0)
 
         ref = ReferencesPage(win)
         self.assertGreaterEqual(ref.qc_provider.findData("gemini_cli"), 0)
