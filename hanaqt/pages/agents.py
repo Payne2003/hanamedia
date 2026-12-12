@@ -201,33 +201,6 @@ class AgentsPage(Page):
         self.ol_panel.hide()
         lay.addWidget(self.ol_panel)
 
-        # ---- yêu cầu thay đổi (máy được quyền workflow) ----
-        self.wf_target = QComboBox()
-        self.wf_target.setToolTip("Kỹ năng cần sửa")
-        self.wf_target.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.wf_target.setMinimumContentsLength(14)
-        self.req_panel, rl = section("Yêu cầu thay đổi", self.wf_target)
-        self.wf_title = self.req_panel.title
-        rl.addWidget(label("Gửi yêu cầu cho Agent", "fieldLabel", wrap=False))
-        self.wf_request = QPlainTextEdit()
-        self.wf_request.setPlaceholderText("Ví dụ: Tăng nhịp dựng ở đoạn săn đuổi, giữ đồng nhất nhân vật qua từng cảnh.")
-        self.wf_request.setFixedHeight(44)
-        self.wf_request.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        send_req = button("Gửi yêu cầu", primary=True, slot=self.add_request, icon="sparkles")
-        send_req.setFixedHeight(36)
-        req_row = row(self.wf_request, send_req, stretch_end=False)
-        req_row.layout().setAlignment(send_req, Qt.AlignTop)
-        rl.addWidget(req_row)
-        self.wf_requests = label("", "small")
-        self.wf_requests.setTextFormat(Qt.RichText)
-        self.clear_req_btn = button("Xóa hết yêu cầu", slot=self.clear_requests, icon="trash")
-        self.clear_req_btn.setObjectName("ghost")
-        req_info = row(self.wf_requests, self.clear_req_btn, stretch_end=False)
-        req_info.layout().setStretchFactor(self.wf_requests, 1)
-        req_info.layout().setAlignment(self.clear_req_btn, Qt.AlignTop)
-        rl.addWidget(req_info)
-        lay.addWidget(self.req_panel)
-
         # ---- chạy & nhật ký ----
         self.run_pill = Pill("Chưa chạy", "muted")
         copy_log = button("Sao chép", icon="copy", slot=lambda: (copy_text(self.wf_log.toPlainText()), self.toast("Đã chép nhật ký.")))
@@ -256,16 +229,12 @@ class AgentsPage(Page):
         self.run_claude = button("Chạy bằng Claude Code", primary=True, icon="play", slot=lambda: self.wf_run("claude", "run"))
         self.run_codex = button("Chạy bằng Codex", icon="play", slot=lambda: self.wf_run("codex", "run"))
         self.run_gemini = button("Chạy bằng Gemini CLI", icon="play", slot=lambda: self.wf_run("gemini", "run"))
-        self.wf_apply = button("Chỉ áp dụng yêu cầu", icon="pen",
-                               slot=lambda: self.wf_run("claude" if self.wf["engines"].get("claude") else ("codex" if self.wf["engines"].get("codex") else "gemini"), "apply"),
-                               tip="AI chỉ sửa kỹ năng theo yêu cầu, không chạy workflow")
-        wl.addWidget(row(self.run_claude, self.run_codex, self.run_gemini, self.wf_apply,
+        wl.addWidget(row(self.run_claude, self.run_codex, self.run_gemini,
                          button("Chép lệnh cho Claude desktop", icon="copy", slot=self.wf_copy), None, self.wf_engines,
                          stretch_end=False))
         self.wf_run_info = label("", "small")
         wl.addWidget(self.wf_run_info)
         self.wf_panel.hide()
-        self.req_panel.hide()
         lay.addWidget(self.wf_panel)
 
         # ---- tóm tắt kịch bản ----
@@ -926,7 +895,7 @@ class AgentsPage(Page):
 
     def _apply_owner(self):
         owner = self.wf["owner"]
-        for w in (self.wf_select, self.wf_new, self.wf_panel, self.req_panel, self.engine_pill):
+        for w in (self.wf_select, self.wf_new, self.wf_panel, self.engine_pill):
             w.setVisible(owner)
         if not owner:
             self.wf["slug"] = "wildlife"
@@ -973,21 +942,6 @@ class AgentsPage(Page):
         if not w:
             return
         limited = self.wf["limited"]
-        self.wf_title.setText(f"Yêu cầu thay đổi · {w.get('name')}")
-        skills = w.get("skills") or []
-        names = [k.get("name") for k in skills]
-        target = self.wf_target.currentData()
-        self.wf_target.clear()
-        self.wf_target.addItem("Kỹ năng nào cũng được (AI tự tìm)", "")
-        for n in names:
-            self.wf_target.addItem(n, n)
-        self.wf_target.setCurrentIndex(max(0, self.wf_target.findData(target)))
-        reqs = w.get("requests") or []
-        self.clear_req_btn.setVisible(bool(reqs))
-        if reqs:
-            self.wf_requests.setText(f"<b>{len(reqs)} yêu cầu chờ xử lý</b>" + "".join(f"<p>{self._req_html(r)}</p>" for r in reqs))
-        else:
-            self.wf_requests.setText("Chưa có yêu cầu nào. Lần chạy tới, AI sẽ sửa kỹ năng theo các yêu cầu ở đây trước rồi mới chạy.")
         eng = self.wf["engines"]
         self.wf_engines.setText(
             f"Claude Code: {'có' if eng.get('claude') else 'chưa cài'} · "
@@ -1003,17 +957,9 @@ class AgentsPage(Page):
         self.run_claude.setEnabled(bool(eng.get("claude")))
         self.run_codex.setEnabled(bool(eng.get("codex")))
         self.run_gemini.setEnabled(bool(eng.get("gemini")))
-        self.wf_apply.setEnabled(bool(eng.get("claude") or eng.get("codex") or eng.get("gemini")))
         self.wf_new.setVisible(not limited)
-        # máy khách cũng có Yêu cầu thay đổi + Chạy & nhật ký cho mọi workflow được phép (kể cả Động vật hoang dã)
         self.wf_panel.show()
-        self.req_panel.show()
         self.render_wf_status()
-
-    @staticmethod
-    def _req_html(text):
-        lines = esc(text).split("\n")
-        return "<br>".join(f"<b>{line[3:]}</b>" if line.startswith("## ") else line for line in lines)
 
     def wf_summary(self, st):
         """Một dòng trạng thái + một dòng «đang làm gì» bằng chữ dễ hiểu (không cần đọc nhật ký)."""
@@ -1122,47 +1068,14 @@ class AgentsPage(Page):
             self.toast("Đã tạo workflow. Nạp kỹ năng rồi gắn kỹ năng cho từng agent.")
         self._async(lambda: self.api.post("/api/workflows/save", {"name": name.strip(), "command": "", "agents": {}}), done)
 
-    def add_request(self):
-        def done(r):
-            w = self.current_wf()
-            if w is not None and "requests" in r:
-                w["requests"] = r["requests"]
-            self.wf_request.clear()
-            self.render_workflow()
-            self.toast("Đã thêm yêu cầu. Bấm Chạy (hoặc Chỉ áp dụng yêu cầu) để AI sửa kỹ năng.")
-        self.wf_call("/api/workflows/request", {"text": self.wf_request.toPlainText()[:6000], "target": self.wf_target.currentData() or ""}, done)
-
-    def clear_requests(self):
-        if not confirm(self, "Xóa hết yêu cầu chưa xử lý?"):
-            return
-
-        def done(_r):
-            w = self.current_wf()
-            if w is not None:
-                w["requests"] = []
-            self.render_workflow()
-        self.wf_call("/api/workflows/clear-requests", {}, done)
-
     def wf_run(self, engine, mode):
-        pending = self.wf_request.toPlainText().strip()
-        if pending:  # yêu cầu gõ trong ô mà chưa bấm «Gửi yêu cầu»: gửi trước rồi mới chạy (không để AI chạy mà không có yêu cầu)
-            def sent(r):
-                w = self.current_wf()
-                if w is not None and "requests" in r:
-                    w["requests"] = r["requests"]
-                self.wf_request.clear()
-                self.render_workflow()
-                self.wf_run(engine, mode)
-            return self.wf_call("/api/workflows/request",
-                                {"text": pending[:6000], "target": self.wf_target.currentData() or ""}, sent)
         if mode == "run" and self.wf["slug"] == OUTLINE_SLUG:
             return self.outline_run(engine)
 
         def done(r):
             self.wf["status"] = r.get("status") or {}
             self.render_wf_status()
-            self.toast("Đang để AI sửa kỹ năng theo yêu cầu…" if mode == "apply" else
-                       "Đã bắt đầu chạy workflow. Theo dõi thanh tiến độ và nhật ký.")
+            self.toast("Đã bắt đầu chạy workflow. Theo dõi thanh tiến độ và nhật ký.")
         self.wf_call("/api/workflows/run", {"engine": engine, "mode": mode}, done)
 
     # ------------------------------------------------------------------ kịch bản theo sườn
