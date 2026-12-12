@@ -24,100 +24,100 @@ from .skills_catalog import builtin_skills_v3
 
 V3_MARK = "HANAMEDIA:skill-v3"
 
-# Exact mapping of built-in workflow skill names → (target_version, list of V3 skill_ids to distill, concise upgrade note)
+# Exact mapping of built-in workflow skill names → (target_version, list of V3/V4 skill_ids to distill, concise upgrade note)
 WORKFLOW_SKILL_UPGRADES: dict[str, tuple[str, tuple[str, ...], str]] = {
     # Kịch bản theo sườn
     "story-outline-extractor": (
-        "3.0.0",
-        ("script-writing-v3", "video-analysis-v3"),
-        "Nâng cấp trích xuất sườn kịch bản theo chuẩn Script Writing V3.0 & Video Analysis V3.0 (Shot/Scene/Sequence/Chapter).",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "script-writing-v3", "video-analysis-v3"),
+        "Nâng cấp kết hợp bản cũ + Phân tích kỹ Ma trận 3 ảnh (3 ảnh = 1 prompt chi tiết) & Script/Video Analysis V3.1.",
     ),
     "story-outline-writer": (
-        "4.0.0",
-        ("prompt-engineering-v4", "script-writing-v3", "model-muse", "model-veo"),
-        "Nâng cấp viết kịch bản & prompt theo chuẩn Prompt Engineering V4.0 (Rubric 100đ, Model Skills, bảo vệ prompt khóa/ChatGPT).",
+        "4.1.0",
+        ("sheet-matrix-prompt-v3", "prompt-engineering-v4", "script-writing-v3", "model-muse", "model-veo"),
+        "Nâng cấp kết hợp bản cũ + Prompt theo Ma trận 3 ảnh phân tích kỹ & Prompt Engineering V4.1 (Rubric 100đ, Model Skills).",
     ),
     # Thoại phim
     "bien-kich-thoai": (
-        "3.0.0",
-        ("script-writing-v3", "continuity-bible-v3"),
-        "Nâng cấp biên kịch thoại theo chuẩn Script Writing V3.0 (Hook, Curiosity Gap, Payoff, tách riêng lời thoại/hình ảnh).",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "script-writing-v3", "continuity-bible-v3"),
+        "Nâng cấp kết hợp bản cũ + Ma trận 3 ảnh (đồng bộ cảnh 3 khung với lời thoại) & Script Writing V3.1.",
     ),
     "kiem-duyet-thoai": (
-        "3.0.0",
-        ("video-editing-v3", "continuity-bible-v3"),
-        "Nâng cấp kiểm duyệt thoại theo chuẩn Audio/Narrative QC V3.0 (đối chiếu thời lượng, đồng bộ lời thoại–hình ảnh).",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "video-editing-v3", "continuity-bible-v3"),
+        "Nâng cấp kết hợp bản cũ + kiểm duyệt đối chiếu từng cụm Ma trận 3 ảnh & Audio/Narrative QC V3.1.",
     ),
     "phan-tich-video-doi-thu": (
-        "3.0.0",
-        ("video-analysis-v3", "action-analysis-v3", "cinematography-v3"),
-        "Nâng cấp phân tích video đối thủ theo chuẩn Timeline 0.5s–8s, Action Analysis 15 trường & Cinematography V3.0.",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "video-analysis-v3", "action-analysis-v3", "cinematography-v3"),
+        "Nâng cấp kết hợp bản cũ + Phân tích cực kỹ từng cụm 3 ảnh trong tờ ảnh (Ảnh 1→2→3, hành động, camera, ánh sáng) V3.1.",
     ),
     "thoai-phim-workflow": (
-        "3.0.0",
-        ("script-writing-v3", "video-editing-v3"),
-        "Nâng cấp điều phối Thoại phim theo chuẩn Multi-Agent V3.0 & đồng bộ kịch bản–lời thoại có sẵn.",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "script-writing-v3", "video-editing-v3"),
+        "Nâng cấp kết hợp bản cũ + điều phối Thoại phim theo Ma trận 3 ảnh & Multi-Agent V3.1.",
     ),
     # Universal
     "adaptive-quality-control": (
-        "3.0.0",
-        ("prompt-engineering-v4", "continuity-bible-v3", "video-editing-v3"),
-        "Nâng cấp kiểm soát chất lượng theo Rubric 100 điểm, Continuity Bible 11 mục & QC 4 lớp V3.0.",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "prompt-engineering-v4", "continuity-bible-v3", "video-editing-v3"),
+        "Nâng cấp kết hợp bản cũ + kiểm duyệt đủ 1-1 cụm Ma trận 3 ảnh, Rubric 100đ & Continuity Bible V3.1.",
     ),
     "dynamic-style-master": (
-        "3.0.0",
-        ("cinematography-v3", "continuity-bible-v3"),
-        "Nâng cấp phong cách hình ảnh theo chuẩn Cinematography V3.0 (69 thuật ngữ điện ảnh) & Visual Style Bible.",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "cinematography-v3", "continuity-bible-v3"),
+        "Nâng cấp kết hợp bản cũ + trích xuất ánh sáng/góc máy/bố cục chuẩn từ cụm 3 ảnh & Cinematography V3.1.",
     ),
     "scene-render-router": (
-        "3.0.0",
-        ("model-muse", "model-veo", "model-flow", "model-seedance", "model-kling", "model-hailuo", "model-image-gen"),
-        "Nâng cấp định tuyến render theo 7 Model-Specific Prompt Skills (thời lượng, tỉ lệ, khả năng ảnh tham chiếu từng model).",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "model-muse", "model-veo", "model-flow", "model-seedance", "model-kling", "model-hailuo", "model-image-gen"),
+        "Nâng cấp kết hợp bản cũ + định tuyến prompt Ma trận 3 ảnh tối ưu cho 7 Model AI Render V3.1.",
     ),
     "scene-script-planner": (
-        "3.0.0",
-        ("script-writing-v3", "continuity-bible-v3"),
-        "Nâng cấp lập kế hoạch phân cảnh theo chuẩn Script Writing V3.0 (10 thể loại) & Global Production Bible.",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "script-writing-v3", "continuity-bible-v3"),
+        "Nâng cấp kết hợp bản cũ + lập kế hoạch phân cảnh 1-1 theo cụm Ma trận 3 ảnh & Production Bible V3.1.",
     ),
     "universal-asset-master": (
-        "3.0.0",
-        ("continuity-bible-v3", "model-image-gen", "mode-reference-to-video"),
-        "Nâng cấp quản lý nhân vật/tài nguyên theo Global Production Bible 11 mục & Reference-to-Video V3.0.",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "continuity-bible-v3", "model-image-gen", "mode-reference-to-video"),
+        "Nâng cấp kết hợp bản cũ + chọn khung ảnh tham chiếu sắc nét nhất trong mỗi cụm 3 ảnh & Continuity Bible V3.1.",
     ),
     "universal-prompt-generator": (
-        "4.0.0",
-        ("prompt-engineering-v4", "cinematography-v3", "action-analysis-v3", "model-muse", "model-veo"),
-        "Nâng cấp sinh prompt theo Prompt Engineering Engine V4.0 (26 chiều chọn lọc, pipeline 10 bước, Rubric 100đ, 7 Model Skills).",
+        "4.1.0",
+        ("sheet-matrix-prompt-v3", "prompt-engineering-v4", "cinematography-v3", "action-analysis-v3", "model-muse", "model-veo"),
+        "Nâng cấp kết hợp bản cũ + Prompt theo Ma trận 3 ảnh phân tích kỹ (Ảnh 1→2→3) & Prompt Engineering Engine V4.1.",
     ),
     "universal-video-analyzer": (
-        "3.0.0",
-        ("video-analysis-v3", "action-analysis-v3", "cinematography-v3"),
-        "Nâng cấp phân tích video theo Timeline 0.5s–8s/Shot Boundary, Action Analysis 15 trường & Cinematography V3.0.",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "video-analysis-v3", "action-analysis-v3", "cinematography-v3"),
+        "Nâng cấp kết hợp bản cũ + Phân tích sâu từng cụm 3 ảnh trên tờ ảnh (hành động, góc quay, chuyển động camera) V3.1.",
     ),
     # Wildlife
     "wildlife-motion-prompt-meta": (
-        "4.0.0",
-        ("prompt-engineering-v4", "action-analysis-v3", "cinematography-v3", "model-muse"),
-        "Nâng cấp prompt Wildlife theo Prompt Engineering V4.0 & Action Analysis V3.0 cho động vật tự nhiên.",
+        "4.1.0",
+        ("sheet-matrix-prompt-v3", "prompt-engineering-v4", "action-analysis-v3", "cinematography-v3", "model-muse"),
+        "Nâng cấp kết hợp bản cũ + Prompt Wildlife theo Ma trận 3 ảnh phân tích cực kỹ động vật & Prompt Engineering V4.1.",
     ),
     "hanamedia-wildlife-workflow": (
-        "3.0.0",
-        ("video-analysis-v3", "action-analysis-v3", "continuity-bible-v3"),
-        "Nâng cấp điều phối Wildlife theo chuẩn Video/Action Analysis V3.0 & Continuity Bible V3.0.",
+        "3.1.0",
+        ("sheet-matrix-prompt-v3", "video-analysis-v3", "action-analysis-v3", "continuity-bible-v3"),
+        "Nâng cấp kết hợp bản cũ + điều phối Wildlife theo Ma trận 3 ảnh (3 ảnh = 1 prompt chi tiết) V3.1.",
     ),
 }
 
 # Fallback mapping by skill category for custom user-created workflow skills
 CATEGORY_UPGRADES: dict[str, tuple[str, tuple[str, ...], str]] = {
-    "prompt": ("4.0.0", ("prompt-engineering-v4", "cinematography-v3"), "Nâng cấp kỹ năng viết prompt lên chuẩn Prompt Engineering V4.0."),
-    "analysis": ("3.0.0", ("video-analysis-v3", "action-analysis-v3"), "Nâng cấp phân tích video/hành động lên chuẩn V3.0."),
-    "character": ("3.0.0", ("continuity-bible-v3", "mode-reference-to-video"), "Nâng cấp quản lý nhân vật theo Continuity Bible V3.0."),
-    "content": ("3.0.0", ("script-writing-v3",), "Nâng cấp biên kịch theo chuẩn Script Writing V3.0."),
-    "qc": ("3.0.0", ("prompt-engineering-v4", "video-editing-v3"), "Nâng cấp kiểm soát chất lượng theo Rubric 100đ & QC 4 lớp V3.0."),
-    "rendering": ("3.0.0", ("model-muse", "model-veo", "model-flow"), "Nâng cấp định tuyến model render theo Model Skills V3.0."),
-    "narration": ("3.0.0", ("script-writing-v3", "video-editing-v3"), "Nâng cấp xử lý lời thoại theo chuẩn V3.0."),
-    "editing": ("3.0.0", ("video-editing-v3",), "Nâng cấp dựng video theo AI Video Editing V3.0."),
-    "system": ("3.0.0", ("continuity-bible-v3", "video-editing-v3"), "Nâng cấp điều phối workflow theo Multi-Agent V3.0."),
+    "prompt": ("4.1.0", ("sheet-matrix-prompt-v3", "prompt-engineering-v4", "cinematography-v3"), "Nâng cấp kết hợp bản cũ + Prompt theo Ma trận 3 ảnh phân tích kỹ V4.1."),
+    "analysis": ("3.1.0", ("sheet-matrix-prompt-v3", "video-analysis-v3", "action-analysis-v3"), "Nâng cấp kết hợp bản cũ + Phân tích kỹ Ma trận 3 ảnh V3.1."),
+    "character": ("3.1.0", ("sheet-matrix-prompt-v3", "continuity-bible-v3", "mode-reference-to-video"), "Nâng cấp kết hợp bản cũ + chọn ảnh tham chiếu theo Ma trận 3 ảnh V3.1."),
+    "content": ("3.1.0", ("sheet-matrix-prompt-v3", "script-writing-v3"), "Nâng cấp kết hợp bản cũ + biên kịch theo Ma trận 3 ảnh V3.1."),
+    "qc": ("3.1.0", ("sheet-matrix-prompt-v3", "prompt-engineering-v4", "video-editing-v3"), "Nâng cấp kết hợp bản cũ + QC đủ 1-1 cụm Ma trận 3 ảnh V3.1."),
+    "rendering": ("3.1.0", ("sheet-matrix-prompt-v3", "model-muse", "model-veo", "model-flow"), "Nâng cấp kết hợp bản cũ + định tuyến prompt Ma trận 3 ảnh cho model render V3.1."),
+    "narration": ("3.1.0", ("sheet-matrix-prompt-v3", "script-writing-v3", "video-editing-v3"), "Nâng cấp kết hợp bản cũ + đồng bộ lời thoại theo Ma trận 3 ảnh V3.1."),
+    "editing": ("3.1.0", ("sheet-matrix-prompt-v3", "video-editing-v3"), "Nâng cấp kết hợp bản cũ + dựng video đồng bộ Ma trận 3 ảnh V3.1."),
+    "system": ("3.1.0", ("sheet-matrix-prompt-v3", "continuity-bible-v3", "video-editing-v3"), "Nâng cấp kết hợp bản cũ + điều phối workflow Ma trận 3 ảnh V3.1."),
 }
 
 
@@ -222,8 +222,8 @@ def upgrade_workflow_skills(workflows, slug: str, stop_event=None) -> int:
 
         try:
             existing_versions = reg.versions(skill_id)
-            if not existing_versions:
-                reg.snapshot(skill_id, cur_ver, f"Sao lưu tự động trước khi nâng cấp lên v{effective_ver}", "system")
+            if not any(v.get("version") == cur_ver for v in existing_versions if isinstance(v, dict)):
+                reg.snapshot(skill_id, cur_ver, f"Sao lưu tự động bản {cur_ver} trước khi nâng cấp kết hợp lên v{effective_ver}", "system")
         except Exception:
             pass
 

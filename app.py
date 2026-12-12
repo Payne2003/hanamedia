@@ -301,8 +301,6 @@ class AppServer(ThreadingHTTPServer):
         from runner.editor import VideoEditorService
         self.ai_providers = ProviderAdapterRegistry(self.data_dir, key_vault=self.key_vault)
         self.editor = VideoEditorService(self.data_dir, model_home=lambda: self.workflows.home)  # AI Video Editor mới (timeline đa track + AI CLI draft)
-        from runner.sheet_matrix import SheetMatrixManager
-        self.sheet_matrix = SheetMatrixManager(self.data_dir, provider_registry=self.ai_providers)  # Ma trận Tờ ảnh (3 ảnh = 1 prompt)
         threading.Thread(target=self.narration_auto_loop, name="narration-auto", daemon=True).start()
         threading.Thread(target=self.review_loop, name="scene-review", daemon=True).start()
         self._skill_refresh_thread = threading.Thread(
@@ -888,8 +886,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             except (KeyError, ValueError, OSError) as error:
                 return self.reply({"error": str(error)}, 404)
-        if path == "/api/sheet-matrix/status":
-            return self.reply(self.server.sheet_matrix.status())
         if path.startswith("/api/references/") and not self.can("reference_studio"):
             return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
@@ -1821,90 +1817,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"ok": True})
         return self.reply({"error": "Không tìm thấy."}, 404)
 
-    def sheet_matrix_action(self, path, body):
-        """POST /api/sheet-matrix/*: Quét ma trận tờ ảnh (3 ảnh = 1 prompt), sinh đủ prompt & đưa vào Studio."""
-        import uuid
-        from runner import claude_bridge as bridge
-        sm = self.server.sheet_matrix
-        store = self.server.store
-        engine = self.server.engine
-        if path == "/api/sheet-matrix/inspect":
-            paths = body.get("paths") or []
-            if isinstance(paths, str):
-                paths = [paths]
-            manifest = sm.inspect(
-                paths,
-                cols=int(body.get("cols") or 6),
-                rows=int(body.get("rows") or 0),
-                frames_per_prompt=int(body.get("frames_per_prompt") or 3),
-                default_duration=float(body.get("duration") or 8.0),
-            )
-            return self.reply({"ok": True, "manifest": manifest, "providers": sm.available_providers()})
-        if path == "/api/sheet-matrix/generate":
-            paths = body.get("paths") or []
-            if isinstance(paths, str):
-                paths = [paths]
-            folder = Path(store.setting("claude_folder") or bridge.default_folder()).expanduser()
-            out_root = folder / "output"
-            st = sm.start_generate(
-                paths,
-                cols=int(body.get("cols") or 6),
-                rows=int(body.get("rows") or 0),
-                frames_per_prompt=int(body.get("frames_per_prompt") or 3),
-                provider=str(body.get("provider") or "auto"),
-                style_hint=str(body.get("style_hint") or ""),
-                default_duration=float(body.get("duration") or 8.0),
-                project_name=str(body.get("project_name") or ""),
-                output_root=out_root,
-                workspace_root=folder,
-                on_review_register=lambda p: self.server.skills.review.require(p, "Reviewing", actor="sheet_matrix"),
-                background=body.get("background", True) is not False,
-            )
-            return self.reply({"ok": True, "state": st})
-        if path == "/api/sheet-matrix/stop":
-            return self.reply({"ok": True, "state": sm.stop()})
-        if path == "/api/sheet-matrix/enqueue":
-            items = body.get("items")
-            if not isinstance(items, list):
-                items = [r for r in (sm.status().get("results") or []) if str(r.get("prompt") or "").strip()]
-            prompts = []
-            images = []
-            attach_first = bool(body.get("attach_first_frame"))
-            for item in items:
-                text = str(item.get("prompt") if isinstance(item, dict) else item or "").strip()
-                if not text:
-                    continue
-                prompts.append(text)
-                toks = []
-                if attach_first and isinstance(item, dict):
-                    fp = str(item.get("first_frame_path") or "").strip()
-                    if fp and Path(fp).is_file():
-                        try:
-                            media_item, _dup = store.media.add_image(Path(fp).read_bytes(), Path(fp).name, source="imported", strict=False)
-                            toks.append(media_item["id"])
-                        except (OSError, ValueError):
-                            pass
-                images.append(toks)
-            if not prompts:
-                raise ValueError("Chưa có prompt nào hợp lệ để đưa vào hàng đợi Studio.")
-            try:
-                reserved = self.server.license.reserve_jobs(len(prompts))
-            except PermissionError as error:
-                return self.reply({"error": str(error), "license": True}, 403)
-            batch_id = f"sheet_{uuid.uuid4().hex[:12]}"
-            mode = "image" if (attach_first and any(images)) else "text"
-            cost = int(body.get("cost") or store.setting("cost") or 10)
-            try:
-                inserted = store.enqueue(prompts, cost, batch_id, images if attach_first else None, mode)
-            except Exception:
-                self.server.license.refund_jobs(reserved, len(prompts))
-                raise
-            if inserted == 0:
-                self.server.license.refund_jobs(reserved, len(prompts))
-            engine.changed.set()
-            return self.reply({"ok": True, "enqueued": inserted, "batch": batch_id, "mode": mode})
-        return self.reply({"error": "Không tìm thấy."}, 404)
-
     def do_POST(self):
         if not self.allowed(True):
             return self.reply({"error": self.invalid_message()}, 403)
@@ -2181,8 +2093,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(self.features())
             elif path.startswith("/api/claude/"):
                 return self.claude_bridge(path, body)
-            elif path.startswith("/api/sheet-matrix/"):
-                return self.sheet_matrix_action(path, body)
             elif path.startswith("/api/workflows/"):
                 return self.workflow_action(path, body)
             elif path.startswith("/api/skills/"):

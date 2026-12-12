@@ -849,53 +849,57 @@ Hard Editorial & Audio Rules:
         # 18. Contact Sheet Matrix Prompt Engine V3.0 (3 Frames = 1 Video Prompt)
         {
             "skill_id": "sheet-matrix-prompt-v3",
-            "name": "Contact Sheet Matrix Prompt Engine (3 Frames/Prompt) V3.0",
-            "description": "Reads any contact sheet / storyboard grid (default 6 cols x N rows) in row-major matrix order where every 3 consecutive frames (start, middle, end) generate exactly 1 English video prompt across the entire sheet.",
-            "version": "3.0.0",
+            "name": "Contact Sheet Matrix Prompt Engine (3 Frames/Prompt) V4.1",
+            "description": "Reads any contact sheet / storyboard grid (default 6 cols x N rows) in row-major matrix order where every 3 consecutive frames (start, middle, end) are deeply analyzed and synthesized into 1 rich, accurate English video prompt across the entire sheet.",
+            "version": "4.1.0",
             "category": "prompt_engineering",
             "enabled": True,
             "agents": ["video_analyst", "action_analyst", "prompt_engineer", "continuity"],
             "activation_conditions": {"tasks": ["sheet_matrix", "contact_sheet_prompts", "generate_prompt", "analyze_video"]},
             "input_schema": {"sheets": "list", "cols": "integer", "rows": "integer", "frames_per_prompt": "integer", "style_hint": "string"},
             "output_schema": {"manifest": "object", "scenes": "list", "prompts_txt": "string", "hanamedia_json": "string"},
-            "instructions": """Follow the exact Contact Sheet Matrix traversal rule (default 3 frames = 1 video prompt):
-1. Matrix Traversal Order (Row-Major, Left-to-Right, Top-to-Bottom):
-   - Row 1, Columns 1–3 (first 3 frames: start · middle · end) -> Prompt 1
+            "instructions": """Follow the Deep 3-Image Matrix Analysis & Video Prompting protocol (3 consecutive frames = 1 detailed video prompt):
+1. Matrix Traversal Order (Row-Major, Left-to-Right, Top-to-Bottom — NEVER skip):
+   - Row 1, Columns 1–3 (Frame 1 start · Frame 2 middle · Frame 3 end) -> Prompt 1
    - Row 1, Columns 4–6 (next 3 frames) -> Prompt 2
    - Row 2, Columns 1–3 -> Prompt 3; Row 2, Columns 4–6 -> Prompt 4; continue exhaustively across ALL rows and ALL sheets.
-2. Empty & Partial Padding Handling:
-   - Skip a 3-frame slot ONLY when all 3 cells are completely black/empty trailing padding.
-   - If 1 or 2 cells contain real video frames and the remaining cell(s) are black padding (short scene), generate 1 prompt using only the visible frames.
-3. Exact 1-to-1 Prompt Completeness:
-   - Total generated prompts MUST equal the exact number of non-empty 3-frame groups in the sheet matrix (never skip, merge, or summarize away cells).
-4. HanaMedia Simple Prompt Output Style:
-   - Write each prompt in natural English: 1 concise context sentence (exact subject count/species/character, setting, shot size, camera motion, realistic natural lighting) + 2–3 numbered action beats ('1. ... 2. ... 3. ...') tracing Frame 1 -> Frame 2 -> Frame 3.
-   - NEVER output technical headers ('SCENE 1', 'Duration:', 'Setting:', 'Camera:', 'Action:', '|').
-   - Preserve subject & environment continuity across adjacent matrix prompts when the same scene continues.""",
+   - Skip a 3-frame slot ONLY when all 3 cells are completely black/empty trailing padding. Partial 1–2 real frame groups still produce 1 prompt from the visible frames.
+2. Deep Visual Analysis Inside Every 3-Frame Group (Before Writing the Prompt):
+   - Frame 1 (Initial State): Count exact subjects, inspect species/appearance/clothing/markings, screen positions, posture, facial expression, environment details, shot size, and lighting.
+   - Frame 2 (Action & Physical Interaction): Trace exact body-part motion, travel direction (left-to-right, toward camera, leaping upward), contact certainty (distinguish approaching < touching < gripping; never fabricate occluded contact), and infer camera motion from background parallax (static, pan, tracking, dolly/push-in).
+   - Frame 3 (Outcome & Environmental Reaction): Capture final posture, target reaction, secondary physics (dust clouds, water spray, bent grass, shifting light), and continuity bridge into the next 3-frame group.
+   - Best Reference Frame: When outputting JSON with reference image paths for Studio, pick the sharpest, least motion-blurred frame among the 3 cells that clearly shows the main subject.
+3. Exact 1-to-1 Completeness & Detailed Natural Prompt Output:
+   - Total generated prompts MUST equal the exact number of non-empty 3-frame groups across all sheets.
+   - Combine the domain rules of the active workflow skill with a rich, natural English Simple Prompt:
+     1 detailed context sentence (exact subject count & appearance, concrete setting, shot size, camera angle/motion, realistic natural lighting & cinematic texture) + 2–3 numbered action beats ('1. ... 2. ... 3. ...') tracing Frame 1 -> Frame 2 -> Frame 3 with pacing cues.
+   - NEVER output forbidden technical headers ('SCENE 1', 'Duration:', 'Setting:', 'Camera:', 'Action:', '|') inside video prompt text.
+   - Save final output to `output/` (Unreviewed state) ready for HanaMedia Script Review & Studio Queue.""",
             "workflow": [
-                "Inspect all selected contact sheet image(s) or `_pack/sheets/` folder and detect grid geometry (cols, rows, padding).",
-                "Partition cells in row-major order into groups of 3 consecutive frames (cols 1–3, cols 4–6, next row...), skipping only all-black trailing groups.",
-                "Slice each non-empty 3-frame group into a crisp horizontal 3-frame strip (Frame 1 start | Frame 2 middle | Frame 3 end) plus Frame 1 optional reference image.",
-                "Invoke real Vision AI / CLI per 3-frame strip with previous-scene continuity context to produce an English Simple Prompt.",
-                "Export `hanamedia_<slug>.json`, `<slug>_prompts.txt`, and `sheet_matrix_manifest.json` ready for 1-click enqueue into HanaMedia Studio.",
+                "Inspect all contact sheet image(s) in `sheets/` (and `sheet_matrix_manifest.json` if present) directly via CLI Vision.",
+                "Traverse every row left-to-right in groups of 3 consecutive frames (cols 1–3, cols 4–6, next row...), skipping only all-black trailing groups.",
+                "Deeply analyze Frame 1 (Initial State), Frame 2 (Action & Camera), and Frame 3 (Outcome & Reaction) for each 3-frame group while maintaining continuity with the previous group.",
+                "Synthesize 1 detailed English video prompt per 3-frame group (combining existing workflow rules + 3-Image Matrix deep visual cues) and select the sharpest frame when attaching a reference image.",
+                "Export `hanamedia_<slug>.json` and `<slug>_prompts.txt` into `output/` (Unreviewed) for HanaMedia Script Review.",
             ],
             "examples": [
                 {
                     "title": "6x7 Contact Sheet Row 1 Cols 1-3 (Prompt 1)",
-                    "output": "Snow leopard stalking a mountain goat on a steep rocky Himalayan ridge, medium tracking shot, realistic like BBC, crisp morning daylight. 1. The snow leopard crouches low behind a grey boulder, eyes locked forward. 2. It explodes forward down the rocky slope at full speed. 3. The mountain goat leaps aside across the scree as dust kicks up. Very fast, continuous action, no pauses.",
+                    "output": "Snow leopard stalking a brown-horned mountain goat on a steep rocky Himalayan ridge, medium tracking shot moving left to right, realistic like BBC, crisp morning daylight. 1. The snow leopard crouches low behind a jagged grey boulder, eyes locked onto the goat uphill. 2. It explodes forward across the loose scree in a rapid low sprint as the camera pans fast to follow. 3. The mountain goat leaps sharply sideways onto a higher ledge, kicking up a burst of dust and pebbles. Very fast, continuous action, no pauses.",
                 },
             ],
             "negative_examples": [
                 {
                     "title": "Skipping cells or outputting technical tags",
                     "bad": "SCENE 1 | Duration 8s | Setting: mountain | Action: leopard moves. (Only generated 5 prompts for a 14-scene sheet)",
-                    "reason": "Violates 1-to-1 matrix completeness and injects forbidden technical header tags.",
+                    "reason": "Violates 1-to-1 matrix completeness, lacks Frame 1->2->3 deep detail, and injects forbidden technical header tags.",
                 },
             ],
             "validation_rules": [
-                "Every non-black 3-frame matrix group MUST yield exactly 1 prompt in reading order.",
+                "Every non-black 3-frame matrix group MUST yield exactly 1 detailed prompt in reading order.",
+                "Each prompt must trace observable details from Frame 1 -> Frame 2 -> Frame 3 without fabricating occluded actions.",
                 "Prompts must be clean English without SCENE/Duration/Setting:/Camera:/Action:/| labels.",
-                "Never fabricate placeholder prompts when no AI provider is configured.",
+                "Never fabricate placeholder prompts when visual evidence is missing.",
             ],
             "quality_rubric": {"matrix_completeness": 30, "visual_accuracy": 30, "action_progression": 20, "continuity": 20},
             "dependencies": ["video-analysis-v3", "prompt-engineering-v4"],
@@ -903,7 +907,52 @@ Hard Editorial & Audio Rules:
             "test_cases": [
                 {"name": "Enforces 3-frame row-major traversal & completeness", "must_contain": ["Columns 1", "Columns 4", "Simple Prompt", "1-to-1"], "must_not_contain": []},
             ],
-            "changelog": [{"version": "3.0.0", "date": "2026-12-11", "note": "Added Contact Sheet Matrix 3-frames-per-prompt skill V3.0", "by": "HanaMedia"}],
+            "changelog": [
+                {"version": "3.0.0", "date": "2026-12-11", "note": "Added Contact Sheet Matrix 3-frames-per-prompt skill V3.0", "by": "HanaMedia"},
+                {"version": "4.1.0", "date": "2026-12-12", "note": "Upgraded to Deep 3-Image Matrix Analysis (Frame 1->2->3 detail, camera parallax, sharpest ref frame) for CLI workflows", "by": "HanaMedia"},
+            ],
         },
     ]
+
+    # Combine legacy/existing expertise with Deep 3-Image Matrix Prompting across ALL built-in skills
+    matrix_addon = (
+        "\n\n### 3-Image Matrix Deep Analysis & Prompting (Combined Upgrade v3.1 / v4.1)\n"
+        "- When given contact sheet(s) (`sheets/sNN.jpg` or `sheet_matrix_manifest.json`) in CLI, traverse strictly in row-major order: "
+        "every 3 consecutive frames (Row 1 Cols 1–3 -> Prompt 1, Cols 4–6 -> Prompt 2, Row 2 Cols 1–3 -> Prompt 3...) = 1 detailed video prompt; skip only all-black trailing groups.\n"
+        "- Deeply analyze each 3-frame group before writing: Frame 1 (subject count/appearance, posture, setting, lighting) -> "
+        "Frame 2 (exact physical movement, contact certainty, camera motion from background parallax) -> "
+        "Frame 3 (outcome, environmental reaction, continuity handoff to the next group).\n"
+        "- Preserve 100% of this skill's core rules above while producing 1 detailed natural English video prompt per 3-frame group (no forbidden SCENE/Duration/Camera: header tags), "
+        "selecting the sharpest frame in the group if a reference image is attached, and saving output to `output/` (Unreviewed)."
+    )
+    for sk in skills:
+        if sk["skill_id"] == "sheet-matrix-prompt-v3":
+            continue
+        cur_ver = str(sk.get("version") or "3.0.0")
+        next_ver = "4.1.0" if cur_ver.startswith("4.") else "3.1.0"
+        sk["version"] = next_ver
+        sk["instructions"] = str(sk.get("instructions") or "").rstrip() + matrix_addon
+        acts = sk.setdefault("activation_conditions", {})
+        tasks = list(acts.get("tasks") or [])
+        if "sheet_matrix" not in tasks:
+            tasks.append("sheet_matrix")
+        acts["tasks"] = tasks
+        wf = list(sk.get("workflow") or [])
+        wf_step = "When contact sheets are provided via CLI, apply 3-Image Matrix traversal (3 consecutive frames = 1 deeply analyzed detailed video prompt) combined with this skill's workflow."
+        if wf_step not in wf:
+            wf.append(wf_step)
+        sk["workflow"] = wf
+        rules = list(sk.get("validation_rules") or [])
+        m_rule = "For contact sheet inputs, every non-black 3-frame matrix group must yield 1 deeply analyzed prompt tracing Frame 1 -> Frame 2 -> Frame 3."
+        if m_rule not in rules:
+            rules.append(m_rule)
+        sk["validation_rules"] = rules
+        clog = list(sk.get("changelog") or [])
+        clog.append({
+            "version": next_ver,
+            "date": "2026-12-12",
+            "note": "Nâng cấp kết hợp bản cũ + phương pháp Phân tích kỹ & Viết Prompt theo Ma trận 3 ảnh (3 Frames = 1 Detailed Video Prompt)",
+            "by": "HanaMedia",
+        })
+        sk["changelog"] = clog
     return skills

@@ -344,20 +344,20 @@ class SkillCenterV3RBACAndUITests(unittest.TestCase):
             scanned = {s["id"]: s for s in reg.scan("system")}
 
             expected_versions = {
-                "kich-ban/story-outline-extractor": "3.0.0",
-                "kich-ban/story-outline-writer": "4.0.0",
-                "thoai-phim/bien-kich-thoai": "3.0.0",
-                "thoai-phim/kiem-duyet-thoai": "3.0.0",
-                "thoai-phim/phan-tich-video-doi-thu": "3.0.0",
-                "thoai-phim/thoai-phim-workflow": "3.0.0",
-                "universal/adaptive-quality-control": "3.0.0",
-                "universal/dynamic-style-master": "3.0.0",
-                "universal/scene-render-router": "3.0.0",
-                "universal/scene-script-planner": "3.0.0",
-                "universal/universal-asset-master": "3.0.0",
-                "universal/universal-prompt-generator": "4.0.0",
-                "universal/universal-video-analyzer": "3.0.0",
-                "universal/universal-video-workflow": "3.0.0",
+                "kich-ban/story-outline-extractor": "3.1.0",
+                "kich-ban/story-outline-writer": "4.1.0",
+                "thoai-phim/bien-kich-thoai": "3.1.0",
+                "thoai-phim/kiem-duyet-thoai": "3.1.0",
+                "thoai-phim/phan-tich-video-doi-thu": "3.1.0",
+                "thoai-phim/thoai-phim-workflow": "3.1.0",
+                "universal/adaptive-quality-control": "3.1.0",
+                "universal/dynamic-style-master": "3.1.0",
+                "universal/scene-render-router": "3.1.0",
+                "universal/scene-script-planner": "3.1.0",
+                "universal/universal-asset-master": "3.1.0",
+                "universal/universal-prompt-generator": "4.1.0",
+                "universal/universal-video-analyzer": "3.1.0",
+                "universal/universal-video-workflow": "3.1.0",
             }
             for sid, exp_ver in expected_versions.items():
                 self.assertIn(sid, scanned)
@@ -371,9 +371,12 @@ class SkillCenterV3RBACAndUITests(unittest.TestCase):
                 chk = run_checks(reg.live_folder(sid))
                 self.assertTrue(chk["ok"], f"{sid} failed checks: {chk}")
 
-            # Verify upgraded workflow SKILL.md AND standalone V3 SKILL.md exist in .claude/skills and .agents/skills
+            # Verify upgraded workflow SKILL.md AND standalone V3/V4 SKILL.md exist in .claude/skills and .agents/skills
             for target in (claude_dir, agents_dir):
-                self.assertIn("HanaMedia Skill Engine Upgrade (v4.0.0)", (target / "universal-prompt-generator" / "SKILL.md").read_text(encoding="utf-8"))
+                upg_text = (target / "universal-prompt-generator" / "SKILL.md").read_text(encoding="utf-8")
+                self.assertIn("HanaMedia Skill Engine Upgrade (v4.1.0)", upg_text)
+                self.assertIn("sheet-matrix-prompt-v3", upg_text)
+                self.assertTrue((target / "sheet-matrix-prompt-v3" / "SKILL.md").is_file())
                 self.assertTrue((target / "prompt-engineering-v4" / "SKILL.md").is_file())
                 self.assertTrue((target / "cinematography-v3" / "SKILL.md").is_file())
                 self.assertTrue((target / "action-analysis-v3" / "SKILL.md").is_file())
