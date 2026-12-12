@@ -274,10 +274,7 @@ class AppServer(ThreadingHTTPServer):
         except AttributeError:
             pass
         from runner.proxy_profiles import ProxyProfiles
-        self.proxy_profiles = ProxyProfiles(store, self.key_vault)  # Proxy Store › Proxy của tôi (mật khẩu trong KeyVault)
-        from runner.proxy_store_client import ProxyStoreClient
-        self.proxy_store = ProxyStoreClient(store, self.key_vault, self.proxy_profiles,
-                                            lambda: store.setting("license_token") or None)
+        self.proxy_profiles = ProxyProfiles(store, self.key_vault)  # Cấu hình Network Proxy cục bộ (mật khẩu trong KeyVault)
         self.gemini_web.api_session = lambda: self.api_session("gemini")
         # Chatbot hỗ trợ khách: FAQ trước, rồi AI Gateway/env (giới hạn lượt/ngày), hết lượt → Zalo.
         self.support = SupportChat(store, allowed=lambda: self.license.allows("create_jobs"))
@@ -298,9 +295,13 @@ class AppServer(ThreadingHTTPServer):
         from runner.voice import VoiceStudio
         self.voice = VoiceStudio(self.data_dir)  # AI Voice (F5-TTS trên máy) — chỉ máy Super Admin dùng
         from runner.ai_providers import ProviderAdapterRegistry
-        from runner.editor import VideoEditorService
         self.ai_providers = ProviderAdapterRegistry(self.data_dir, key_vault=self.key_vault)
-        self.editor = VideoEditorService(self.data_dir, model_home=lambda: self.workflows.home)  # AI Video Editor mới (timeline đa track + AI CLI draft)
+        from runner.db_schema import migrate_remove_legacy_features
+        migrate_remove_legacy_features(self.data_dir, store, self.key_vault)
+        from runner.script_studio import ScriptStudioService
+        from runner.image_assistant import ImagePromptAssistant
+        self.script_studio = ScriptStudioService(store, ai_providers=self.ai_providers)
+        self.image_assistant = ImagePromptAssistant(ai_providers=self.ai_providers)
         threading.Thread(target=self.narration_auto_loop, name="narration-auto", daemon=True).start()
         threading.Thread(target=self.review_loop, name="scene-review", daemon=True).start()
         self._skill_refresh_thread = threading.Thread(
@@ -839,53 +840,56 @@ class Handler(BaseHTTPRequestHandler):
             engine = self.server.engine
             return self.reply(self.server.proxy_profiles.public(getattr(engine, "muse_proxy_endpoint", ""),
                                                                 getattr(engine, "muse_proxy_revision", "")))
-        if path == "/api/proxy-store" or path.startswith("/api/proxy-store/"):
-            return self.proxy_store_get(path[len("/api/proxy-store"):].strip("/"))
         if path == "/api/library":
             return self.reply({"images": self.server.store.library_images()})
         if path.startswith("/api/media") and self.media_get(path):
             return
         if path == "/api/muse-training":
             return self.reply(self.server.store.training.overview())
-        if path == "/api/editor/capabilities":
-            return self.reply(self.server.editor.capabilities())
-        if path == "/api/editor/projects":
-            return self.reply({"projects": self.server.editor.list_projects(), "capabilities": self.server.editor.capabilities()})
-        editor_proj = re.fullmatch(r"/api/editor/project/([A-Za-z0-9_-]{3,40})", path)
-        if editor_proj:
+        if path == "/api/settings/language":
+            st = self.server.store
+            return self.reply({
+                "ui_language": st.setting("ui_language") or "vi_VN",
+                "lang_chat": st.setting("lang_chat") or "vi",
+                "lang_script": st.setting("lang_script") or "vi",
+                "lang_voice": st.setting("lang_voice") or "vi",
+                "lang_image_prompt": st.setting("lang_image_prompt") or "en",
+                "lang_video_prompt": st.setting("lang_video_prompt") or "en",
+            })
+        if path == "/api/home/overview":
+            return self.reply(self.home_overview())
+        if path == "/api/history":
+            qs = parse_qs(urlsplit(self.path).query)
+            kind = str((qs.get("kind") or ["all"])[0])
+            q = str((qs.get("q") or [""])[0])
+            return self.reply(self.unified_history(kind=kind, query=q))
+        if path == "/api/script-studio/meta":
+            ss = self.server.script_studio
+            return self.reply({
+                "presets": ss.presets(),
+                "pipeline_steps": ss.pipeline_steps(),
+                "providers": self.server.ai_providers.status_all() if hasattr(self.server.ai_providers, "status_all") else [],
+            })
+        if path == "/api/script-studio/projects":
+            qs = parse_qs(urlsplit(self.path).query)
+            q = str((qs.get("q") or [""])[0])
+            return self.reply({"projects": self.server.script_studio.list_projects(q)})
+        ss_proj = re.fullmatch(r"/api/script-studio/project/([A-Za-z0-9_-]{3,40})", path)
+        if ss_proj:
             try:
-                return self.reply(self.server.editor.get_project(editor_proj.group(1)))
-            except (KeyError, ValueError) as error:
-                return self.reply({"error": str(error)}, 404)
-        editor_agent = re.fullmatch(r"/api/editor/agent/([A-Za-z0-9_-]{3,40})", path)
-        if editor_agent:
-            return self.reply({"run": self.server.editor.get_agent_run(editor_agent.group(1)), "agents": self.server.editor.agent_status()})
-        editor_exp = re.fullmatch(r"/api/editor/export/([A-Za-z0-9_-]{3,40})", path)
-        if editor_exp:
-            try:
-                return self.reply(self.server.editor.get_export_job(editor_exp.group(1)))
+                return self.reply(self.server.script_studio.get_project(ss_proj.group(1)))
             except KeyError as error:
                 return self.reply({"error": str(error)}, 404)
-        editor_prev = re.fullmatch(r"/api/editor/preview/([A-Za-z0-9_-]{3,40})", path)
-        if editor_prev:
-            try:
-                qs = parse_qs(urlsplit(self.path).query)
-                tc = float((qs.get("t") or ["0"])[0])
-                did = str((qs.get("draft") or [""])[0])
-                inc_txt = str((qs.get("text") or ["0"])[0]) in ("1", "true")
-                max_h = max(180, min(1080, int((qs.get("max_h") or ["420"])[0])))
-                raw = self.server.editor.preview_frame_bytes(
-                    editor_prev.group(1), tc, draft_id=did, include_text=inc_txt, max_height=max_h
-                )
-                self.send_response(200)
-                self.send_header("Content-Type", "image/jpeg")
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(raw)
-                return
-            except (KeyError, ValueError, OSError) as error:
-                return self.reply({"error": str(error)}, 404)
+        if path == "/api/image-studio/capabilities":
+            from runner.image_assistant import CAMERA_ANGLES, COMPOSITIONS, LENS_STYLES, LIGHTING_STYLES, PROMPT_MODES, provider_capabilities
+            return self.reply({
+                "providers": provider_capabilities(self.server.store, self.server.key_vault),
+                "prompt_modes": list(PROMPT_MODES),
+                "camera_angles": list(CAMERA_ANGLES),
+                "lighting_styles": list(LIGHTING_STYLES),
+                "compositions": list(COMPOSITIONS),
+                "lens_styles": list(LENS_STYLES),
+            })
         if path.startswith("/api/references/") and not self.can("reference_studio"):
             return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
@@ -960,66 +964,6 @@ class Handler(BaseHTTPRequestHandler):
             return chosen
         finally:
             self.server.folder_lock.release()
-
-    # ---- Proxy Store: cầu nối tới máy chủ bán hàng (giá / kho / đơn / quyền seller đều do máy chủ đó quyết định) ----
-    ADMIN_GET = {"report": "report", "orders": "orders", "stock": "stock", "audit": "audit"}
-
-    def proxy_store_get(self, action):
-        from runner.proxy_store_client import StoreClientError
-        client = self.server.proxy_store
-        query = parse_qs(urlsplit(self.path).query)
-        try:
-            if action == "":
-                return self.reply(client.public())
-            if action == "catalog":
-                return self.reply(client.catalog())
-            if action == "orders":
-                return self.reply({"orders": client.orders()})
-            if action == "entitlements":
-                return self.reply({"entitlements": client.entitlements()})
-            if action.startswith("admin/") and action[6:] in self.ADMIN_GET:
-                params = {k: v[0] for k, v in query.items() if k in ("status", "q", "sku") and v and v[0]}
-                suffix = ("?" + urlencode(params)) if params else ""
-                return self.reply(client.admin("GET", self.ADMIN_GET[action[6:]] + suffix))
-            return self.reply({"error": "Không có API này."}, 404)
-        except StoreClientError as error:
-            return self.reply({"error": str(error), **error.extra}, error.status)
-
-    def proxy_store_post(self, action, body):
-        from runner.proxy_store_client import StoreClientError
-        client = self.server.proxy_store
-        oid = str(body.get("id") or "")
-        try:
-            if action == "config":
-                return self.reply({"ok": True, **client.configure(body.get("url"))})
-            if action == "login":
-                return self.reply({"ok": True, **client.login()})
-            if action == "order":
-                total = body.get("expected_total_vnd")
-                return self.reply({"ok": True, "order": client.create_order(
-                    body.get("items"), total if type(total) is int else None, str(body.get("idempotency_key") or "") or None,
-                    str(body.get("renew_of") or "") or None)})
-            if action == "pay":
-                return self.reply({"ok": True, "order": client.pay(oid)})
-            if action == "cancel":
-                return self.reply({"ok": True, "order": client.cancel(oid)})
-            if action == "order-status":
-                return self.reply({"ok": True, "order": client.order(oid)})
-            if action == "sync":
-                return self.reply({"ok": True, **client.sync()})
-            if action == "seller-login":
-                return self.reply({"ok": True, **client.seller_login(body.get("admin_token"))})
-            if action == "seller-logout":
-                return self.reply({"ok": True, **client.seller_logout()})
-            admin_post = {"admin/product": "products", "admin/import": "stock/import", "admin/stock-status": "stock/status"}
-            if action in admin_post:
-                return self.reply({"ok": True, **client.admin("POST", admin_post[action], body)})
-            if action in ("admin/retry", "admin/refund") and re.fullmatch(r"[A-Z0-9-]{4,40}", oid):
-                return self.reply({"ok": True, **client.admin("POST", f"orders/{oid}/{action[6:]}",
-                                                               {"reason": str(body.get("reason") or "")})})
-            return self.reply({"error": "Không có thao tác này."}, 404)
-        except StoreClientError as error:
-            return self.reply({"error": str(error), **error.extra}, error.status)
 
     def is_owner(self):
         """Chỉ máy Super Admin (giữ khóa ký gốc) mới dùng nhiều workflow / sửa kỹ năng."""
@@ -1099,108 +1043,196 @@ class Handler(BaseHTTPRequestHandler):
             from runner.skillcenter.security import redact
             return self.reply({"error": redact(str(error))[:800]}, 400)
 
-    def editor_action(self, action, body):
-        """POST /api/editor/<action>: Rebuilt HanaMedia AI Video Editor API."""
-        ed = self.server.editor
+    def home_overview(self):
+        """GET /api/home/overview: Tổng quan thời gian thực cho Trang chủ Content Studio."""
+        st = self.server.store
+        images = len(st.library_images() or [])
+        with st.connect() as db:
+            scripts = db.execute("SELECT COUNT(*) FROM script_projects").fetchone()[0]
+            scenes = db.execute("SELECT COUNT(*) FROM script_scenes").fetchone()[0]
+            videos_done = db.execute("SELECT COUNT(*) FROM jobs WHERE status='done'").fetchone()[0]
+            videos_active = db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running','waiting')").fetchone()[0]
+            accounts_on = db.execute("SELECT COUNT(*) FROM accounts WHERE enabled=1").fetchone()[0]
+            recent_scripts = [
+                dict(r) for r in db.execute(
+                    "SELECT project_id, name, preset_id, status, updated FROM script_projects ORDER BY updated DESC LIMIT 5"
+                ).fetchall()
+            ]
+            recent_jobs = [
+                {**dict(r), "engine": "video"} for r in db.execute(
+                    "SELECT id, prompt, status, phase, output, updated FROM jobs ORDER BY updated DESC LIMIT 6"
+                ).fetchall()
+            ]
+        return {
+            "stats": {
+                "scripts": int(scripts),
+                "scenes": int(scenes),
+                "images": int(images),
+                "videos_done": int(videos_done),
+                "videos_active": int(videos_active),
+                "accounts": int(accounts_on),
+            },
+            "recent_scripts": recent_scripts,
+            "recent_jobs": recent_jobs,
+        }
+
+    def unified_history(self, kind="all", query=""):
+        """GET /api/history: Lịch sử tổng hợp Kịch bản, Hình ảnh và Video AI."""
+        st = self.server.store
+        q = (query or "").strip().lower()
+        items = []
+        if kind in ("all", "images"):
+            for img in (st.library_images() or [])[:150]:
+                p = str(img.get("path") or "")
+                title = str(img.get("name") or (Path(p).name if p else img.get("token", "")))
+                entry = {
+                    "kind": "image",
+                    "id": str(img.get("token") or img.get("id") or ""),
+                    "title": title,
+                    "subtitle": "Image Library",
+                    "status": "done",
+                    "prompt": title,
+                    "path": p,
+                    "updated": float(img.get("created") or img.get("mtime") or 0),
+                }
+                if not q or q in entry["title"].lower() or q in entry["path"].lower():
+                    items.append(entry)
+        with st.connect() as db:
+            if kind in ("all", "scripts"):
+                for r in db.execute("SELECT project_id, name, preset_id, status, updated FROM script_projects ORDER BY updated DESC LIMIT 100"):
+                    entry = {
+                        "kind": "script",
+                        "id": r["project_id"],
+                        "title": r["name"],
+                        "subtitle": r["preset_id"],
+                        "status": r["status"],
+                        "prompt": r["name"],
+                        "path": "",
+                        "updated": float(r["updated"]),
+                    }
+                    if not q or q in entry["title"].lower() or q in entry["subtitle"].lower():
+                        items.append(entry)
+            if kind in ("all", "videos"):
+                for r in db.execute("SELECT id, prompt, status, phase, output, updated FROM jobs ORDER BY updated DESC LIMIT 150"):
+                    entry = {
+                        "kind": "video",
+                        "id": str(r["id"]),
+                        "title": (r["prompt"] or "")[:90],
+                        "subtitle": str(r["phase"] or "AI Video"),
+                        "status": r["status"],
+                        "prompt": r["prompt"] or "",
+                        "path": r["output"] or "",
+                        "updated": float(r["updated"] or 0),
+                    }
+                    if not q or q in entry["title"].lower() or q in entry["subtitle"].lower() or q in entry["status"].lower():
+                        items.append(entry)
+        items.sort(key=lambda x: x["updated"], reverse=True)
+        return {"items": items[:200], "total": len(items)}
+
+    def script_studio_action(self, action, body):
+        """POST /api/script-studio/<action>: AI Script Writing Studio API."""
+        ss = self.server.script_studio
         body = body if isinstance(body, dict) else {}
+        pid = str(body.get("project_id") or "")
         try:
             if action == "create":
-                return self.reply(ed.create_project(
-                    str(body.get("name") or "Dự án dựng video mới"),
-                    aspect_ratio=str(body.get("aspect_ratio") or "16:9"),
-                    fps=float(body.get("fps") or 30.0),
+                return self.reply(ss.create_project(
+                    str(body.get("name") or "Dự án kịch bản mới"),
+                    preset_id=str(body.get("preset_id") or "cinematic_storytelling"),
+                    config=body.get("config") if isinstance(body.get("config"), dict) else None,
                 ))
+            if action == "update":
+                return self.reply(ss.update_project(pid, body, snapshot_label=str(body.get("snapshot_label") or "")))
             if action == "delete":
-                return self.reply(ed.delete_project(str(body.get("project_id") or "")))
-            if action == "import-files":
-                paths = body.get("paths") or []
-                if isinstance(paths, str):
-                    paths = [paths]
-                return self.reply(ed.import_files(str(body.get("project_id") or ""), paths))
-            if action == "import-folder":
-                return self.reply(ed.import_folder(
-                    str(body.get("project_id") or ""),
-                    str(body.get("folder") or ""),
-                    recursive=bool(body.get("recursive")),
-                    role=str(body.get("role") or ""),
+                return self.reply(ss.delete_project(pid))
+            if action == "duplicate":
+                return self.reply(ss.duplicate_project(pid, str(body.get("name") or "")))
+            if action == "save-version":
+                return self.reply(ss.save_version(pid, str(body.get("label") or "Lưu thủ công")))
+            if action == "restore-version":
+                return self.reply(ss.restore_version(pid, str(body.get("version_id") or "")))
+            if action == "scene-upsert":
+                return self.reply(ss.upsert_scene(pid, body.get("scene") if isinstance(body.get("scene"), dict) else body))
+            if action == "scene-delete":
+                return self.reply(ss.delete_scene(pid, str(body.get("scene_id") or "")))
+            if action == "reference-add":
+                return self.reply(ss.attach_reference(
+                    pid, str(body.get("title") or ""), str(body.get("content") or ""), str(body.get("source_path") or "")
                 ))
-            if action == "search-online":
-                return self.reply(ed.search_online(
-                    str(body.get("query") or ""),
-                    provider=str(body.get("provider") or "wikimedia"),
-                    kind=str(body.get("kind") or "all"),
-                    limit=int(body.get("limit") or 12),
-                ))
-            if action == "import-online":
-                return self.reply(ed.import_online(
-                    str(body.get("project_id") or ""),
-                    body.get("item") if isinstance(body.get("item"), dict) else {},
-                ))
-            if action == "command":
-                return self.reply(ed.execute(
-                    str(body.get("project_id") or ""),
-                    str(body.get("type") or body.get("command") or ""),
-                    body.get("params") if isinstance(body.get("params"), dict) else {},
-                    draft_id=str(body.get("draft_id") or ""),
-                ))
-            if action == "undo":
-                return self.reply(ed.undo(str(body.get("project_id") or ""), draft_id=str(body.get("draft_id") or "")))
-            if action == "redo":
-                return self.reply(ed.redo(str(body.get("project_id") or ""), draft_id=str(body.get("draft_id") or "")))
-            if action == "note-add":
-                return self.reply(ed.add_note(
-                    str(body.get("project_id") or ""),
-                    float(body.get("timecode") or 0.0),
-                    str(body.get("text") or ""),
-                    draft_id=str(body.get("draft_id") or ""),
-                    author=str(body.get("author") or "user"),
-                ))
-            if action == "note-toggle":
-                return self.reply(ed.toggle_note(
-                    str(body.get("project_id") or ""),
-                    str(body.get("note_id") or ""),
-                    bool(body.get("resolved")),
-                ))
-            if action == "note-delete":
-                return self.reply(ed.delete_note(str(body.get("project_id") or ""), str(body.get("note_id") or "")))
-            if action == "agent-chat":
-                raw_att = body.get("attachments") or []
-                if isinstance(raw_att, str):
-                    raw_att = [raw_att]
-                return self.reply(ed.start_agent_chat(
-                    str(body.get("project_id") or ""),
-                    str(body.get("agent") or "claude"),
+            if action == "reference-delete":
+                return self.reply(ss.remove_reference(pid, str(body.get("ref_id") or "")))
+            if action == "chat":
+                return self.reply(ss.chat(
+                    pid,
                     str(body.get("message") or ""),
+                    provider=str(body.get("provider") or ""),
                     model=str(body.get("model") or ""),
-                    attachments=[str(x) for x in raw_att if str(x or "").strip()],
-                    background=body.get("background", True) is not False,
+                    attachments=body.get("attachments") if isinstance(body.get("attachments"), list) else [],
+                    edit_message_id=str(body.get("edit_message_id") or ""),
+                    mode=str(body.get("mode") or "chat"),
                 ))
-            if action == "agent-stop":
-                return self.reply(ed.stop_agent_chat(str(body.get("project_id") or "")))
-            if action == "draft-select":
-                return self.reply(ed.select_draft(str(body.get("project_id") or ""), str(body.get("draft_id") or "")))
-            if action == "draft-approve":
-                return self.reply(ed.approve_draft(
-                    str(body.get("project_id") or ""),
-                    str(body.get("draft_id") or ""),
-                    force=bool(body.get("force")),
-                ))
-            if action == "draft-discard":
-                return self.reply(ed.discard_draft(str(body.get("project_id") or ""), str(body.get("draft_id") or "")))
+            if action == "stop":
+                return self.reply(ss.stop_generation(pid))
+            if action == "quality-check":
+                return self.reply(ss.run_quality_check(pid))
             if action == "export":
-                return self.reply(ed.start_export(
-                    str(body.get("project_id") or ""),
-                    output_path=str(body.get("output_path") or ""),
-                    draft_id=str(body.get("draft_id") or ""),
-                    resolution=str(body.get("resolution") or "720p"),
-                    fps=float(body["fps"]) if body.get("fps") else None,
-                    background=body.get("background", True) is not False,
+                return self.reply(ss.export_project(pid, str(body.get("format") or "markdown")))
+            if action == "send-to-image":
+                return self.reply(ss.send_to_image_generation(
+                    pid, body.get("scene_ids") if isinstance(body.get("scene_ids"), list) else None
                 ))
-            if action == "export-cancel":
-                return self.reply(ed.cancel_export(str(body.get("job_id") or "")))
-            return self.reply({"error": f"Không có thao tác editor: {action}"}, 404)
+            if action == "send-to-video":
+                return self.reply(ss.send_to_video_generation(
+                    pid,
+                    body.get("scene_ids") if isinstance(body.get("scene_ids"), list) else None,
+                    engine_name=str(body.get("engine") or ""),
+                    duration=int(body["duration"]) if body.get("duration") else None,
+                ))
+            return self.reply({"error": f"Không có thao tác script-studio: {action}"}, 404)
         except KeyError as error:
             return self.reply({"error": str(error)}, 404)
+        except (ValueError, OSError, RuntimeError) as error:
+            return self.reply({"error": str(error)[:800]}, 400)
+
+    def image_studio_action(self, action, body):
+        """POST /api/image-studio/<action>: Image Generation Studio Prompt Assistant & Queue bridge."""
+        body = body if isinstance(body, dict) else {}
+        try:
+            if action == "optimize-prompt":
+                return self.reply(self.server.image_assistant.optimize(
+                    str(body.get("prompt") or ""),
+                    mode=str(body.get("mode") or "enhance_details"),
+                    model=str(body.get("model") or "muse"),
+                    aspect_ratio=str(body.get("aspect_ratio") or "16:9"),
+                    camera=str(body.get("camera") or ""),
+                    lighting=str(body.get("lighting") or ""),
+                    composition=str(body.get("composition") or ""),
+                    lens=str(body.get("lens") or ""),
+                    target_language=str(body.get("language") or "en"),
+                    character_context=str(body.get("character_context") or ""),
+                ))
+            if action == "send-to-video":
+                prompt = str(body.get("prompt") or "").strip()
+                if not prompt:
+                    raise ValueError("Cần nhập prompt video trước khi gửi sang Tạo video AI.")
+                ref_token = str(body.get("reference_token") or "").strip()
+                ratio = str(body.get("aspect_ratio") or "16:9")
+                eng = str(body.get("engine") or "muse").strip().lower()
+                if eng not in ("muse", "veo"):
+                    eng = "muse"
+                dur = int(body.get("duration") or (8 if eng == "veo" else 6))
+                import uuid as _uuid
+                batch_id = "img-" + _uuid.uuid4().hex[:20]
+                added = self.server.store.enqueue(
+                    [prompt],
+                    1,
+                    batch_id,
+                    images=[[ref_token]] if ref_token else [[]],
+                    mode="image" if ref_token else "text",
+                    options={"ratio": ratio, "duration": dur, "engine": eng},
+                )
+                return self.reply({"ok": True, "engine": eng, "jobs": added})
+            return self.reply({"error": f"Không có thao tác image-studio: {action}"}, 404)
         except (ValueError, OSError, RuntimeError) as error:
             return self.reply({"error": str(error)[:800]}, 400)
 
@@ -1983,6 +2015,29 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("theme") not in ("dark", "light", "system"):
                     raise ValueError("Giao diện không hợp lệ.")
                 store.save_setting("theme", body["theme"])
+            elif path == "/api/settings/language":
+                valid_ui = ("vi_VN", "en_US")
+                valid_content = ("vi", "en", "ja", "ko", "zh", "fr", "es")
+                if "ui_language" in body:
+                    ui_lang = str(body["ui_language"] or "vi_VN")
+                    if ui_lang not in valid_ui:
+                        raise ValueError("Ngôn ngữ giao diện không hợp lệ.")
+                    store.save_setting("ui_language", ui_lang)
+                for key in ("lang_chat", "lang_script", "lang_voice", "lang_image_prompt", "lang_video_prompt"):
+                    if key in body:
+                        val = str(body[key] or "vi")
+                        if val not in valid_content:
+                            raise ValueError(f"Ngôn ngữ không hợp lệ cho {key}.")
+                        store.save_setting(key, val)
+                return self.reply({
+                    "ok": True,
+                    "ui_language": store.setting("ui_language") or "vi_VN",
+                    "lang_chat": store.setting("lang_chat") or "vi",
+                    "lang_script": store.setting("lang_script") or "vi",
+                    "lang_voice": store.setting("lang_voice") or "vi",
+                    "lang_image_prompt": store.setting("lang_image_prompt") or "en",
+                    "lang_video_prompt": store.setting("lang_video_prompt") or "en",
+                })
             elif path == "/api/settings/muse-proxy":
                 from runner.proxy_profiles import ProxyError, apply_shared, parse_proxy
                 raw = body.get("proxy", "")
@@ -2002,8 +2057,6 @@ class Handler(BaseHTTPRequestHandler):
                             username = old_record.get("username", "")
                             password = old_record.get("password", "")
                     apply_shared(store, self.server.key_vault, proxy, username, password)
-            elif path.startswith("/api/proxy-store/"):
-                return self.proxy_store_post(path[len("/api/proxy-store/"):], body)
             elif path.startswith("/api/proxies/"):
                 from runner.proxy_profiles import ProxyError
                 profiles, action = self.server.proxy_profiles, path[len("/api/proxies/"):]
@@ -2172,8 +2225,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.can("reference_studio"):
                     return self.reply({"error": self.REFERENCE_DENIED}, 403)
                 return self.reference_action(path[len("/api/references/"):], body)
-            elif path.startswith("/api/editor/"):
-                return self.editor_action(path[len("/api/editor/"):], body)
+            elif path.startswith("/api/script-studio/"):
+                return self.script_studio_action(path[len("/api/script-studio/"):], body)
+            elif path.startswith("/api/image-studio/"):
+                return self.image_studio_action(path[len("/api/image-studio/"):], body)
             elif path == "/api/open-folder":
                 folder = store.setting("output_folder")
                 if not folder or not Path(folder).is_dir():

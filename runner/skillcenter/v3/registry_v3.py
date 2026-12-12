@@ -268,8 +268,10 @@ class SkillRegistryV3:
                 chosen.append(sid)
 
         if not chosen and low_task:
-            if "edit" in low_task or "timeline" in low_task:
-                chosen.append("video-editing-v3")
+            if "review" in low_task or "fact" in low_task or "qc" in low_task:
+                chosen.append("content-quality-review-v3")
+            elif "seo" in low_task or "youtube" in low_task or "thumb" in low_task:
+                chosen.append("youtube-strategy-seo-v3")
             elif "analy" in low_task:
                 chosen.append("video-analysis-v3")
             elif "script" in low_task:

@@ -78,7 +78,7 @@ def copy_text(text):
 
 class AgentsPage(Page):
     key = "agents"
-    title = "Không gian Agent"
+    title = "Viết kịch bản"
 
     def __init__(self, window):
         super().__init__(window)
@@ -96,11 +96,26 @@ class AgentsPage(Page):
         self.notice_id = None
         self._lists = {}
 
-        lay = scroll_page(self)
-        # ---- đầu trang ----
+        from PySide6.QtWidgets import QTabWidget, QWidget
+        from ..i18n import tr
+        from .script_studio_tab import ScriptStudioTab
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 10, 14, 10)
+        outer.setSpacing(8)
+        self.studio_tabs = QTabWidget()
+        self.script_studio_tab = ScriptStudioTab(self)
+        self.studio_tabs.addTab(self.script_studio_tab, tr("script.tab.studio"))
+
+        cli_host = QWidget()
+        lay = scroll_page(cli_host)
+        self.studio_tabs.addTab(cli_host, tr("script.tab.cli"))
+        outer.addWidget(self.studio_tabs, 1)
+
+        # ---- đầu trang (Tab 2: CLI Workflow Runner) ----
         self.send_btn = button("Gửi video", primary=True, slot=self.send_video, icon="upload")
-        self.header = page_header("Agent workspace", "Không gian Agent",
-                                  "Điều phối Claude Code / Codex từ video nguồn đến kịch bản và Studio.",
+        self.header = page_header("Script Writing & CLI Workflow", "Viết kịch bản & Workflow CLI",
+                                  "Điều phối Claude Code / Codex từ video nguồn đến kịch bản và Tạo video AI.",
                                   [self.send_btn, button("Thư mục chung", icon="folder",
                                                          slot=lambda: self.claude_call("/api/claude/folder", {"action": "open"}))])
         lay.addWidget(self.header)
@@ -305,6 +320,7 @@ class AgentsPage(Page):
     # ------------------------------------------------------------------ vòng đời trang
     def on_show(self):
         super().on_show()
+        self.script_studio_tab.load_all()
         self.load_workflows()
         self.render_agents()
         self.poll_agents()

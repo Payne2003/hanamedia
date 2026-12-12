@@ -794,59 +794,90 @@ Known Limitations & Failure Corrections:
             "test_cases": [{"name": "Enforces provider reference capability", "must_contain": ["Reference", "consistency", "model"], "must_not_contain": []}],
             "changelog": [{"version": "3.0.0", "date": "2026-12-10", "note": "Reference-to-Video mode skill V3.0", "by": "HanaMedia"}],
         },
-        # 17. AI Video Editing & Post-Production Skill V3.0
+        # 17. Content Quality Review & Fact Checking Skill V3.0
         {
-            "skill_id": "video-editing-v3",
-            "name": "AI Video Editing, EDL & Audio Mix V3.0",
-            "description": "Governs automated Edit Decision List (EDL) planning across 5 editing modes, smart trim presets (Muse 10s->8s, Veo 8s), voiceover/music synchronization, sidechain ducking, -14 LUFS loudnorm, and 4-layer QC.",
+            "skill_id": "content-quality-review-v3",
+            "name": "Content Quality Review, Fact Checking & Consistency V3.0",
+            "description": "Audits scripts, chapters, voiceovers, and image/video prompts for factual grounding, character/location/lighting consistency, pacing, anti-repetition, and hook retention.",
             "version": "3.0.0",
-            "category": "video_editing",
+            "category": "quality_control",
             "enabled": True,
-            "agents": ["video_editor", "voice_analyst", "music_analyst", "audio_engineer", "quality_control"],
-            "activation_conditions": {"tasks": ["edit_video", "build_edl", "mix_audio", "render_timeline", "qc_video"]},
-            "input_schema": {"script": "object", "video_catalog": "list", "voice_analysis": "object", "music_analysis": "object", "mode": "string"},
-            "output_schema": {"edl": "list", "timeline": "object", "qc_report": "object"},
-            "instructions": """Plan and assemble multi-track timelines from user-supplied Script, Video Folder, Voiceover Folder, and Music Folder without forcing AI TTS or AI Music generation.
-5 Editing Modes:
-1. strict_script (preserve locked scene order and timing)
-2. voice_driven (cut points aligned to voiceover sentence/segment boundaries)
-3. music_driven (cut points aligned to detected musical beats/onsets)
-4. hybrid (voiceover narrative priority + beat-aware cut refinement)
-5. documentary (maximum semantic accuracy, continuity, hard-cut default, purposeful visual illustration)
-Hard Editorial & Audio Rules:
-- Default to Hard Cuts for documentary edits; add dissolve/fade ONLY when justified and allowed.
-- Never truncate spoken words, alter voiceover content, or auto-change voice speed.
-- Duck background music under active voiceover; normalize the FINAL mixed output to -14 LUFS / -1 dBTP (two-pass FFmpeg loudnorm), never per-track -14 LUFS.
-- Mark unmatched scenes as MISSING ASSET; NEVER auto-spend video generation quota without explicit user approval.
-- Verify every clip duration via FFprobe/FFmpeg and block completion if Final QC finds critical visual/audio/export errors.""",
+            "agents": ["quality_control", "prompt_critic", "scriptwriter"],
+            "activation_conditions": {"tasks": ["review_content", "fact_check", "qc_script", "write_script"]},
+            "input_schema": {"script": "object", "scenes": "list", "characters": "list", "locations": "list", "sources": "list"},
+            "output_schema": {"ok": "bool", "issues": "list", "contradictions": "list", "unverified_claims": "list", "score": "number"},
+            "instructions": """Audit every script and storyboard before handing off to Image Generation and AI Video Generation.
+Checks:
+1. Factual Grounding: Flag any date, statistic, historical claim, or scientific fact without a supplied source as UNVERIFIED — never fabricate citations.
+2. Continuity & Visual Consistency: Verify character wardrobe, age, face, props, location layout, and lighting mood stay consistent across consecutive scenes.
+3. Anti-Repetition: Detect repeated sentence openings, recycled camera angles (e.g. 3+ consecutive identical medium shots), or duplicated chapter ideas.
+4. Voiceover Pacing: Verify spoken word count matches target scene duration (~2.3-2.6 words/sec English, ~3.2-3.8 syllables/sec Vietnamese).
+5. Retention & Hook: Ensure the first 5-8 seconds establish clear stakes or curiosity without clickbait distortion.""",
             "workflow": [
-                "Scan Script, Video Folder, Voiceover Folder, Music Folder, and Optional SFX Folder.",
-                "Analyze voiceover (duration, silence/speech segments, loudness, optional local ASR transcript) and music (BPM, beats, energy, intro/outro).",
-                "Catalog video assets via FFprobe, shot detection, duplicate detection, and semantic descriptors.",
-                "Align script scenes with voiceover timestamps and score candidate video clips (40/20/15/10/10/5 default weights).",
-                "Generate editable EDL and Multitrack Timeline (V1-V3, A1-A4), mix audio with ducking + two-pass -14 LUFS loudnorm, render via validated FFmpeg backend, and run 4-layer QC.",
+                "Scan script outline, chapters, and scene list for contradictions and repeated beats.",
+                "Verify every named entity and factual statement against provided references; mark unsourced claims explicitly.",
+                "Audit image prompts and video prompts against the Continuity Bible (characters, wardrobe, locations, lighting).",
+                "Score hook strength, pacing balance, and prompt clarity; return concrete revision suggestions per scene.",
             ],
             "examples": [
-                {"title": "Documentary voice-aligned EDL entry", "output": "SCENE_002 (00:08.2–00:15.6, 7.4s) | Source: cockpit_closeup.mp4 [0.2s -> 7.6s] | Voice: ch01.wav [8.2s -> 15.6s] | Music: ambient_doc.mp3 (ducked -14dB under voice) | Transition: hard_cut | Reason: Voice discusses pilot eating in confined cockpit; matched semantic score 0.91."},
+                {"title": "Scene continuity & fact check report", "output": "PASS (91/100) | Contradictions: 0 | Unverified claims: 1 (Scene 04 bridge height — mark as approximate or attach source) | Repetition fix: Change Scene 06 from medium shot to low-angle tracking shot."},
             ],
             "negative_examples": [
-                {"title": "Mismatched B-roll & clipped narration", "bad": "Speed up voiceover 1.3x, cut mid-word, normalize music to -14 LUFS separately, and place engine clip while voice talks about cockpit.", "reason": "Violates speech integrity, audio mixing physics, and semantic relevance."},
+                {"title": "Rubber-stamp approval with invented citations", "bad": "All facts verified via peer-reviewed journals (no source attached).", "reason": "Never claim verification without real provided sources."},
             ],
             "validation_rules": [
-                "EDL must be generated and editable before rendering.",
-                "Never alter voiceover speed or cut off spoken words.",
-                "Never overwrite original source media files.",
-                "Never execute raw AI-generated shell commands.",
+                "Never fabricate research sources or claim fact-checking passed without evidence.",
+                "Report exact scene_id / chapter index for every detected issue.",
             ],
-            "quality_rubric": {"semantic_matching": 30, "audio_sync_and_mix": 30, "timeline_integrity": 20, "qc_pass": 20},
-            "dependencies": ["video-analysis-v3", "continuity-bible-v3"],
-            "source_references": [REF_OTIO, REF_AUTO_EDITOR, REF_PYSCENEDETECT],
+            "quality_rubric": {"factual_integrity": 30, "continuity": 30, "anti_repetition": 20, "pacing_and_hook": 20},
+            "dependencies": ["script-writing-v3", "continuity-bible-v3"],
+            "source_references": [REF_DAIR_GUIDE, REF_PROMPTFOO],
             "test_cases": [
-                {"name": "Enforces 5 editing modes, -14 LUFS & MISSING ASSET", "must_contain": ["strict_script", "documentary", "-14 LUFS", "MISSING ASSET"], "must_not_contain": []},
+                {"name": "Enforces factual grounding and continuity audit", "must_contain": ["UNVERIFIED", "Continuity", "Anti-Repetition"], "must_not_contain": []},
             ],
-            "changelog": [{"version": "3.0.0", "date": "2026-12-10", "note": "AI Video Editing Agent V3.0 skill", "by": "HanaMedia"}],
+            "changelog": [{"version": "3.0.0", "date": "2026-12-12", "note": "Content Quality Review & Fact Checking V3.0 skill", "by": "HanaMedia"}],
         },
-        # 18. Contact Sheet Matrix Prompt Engine V3.0 (3 Frames = 1 Video Prompt)
+        # 18. YouTube Content Strategy, SEO & Thumbnail Concept Skill V3.0
+        {
+            "skill_id": "youtube-strategy-seo-v3",
+            "name": "YouTube Content Strategy, SEO, Localization & Thumbnail Concepts V3.0",
+            "description": "Optimizes titles, descriptions, tags, retention arcs, localization (VI/EN), and high-CTR thumbnail visual concepts for YouTube Shorts and Long-form videos.",
+            "version": "3.0.0",
+            "category": "script_writing",
+            "enabled": True,
+            "agents": ["research", "scriptwriter", "director"],
+            "activation_conditions": {"tasks": ["youtube_strategy", "seo_writing", "thumbnail_concept", "localize_content"]},
+            "input_schema": {"topic": "string", "audience": "string", "platform": "string", "language": "string"},
+            "output_schema": {"titles": "list", "description": "string", "tags": "list", "thumbnail_concepts": "list"},
+            "instructions": """Design packaging and distribution metadata aligned with the script's true promise.
+1. Title Packaging: Provide 5 high-clarity titles (curiosity gap + concrete subject, under 65 chars for mobile readability).
+2. Thumbnail Concepts: Provide 3 distinct visual concepts specifying focal subject, emotion/scale contrast, max 3-4 words overlay text, and color separation.
+3. SEO & Chapters: Generate natural keyword-integrated description, chapter timestamps aligned with script chapters, and clean tags.
+4. Localization: Adapt idioms, pacing, and cultural references cleanly between Vietnamese and English without literal robotic translation.""",
+            "workflow": [
+                "Analyze topic, target audience, and platform format (YouTube Shorts vs Long-form).",
+                "Draft 5 title angles and 3 concrete thumbnail visual concepts with matching image prompts.",
+                "Write SEO description, chapter markers, and localized variants when requested.",
+            ],
+            "examples": [
+                {"title": "Documentary thumbnail concept", "output": "Focal: Massive tunnel boring machine cutterhead with tiny engineer silhouette for scale | Lighting: Warm orange sparks vs deep cobalt tunnel shadow | Text: '57 KM UNDER ALPS'."},
+            ],
+            "negative_examples": [
+                {"title": "Cluttered thumbnail", "bad": "Put 15 words of text and 6 small icons over a blurry dark background.", "reason": "Fails mobile glance test."},
+            ],
+            "validation_rules": [
+                "Titles and thumbnails must accurately reflect the script content.",
+                "Keep thumbnail text concise (<= 4 words).",
+            ],
+            "quality_rubric": {"ctr_clarity": 35, "script_alignment": 30, "seo_structure": 20, "localization_quality": 15},
+            "dependencies": ["script-writing-v3"],
+            "source_references": [REF_ANTHROPIC_SKILLS, REF_DAIR_GUIDE],
+            "test_cases": [
+                {"name": "Provides title, thumbnail, and SEO guidance", "must_contain": ["Thumbnail", "SEO", "Localization"], "must_not_contain": []},
+            ],
+            "changelog": [{"version": "3.0.0", "date": "2026-12-12", "note": "YouTube Strategy, SEO & Thumbnail Concepts V3.0 skill", "by": "HanaMedia"}],
+        },
+        # 19. Contact Sheet Matrix Prompt Engine V3.0 (3 Frames = 1 Video Prompt)
         {
             "skill_id": "sheet-matrix-prompt-v3",
             "name": "Contact Sheet Matrix Prompt Engine (3 Frames/Prompt) V4.1",

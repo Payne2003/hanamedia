@@ -10,35 +10,61 @@ from runner.paths import DISPLAY_NAME
 
 from . import icons, theme
 from .api import ApiClient, run_async
+from .i18n import i18n, tr
 from .settings_store import prefs
 from .widgets import Pill, Toast, button, set_icon, set_theme, themed
 
-NAV = [("SẢN XUẤT", ["studio", "agents", "editor", "references", "narration", "voice"]),
-       ("TÀI NGUYÊN", ["media", "accounts", "proxy", "skills"]),
-       ("QUẢN TRỊ", ["license", "settings"])]
-NAV_TITLES = {"studio": "Studio Video Queue", "agents": "Không gian Agent", "editor": "AI Video Editor", "references": "Reference Studio", "narration": "Thoại phim", "voice": "AI Voice",
-              "media": "Thư viện Video & Ảnh", "accounts": "Tài khoản Muse", "proxy": "Proxy Store", "skills": "AI Skill Center",
-              "license": "Bản quyền", "settings": "Cài đặt"}
-NAV_ICONS = {"studio": "grid", "agents": "sparkles", "editor": "film", "references": "image", "narration": "film", "voice": "mic", "media": "image",
-             "accounts": "users", "proxy": "globe", "skills": "layers", "license": "key", "settings": "settings"}
+NAV = [
+    ("nav.group.production", ["home", "agents", "references", "studio", "narration", "voice"]),
+    ("nav.group.assets", ["media", "history", "accounts", "skills"]),
+    ("nav.group.admin", ["license", "settings"]),
+]
+NAV_TITLES = {
+    "home": "Trang chủ",
+    "agents": "Viết kịch bản",
+    "references": "Tạo hình ảnh",
+    "studio": "Tạo video AI",
+    "media": "Thư viện",
+    "history": "Lịch sử",
+    "narration": "Thoại phim",
+    "voice": "AI Voice",
+    "accounts": "Tài khoản Muse",
+    "skills": "AI Skill Center",
+    "license": "Bản quyền",
+    "settings": "Cài đặt",
+}
+NAV_ICONS = {
+    "home": "home",
+    "agents": "pen",
+    "references": "image",
+    "studio": "film",
+    "media": "folder",
+    "history": "clock",
+    "narration": "message",
+    "voice": "mic",
+    "accounts": "users",
+    "skills": "layers",
+    "license": "key",
+    "settings": "settings",
+}
 
 ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin", "manager": "Manager", "user": "User", "viewer": "Viewer"}
 
 
 def page_classes():
-    from .pages.studio import StudioPage
+    from .pages.home import HomePage
     from .pages.agents import AgentsPage
-    from .pages.editor import EditorPage
+    from .pages.references import ReferencesPage
+    from .pages.studio import StudioPage
     from .pages.media import MediaPage
+    from .pages.history import HistoryPage
+    from .pages.narration import NarrationPage
+    from .pages.voice import VoicePage
     from .pages.accounts import AccountsPage
     from .pages.skills import SkillsPage
     from .pages.license import LicensePage
     from .pages.settings import SettingsPage
-    from .pages.voice import VoicePage
-    from .pages.narration import NarrationPage
-    from .pages.proxy import ProxyPage
-    from .pages.references import ReferencesPage
-    return [StudioPage, AgentsPage, EditorPage, ReferencesPage, NarrationPage, VoicePage, MediaPage, AccountsPage, ProxyPage, SkillsPage, LicensePage, SettingsPage]
+    return [HomePage, AgentsPage, ReferencesPage, StudioPage, NarrationPage, VoicePage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
 
 
 PREFERRED = (1600, 1000)
@@ -119,12 +145,13 @@ class MainWindow(QMainWindow):
         nl = QVBoxLayout(nav_box)
         nl.setContentsMargins(0, 0, 0, 0)
         nl.setSpacing(10)
-        for section, keys in NAV:
+        for section_key, keys in NAV:
             keys = [k for k in keys if k in self.pages]
             if not keys:
                 continue
-            head = QLabel(section)
+            head = QLabel(tr(section_key))
             head.setObjectName("navSection")
+            head.setProperty("i18nKey", section_key)
             nl.addWidget(head)
             self.section_labels.append(head)
             for key in keys:
@@ -148,7 +175,8 @@ class MainWindow(QMainWindow):
         self.apply_theme("dark")
         if prefs.get("hq-sidebar-collapsed", "") == "1":
             self.set_sidebar_collapsed(True, persist=False)
-        self.show_page("studio")
+        i18n.languageChanged.connect(self.retranslate_ui)
+        self.show_page("home")
 
         self.timer = QTimer(self, interval=2000, timeout=self.refresh)  # như setInterval(refresh,2000)
         self.timer.start()
@@ -156,6 +184,24 @@ class MainWindow(QMainWindow):
         self.feature_timer.start()
         self.refresh()
         self.load_features()
+
+    def retranslate_ui(self, _locale: str = ""):
+        for head in self.section_labels:
+            k = head.property("i18nKey")
+            if k:
+                head.setText(tr(k))
+        for key, btn in self.nav_buttons.items():
+            title = tr(f"nav.{key}", NAV_TITLES.get(key, key))
+            lbl = title.replace("&", "&&")
+            btn.setProperty("fullText", lbl)
+            btn.setToolTip(title)
+            if not self._sidebar_collapsed:
+                btn.setText(lbl)
+        if self.current:
+            k = getattr(self.current, "key", "")
+            self.crumb_now.setText(tr(f"title.{k}", NAV_TITLES.get(k, getattr(self.current, "title", ""))))
+        if hasattr(self, "lang_button"):
+            self.lang_button.setText("EN" if i18n.locale == "en_US" else "VI")
 
     # ---- khung: logo, menu, thanh trên, chân menu ----
     def _brand(self, icon):
@@ -174,7 +220,7 @@ class MainWindow(QMainWindow):
         col.setSpacing(0)
         name = QLabel(DISPLAY_NAME)
         name.setObjectName("brand")
-        sub = QLabel("AI VIDEO STUDIO")
+        sub = QLabel("AI CONTENT STUDIO")
         sub.setObjectName("brandSub")
         col.addWidget(name)
         col.addWidget(sub)
@@ -183,11 +229,12 @@ class MainWindow(QMainWindow):
 
     def _nav_button(self, key):
         page = self.pages[key]
-        label = NAV_TITLES.get(key, page.title).replace("&", "&&")
+        title = tr(f"nav.{key}", NAV_TITLES.get(key, page.title))
+        label = title.replace("&", "&&")
         b = QPushButton(label)
         b.setObjectName("nav")
         b.setProperty("fullText", label)
-        b.setToolTip(NAV_TITLES.get(key, page.title))
+        b.setToolTip(title)
         b.setCheckable(True)
         b.setCursor(Qt.PointingHandCursor)
         set_icon(b, NAV_ICONS.get(key, "box"), "muted", "accent_fg", 18)
@@ -298,6 +345,13 @@ class MainWindow(QMainWindow):
         lay.addStretch(1)
         self.system_pill = Pill("● Đang kết nối…", "muted")
         lay.addWidget(self.system_pill)
+        self.lang_button = QToolButton()
+        self.lang_button.setObjectName("topIcon")
+        self.lang_button.setText("EN" if i18n.locale == "en_US" else "VI")
+        self.lang_button.setToolTip("Chuyển ngôn ngữ VI / EN (Switch Language)")
+        self.lang_button.setCursor(Qt.PointingHandCursor)
+        self.lang_button.clicked.connect(self.toggle_language)
+        lay.addWidget(self.lang_button)
         self.theme_button = QToolButton()
         self.theme_button.setObjectName("topIcon")
         self.theme_button.setToolTip("Đổi giao diện sáng / tối")
@@ -312,6 +366,11 @@ class MainWindow(QMainWindow):
         self.help_button.clicked.connect(self.open_support)
         lay.addWidget(self.help_button)
         return bar
+
+    def toggle_language(self):
+        target = "en_US" if i18n.locale == "vi_VN" else "vi_VN"
+        i18n.set_locale(target)
+        run_async(lambda: self.api.post("/api/settings/language", {"ui_language": target}), lambda _r: None, lambda _e: None)
 
     def open_support(self):
         from .support import SupportDialog
@@ -374,7 +433,7 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.current)
         if key in self.nav_buttons:
             self.nav_buttons[key].setChecked(True)
-        self.crumb_now.setText(NAV_TITLES.get(key, self.current.title))
+        self.crumb_now.setText(tr(f"title.{key}", NAV_TITLES.get(key, self.current.title)))
         self.current.on_show()
 
     # ---- trạng thái chung ----

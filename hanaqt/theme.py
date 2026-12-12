@@ -1,14 +1,14 @@
 """Bảng màu + QSS cho giao diện native HANA MEDIA (concept tối navy/tím, có bản sáng)."""
 
 DARK = dict(
-    bg="#0d1120", side="#10162a", panel="#151b2e", panel2="#1a2136", border="#252d45", border2="#323b57",
-    text="#eef0f8", muted="#8a92ad", faint="#5d6582", input="#11172a",
-    accent="#a78bfa", accent_hover="#b89dfc", accent_text="#170f33", accent_fg="#c4b1ff",
-    accent_soft="#221c40", accent_line="#4b3d8f",
-    success="#34d399", success_soft="#0f2a25", success_line="#1f5a48",
-    warn="#fbbf24", warn_soft="#2e2412", warn_line="#6b5420",
-    danger="#f87171", danger_soft="#2e1820", danger_line="#6b2c38",
-    info="#60a5fa", info_soft="#13223d", info_line="#2b4f86",
+    bg="#101114", side="#14161B", panel="#181A20", panel2="#20232B", border="#2A2D35", border2="#363B47",
+    text="#F1F3F5", muted="#A0A7B4", faint="#687082", input="#13151B",
+    accent="#6366F1", accent_hover="#818CF8", accent_text="#FFFFFF", accent_fg="#A5B4FC",
+    accent_soft="#1E2040", accent_line="#4F46E5",
+    success="#22C55E", success_soft="#10291B", success_line="#1E6B3A",
+    warn="#F59E0B", warn_soft="#2D220D", warn_line="#8A5A10",
+    danger="#EF4444", danger_soft="#2D1418", danger_line="#8A242B",
+    info="#3B82F6", info_soft="#12213D", info_line="#2563EB",
 )
 LIGHT = dict(
     bg="#f3f5fa", side="#ffffff", panel="#ffffff", panel2="#f7f8fc", border="#e2e5ef", border2="#d3d7e4",
@@ -214,12 +214,14 @@ QTableCornerButton::section {{ background: {c['panel2']}; border: 0; }}
 
 /* ---------- tab, thanh cuộn, tiến độ ---------- */
 QTabWidget::pane {{ border: 1px solid {c['border']}; border-radius: 10px; top: -1px; background: {c['panel']}; }}
-QTabBar::tab {{ background: transparent; color: {c['muted']}; padding: 8px 14px; border: 0; font-weight: 600; }}
-QTabBar::tab:selected {{ color: {c['accent_fg']}; border-bottom: 2px solid {c['accent']}; }}
-QTabBar::tab:hover:!selected {{ color: {c['text']}; }}
-QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QTabBar {{ background: {c['bg']}; qproperty-drawBase: 0; }}
+QTabBar::tab {{ background: {c['panel']}; color: {c['muted']}; padding: 8px 14px; border: 1px solid {c['border']};
+    border-bottom: 0; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 3px; font-weight: 600; }}
+QTabBar::tab:selected {{ background: {c['panel2']}; color: {c['text']}; border-color: {c['accent_line']}; border-bottom: 2px solid {c['accent']}; }}
+QTabBar::tab:hover:!selected {{ color: {c['text']}; background: {c['panel2']}; }}
+QScrollBar:vertical {{ background: {c['bg']}; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {c['border2']}; border-radius: 4px; min-height: 30px; }}
-QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+QScrollBar:horizontal {{ background: {c['bg']}; height: 10px; margin: 2px; }}
 QScrollBar::handle:horizontal {{ background: {c['border2']}; border-radius: 4px; min-width: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ background: none; border: 0; width: 0; height: 0; }}
 QProgressBar {{ background: {c['panel2']}; border: 0; border-radius: 3px; text-align: center; max-height: 6px; min-height: 6px; color: transparent; }}
@@ -227,9 +229,9 @@ QProgressBar::chunk {{ background: {c['accent']}; border-radius: 3px; }}
 QProgressBar[kind="ok"]::chunk {{ background: {c['success']}; }}
 QProgressBar[kind="warn"]::chunk {{ background: {c['warn']}; }}
 QProgressBar[kind="danger"]::chunk {{ background: {c['danger']}; }}
-QGroupBox {{ border: 1px solid {c['border']}; border-radius: 10px; margin-top: 14px; padding: 10px; }}
+QGroupBox {{ border: 1px solid {c['border']}; border-radius: 10px; margin-top: 14px; padding: 10px; background: {c['panel']}; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; color: {c['muted']}; }}
-QScrollArea {{ border: 0; background: transparent; }}
+QScrollArea {{ border: 0; background: {c['bg']}; }}
 QSlider::groove:horizontal {{ height: 5px; background: {c['panel2']}; border-radius: 2px; }}
 QSlider::sub-page:horizontal {{ background: {c['accent']}; border-radius: 2px; }}
 QSlider::handle:horizontal {{ background: {c['accent_fg']}; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }}

@@ -88,9 +88,7 @@ class SettingsPage(Page):
         self.proxy_status = label("", "small")
         bl.addWidget(field("Proxy cho Muse", self.proxy))
         bl.addWidget(row(button("Quản lý tài khoản", icon="users", slot=lambda: self.window.show_page("accounts")),
-                         button("Lưu proxy", icon="check", slot=self.save_proxy),
-                         button("Mở Proxy Store", icon="globe", slot=lambda: self.window.show_page("proxy"),
-                                tip="Quản lý nhiều proxy, kiểm tra kết nối, mua proxy")))
+                         button("Lưu proxy", icon="check", slot=self.save_proxy)))
         bl.addWidget(self.proxy_status)
         bl.addStretch(1)
         grid.addWidget(box, 0, 1)
@@ -219,13 +217,69 @@ class SettingsPage(Page):
                            "trong Studio; muốn làm lại thì bấm «Tạo lại» (tốn một lượt Muse).", "small"))
         bl.addStretch(1)
         grid.addWidget(box, 3, 0)
+
+        # ---- Ngôn ngữ giao diện & Sản xuất nội dung (VI / EN) ----
+        from ..i18n import CONTENT_LANGUAGES, SUPPORTED_UI_LOCALES, i18n, tr
+        box, bl = section(tr("settings.lang.title"))
+        bl.addWidget(label(tr("settings.lang.desc"), "muted"))
+        self.ui_lang_cb = QComboBox()
+        for code, name in SUPPORTED_UI_LOCALES:
+            self.ui_lang_cb.addItem(name, code)
+        ui_idx = self.ui_lang_cb.findData(i18n.locale)
+        if ui_idx >= 0:
+            self.ui_lang_cb.setCurrentIndex(ui_idx)
+        bl.addWidget(field(tr("settings.lang.ui"), self.ui_lang_cb))
+
+        self.content_lang_cbs = {}
+        for key, label_key, default_code in (
+            ("lang_chat", "settings.lang.chat", "vi"),
+            ("lang_script", "settings.lang.script", "vi"),
+            ("lang_voice", "settings.lang.voice", "vi"),
+            ("lang_image_prompt", "settings.lang.img_prompt", "en"),
+            ("lang_video_prompt", "settings.lang.vid_prompt", "en"),
+        ):
+            cb = QComboBox()
+            for code, name in CONTENT_LANGUAGES:
+                cb.addItem(name, code)
+            idx = cb.findData(default_code)
+            if idx >= 0:
+                cb.setCurrentIndex(idx)
+            self.content_lang_cbs[key] = cb
+            bl.addWidget(field(tr(label_key), cb))
+
+        bl.addWidget(row(button("Lưu cài đặt ngôn ngữ", primary=True, icon="languages", slot=self.save_language)))
+        bl.addStretch(1)
+        grid.addWidget(box, 3, 1)
+
         lay.addStretch(1)
         self._veo_mode()
+
+    def save_language(self):
+        from ..i18n import i18n, tr
+        ui_code = self.ui_lang_cb.currentData() or "vi_VN"
+        i18n.set_locale(ui_code)
+        payload = {"ui_language": ui_code}
+        for k, cb in self.content_lang_cbs.items():
+            payload[k] = cb.currentData() or "vi"
+        self.post("/api/settings/language", payload, refresh=False, ok_message=tr("settings.lang.saved"))
+
+    def _got_language(self, data):
+        if not isinstance(data, dict):
+            return
+        ui_code = str(data.get("ui_language") or "vi_VN")
+        idx = self.ui_lang_cb.findData(ui_code)
+        if idx >= 0:
+            self.ui_lang_cb.setCurrentIndex(idx)
+        for k, cb in self.content_lang_cbs.items():
+            cidx = cb.findData(str(data.get(k) or ""))
+            if cidx >= 0:
+                cb.setCurrentIndex(cidx)
 
     # ---- hiển thị ----
     def on_show(self):
         super().on_show()
         run_async(lambda: self.api.get("/api/veo"), self._got_veo, lambda _e: None)
+        run_async(lambda: self.api.get("/api/settings/language"), self._got_language, lambda _e: None)
         if self.state:
             self.render(force=True)
 

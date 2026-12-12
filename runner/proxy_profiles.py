@@ -1,4 +1,4 @@
-"""Proxy của tôi: danh sách proxy cục bộ (tự nhập, đã mua ở Proxy Store, chuyển từ cấu hình cũ) + kiểm tra + áp dụng.
+"""Cấu hình Network Proxy cục bộ: danh sách proxy mạng do người dùng tự cấu hình + kiểm tra + áp dụng.
 
 Ngữ nghĩa: proxy chung cho Chrome Muse ghi ở 3 khóa `muse_proxy` (Store), `_muse_proxy` (KeyVault) và
 `muse_proxy_revision` (áp dụng cho các tài khoản để chế độ "Mặc định"). Ngoài ra mỗi tài khoản Muse có thể chọn
