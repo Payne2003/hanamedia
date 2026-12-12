@@ -29,13 +29,49 @@ SUPPORTED_AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
 TRACK_KINDS = ("video", "audio", "text", "effect")
 
 DEFAULT_TRACKS: list[dict[str, Any]] = [
-    {"id": "V1", "name": "Video 1", "kind": "video", "locked": False, "muted": False, "volume_db": 0.0, "clips": []},
-    {"id": "V2", "name": "Video 2 (B-roll)", "kind": "video", "locked": False, "muted": False, "volume_db": 0.0, "clips": []},
-    {"id": "A1", "name": "Âm thanh 1 (Giọng)", "kind": "audio", "locked": False, "muted": False, "volume_db": 0.0, "clips": []},
-    {"id": "A2", "name": "Âm thanh 2 (Nhạc)", "kind": "audio", "locked": False, "muted": False, "volume_db": -12.0, "clips": []},
-    {"id": "T1", "name": "Văn bản", "kind": "text", "locked": False, "muted": False, "volume_db": 0.0, "clips": []},
-    {"id": "FX1", "name": "Hiệu ứng", "kind": "effect", "locked": False, "muted": False, "volume_db": 0.0, "clips": []},
+    {"id": "V1", "name": "Video 1", "kind": "video", "locked": False, "muted": False, "visible": True, "volume_db": 0.0, "clips": []},
+    {"id": "V2", "name": "Video 2 (B-roll)", "kind": "video", "locked": False, "muted": False, "visible": True, "volume_db": 0.0, "clips": []},
+    {"id": "A1", "name": "Âm thanh 1 (Giọng)", "kind": "audio", "locked": False, "muted": False, "visible": True, "volume_db": 0.0, "clips": []},
+    {"id": "A2", "name": "Âm thanh 2 (Nhạc)", "kind": "audio", "locked": False, "muted": False, "visible": True, "volume_db": -12.0, "clips": []},
+    {"id": "T1", "name": "Văn bản", "kind": "text", "locked": False, "muted": False, "visible": True, "volume_db": 0.0, "clips": []},
+    {"id": "FX1", "name": "Hiệu ứng", "kind": "effect", "locked": False, "muted": False, "visible": True, "volume_db": 0.0, "clips": []},
 ]
+
+KEYFRAME_PROPERTIES: dict[str, tuple[float, float]] = {
+    "opacity": (0.0, 1.0),
+    "scale": (0.1, 4.0),
+    "x": (0.0, 1.0),
+    "y": (0.0, 1.0),
+    "volume_db": (-60.0, 12.0),
+}
+
+
+def evaluate_clip_property(clip: dict[str, Any], prop: str, local_offset: float, default: float) -> float:
+    """Evaluate a clip property with linear keyframe interpolation at `local_offset` seconds from clip start."""
+    base = float(clip.get(prop) if clip.get(prop) is not None else default)
+    kfs = [
+        k for k in (clip.get("keyframes") or [])
+        if isinstance(k, dict) and k.get("prop") == prop and k.get("value") is not None
+    ]
+    if not kfs:
+        return base
+    kfs.sort(key=lambda k: float(k.get("offset") or 0.0))
+    t = max(0.0, float(local_offset or 0.0))
+    if t <= float(kfs[0].get("offset") or 0.0):
+        return float(kfs[0]["value"])
+    if t >= float(kfs[-1].get("offset") or 0.0):
+        return float(kfs[-1]["value"])
+    for i in range(len(kfs) - 1):
+        t0 = float(kfs[i].get("offset") or 0.0)
+        t1 = float(kfs[i + 1].get("offset") or 0.0)
+        if t0 <= t <= t1:
+            span = max(0.001, t1 - t0)
+            alpha = (t - t0) / span
+            v0 = float(kfs[i]["value"])
+            v1 = float(kfs[i + 1]["value"])
+            return round(v0 + (v1 - v0) * alpha, 4)
+    return base
+
 
 # Safe, parameter-validated built-in effect presets (NEVER loads or executes external code).
 EFFECT_PRESETS: dict[str, dict[str, Any]] = {

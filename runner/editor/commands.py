@@ -22,6 +22,7 @@ from .. import video_tools
 from .schema import (
     ASPECT_RATIOS,
     EFFECT_PRESETS,
+    KEYFRAME_PROPERTIES,
     TRACK_KINDS,
     compute_timeline_duration,
     find_clip,
@@ -48,10 +49,13 @@ COMMAND_SPECS: dict[str, dict[str, Any]] = {
     "trim_clip": {"mutates": True, "desc": "Cắt đầu/cuối `clip_id` với `start`, `duration`, `source_in`, `source_out` (kiểm tra giới hạn nguồn)."},
     "split_clip": {"mutates": True, "desc": "Tách `clip_id` làm 2 clip tại mốc thời gian `at_time` trên timeline."},
     "delete_clips": {"mutates": True, "desc": "Xóa danh sách `clip_ids` khỏi timeline."},
+    "ripple_delete": {"mutates": True, "desc": "Xóa danh sách `clip_ids` và tự động dồn các clip phía sau trên cùng track lên lấp khoảng trống."},
     "duplicate_clips": {"mutates": True, "desc": "Nhân bản danh sách `clip_ids` (tùy chọn `offset_sec`)."},
     "paste_clips": {"mutates": True, "desc": "Dán danh sách `clips` đã sao chép vào mốc `at_time`."},
     "update_clip": {"mutates": True, "desc": "Cập nhật thuộc tính `fields` của `clip_id` (volume_db, muted, x, y, scale, opacity, text, font_size, color, bg_color, bold, align, params, speed, fade_in, fade_out, duration, name)."},
-    "set_track_state": {"mutates": True, "desc": "Đổi trạng thái track `track_id`: `locked`, `muted`, `volume_db`, `name`."},
+    "set_keyframe": {"mutates": True, "desc": "Đặt keyframe cho `clip_id` tại `offset` (giây tính từ đầu clip) với thuộc tính `prop` (opacity|scale|x|y|volume_db) và giá trị `value`."},
+    "remove_keyframe": {"mutates": True, "desc": "Xóa keyframe của `clip_id` theo `prop` và `offset` (hoặc xóa toàn bộ keyframe nếu bỏ trống `prop`)."},
+    "set_track_state": {"mutates": True, "desc": "Đổi trạng thái track `track_id`: `locked`, `muted`, `visible`, `volume_db`, `name`."},
     "add_track": {"mutates": True, "desc": "Thêm track mới theo loại `kind` (video|audio|text|effect) và `name`."},
     "remove_leading_silence": {"mutates": True, "desc": "Tự phát hiện khoảng lặng đầu của `clip_id` (hoặc clip đầu trên `track_id`) rồi trim bỏ và kéo sát về mốc đầu."},
     "duck_audio": {"mutates": True, "desc": "Giảm âm lượng nhạc nền (`track_id` mặc định A2 hoặc `clip_id`) xuống mức `duck_db` (mặc định -18 dB) dưới giọng nói."},
@@ -229,7 +233,7 @@ def execute_command(
             idx += 1
         tid = f"{prefix}{idx}"
         name = str(p.get("name") or f"{kind.title()} {idx}").strip()[:60]
-        new_track = {"id": tid, "name": name, "kind": kind, "locked": False, "muted": False, "volume_db": 0.0, "clips": []}
+        new_track = {"id": tid, "name": name, "kind": kind, "locked": False, "muted": False, "visible": True, "volume_db": 0.0, "clips": []}
         timeline["tracks"].append(new_track)
         return {"ok": True, "type": ctype, "mutated": True, "track": copy.deepcopy(new_track)}
 
@@ -242,6 +246,8 @@ def execute_command(
             track["locked"] = bool(p["locked"])
         if "muted" in p:
             track["muted"] = bool(p["muted"])
+        if "visible" in p:
+            track["visible"] = bool(p["visible"])
         if "volume_db" in p and p["volume_db"] is not None:
             track["volume_db"] = _float(p["volume_db"], "volume_db", lo=-60.0, hi=12.0)
         if "name" in p and str(p["name"] or "").strip():
@@ -502,6 +508,38 @@ def execute_command(
             t["clips"] = [c for c in t["clips"] if c["clip_id"] != cid]
         return {"ok": True, "type": ctype, "mutated": True, "deleted": ids}
 
+    if ctype == "ripple_delete":
+        ids = p.get("clip_ids") if isinstance(p.get("clip_ids"), list) else ([p["clip_id"]] if p.get("clip_id") else [])
+        ids = [str(i) for i in ids if str(i)]
+        if not ids:
+            raise CommandError("Chưa chọn clip nào để xóa dồn (Ripple Delete).")
+        by_track: dict[str, list[dict[str, Any]]] = {}
+        for cid in ids:
+            t, c = find_clip(timeline, cid)
+            if not t or not c:
+                raise CommandError(f"Không tìm thấy clip '{cid}'.")
+            _require_unlocked(t)
+            by_track.setdefault(t["id"], []).append(c)
+        for tid, del_clips in by_track.items():
+            t = find_track(timeline, tid)
+            if not t:
+                continue
+            # Sort right-to-left so shifting downstream clips never compounds incorrectly
+            del_sorted = sorted(del_clips, key=lambda x: float(x.get("start") or 0.0), reverse=True)
+            del_set = {x["clip_id"] for x in del_sorted}
+            for dc in del_sorted:
+                dc_start = float(dc.get("start") or 0.0)
+                dc_dur = float(dc.get("duration") or 0.0)
+                for rem in t["clips"]:
+                    if rem["clip_id"] in del_set:
+                        continue
+                    rs = float(rem.get("start") or 0.0)
+                    if rs >= dc_start + dc_dur - 0.001:
+                        rem["start"] = round(max(0.0, rs - dc_dur), 3)
+            t["clips"] = [c for c in t["clips"] if c["clip_id"] not in del_set]
+            _sort_track_clips(t)
+        return {"ok": True, "type": ctype, "mutated": True, "deleted": ids}
+
     if ctype == "duplicate_clips":
         ids = p.get("clip_ids") if isinstance(p.get("clip_ids"), list) else ([p["clip_id"]] if p.get("clip_id") else [])
         ids = [str(i) for i in ids if str(i)]
@@ -603,6 +641,46 @@ def execute_command(
                 clip["bold"] = bool(fields["bold"])
         if clip["kind"] == "effect" and "params" in fields and isinstance(fields["params"], dict):
             clip["params"] = validate_effect_params(clip.get("preset_id", ""), fields["params"])
+        return {"ok": True, "type": ctype, "mutated": True, "clip": copy.deepcopy(clip)}
+
+    if ctype == "set_keyframe":
+        cid = str(p.get("clip_id") or "")
+        track, clip = find_clip(timeline, cid)
+        if not track or not clip:
+            raise CommandError(f"Không tìm thấy clip '{cid}'.")
+        _require_unlocked(track)
+        prop = str(p.get("prop") or "opacity").strip()
+        if prop not in KEYFRAME_PROPERTIES:
+            raise CommandError(f"Thuộc tính keyframe không hỗ trợ: '{prop}'. Hỗ trợ: {', '.join(KEYFRAME_PROPERTIES)}.")
+        lo, hi = KEYFRAME_PROPERTIES[prop]
+        dur = max(0.05, float(clip.get("duration") or 1.0))
+        offset = _float(p.get("offset") if p.get("offset") is not None else 0.0, "offset", lo=0.0, hi=dur)
+        val = _float(p.get("value"), "value", lo=lo, hi=hi)
+        kfs = [k for k in (clip.get("keyframes") or []) if isinstance(k, dict)]
+        # Replace existing keyframe within 20ms on the same property
+        kfs = [k for k in kfs if not (k.get("prop") == prop and abs(float(k.get("offset") or 0.0) - offset) <= 0.02)]
+        kfs.append({"prop": prop, "offset": round(offset, 3), "value": val})
+        kfs.sort(key=lambda k: (str(k.get("prop")), float(k.get("offset") or 0.0)))
+        clip["keyframes"] = kfs
+        return {"ok": True, "type": ctype, "mutated": True, "clip": copy.deepcopy(clip)}
+
+    if ctype == "remove_keyframe":
+        cid = str(p.get("clip_id") or "")
+        track, clip = find_clip(timeline, cid)
+        if not track or not clip:
+            raise CommandError(f"Không tìm thấy clip '{cid}'.")
+        _require_unlocked(track)
+        prop = str(p.get("prop") or "").strip()
+        kfs = [k for k in (clip.get("keyframes") or []) if isinstance(k, dict)]
+        if not prop:
+            clip["keyframes"] = []
+        elif p.get("offset") is None:
+            clip["keyframes"] = [k for k in kfs if k.get("prop") != prop]
+        else:
+            offset = _float(p.get("offset"), "offset", lo=0.0)
+            clip["keyframes"] = [
+                k for k in kfs if not (k.get("prop") == prop and abs(float(k.get("offset") or 0.0) - offset) <= 0.05)
+            ]
         return {"ok": True, "type": ctype, "mutated": True, "clip": copy.deepcopy(clip)}
 
     if ctype == "remove_leading_silence":
