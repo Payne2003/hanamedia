@@ -288,38 +288,46 @@ class GeminiWebSession:
 
     def __init__(self, profile):
         from selenium import webdriver
-        from selenium.webdriver.chrome.service import Service
+
+        from .chrome_profile import short_error
+        from .playwright_driver import launch_chrome_driver
 
         profile = Path(profile).resolve()
         profile.mkdir(parents=True, exist_ok=True)
-        options = webdriver.ChromeOptions()
-        options.add_argument(f"--user-data-dir={profile}")
-        options.add_argument("--profile-directory=Default")
-        options.add_argument("--lang=vi-VN")
-        options.add_argument("--window-size=1280,1000")
-        # AI viết lâu (5–20 phút) khi cửa sổ nằm sau: Chrome không được giảm tốc hay tự xóa tab.
-        for flag in ("--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-                     "--disable-backgrounding-occluded-windows",
-                     "--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion,HeuristicMemorySaver,"
-                     "BatterySaverModeAvailable"):
-            options.add_argument(flag)
-        options.add_experimental_option("prefs", {"performance_tuning": {"high_efficiency_mode": {"state": 0},
-                                                                         "battery_saver_mode": {"state": 0}}})
-        options.add_experimental_option("excludeSwitches", ["enable-automation"])
-        from .chrome_profile import free_profile, short_error
-        for attempt in range(2):
-            try:
-                self.driver = webdriver.Chrome(options=options, service=Service(log_output=os.devnull))
-                self.driver.set_page_load_timeout(90)
-                break
-            except Exception as error:
-                # Lần đầu lỗi: thường do Chrome cũ của chính tool còn giữ hồ sơ. Đóng nó rồi thử lại một lần.
-                if attempt == 0:
-                    free_profile(profile)
-                    continue
-                raise GeminiWebError(f"Không mở được Chrome cho {self.NAME} (đã thử đóng Chrome cũ đang giữ hồ sơ). "
-                                     f"Đóng hết cửa sổ Chrome của tool, khởi động lại app rồi thử lại. "
-                                     f"Chi tiết: {short_error(error)}") from error
+
+        def _build_selenium_options():
+            options = webdriver.ChromeOptions()
+            options.add_argument(f"--user-data-dir={profile}")
+            options.add_argument("--profile-directory=Default")
+            options.add_argument("--lang=vi-VN")
+            options.add_argument("--window-size=1280,1000")
+            # AI viết lâu (5–20 phút) khi cửa sổ nằm sau: Chrome không được giảm tốc hay tự xóa tab.
+            for flag in ("--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                         "--disable-backgrounding-occluded-windows",
+                         "--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion,HeuristicMemorySaver,"
+                         "BatterySaverModeAvailable"):
+                options.add_argument(flag)
+            options.add_experimental_option("prefs", {"performance_tuning": {"high_efficiency_mode": {"state": 0},
+                                                                             "battery_saver_mode": {"state": 0}}})
+            options.add_experimental_option("excludeSwitches", ["enable-automation"])
+            return options
+
+        try:
+            self.driver = launch_chrome_driver(
+                user_data_dir=profile,
+                headless=False,
+                extra_args=["--profile-directory=Default"],
+                window_size=(1280, 1000),
+                page_load_timeout_s=90.0,
+                script_timeout_s=60.0,
+                selenium_options_builder=_build_selenium_options,
+            )
+            self.engine_name = getattr(self.driver, "engine_id", "selenium")
+            self.driver.set_page_load_timeout(90)
+        except Exception as error:
+            raise GeminiWebError(f"Không mở được Chrome cho {self.NAME} (đã thử đóng Chrome cũ đang giữ hồ sơ). "
+                                 f"Đóng hết cửa sổ Chrome của tool, khởi động lại app rồi thử lại. "
+                                 f"Chi tiết: {short_error(error)}") from error
 
     def alive(self):
         try:
@@ -401,8 +409,9 @@ class GeminiWebSession:
 
         Ô của Gemini coi Enter là Gửi, nên không bao giờ gửi ký tự xuống dòng như phím Enter.
         """
-        from selenium.webdriver.common.action_chains import ActionChains
         from selenium.webdriver.common.keys import Keys
+
+        from .playwright_driver import action_chains
 
         result = {}
         # 1) Dán thật: ghi clipboard rồi bấm Ctrl+V vào ô nhập.
@@ -418,7 +427,7 @@ class GeminiWebSession:
         try:
             field.click()
             if self.driver.execute_async_script(JS_CLIPBOARD, text):
-                ActionChains(self.driver).key_down(MOD_KEY).send_keys("v").key_up(MOD_KEY).perform()
+                action_chains(self.driver).key_down(MOD_KEY).send_keys("v").key_up(MOD_KEY).perform()
                 result = self.checked(field, text)
         except Exception:
             result = {}
@@ -435,7 +444,7 @@ class GeminiWebSession:
                 if line:
                     self.driver.execute_cdp_cmd("Input.insertText", {"text": line})
                 if index < len(lines) - 1:
-                    ActionChains(self.driver).key_down(Keys.SHIFT).send_keys(Keys.ENTER).key_up(Keys.SHIFT).perform()
+                    action_chains(self.driver).key_down(Keys.SHIFT).send_keys(Keys.ENTER).key_up(Keys.SHIFT).perform()
                     if self.sent_early(before):  # Shift+Enter cũng bị gửi: dừng ngay, không gửi tiếp từng dòng.
                         break
             result = self.checked(field, text)

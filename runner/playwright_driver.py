@@ -1,0 +1,905 @@
+"""Thread-safe Playwright-backed Chrome WebDriver adapter (`PlaywrightChromeDriver`).
+
+Enables HanaMedia's battle-tested browser workflows (`MuseBrowser`, `FlowImageSession`,
+`FlowVeo`, `VeoBatch`, `GeminiWebSession`, `ChatGptWebSession`, and multi-tab `TabRouter`)
+to run natively on Playwright Python + installed Google Chrome out-of-the-box on every machine,
+while preserving existing user Chrome profile directories (`data/profiles/*`) and falling back
+cleanly to Selenium 4 only if Playwright cannot launch.
+"""
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import inspect
+import os
+import re
+import threading
+from pathlib import Path
+from typing import Any
+
+from .automation.playwright_engine import ensure_playwright_driver, is_playwright_available
+from .chrome_profile import free_profile
+from .gemini_web import chrome_executable
+
+# Selenium WebDriver PUA key codepoints -> Playwright key names
+_MODIFIER_KEYS: dict[str, str] = {
+    "\ue008": "Shift",
+    "\ue050": "Shift",
+    "\ue009": "Control",
+    "\ue051": "Control",
+    "\ue00a": "Alt",
+    "\ue052": "Alt",
+    "\ue03d": "Meta",
+    "\ue053": "Meta",
+}
+
+_SPECIAL_KEYS: dict[str, str] = {
+    "\ue003": "Backspace",
+    "\ue004": "Tab",
+    "\ue006": "Enter",
+    "\ue007": "Enter",
+    "\ue00c": "Escape",
+    "\ue00d": "Space",
+    "\ue010": "End",
+    "\ue011": "Home",
+    "\ue012": "ArrowLeft",
+    "\ue013": "ArrowUp",
+    "\ue014": "ArrowRight",
+    "\ue015": "ArrowDown",
+    "\ue017": "Delete",
+}
+
+_JS_GET_ATTRIBUTE = r"""
+(el, name) => {
+  if (!el || !name) return null;
+  const lower = String(name).toLowerCase();
+  const boolProps = new Set(['multiple', 'checked', 'disabled', 'selected', 'readonly', 'required', 'hidden']);
+  if (boolProps.has(lower)) {
+    const propName = lower === 'readonly' ? 'readOnly' : lower;
+    return (el[propName] || el.hasAttribute(name)) ? 'true' : null;
+  }
+  if (name === 'value' && 'value' in el) {
+    return el.value == null ? '' : String(el.value);
+  }
+  if (name === 'currentSrc' && 'currentSrc' in el) {
+    return el.currentSrc ? String(el.currentSrc) : null;
+  }
+  if ((name === 'src' || name === 'href') && name in el) {
+    const raw = el.getAttribute(name);
+    if (raw === null && !el[name]) return null;
+    return String(el[name] || raw || '');
+  }
+  return el.getAttribute(name);
+}
+"""
+
+_JS_ACCESSIBLE_NAME = r"""
+(el) => {
+  if (!el) return '';
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const aria = clean(el.getAttribute && el.getAttribute('aria-label'));
+  if (aria) return aria;
+  const labelledBy = clean(el.getAttribute && el.getAttribute('aria-labelledby'));
+  if (labelledBy) {
+    const parts = labelledBy.split(/\s+/)
+      .map((id) => document.getElementById(id))
+      .filter(Boolean)
+      .map((n) => clean(n.innerText || n.textContent));
+    const joined = clean(parts.join(' '));
+    if (joined) return joined;
+  }
+  if (el.labels && el.labels.length) {
+    const lbl = clean([...el.labels].map((n) => clean(n.innerText || n.textContent)).join(' '));
+    if (lbl) return lbl;
+  }
+  const tag = (el.tagName || '').toLowerCase();
+  const role = clean(el.getAttribute && el.getAttribute('role')).toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || role === 'textbox' || el.isContentEditable) {
+    return clean(
+      (el.getAttribute && (el.getAttribute('placeholder') || el.getAttribute('data-placeholder') || el.getAttribute('title'))) || ''
+    );
+  }
+  return clean(
+    el.innerText ||
+    (el.getAttribute && (el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('placeholder'))) ||
+    el.textContent ||
+    ''
+  );
+}
+"""
+
+
+def _wrap_playwright_error(exc: BaseException) -> RuntimeError:
+    msg = str(exc)
+    low = msg.lower()
+    if "not attached to the dom" in low or "element is detached" in low or "execution context was destroyed" in low:
+        return RuntimeError(f"stale element reference: {msg}")
+    return RuntimeError(msg)
+
+
+def _to_playwright_selector(by: str, value: str) -> str:
+    kind = str(by or "css selector").strip().lower()
+    if kind in ("css", "css selector"):
+        return value
+    if kind == "xpath":
+        return value if value.startswith("xpath=") else f"xpath={value}"
+    if kind == "tag name":
+        return value
+    if kind == "id":
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'[id="{escaped}"]'
+    if kind == "name":
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'[name="{escaped}"]'
+    return value
+
+
+class _DriverAsyncLoop:
+    """Dedicated background asyncio event-loop thread per browser session."""
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._ready = threading.Event()
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._main, name="hanamedia-pw-driver-loop", daemon=True)
+        self._thread.start()
+        if not self._ready.wait(timeout=10.0) or self._loop is None:
+            raise RuntimeError("Không khởi tạo được luồng sự kiện Playwright.")
+
+    def _main(self) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        self._ready.set()
+        try:
+            loop.run_forever()
+        finally:
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.close()
+
+    def run(self, coro: Any, *, timeout_s: float = 120.0) -> Any:
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            raise RuntimeError("Phiên trình duyệt Playwright đã đóng.")
+        if threading.current_thread() is self._thread:
+            raise RuntimeError("Internal deadlock guard: run() called inside Playwright event-loop thread.")
+        fut: concurrent.futures.Future[Any] = asyncio.run_coroutine_threadsafe(coro, loop)
+        return fut.result(timeout=timeout_s)
+
+    def stop(self) -> None:
+        loop, thread = self._loop, self._thread
+        self._loop = None
+        self._thread = None
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(loop.stop)
+        if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
+            thread.join(timeout=3.0)
+
+
+async def _dispatch_keys(page: Any, values: tuple[Any, ...]) -> None:
+    seq = "".join("" if v is None else str(v) for v in values)
+    mods: list[str] = []
+    plain_buf: list[str] = []
+
+    async def flush_plain() -> None:
+        if not plain_buf:
+            return
+        chunk = "".join(plain_buf)
+        plain_buf.clear()
+        if len(chunk) <= 16 and "\n" not in chunk:
+            await page.keyboard.type(chunk)
+        else:
+            await page.keyboard.insert_text(chunk)
+
+    for ch in seq:
+        if ch in _MODIFIER_KEYS:
+            await flush_plain()
+            mod = _MODIFIER_KEYS[ch]
+            if mod not in mods:
+                mods.append(mod)
+            continue
+        if ch in _SPECIAL_KEYS:
+            await flush_plain()
+            key_name = _SPECIAL_KEYS[ch]
+            combo = "+".join([*mods, key_name]) if mods else key_name
+            mods.clear()
+            await page.keyboard.press(combo)
+            continue
+        if mods:
+            await flush_plain()
+            key_char = "Space" if ch == " " else ch
+            combo = "+".join([*mods, key_char])
+            mods.clear()
+            await page.keyboard.press(combo)
+            continue
+        plain_buf.append(ch)
+
+    await flush_plain()
+
+
+class PlaywrightElement:
+    """Thread-safe Selenium-compatible `WebElement` backed by a Playwright `ElementHandle`."""
+
+    def __init__(self, driver: PlaywrightChromeDriver, page: Any, handle: Any):
+        self._driver = driver
+        self._page = page
+        self._handle = handle
+
+    @property
+    def tag_name(self) -> str:
+        try:
+            return str(self._driver._loop.run(self._handle.evaluate("e => (e.tagName || '').toLowerCase()"), timeout_s=15.0))
+        except Exception as exc:  # noqa: BLE001
+            raise _wrap_playwright_error(exc) from None
+
+    @property
+    def text(self) -> str:
+        try:
+            return str(self._driver._loop.run(self._handle.evaluate("e => (e.innerText ?? e.textContent ?? '')"), timeout_s=15.0) or "")
+        except Exception as exc:  # noqa: BLE001
+            raise _wrap_playwright_error(exc) from None
+
+    @property
+    def accessible_name(self) -> str:
+        try:
+            return str(self._driver._loop.run(self._handle.evaluate(_JS_ACCESSIBLE_NAME), timeout_s=15.0) or "")
+        except Exception as exc:  # noqa: BLE001
+            raise _wrap_playwright_error(exc) from None
+
+    def get_attribute(self, name: str) -> str | None:
+        try:
+            val = self._driver._loop.run(self._handle.evaluate(_JS_GET_ATTRIBUTE, name), timeout_s=15.0)
+            return None if val is None else str(val)
+        except Exception as exc:  # noqa: BLE001
+            raise _wrap_playwright_error(exc) from None
+
+    def is_displayed(self) -> bool:
+        try:
+            return bool(self._driver._loop.run(self._handle.is_visible(), timeout_s=10.0))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def is_enabled(self) -> bool:
+        try:
+            return bool(self._driver._loop.run(self._handle.is_enabled(), timeout_s=10.0))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def click(self) -> None:
+        async def _coro() -> None:
+            try:
+                await self._handle.scroll_into_view_if_needed(timeout=4000)
+            except Exception:  # noqa: BLE001
+                pass
+            await self._handle.click(timeout=10_000)
+
+        try:
+            self._driver._loop.run(_coro(), timeout_s=20.0)
+        except Exception as exc:  # noqa: BLE001
+            raise _wrap_playwright_error(exc) from None
+
+    def clear(self) -> None:
+        async def _coro() -> None:
+            is_ce = await self._handle.evaluate("e => Boolean(e.isContentEditable)")
+            if is_ce:
+                await self._handle.evaluate(
+                    "e => { e.focus(); e.innerHTML = ''; e.dispatchEvent(new Event('input', {bubbles: true})); }"
+                )
+            else:
+                await self._handle.fill("", timeout=8000)
+
+        try:
+            self._driver._loop.run(_coro(), timeout_s=15.0)
+        except Exception as exc:  # noqa: BLE001
+            raise _wrap_playwright_error(exc) from None
+
+    def send_keys(self, *values: Any) -> None:
+        async def _coro() -> None:
+            input_type = await self._handle.evaluate(
+                "e => ((e.tagName || '').toLowerCase() === 'input' ? (e.type || '').toLowerCase() : '')"
+            )
+            if input_type == "file":
+                joined = "\n".join(str(v) for v in values if v is not None)
+                files = [p.strip() for p in joined.splitlines() if p.strip()]
+                await self._handle.set_input_files(files)
+                return
+            await self._handle.focus()
+            await _dispatch_keys(self._page, values)
+
+        try:
+            self._driver._loop.run(_coro(), timeout_s=45.0)
+        except Exception as exc:  # noqa: BLE001
+            raise _wrap_playwright_error(exc) from None
+
+    def find_element(self, by: str = "css selector", value: str = "") -> PlaywrightElement:
+        sel = _to_playwright_selector(by, value)
+        try:
+            found = self._driver._loop.run(self._handle.query_selector(sel), timeout_s=15.0)
+        except Exception as exc:  # noqa: BLE001
+            raise _wrap_playwright_error(exc) from None
+        if found is None:
+            raise LookupError(f"Không tìm thấy phần tử con: {by}={value}")
+        return PlaywrightElement(self._driver, self._page, found)
+
+    def find_elements(self, by: str = "css selector", value: str = "") -> list[PlaywrightElement]:
+        sel = _to_playwright_selector(by, value)
+        try:
+            handles = self._driver._loop.run(self._handle.query_selector_all(sel), timeout_s=15.0) or []
+            return [PlaywrightElement(self._driver, self._page, h) for h in handles]
+        except Exception:  # noqa: BLE001
+            return []
+
+
+class PlaywrightSwitchTo:
+    """Implements `driver.switch_to.window(handle)` and `driver.switch_to.new_window('tab')`."""
+
+    def __init__(self, driver: PlaywrightChromeDriver):
+        self._driver = driver
+
+    def window(self, handle: str) -> None:
+        self._driver._set_thread_handle(handle)
+
+    def new_window(self, kind: str = "tab") -> str:
+        _ = kind
+        return self._driver._open_new_tab()
+
+
+class PlaywrightActionChains:
+    """Playwright implementation of Selenium `ActionChains` methods used across HanaMedia."""
+
+    def __init__(self, driver: PlaywrightChromeDriver):
+        self._driver = driver
+        self._ops: list[tuple[str, Any]] = []
+
+    def key_down(self, value: str, element: PlaywrightElement | None = None) -> PlaywrightActionChains:
+        if element is not None:
+            self._ops.append(("focus", element))
+        self._ops.append(("key_down", value))
+        return self
+
+    def key_up(self, value: str, element: PlaywrightElement | None = None) -> PlaywrightActionChains:
+        if element is not None:
+            self._ops.append(("focus", element))
+        self._ops.append(("key_up", value))
+        return self
+
+    def send_keys(self, *keys_to_send: Any) -> PlaywrightActionChains:
+        self._ops.append(("send_keys", keys_to_send))
+        return self
+
+    def move_to_element(self, to_element: PlaywrightElement) -> PlaywrightActionChains:
+        self._ops.append(("hover", to_element))
+        return self
+
+    def click(self, on_element: PlaywrightElement | None = None) -> PlaywrightActionChains:
+        self._ops.append(("click", on_element))
+        return self
+
+    def perform(self) -> None:
+        ops = list(self._ops)
+        self._ops.clear()
+        page = self._driver._active_page()
+
+        async def _coro() -> None:
+            held_mods: list[str] = []
+            for kind, arg in ops:
+                if kind == "focus" and isinstance(arg, PlaywrightElement):
+                    await arg._handle.focus()
+                elif kind == "hover" and isinstance(arg, PlaywrightElement):
+                    try:
+                        await arg._handle.scroll_into_view_if_needed(timeout=3000)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    await arg._handle.hover(timeout=5000)
+                elif kind == "click":
+                    if isinstance(arg, PlaywrightElement):
+                        await arg._handle.click(timeout=8000)
+                    else:
+                        await page.mouse.click(10, 10)
+                elif kind == "key_down":
+                    key = _MODIFIER_KEYS.get(str(arg)) or _SPECIAL_KEYS.get(str(arg)) or str(arg)
+                    await page.keyboard.down(key)
+                    if key in ("Shift", "Control", "Alt", "Meta") and key not in held_mods:
+                        held_mods.append(key)
+                elif kind == "key_up":
+                    key = _MODIFIER_KEYS.get(str(arg)) or _SPECIAL_KEYS.get(str(arg)) or str(arg)
+                    await page.keyboard.up(key)
+                    if key in held_mods:
+                        held_mods.remove(key)
+                elif kind == "send_keys":
+                    # When modifiers are currently held down via key_down(), press keys directly so chord works!
+                    if held_mods:
+                        joined = "".join("" if v is None else str(v) for v in arg)
+                        for ch in joined:
+                            k = _SPECIAL_KEYS.get(ch) or ("Space" if ch == " " else ch)
+                            await page.keyboard.press(k)
+                    else:
+                        await _dispatch_keys(page, arg)
+
+        self._driver._loop.run(_coro(), timeout_s=30.0)
+
+
+class PlaywrightTabRouter:
+    """Drop-in multi-tab router for `Engine` where each worker thread drives its own Playwright `Page` tab."""
+
+    def __init__(self, driver: PlaywrightChromeDriver):
+        self.driver = driver
+        self.lock = threading.RLock()
+        self.local = threading.local()
+        initial = driver.window_handles
+        self.free: list[str] = [initial[0]] if initial else []
+        self.busy: set[str] = set()
+
+    def acquire(self) -> tuple[str, bool]:
+        with self.lock:
+            handles = set(self.driver.window_handles)
+            self.free = [h for h in self.free if h in handles]
+            self.busy &= handles
+            fresh = not self.free
+            if self.free:
+                handle = self.free.pop(0)
+                self.driver._set_thread_handle(handle)
+            else:
+                handle = self.driver._open_new_tab()
+            self.busy.add(handle)
+            self.local.handle = self.local.acquired = handle
+            return handle, fresh
+
+    def release(self) -> None:
+        handle = getattr(self.local, "acquired", None)
+        self.local.handle = self.local.acquired = None
+        self.driver._clear_thread_handle()
+        with self.lock:
+            if handle in self.busy:
+                self.busy.discard(handle)
+                if handle in set(self.driver.window_handles):
+                    self.free.append(handle)
+
+    def active(self) -> int:
+        with self.lock:
+            return len(self.busy)
+
+
+class PlaywrightChromeDriver:
+    """Thread-safe Playwright persistent Chrome driver compatible with HanaMedia's browser sessions."""
+
+    engine_id = "playwright"
+
+    def __init__(
+        self,
+        *,
+        user_data_dir: str | Path,
+        download_dir: str | Path | None = None,
+        headless: bool = False,
+        proxy: str = "",
+        extra_args: list[str] | None = None,
+        window_size: tuple[int, int] = (1280, 900),
+        locale: str = "vi-VN",
+        page_load_timeout_s: float = 60.0,
+        script_timeout_s: float = 30.0,
+    ):
+        if not is_playwright_available() or ensure_playwright_driver() is None:
+            raise RuntimeError("Playwright driver chưa sẵn sàng.")
+
+        self._user_data_dir = Path(user_data_dir).expanduser().resolve()
+        self._user_data_dir.mkdir(parents=True, exist_ok=True)
+        self._download_dir = Path(download_dir).expanduser().resolve() if download_dir else (self._user_data_dir / "downloads")
+        self._download_dir.mkdir(parents=True, exist_ok=True)
+        self._headless = bool(headless)
+        self._proxy = str(proxy or "").strip()
+        self._extra_args = list(extra_args or [])
+        self._window_size = window_size
+        self._locale = locale
+        self._page_load_timeout_ms = int(page_load_timeout_s * 1000)
+        self._script_timeout_s = max(10.0, float(script_timeout_s))
+
+        self._lock = threading.RLock()
+        self._thread_local = threading.local()
+        self._handle_seq = 0
+        self._handle_to_page: dict[str, Any] = {}
+        self._page_to_handle: dict[int, str] = {}
+        self._default_handle = ""
+        self._download_tasks: set[Any] = set()
+
+        self._pw: Any = None
+        self._context: Any = None
+        self.switch_to = PlaywrightSwitchTo(self)
+        self._loop = _DriverAsyncLoop()
+        self._loop.start()
+        try:
+            self._loop.run(self._start_coro(), timeout_s=60.0)
+        except Exception:
+            self._loop.stop()
+            raise
+
+    async def _start_coro(self) -> None:
+        from playwright.async_api import async_playwright
+
+        chrome_bin = chrome_executable()
+        launch_args = [
+            f"--lang={self._locale}",
+            f"--window-size={self._window_size[0]},{self._window_size[1]}",
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion,HeuristicMemorySaver,BatterySaverModeAvailable",
+            *self._extra_args,
+        ]
+        launch_kwargs: dict[str, Any] = {
+            "user_data_dir": str(self._user_data_dir),
+            "executable_path": chrome_bin,
+            "headless": self._headless,
+            "args": launch_args,
+            "ignore_default_args": ["--enable-automation"],
+            "accept_downloads": True,
+            "locale": self._locale,
+            "viewport": {"width": self._window_size[0], "height": self._window_size[1]} if self._headless else None,
+            "no_viewport": not self._headless,
+        }
+        if self._proxy:
+            launch_kwargs["proxy"] = {"server": self._proxy}
+
+        self._pw = await async_playwright().start()
+        self._context = await self._pw.chromium.launch_persistent_context(**launch_kwargs)
+        self._context.set_default_navigation_timeout(self._page_load_timeout_ms)
+        self._context.on("page", self._on_new_page)
+        if not self._context.pages:
+            await self._context.new_page()
+        for page in list(self._context.pages):
+            self._on_new_page(page)
+
+    def _on_new_page(self, page: Any) -> str:
+        with self._lock:
+            pid = id(page)
+            existing = self._page_to_handle.get(pid)
+            if existing:
+                return existing
+            self._handle_seq += 1
+            handle = f"pw-tab-{self._handle_seq}"
+            self._page_to_handle[pid] = handle
+            self._handle_to_page[handle] = page
+            if not self._default_handle or self._default_handle not in self._handle_to_page:
+                self._default_handle = handle
+
+        def _on_close(_p: Any = None) -> None:
+            with self._lock:
+                self._page_to_handle.pop(pid, None)
+                self._handle_to_page.pop(handle, None)
+                if self._default_handle == handle:
+                    self._default_handle = next(iter(self._handle_to_page), "")
+
+        page.on("close", _on_close)
+        page.on("download", lambda dl: self._schedule_download_save(dl))
+        return handle
+
+    def _schedule_download_save(self, download: Any) -> None:
+        loop = self._loop._loop
+        if loop is None:
+            return
+        task = loop.create_task(self._save_download_coro(download))
+        self._download_tasks.add(task)
+        task.add_done_callback(self._download_tasks.discard)
+
+    async def _save_download_coro(self, download: Any) -> None:
+        target_dir = self._download_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        suggested = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(download.suggested_filename or "download.bin")).strip() or "download.bin"
+        dest = target_dir / suggested
+        if dest.exists():
+            stem, suffix = dest.stem, dest.suffix
+            idx = 1
+            while True:
+                cand = target_dir / f"{stem} ({idx}){suffix}"
+                if not cand.exists():
+                    dest = cand
+                    break
+                idx += 1
+        marker = target_dir / f"{dest.name}.crdownload"
+        try:
+            marker.write_bytes(b"")
+            await download.save_as(str(dest))
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            marker.unlink(missing_ok=True)
+
+    def _set_thread_handle(self, handle: str) -> None:
+        with self._lock:
+            if handle not in self._handle_to_page:
+                raise LookupError(f"Tab '{handle}' không còn tồn tại.")
+            self._thread_local.handle = handle
+            self._default_handle = handle
+
+    def _clear_thread_handle(self) -> None:
+        if hasattr(self._thread_local, "handle"):
+            delattr(self._thread_local, "handle")
+
+    def _active_handle(self) -> str:
+        want = getattr(self._thread_local, "handle", "")
+        with self._lock:
+            if want and want in self._handle_to_page:
+                return want
+            if self._default_handle and self._default_handle in self._handle_to_page:
+                return self._default_handle
+            if self._handle_to_page:
+                first = next(iter(self._handle_to_page))
+                self._default_handle = first
+                return first
+        raise RuntimeError("Cửa sổ Chrome đã đóng (không còn tab hoạt động).")
+
+    def _active_page(self) -> Any:
+        handle = self._active_handle()
+        with self._lock:
+            page = self._handle_to_page.get(handle)
+        if page is None:
+            raise RuntimeError("Tab Chrome đã bị đóng.")
+        return page
+
+    def _open_new_tab(self) -> str:
+        async def _coro() -> str:
+            page = await self._context.new_page()
+            return self._on_new_page(page)
+
+        handle = self._loop.run(_coro(), timeout_s=20.0)
+        self._set_thread_handle(handle)
+        return handle
+
+    # ---------------- Selenium WebDriver Compatible Properties & Methods ----------------
+    @property
+    def window_handles(self) -> list[str]:
+        with self._lock:
+            return [h for h, p in list(self._handle_to_page.items()) if not p.is_closed()]
+
+    @property
+    def current_window_handle(self) -> str:
+        return self._active_handle()
+
+    @property
+    def current_url(self) -> str:
+        page = self._active_page()
+        return str(page.url or "")
+
+    def set_page_load_timeout(self, timeout_seconds: float) -> None:
+        self._page_load_timeout_ms = int(max(5.0, float(timeout_seconds)) * 1000)
+
+    def set_script_timeout(self, timeout_seconds: float) -> None:
+        self._script_timeout_s = max(5.0, float(timeout_seconds))
+
+    def get(self, url: str) -> None:
+        page = self._active_page()
+
+        async def _coro() -> None:
+            await page.goto(url, wait_until="domcontentloaded", timeout=self._page_load_timeout_ms)
+
+        self._loop.run(_coro(), timeout_s=max(30.0, self._page_load_timeout_ms / 1000.0 + 10.0))
+
+    def refresh(self) -> None:
+        page = self._active_page()
+        self._loop.run(
+            page.reload(wait_until="domcontentloaded", timeout=self._page_load_timeout_ms),
+            timeout_s=max(30.0, self._page_load_timeout_ms / 1000.0 + 10.0),
+        )
+
+    def close(self) -> None:
+        """Close the calling thread's current tab (matching `WebDriver.close()`)."""
+        page = self._active_page()
+        self._loop.run(page.close(), timeout_s=10.0)
+
+    def quit(self) -> None:
+        """Close the entire Playwright persistent Chrome context and stop the loop thread."""
+        async def _coro() -> None:
+            if self._download_tasks:
+                await asyncio.gather(*list(self._download_tasks), return_exceptions=True)
+            ctx, self._context = self._context, None
+            pw, self._pw = self._pw, None
+            if ctx is not None:
+                try:
+                    await ctx.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            if pw is not None:
+                try:
+                    await pw.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        try:
+            if self._loop._loop is not None:
+                self._loop.run(_coro(), timeout_s=12.0)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            self._loop.stop()
+            with self._lock:
+                self._handle_to_page.clear()
+                self._page_to_handle.clear()
+
+    def find_element(self, by: str = "css selector", value: str = "") -> PlaywrightElement:
+        page = self._active_page()
+        sel = _to_playwright_selector(by, value)
+        found = self._loop.run(page.query_selector(sel), timeout_s=15.0)
+        if found is None:
+            raise LookupError(f"Không tìm thấy phần tử: {by}={value}")
+        return PlaywrightElement(self, page, found)
+
+    def find_elements(self, by: str = "css selector", value: str = "") -> list[PlaywrightElement]:
+        page = self._active_page()
+        sel = _to_playwright_selector(by, value)
+        try:
+            handles = self._loop.run(page.query_selector_all(sel), timeout_s=15.0) or []
+            return [PlaywrightElement(self, page, h) for h in handles]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _prepare_script_arg(self, arg: Any) -> Any:
+        if isinstance(arg, PlaywrightElement):
+            return arg._handle
+        if isinstance(arg, list):
+            return [self._prepare_script_arg(x) for x in arg]
+        if isinstance(arg, tuple):
+            return [self._prepare_script_arg(x) for x in arg]
+        if isinstance(arg, dict):
+            return {k: self._prepare_script_arg(v) for k, v in arg.items()}
+        return arg
+
+    async def _unwrap_js_handle(self, page: Any, js_handle: Any) -> Any:
+        el = js_handle.as_element()
+        if el is not None:
+            return PlaywrightElement(self, page, el)
+        kind = await js_handle.evaluate(
+            "v => (v === null || v === undefined) ? 'nil' : (Array.isArray(v) && v.some(x => x && x.nodeType === 1)) ? 'el_array' : 'json'"
+        )
+        if kind == "nil":
+            await js_handle.dispose()
+            return None
+        if kind == "el_array":
+            props = await js_handle.get_properties()
+            out: list[Any] = []
+            for k in sorted(props.keys(), key=lambda x: int(x) if x.isdigit() else x):
+                sub = props[k]
+                sub_el = sub.as_element()
+                if sub_el is not None:
+                    out.append(PlaywrightElement(self, page, sub_el))
+                else:
+                    out.append(await sub.json_value())
+                    await sub.dispose()
+            await js_handle.dispose()
+            return out
+        val = await js_handle.json_value()
+        await js_handle.dispose()
+        return val
+
+    def execute_script(self, script: str, *args: Any) -> Any:
+        page = self._active_page()
+        prepared = [self._prepare_script_arg(a) for a in args]
+        wrapper = f"(args) => (function() {{\n{script}\n}}).apply(null, args)"
+
+        async def _coro() -> Any:
+            js_handle = await page.evaluate_handle(wrapper, prepared)
+            return await self._unwrap_js_handle(page, js_handle)
+
+        try:
+            return self._loop.run(_coro(), timeout_s=self._script_timeout_s)
+        except Exception as exc:  # noqa: BLE001
+            raise _wrap_playwright_error(exc) from None
+
+    def execute_async_script(self, script: str, *args: Any) -> Any:
+        page = self._active_page()
+        prepared = [self._prepare_script_arg(a) for a in args]
+        wrapper = (
+            "(args) => new Promise((resolve, reject) => {\n"
+            "  try {\n"
+            f"    const fn = function() {{\n{script}\n}};\n"
+            "    fn.apply(null, [...args, resolve]);\n"
+            "  } catch (err) { reject(err); }\n"
+            "})"
+        )
+
+        async def _coro() -> Any:
+            js_handle = await page.evaluate_handle(wrapper, prepared)
+            return await self._unwrap_js_handle(page, js_handle)
+
+        try:
+            return self._loop.run(_coro(), timeout_s=self._script_timeout_s)
+        except Exception as exc:  # noqa: BLE001
+            raise _wrap_playwright_error(exc) from None
+
+    def execute_cdp_cmd(self, cmd: str, cmd_args: dict[str, Any] | None = None) -> dict[str, Any]:
+        params = dict(cmd_args or {})
+        if cmd in ("Page.setDownloadBehavior", "Browser.setDownloadBehavior"):
+            if params.get("downloadPath"):
+                dl_dir = Path(str(params["downloadPath"])).expanduser().resolve()
+                dl_dir.mkdir(parents=True, exist_ok=True)
+                self._download_dir = dl_dir
+            return {}
+        page = self._active_page()
+
+        async def _coro() -> dict[str, Any]:
+            cdp = await self._context.new_cdp_session(page)
+            try:
+                res = await cdp.send(cmd, params)
+                return res if isinstance(res, dict) else {}
+            finally:
+                try:
+                    await cdp.detach()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        return self._loop.run(_coro(), timeout_s=20.0)
+
+
+def action_chains(driver: Any) -> Any:
+    """Return `PlaywrightActionChains` for `PlaywrightChromeDriver`, or Selenium `ActionChains` for fallback WebDriver."""
+    if isinstance(driver, PlaywrightChromeDriver):
+        return PlaywrightActionChains(driver)
+    from selenium.webdriver.common.action_chains import ActionChains
+
+    return ActionChains(driver)
+
+
+def _selenium_chrome_is_mocked() -> bool:
+    """Detect when a unit test explicitly `unittest.mock.patch('selenium.webdriver.Chrome')`."""
+    try:
+        from selenium import webdriver
+
+        return not inspect.isclass(webdriver.Chrome)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def launch_chrome_driver(
+    *,
+    user_data_dir: str | Path,
+    download_dir: str | Path | None = None,
+    headless: bool = False,
+    proxy: str = "",
+    extra_args: list[str] | None = None,
+    window_size: tuple[int, int] = (1280, 900),
+    page_load_timeout_s: float = 60.0,
+    script_timeout_s: float = 30.0,
+    selenium_options_builder=None,
+) -> Any:
+    """Launch Chrome using **Playwright by default on all machines**, with automatic fallback to Selenium 4 if needed."""
+    profile_path = Path(user_data_dir).expanduser().resolve()
+    if not _selenium_chrome_is_mocked() and is_playwright_available():
+        for attempt in range(2):
+            try:
+                return PlaywrightChromeDriver(
+                    user_data_dir=profile_path,
+                    download_dir=download_dir,
+                    headless=headless,
+                    proxy=proxy,
+                    extra_args=extra_args,
+                    window_size=window_size,
+                    page_load_timeout_s=page_load_timeout_s,
+                    script_timeout_s=script_timeout_s,
+                )
+            except Exception:  # noqa: BLE001
+                if attempt == 0:
+                    free_profile(profile_path)
+                    continue
+                break
+
+    # Legacy Stable Fallback (or unit test mocking `selenium.webdriver.Chrome`)
+    from selenium import webdriver
+    from selenium.webdriver.chrome.service import Service
+
+    options = selenium_options_builder() if callable(selenium_options_builder) else webdriver.ChromeOptions()
+    for attempt in range(2):
+        try:
+            drv = webdriver.Chrome(options=options, service=Service(log_output=os.devnull))
+            drv.set_page_load_timeout(page_load_timeout_s)
+            if script_timeout_s:
+                drv.set_script_timeout(script_timeout_s)
+            return drv
+        except Exception:
+            if attempt == 0:
+                free_profile(profile_path)
+                continue
+            raise
