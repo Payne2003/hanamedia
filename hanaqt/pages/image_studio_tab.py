@@ -189,6 +189,10 @@ class ImageStudioTab(QWidget):
         splitter.addWidget(center_w)
         splitter.addWidget(right_w)
         splitter.setSizes([310, 520, 320])
+
+        from .automation_panel import AutomationEnginePanel
+        self.automation_panel = AutomationEnginePanel(self.page, kind="image", collapsed_by_default=True)
+        root.addWidget(self.automation_panel)
         root.addWidget(splitter, 1)
 
         i18n.languageChanged.connect(self.retranslate_ui)
@@ -202,6 +206,7 @@ class ImageStudioTab(QWidget):
 
     def load_all(self):
         self.page.call(lambda: self.api.get("/api/image-studio/capabilities"), self._on_caps, quiet=True)
+        self.automation_panel.refresh_status()
         self.refresh_gallery()
 
     def _on_caps(self, data):

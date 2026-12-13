@@ -253,19 +253,16 @@ class GeminiQtUiTests(unittest.TestCase):
 
         win = FakeWindow()
         ag = AgentsPage(win)
-        self.assertGreaterEqual(ag.script_studio_tab.provider_cb.findData("claude_cli"), 0)
-        self.assertGreaterEqual(ag.script_studio_tab.provider_cb.findData("codex_cli"), 0)
-        self.assertGreaterEqual(ag.script_studio_tab.provider_cb.findData("gemini_cli"), 0)
+        self.assertFalse(hasattr(ag, "script_studio_tab"))
+        self.assertFalse(hasattr(ag, "studio_tabs"))
+        self.assertTrue(hasattr(ag, "ol_gemini"))
+        self.assertTrue(hasattr(ag, "run_gemini"))
 
         ref = ReferencesPage(win)
         self.assertGreaterEqual(ref.qc_provider.findData("gemini_cli"), 0)
 
         st = SettingsPage(win)
         self.assertGreaterEqual(st.review_provider.findData("gemini_cli"), 0)
-
-        ag = AgentsPage(win)
-        self.assertTrue(hasattr(ag, "ol_gemini"))
-        self.assertTrue(hasattr(ag, "run_gemini"))
 
         sk = SkillsPage(win)
         combo = engine_combo()

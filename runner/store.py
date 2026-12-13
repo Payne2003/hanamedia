@@ -228,9 +228,10 @@ class Store:
         self.training = MuseTraining(self)
         self.media = MediaLibrary(self)
         with self.connect() as db:
-            from .db_schema import ensure_script_studio_tables, ensure_version
-            ensure_script_studio_tables(db)
-            ensure_version(db, "studio", 5, "HanaMedia Content Studio schema (script_studio+jobs+failover+accounts+media+characters+references+review)")
+            from .automation.schema import ensure_automation_v2_tables
+            from .db_schema import ensure_version
+            ensure_automation_v2_tables(db)
+            ensure_version(db, "studio", 6, "HanaMedia Hybrid Automation Engine V2.0 schema")
         self.cleanup_images()
         self.media.purge_hidden()
 
