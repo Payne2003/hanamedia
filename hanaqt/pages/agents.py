@@ -534,17 +534,6 @@ class AgentsPage(Page):
             valid_accounts = {a.get("id") for a in (state.get("accounts") or []) if a.get("id")}
             if opts.get("account_id") and valid_accounts and opts["account_id"] not in valid_accounts:
                 opts["account_id"] = None
-            scene_ids, chars, note = None, 0, ""
-            # Mọi kết quả đều thành dự án có Scene ID (Reference Studio cần cả cảnh không có nhân vật).
-            try:
-                c = self.api.post("/api/claude/characters", {"path": path})
-                scene_ids, chars = c.get("scene_ids"), c.get("characters") or 0
-                imported = ((c.get("images") or {}).get("imported")) or []
-                if imported:
-                    note = f" Workflow đã tạo ảnh tham chiếu cho {len(imported)} nhân vật ({', '.join(imported)})."
-            except Exception as error:  # noqa: BLE001 - giống bản web: báo lỗi rồi vẫn đưa prompt vào
-                note = f" Chưa tạo được dự án cảnh / nhân vật: {error}"
-
             def enqueue_all(use_batch, use_opts):
                 for start in range(0, len(prompts), 200):
                     group = prompts[start:start + 200]
@@ -553,8 +542,7 @@ class AgentsPage(Page):
                     self.api.post("/api/jobs", {"prompts": group, "cost": cost, "mode": "text", "batch": use_batch, "append": start,
                                                 "more": start + 200 < len(prompts), "images": group_images,
                                                 "sources": ["claude:" + str(r.get("name")) for _ in group],
-                                                "scene_ids": [(scene_ids[start + i] if scene_ids and start + i < len(scene_ids) else None)
-                                                              for i in range(len(group))],
+                                                "scene_ids": [None for _ in group],
                                                 "options": use_opts})
 
             try:
@@ -569,13 +557,13 @@ class AgentsPage(Page):
                 else:
                     raise
             self.api.post("/api/claude/mark", {"signature": r.get("signature"), "folder_key": r.get("folder_key")})
-            return len(prompts), r.get("name"), chars, note
+            return len(prompts), r.get("name")
 
         def ok(res):
             self.importing.discard(sig)
-            n, name, chars, note = res
+            n, name = res
             self.toast(f"{'Workflow xong · đã tự ' if auto else 'Đã '}đưa {n} prompt của \"{name}\" vào hàng đợi Studio, đúng thứ tự cảnh. "
-                       "Bấm ▶ Chạy để tạo video." + (f" Có {chars} nhân vật cần ảnh tham chiếu." if chars else "") + note)
+                       "Bấm ▶ Chạy để tạo video.")
             self.claude_call("/api/claude/status")
             self.window.refresh()
 

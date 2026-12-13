@@ -19,21 +19,21 @@ LESSONS = "workflows/universal/lessons.md"
 
 # Bản cũ (chưa sửa tay) của các kỹ năng đã nâng cấp: sha256 16 ký tự đầu. File trên máy trùng bản cũ thì tool thay bằng bản mới.
 UPGRADES = {
-    f"{CONDUCTOR}/SKILL.md": ("1ace46fa19b76644", "c55b238635204502"),
-    f"{ASSETS}/SKILL.md": ("63dbcef80ac2238b",),
+    f"{CONDUCTOR}/SKILL.md": ("1ace46fa19b76644", "c55b238635204502", "da66a2488a539696"),
+    f"{ASSETS}/SKILL.md": ("63dbcef80ac2238b", "7995b9f7cbf519af"),
     f"{PROMPTS}/SKILL.md": ("4a2bf5c63d30d731",),  # prompt «SCENE n | Duration…» cũ → kiểu đơn giản
 }
 REFERENCE_RULE = (
-    "- ẢNH THAM CHIẾU (bắt buộc): với MỌI mục trong characters[] (nhân vật, đồ vật, bối cảnh cần nhất quán) tạo một ảnh nền "
-    "trơn bằng công cụ tạo ảnh bạn có, lưu output/<ten-ngan>/anh-tham-chieu/<CODE>.png (tên file = đúng code) và ghi đường dẫn "
-    "tương đối vào characters[].image trong hanamedia_<ten-ngan>.json. Tool HanaMedia tự lấy ảnh, duyệt làm ảnh Master và gắn vào "
-    "mọi cảnh có nhân vật đó. Không tạo được ảnh thì vẫn ghi image_prompt cho từng mục.")
+    "- CHỈ TẠO PROMPT, KHÔNG TẠO ẢNH THAM CHIẾU (bắt buộc): Workflow CHỈ phân tích và xuất prompt văn bản "
+    "(scenes[].prompt và mô tả nhân vật dạng chữ trong characters[]). TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG gọi công cụ "
+    "tạo ảnh (AI/MCP/API), KHÔNG dùng Python/Pillow/FFmpeg/ImageMagick vẽ hay cắt xuất file ảnh (.png, .jpg, .webp) và "
+    "KHÔNG tạo thư mục anh-tham-chieu/ trong output/.")
 
 WORKFLOW = {
     "name": "Universal", "builtin": True,
     "command": f"Chạy {CONDUCTOR}",
     "description": "Video tham chiếu + kịch bản/chủ đề → phân tích → khóa phong cách → kịch bản cảnh → nhân vật & asset → "
-                   "prompt → Muse → QC. Báo lỗi video thì AI tự nâng cấp kỹ năng.",
+                   "chỉ xuất prompt (không tạo ảnh) → Muse → QC.",
     "agents": {
         "conductor": {"name": "Master Agent", "role": "Điều phối 8 module", "skill": CONDUCTOR},
         "analyst": {"name": "Agent 1", "role": "Phân tích video & phong cách", "skill": ANALYZER},
@@ -59,7 +59,7 @@ Luật nào trùng ý thì gộp lại, không để file dài vô tận (tối 
 
 CONDUCTOR_SKILL = f'''---
 name: "{CONDUCTOR}"
-description: "Điều phối workflow Universal: video tham chiếu + kịch bản/chủ đề trong input/ → 8 module → hanamedia_<ten>.json cho tool HanaMedia (Studio · Muse)."
+description: "Điều phối workflow Universal: video tham chiếu + kịch bản/chủ đề trong input/ → 8 module → chỉ xuất prompt hanamedia_<ten>.json (không tạo ảnh) cho tool HanaMedia (Studio · Muse)."
 ---
 # Universal — điều phối 8 module
 
@@ -75,8 +75,8 @@ description: "Điều phối workflow Universal: video tham chiếu + kịch b�
 1. **{ANALYZER}** (Module 01) → `output/<ten-ngan>/phan-tich_<ten-ngan>.md`: timeline, cảnh, chuyển động, nguồn bằng chứng.
 2. **{STYLE}** (Module 02) → `style-master.json`: phong cách đã khóa + luật cấm + độ tin cậy.
 3. **{PLANNER}** (Module 03) → `kich-ban-canh.json`: danh sách cảnh có mã SCENE_001…, mục đích, số giây.
-4. **{ASSETS}** (Module 04) → `nhan-vat.json`: nhân vật / đồ vật / bối cảnh có mã cố định + cảnh nào dùng nhân vật nào.
-5. **{ROUTER}** (Module 05) → gắn nhãn từng cảnh: dễ / có nhân vật cần ảnh tham chiếu / cảnh khó.
+4. **{ASSETS}** (Module 04) → `nhan-vat.json`: nhân vật / đồ vật / bối cảnh có mã cố định + mô tả ngoại hình cố định bằng chữ.
+5. **{ROUTER}** (Module 05) → gắn nhãn từng cảnh: dễ / có nhân vật / cảnh khó.
 6. **{PROMPTS}** (Module 06) → prompt từng cảnh đã kiểm tra.
 7. **Module 07 — Renderer = tool HanaMedia**: tool tự đưa prompt vào Studio và tạo video trên Muse. Không tự gọi Muse.
 8. **{QC}** (Module 08) → `bao-cao-qc.md` khi có video để kiểm (người dùng gửi lại), hoặc kiểm prompt trước khi xuất.
@@ -87,20 +87,12 @@ Ghi `output/<ten-ngan>/hanamedia_<ten-ngan>.json`:
 {{
   "video": "<ten-ngan>.mp4", "duration": 120.5, "character": "tên chính (tiếng Việt)",
   "style": "một câu tóm tắt phong cách đã khóa",
-  "characters": [{{"code": "LEOPARD_MOTHER", "name": "Báo mẹ", "description": "ngoại hình CỐ ĐỊNH, đủ để vẽ lại",
-                   "image_prompt": "prompt tạo ảnh tham chiếu, nền trơn", "image": "anh-tham-chieu/LEOPARD_MOTHER.png"}}],
+  "characters": [{{"code": "LEOPARD_MOTHER", "name": "Báo mẹ", "description": "ngoại hình CỐ ĐỊNH, đủ chi tiết để mô tả nhất quán trong từng prompt"}}],
   "scenes": [{{"scene": 1, "duration": 8, "prompt": "…", "characters": ["LEOPARD_MOTHER"], "route": "character|easy|hard"}}]
 }}
 ```
-- `characters[].code`: IN HOA, dấu gạch dưới, duy nhất, dùng đúng mã này trong prompt và trong `scenes[].characters`.
-- `characters[]` gồm MỌI thứ cần giữ nhất quán bằng ảnh tham chiếu: nhân vật, đồ vật quan trọng, bối cảnh đặc trưng.
-- **Ảnh tham chiếu (BẮT BUỘC làm):** tạo cho mỗi mục một ảnh (nền trơn, thấy rõ toàn thân / toàn cảnh, đúng `description`)
-  bằng công cụ tạo ảnh mà bạn có (Codex / Claude / MCP tạo ảnh). Lưu vào `output/<ten-ngan>/anh-tham-chieu/<CODE>.png`
-  (tên file = đúng `code`) và ghi đường dẫn tương đối vào `characters[].image`. **Tool HanaMedia tự lấy các ảnh này,
-  duyệt làm ảnh Master rồi gắn vào mọi cảnh có nhân vật đó** — bạn không cần làm gì thêm. Không tạo được ảnh thì vẫn ghi
-  `image_prompt`: tool hiện nút «Chép prompt ảnh» và «Nhập ảnh từ thư mục» để người dùng tự tạo.
-- Cảnh nào có nhân vật xuất hiện thì BẮT BUỘC liệt kê mã trong `scenes[].characters` — tool dựa vào đây để báo bạn cần
-  ảnh tham chiếu nào và CHẶN chạy cảnh nếu nhân vật chưa có ảnh.
+- `characters[].code`: IN HOA, dấu gạch dưới, duy nhất, dùng để đối chiếu mô tả ngoại hình nhất quán xuyên suốt các cảnh.
+- **CHỈ TẠO PROMPT — KHÔNG TẠO ẢNH (bắt buộc):** Workflow CHỈ phân tích và xuất prompt văn bản (`scenes[].prompt`). Tuyệt đối KHÔNG gọi công cụ tạo ảnh (Codex / Claude / MCP / API), KHÔNG chạy script Python/Pillow/FFmpeg vẽ hay cắt xuất file ảnh (`.png`, `.jpg`, `.webp`) và KHÔNG tạo thư mục `anh-tham-chieu/` trong `output/<ten-ngan>/`.
 - Ghi tiến độ vào `output/_status/universal.json` mỗi khi chuyển module.
 - Không hỏi lại người dùng giữa chừng. Không sửa / xóa video trong `input/`.
 '''
@@ -148,18 +140,15 @@ Tổng thời lượng bám sát video tham chiếu hoặc yêu cầu trong brie
 
 ASSETS_SKILL = f'''---
 name: "{ASSETS}"
-description: "Module 04 — Nhân vật, đồ vật, bối cảnh có mã cố định; cảnh nào dùng nhân vật nào (để tool báo ảnh tham chiếu cần có)."
+description: "Module 04 — Hồ sơ chữ cố định cho nhân vật, đồ vật, bối cảnh để khóa ngoại hình nhất quán trong từng prompt video (không tạo ảnh)."
 ---
 # Module 04 — Universal Asset Master
 
 Đọc `{LESSONS}`. Lập `nhan-vat.json`:
-- `characters[]`: `code` (IN HOA_GẠCH_DƯỚI, duy nhất), `name`, `description` (ngoại hình CỐ ĐỊNH: màu, kích cỡ, dấu hiệu
-  nhận dạng — đủ để một họa sĩ vẽ lại giống hệt), `image_prompt` (prompt tạo ảnh tham chiếu chuẩn, nền trơn).
+- `characters[]`: `code` (IN HOA_GẠCH_DƯỚI, duy nhất), `name`, `description` (ngoại hình CỐ ĐỊNH bằng chữ: màu, kích cỡ, trang phục, dấu hiệu nhận dạng — đủ chi tiết để nhúng nhất quán vào prompt từng cảnh).
 - `props[]` và `locations[]` tương tự nếu cần giữ nhất quán.
 - `scene_map`: với MỖI cảnh, danh sách `code` nhân vật xuất hiện (chỉ nhân vật có mặt trong khung).
-**Ảnh tham chiếu:** tạo ảnh cho từng mục trong `characters[]` / `props[]` / `locations[]` bằng công cụ tạo ảnh bạn có, lưu
-`output/<ten-ngan>/anh-tham-chieu/<CODE>.png` (tên file = `code`), ghi `image` (đường dẫn tương đối) vào `hanamedia_<ten>.json`.
-Tool HanaMedia tự lấy ảnh, duyệt làm Master và gắn vào mọi cảnh có nhân vật đó. Không tạo được ảnh thì giữ `image_prompt`.
+- **CHỈ TẠO HỒ SƠ CHỮ & PROMPT — KHÔNG TẠO ẢNH:** Tuyệt đối KHÔNG gọi công cụ tạo ảnh, KHÔNG vẽ hay cắt xuất bất kỳ file ảnh (`.png`, `.jpg`, `.webp`) hay thư mục `anh-tham-chieu/` nào.
 Số nhân vật mỗi cảnh phải khớp đúng số nhân vật thấy trong cảnh (lỗi hay gặp: thừa / thiếu con vật hoặc người).
 '''
 

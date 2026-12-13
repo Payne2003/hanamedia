@@ -205,5 +205,65 @@ class StreamTests(unittest.TestCase):
         self.assertIsNone(codex_line('{"type":"turn.started"}'))
 
 
+class PromptOnlyWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        base = Path(self.temp.name)
+        self.home = base / "HanaMedia"
+        self.fake_user = base / "user"
+        self.fake_user.mkdir()
+        self.patch = mock.patch("pathlib.Path.home", return_value=self.fake_user)
+        self.patch.start()
+        self.flows = Workflows(lambda: self.home)
+
+    def tearDown(self):
+        self.patch.stop()
+        self.temp.cleanup()
+
+    def test_all_builtin_and_custom_workflows_enforce_prompt_only_no_images(self):
+        self.flows.list()
+        self.flows.save({"name": "Custom Review", "command": "Chạy custom"})
+        for slug in ("wildlife", "universal", "kich-ban", "thoai-phim", "custom-review"):
+            run_prompt = self.flows.prompt(slug, "run")
+            self.assertIn("CHỈ TẠO PROMPT — KHÔNG TẠO ẢNH", run_prompt, slug)
+            self.assertIn("KHÔNG tạo thư mục anh-tham-chieu/", run_prompt, slug)
+            self.assertNotIn("tạo một ảnh nền trơn bằng công cụ tạo ảnh bạn có", run_prompt, slug)
+
+        # AGENTS.md template enforces prompt-only
+        from runner import claude_bridge
+        self.assertIn("CHỈ TẠO PROMPT", claude_bridge.AGENTS_TEXT)
+        self.assertNotIn("có nhân vật cố định thì lưu ảnh tham chiếu vào output/<tên-video>/anh-tham-chieu/", claude_bridge.AGENTS_TEXT)
+
+    def test_legacy_skills_with_managed_blocks_auto_upgrade_to_prompt_only_and_stay_idempotent(self):
+        import hashlib
+        from runner import universal_skills as upack
+        from runner.skillcenter.v3.workflow_bridge import upgrade_workflow_skills
+
+        self.flows.list()
+        conductor = self.home / "workflows" / "universal" / "skills" / upack.CONDUCTOR / "SKILL.md"
+        old_base = "legacy base before prompt-only"
+        old_hash = hashlib.sha256(old_base.encode("utf-8")).hexdigest()[:16]
+        old_with_managed = (
+            old_base
+            + "\n\n<!-- HANAMEDIA:skill-v3:universal-video-workflow v3.1.0 BEGIN -->\n"
+            + "old v3 block mentioning sharpest frame\n"
+            + "<!-- HANAMEDIA:skill-v3:universal-video-workflow END -->\n"
+        )
+        conductor.write_text(old_with_managed, encoding="utf-8")
+        marker = self.home / "workflows" / "universal" / ".builtin"
+        marker.write_text("2", encoding="utf-8")
+
+        with mock.patch.dict(upack.UPGRADES, {f"{upack.CONDUCTOR}/SKILL.md": (old_hash,)}):
+            self.flows.refresh_all()
+
+        upgraded_text = conductor.read_text(encoding="utf-8")
+        self.assertIn("CHỈ TẠO PROMPT — KHÔNG TẠO ẢNH", upgraded_text)
+        self.assertIn("Prompt-Only Output", upgraded_text)
+        self.assertNotIn("legacy base before prompt-only", upgraded_text)
+
+        # Second V3 upgrade pass must be 100% idempotent (0 files rewritten)
+        self.assertEqual(upgrade_workflow_skills(self.flows, "universal"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

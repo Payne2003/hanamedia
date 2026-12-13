@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import simple_prompt
 
-VERSION = 8
+VERSION = 9
 MARK = "HANAMEDIA:action-analysis"
 
 
@@ -32,7 +32,7 @@ Khi nhận tờ ảnh (`sheets/sNN.jpg`, ảnh lưới storyboard hoặc `sheet_
    - **Ảnh 1 (Khởi đầu / Initial State):** Đếm chính xác số lượng chủ thể, nhận diện ngoại hình/màu lông/trang phục/đặc điểm riêng, vị trí trong khung, tư thế, biểu cảm, bối cảnh (địa hình, vật thể, ánh sáng, thời điểm trong ngày).
    - **Ảnh 2 (Diễn biến & Tương tác / Action Beat):** Quan sát rõ dịch chuyển cơ thể/bộ phận nào, hướng di chuyển (trái→phải, lao về máy, bật lên...), điểm tiếp xúc vật lý (phân biệt rõ *tiến tới* < *chạm* < *bắt giữ*, bị che khuất thì không bịa), suy luận chuyển động camera từ độ dịch chuyển hậu cảnh (đứng yên / lia theo / bám sát / đẩy máy).
    - **Ảnh 3 (Kết thúc & Phản ứng / Final State):** Trạng thái kết thúc của chủ thể, phản ứng của đối tượng và môi trường (bụi bay, nước bắn, cỏ rạp, ánh sáng đổi), giữ móc nối liên tục sang cụm 3 ảnh liền sau.
-3. **Chọn Ảnh tham chiếu (Reference Image):** Khi xuất JSON có trường ảnh tham chiếu cho Studio, chọn khung sắc nét và rõ chủ thể nhất trong 3 ảnh của cụm đó (không bị nhòe chuyển động).
+3. **Chỉ tạo Prompt — Tuyệt đối KHÔNG tạo ảnh:** Chỉ đọc và phân tích tờ ảnh có sẵn để viết prompt văn bản chi tiết; TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG vẽ hay cắt xuất lưu bất kỳ file ảnh (`.png`, `.jpg`, `.webp`) hoặc thư mục `anh-tham-chieu/` nào vào `output/`.
 4. **Viết Prompt tạo video chi tiết (kết hợp chuẩn bản cũ + Prompt Engineering V4.0):**
    - Giữ trọn phong cách, cấu trúc file và quy tắc chuyên môn của skill bản cũ; mỗi cụm 3 ảnh viết thành **1 prompt tiếng Anh chi tiết, giàu hình ảnh, tự nhiên**:
      - **Câu mở bối cảnh:** Chủ thể cụ thể + ngoại hình/số lượng + môi trường chi tiết + cỡ cảnh + góc quay/chuyển động camera + ánh sáng tự nhiên & chất phim.

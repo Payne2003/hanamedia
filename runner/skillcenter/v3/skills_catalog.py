@@ -899,7 +899,7 @@ Checks:
    - Frame 1 (Initial State): Count exact subjects, inspect species/appearance/clothing/markings, screen positions, posture, facial expression, environment details, shot size, and lighting.
    - Frame 2 (Action & Physical Interaction): Trace exact body-part motion, travel direction (left-to-right, toward camera, leaping upward), contact certainty (distinguish approaching < touching < gripping; never fabricate occluded contact), and infer camera motion from background parallax (static, pan, tracking, dolly/push-in).
    - Frame 3 (Outcome & Environmental Reaction): Capture final posture, target reaction, secondary physics (dust clouds, water spray, bent grass, shifting light), and continuity bridge into the next 3-frame group.
-   - Best Reference Frame: When outputting JSON with reference image paths for Studio, pick the sharpest, least motion-blurred frame among the 3 cells that clearly shows the main subject.
+   - Prompt-Only Output (No Image Generation): Workflows MUST ONLY produce text prompts/scripts; NEVER generate, draw, crop, or save image files (`.png`, `.jpg`, `.webp`) or `anh-tham-chieu/` folders into `output/`.
 3. Exact 1-to-1 Completeness & Detailed Natural Prompt Output:
    - Total generated prompts MUST equal the exact number of non-empty 3-frame groups across all sheets.
    - Combine the domain rules of the active workflow skill with a rich, natural English Simple Prompt:
@@ -910,7 +910,7 @@ Checks:
                 "Inspect all contact sheet image(s) in `sheets/` (and `sheet_matrix_manifest.json` if present) directly via CLI Vision.",
                 "Traverse every row left-to-right in groups of 3 consecutive frames (cols 1–3, cols 4–6, next row...), skipping only all-black trailing groups.",
                 "Deeply analyze Frame 1 (Initial State), Frame 2 (Action & Camera), and Frame 3 (Outcome & Reaction) for each 3-frame group while maintaining continuity with the previous group.",
-                "Synthesize 1 detailed English video prompt per 3-frame group (combining existing workflow rules + 3-Image Matrix deep visual cues) and select the sharpest frame when attaching a reference image.",
+                "Synthesize 1 detailed English video prompt per 3-frame group (combining existing workflow rules + 3-Image Matrix deep visual cues) — text prompts ONLY, never generating or cropping/saving image files.",
                 "Export `hanamedia_<slug>.json` and `<slug>_prompts.txt` into `output/` (Unreviewed) for HanaMedia Script Review.",
             ],
             "examples": [
@@ -931,6 +931,7 @@ Checks:
                 "Each prompt must trace observable details from Frame 1 -> Frame 2 -> Frame 3 without fabricating occluded actions.",
                 "Prompts must be clean English without SCENE/Duration/Setting:/Camera:/Action:/| labels.",
                 "Never fabricate placeholder prompts when visual evidence is missing.",
+                "Workflows must output prompts/scripts only — never generate, draw, crop, or export image files into output/.",
             ],
             "quality_rubric": {"matrix_completeness": 30, "visual_accuracy": 30, "action_progression": 20, "continuity": 20},
             "dependencies": ["video-analysis-v3", "prompt-engineering-v4"],
@@ -940,7 +941,7 @@ Checks:
             ],
             "changelog": [
                 {"version": "3.0.0", "date": "2026-12-11", "note": "Added Contact Sheet Matrix 3-frames-per-prompt skill V3.0", "by": "HanaMedia"},
-                {"version": "4.1.0", "date": "2026-12-12", "note": "Upgraded to Deep 3-Image Matrix Analysis (Frame 1->2->3 detail, camera parallax, sharpest ref frame) for CLI workflows", "by": "HanaMedia"},
+                {"version": "4.1.0", "date": "2026-12-12", "note": "Upgraded to Deep 3-Image Matrix Analysis (Frame 1->2->3 detail, camera parallax, prompt-only output) for CLI workflows", "by": "HanaMedia"},
             ],
         },
     ]
@@ -953,8 +954,8 @@ Checks:
         "- Deeply analyze each 3-frame group before writing: Frame 1 (subject count/appearance, posture, setting, lighting) -> "
         "Frame 2 (exact physical movement, contact certainty, camera motion from background parallax) -> "
         "Frame 3 (outcome, environmental reaction, continuity handoff to the next group).\n"
-        "- Preserve 100% of this skill's core rules above while producing 1 detailed natural English video prompt per 3-frame group (no forbidden SCENE/Duration/Camera: header tags), "
-        "selecting the sharpest frame in the group if a reference image is attached, and saving output to `output/` (Unreviewed)."
+        "- Preserve 100% of this skill's core rules above while producing 1 detailed natural English video prompt per 3-frame group (no forbidden SCENE/Duration/Camera: header tags). "
+        "Workflows MUST ONLY output text prompts/scripts into `output/` (Unreviewed) — NEVER generate, draw, crop, or save image files (`.png`, `.jpg`, `.webp`) or `anh-tham-chieu/` folders."
     )
     for sk in skills:
         if sk["skill_id"] == "sheet-matrix-prompt-v3":

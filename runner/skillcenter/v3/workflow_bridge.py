@@ -212,10 +212,10 @@ def upgrade_workflow_skills(workflows, slug: str, stop_event=None) -> int:
         need_ver_bump = _parse_ver(cur_ver) < _parse_ver(target_ver)
         effective_ver = target_ver if need_ver_bump else cur_ver
 
-        # Snapshot pre-upgrade version (e.g. 1.0.0 / 1.1.0) into Registry version history before mutating
         skill_id = f"{slug}/{name}"
         existing_text = skill_md.read_text(encoding="utf-8", errors="replace")
-        has_block = f"<!-- {V3_MARK}:{name} v{effective_ver} BEGIN -->" in existing_text
+        expected_block = _build_managed_v3_block(name, effective_ver, v3_ids).strip()
+        has_block = expected_block in existing_text
         if not need_ver_bump and has_block:
             continue
 

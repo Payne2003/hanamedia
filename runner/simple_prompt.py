@@ -120,8 +120,7 @@ Ví dụ prompt đúng (theo thứ tự: rượt đuổi / chạy trốn, rượ
 - {EXAMPLE_HUNT}
 - {EXAMPLE_CALM}
 
-Ảnh tham chiếu của cảnh (nếu kỹ năng có ghi `image_prompt` / ảnh cảnh) cũng viết y như vậy, mở đầu bằng «Create one single reference
-image combining all beats in one image,» rồi đến câu bối cảnh và «1. … 2. …».
+CHỈ tạo prompt văn bản cho các cảnh; TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG gọi công cụ tạo ảnh, KHÔNG chạy script vẽ hay cắt xuất file ảnh (.png, .jpg, .webp) và KHÔNG tạo thư mục anh-tham-chieu/.
 
 Tự kiểm trước khi ghi file: prompt nào còn «SCENE», «Duration», dấu «|» hoặc nhãn «Xxx:» là SAI → viết lại cho đúng kiểu trên."""
 
