@@ -50,8 +50,9 @@ SYSTEM_PROMPT = (
     "OUTPUT FORMAT (HanaMedia Simple Prompt — MUST FOLLOW STRICTLY):\n"
     "- Write ONE vivid, natural English prompt:\n"
     "  [One concise context sentence: exact subject(s) & count, setting, shot size & camera motion, realistic documentary/cinematic natural lighting, no color cast.] "
-    "1. [Clear opening action from Frame 1.] 2. [Clear kinetic transition from Frame 2.] 3. [Clear climax/reaction from Frame 3.]\n"
-    "- STRICTLY FORBIDDEN in `prompt`: NO 'SCENE 1', NO 'Duration:', NO 'Setting:', NO 'Camera:', NO 'Action:', NO 'Style:', NO '|' pipes.\n"
+    "1. [Clear opening action from Frame 1.] 2. [Clear kinetic transition from Frame 2.] 3. [Clear climax/reaction from Frame 3.] "
+    "Aspect ratio <16:9|9:16|1:1>, duration <N> seconds.\n"
+    "- STRICTLY FORBIDDEN in `prompt`: NO 'SCENE 1', NO 'Setting:', NO 'Camera:', NO 'Action:', NO 'Style:', NO '|' pipes.\n"
     "- Return ONLY valid JSON:\n"
     "  {\"prompt\": \"...\", \"best_ref_frame\": 1, \"subject\": \"...\", \"action_summary\": \"...\", \"camera\": \"...\"}"
 )
@@ -361,8 +362,9 @@ def build_pack_matrix_manifest(
     sheet_scenes: int = 14,
     frames_per_prompt: int = 3,
     cols: int = 6,
+    aspect: str = "16:9",
 ) -> dict[str, Any]:
-    """Generate `sheet_matrix_manifest.json` inside `input/<name>_pack/` so Agents know the exact 3-image matrix."""
+    """Generate `sheet_matrix_manifest.json` inside `input/<name>_pack/` so Agents know the exact 3-image matrix & video specs."""
     groups: list[dict[str, Any]] = []
     for idx, (start, end) in enumerate(shots):
         sheet_num, offset = divmod(idx, sheet_scenes)
@@ -380,11 +382,13 @@ def build_pack_matrix_manifest(
             "label": f"{sname} · Hàng {row_idx + 1} · Ô {c_start}–{c_end}",
             "start_sec": round(float(start), 3),
             "end_sec": round(float(end), 3),
+            "aspect": aspect or "16:9",
             "duration": round(max(1.0, float(end) - float(start)), 1),
         })
     return {
         "schema_version": "1.0",
         "rule": f"{frames_per_prompt}_frames_per_prompt",
+        "aspect": aspect or "16:9",
         "cols": cols,
         "frames_per_prompt": frames_per_prompt,
         "total_groups": len(groups),
@@ -392,8 +396,15 @@ def build_pack_matrix_manifest(
     }
 
 
-def _clean_generated_prompt(raw_text: str, parsed: dict[str, Any]) -> tuple[str, str, str, int]:
+def _clean_generated_prompt(
+    raw_text: str,
+    parsed: dict[str, Any],
+    *,
+    aspect: str = "16:9",
+    duration: float = 0,
+) -> tuple[str, str, str, int]:
     """Extract & sanitize the video prompt + best reference frame index (1/2/3) per HanaMedia simple_prompt rules."""
+    from .store import ensure_prompt_video_spec
     prompt_val = ""
     subject_val = ""
     summary_val = ""
@@ -434,6 +445,7 @@ def _clean_generated_prompt(raw_text: str, parsed: dict[str, Any]) -> tuple[str,
     prompt_val = re.sub(r"\s+", " ", prompt_val).strip()
     if prompt_val:
         prompt_val = simple_prompt.apply_style(prompt_val)
+        prompt_val = ensure_prompt_video_spec(prompt_val, aspect=aspect, duration=duration)
         prompt_val = simple_prompt.english(prompt_val)
     return prompt_val, subject_val, summary_val, best_frame
 
@@ -720,9 +732,19 @@ class SheetMatrixManager:
                             provider_override=chosen_provider,
                         )
                         if resp.get("ok"):
+                            pack_aspect = "16:9"
+                            if manifest.get("pack_dir"):
+                                try:
+                                    vspec = json.loads((Path(manifest["pack_dir"]) / "video_spec.json").read_text(encoding="utf-8"))
+                                    if isinstance(vspec, dict) and vspec.get("aspect"):
+                                        pack_aspect = str(vspec["aspect"])
+                                except (OSError, ValueError):
+                                    pass
                             prompt_text, subject, summary, best_frame = _clean_generated_prompt(
                                 str(resp.get("content") or ""),
                                 resp.get("parsed") if isinstance(resp.get("parsed"), dict) else {},
+                                aspect=pack_aspect,
+                                duration=float(group.get("duration") or 8),
                             )
                             if prompt_text:
                                 break

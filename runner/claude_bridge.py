@@ -52,7 +52,8 @@ Dành cho Claude hoặc Codex khi được yêu cầu "Chạy hanamedia-wildlife
   KHÔNG tạo thêm thư mục thừa bên ngoài input/ và output/<ten-ngan>/.
 - CHỈ TẠO PROMPT — KHÔNG TẠO ẢNH: Các workflow CHỈ phân tích video / tờ ảnh và xuất prompt văn bản (.json, .txt, .md, .srt).
   TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG gọi công cụ tạo ảnh (AI/MCP/API), KHÔNG chạy Python/Pillow/FFmpeg/ImageMagick để vẽ hay cắt xuất file ảnh (.png, .jpg, .webp) và KHÔNG tạo thư mục anh-tham-chieu/ trong output/.
-- hanamedia_<ten-ngan>.json: mỗi cảnh trong "scenes" PHẢI có "scene", "duration" (số giây) và "prompt" (tiếng Anh).
+- hanamedia_<ten-ngan>.json: ghi rõ "aspect" (tỷ lệ khung hình video gốc từ input/<ten-ngan>_pack/video_spec.json, vd "16:9" hoặc "9:16") và mỗi cảnh trong "scenes" PHẢI có "scene", "aspect", "duration" (số giây) và "prompt" (tiếng Anh).
+- THÔNG SỐ VIDEO TRONG TỪNG PROMPT (bắt buộc): Cuối mỗi prompt (cả trong JSON và file .txt) PHẢI ghi kèm tỷ lệ khung hình và thời lượng theo mẫu tiếng Anh tự nhiên: «Aspect ratio <16:9|9:16|1:1>, duration <số> seconds.» (ví dụ: «Aspect ratio 16:9, duration 8 seconds.»).
 - Cảnh khó (hai con áp sát / giao nhau / bị che / chưa rõ chủ thể, hướng, kết quả tiếp xúc): XIN XEM KỸ, đừng đoán. Đọc
   input/<ten-ngan>_pack/REVIEW.md: ghi review_request.json → HanaMedia trích dải khung liên tiếp (ảnh lớn có giây thật) vào
   review/ + review_status.json → bạn ghi review_conclusions.json (kèm mức chắc chắn). Phân biệt "lao về phía" / "chạm" / "bắt
@@ -531,13 +532,25 @@ def build_pack(source, target, cuts, duration, stop=None, status=lambda text: No
                      + f"\t{motion_label(mean)}")
     (target / "motion.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     from .sheet_matrix import build_pack_matrix_manifest
+    try:
+        vinfo = video.probe(source)
+        vw, vh = int(vinfo.get("width") or 0), int(vinfo.get("height") or 0)
+        vaspect = video.detect_aspect(vw, vh)
+    except Exception:
+        vw, vh, vaspect = 0, 0, "16:9"
+    (target / "video_spec.json").write_text(
+        json.dumps({"width": vw, "height": vh, "aspect": vaspect, "duration": round(float(duration), 2)}, ensure_ascii=False, indent=1),
+        encoding="utf-8",
+        newline="\n",
+    )
     (target / "sheet_matrix_manifest.json").write_text(
-        json.dumps(build_pack_matrix_manifest(shots, sheet_scenes=SHEET_SCENES), ensure_ascii=False, indent=1),
+        json.dumps(build_pack_matrix_manifest(shots, sheet_scenes=SHEET_SCENES, aspect=vaspect), ensure_ascii=False, indent=1),
         encoding="utf-8",
         newline="\n",
     )
     (target / "README.txt").write_text(
         "Dữ liệu HanaMedia đo sẵn cho video này (không cần Python / opencv):\n"
+        f"- video_spec.json: thông số video gốc (tỷ lệ khung hình {vaspect}, kích thước {vw}x{vh}, tổng thời lượng {float(duration):.2f}s) — BẮT BUỘC đưa thông số tỷ lệ khung hình & thời lượng từng cảnh vào cuối mỗi prompt!\n"
         "- shots.txt: cảnh, giây đầu, giây cuối, độ dài (thay cho Bước 2–3 của kỹ năng phân tích).\n"
         "- sheets/*.jpg + sheets.txt: tờ ảnh liên hoàn, mỗi cảnh tối đa 3 khung KHÁC NHAU (đầu/giữa/cuối), mỗi ô có nhãn «C<cảnh> giây». Xem TẤT CẢ các tờ.\n"
         "- sheet_matrix_manifest.json: bảng ma trận tờ ảnh (cứ 3 ảnh liên tiếp: cột 1–3 rồi cột 4–6, hết hàng trên xuống hàng dưới = 1 prompt tạo video).\n"
@@ -760,15 +773,38 @@ def normalize_scene(item):
     return out
 
 
+def _clean_aspect(value):
+    from .video_tools import ASPECTS
+    text = str(value or "").strip()
+    return text if text in ASPECTS else ""
+
+
+def _pack_aspect(result_path):
+    path = Path(result_path)
+    if len(path.parents) <= 2:
+        return ""
+    spec_file = path.parents[2] / "input" / f"{source_name(path.parent)}_pack" / "video_spec.json"
+    if not spec_file.is_file():
+        return ""
+    try:
+        data = json.loads(spec_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return _clean_aspect(data.get("aspect")) if isinstance(data, dict) else ""
+
+
 def parse(path):
     """Đọc hanamedia_<ten>.json (hoặc Wildlife_Prompts_EN_<ten>.txt). Mỗi prompt chỉ bắt buộc có prompt và tùy chọn
-    ảnh tham chiếu (images). Trả về {name, scenes:[{scene, prompt, images, …}], …}."""
+    ảnh tham chiếu (images). Trả về {name, aspect, scenes:[{scene, aspect, duration, prompt, images, …}], …}."""
+    from .store import prompt_aspect
     path = Path(path)
     if path.stat().st_size > MAX_JSON:
         raise BridgeError("File kết quả quá lớn.")
     raw = path.read_text(encoding="utf-8-sig", errors="replace")
     scenes = []
     info = {}
+    pack_aspect = _pack_aspect(path)
+    doc_aspect = pack_aspect
     if path.suffix.lower() == ".json":
         try:
             loaded = json.loads(raw)
@@ -777,6 +813,7 @@ def parse(path):
         raw_scenes, info = scene_list_from_json(loaded)
         if raw_scenes is None:
             raise BridgeError(f"{path.name} thiếu danh sách scenes/prompts.")
+        doc_aspect = _clean_aspect(info.get("aspect") or info.get("aspect_ratio")) or pack_aspect
         for index, item in enumerate(raw_scenes[:MAX_SCENES]):
             if not isinstance(item, (dict, str)):
                 continue
@@ -788,11 +825,13 @@ def parse(path):
             if duration is None:
                 start, end = _number(item.get("start")), _number(item.get("end"))
                 duration = end - start if start is not None and end is not None else None
+            scene_aspect = _clean_aspect(item.get("aspect") or item.get("aspect_ratio")) or prompt_aspect(prompt) or doc_aspect
             scene = item.get("scene")
             codes = item.get("characters") if isinstance(item.get("characters"), list) else []
             ref = item.get("scene_ref") if isinstance(item.get("scene_ref"), dict) else {}
             images = extract_scene_images(item)
             scenes.append({"scene": scene if isinstance(scene, int) else index + 1,
+                           "aspect": scene_aspect,
                            "duration": round(duration, 1) if duration and duration > 0 else None, "prompt": prompt,
                            "images": images,
                            "characters": [c for c in dict.fromkeys(str(x).strip() for x in codes[:20]) if c],
@@ -814,16 +853,20 @@ def parse(path):
         if len(lengths) != len(lines):
             lengths = []
         for index, line in enumerate(lines):
-            scenes.append({"scene": index + 1, "duration": lengths[index] if index < len(lengths) else None,
+            scenes.append({"scene": index + 1, "aspect": prompt_aspect(line) or doc_aspect,
+                           "duration": lengths[index] if index < len(lengths) else None,
                            "prompt": line, "images": []})
     if not scenes:
         raise BridgeError(f"{path.name} không có prompt nào.")
+    if not doc_aspect:
+        doc_aspect = next((s.get("aspect") for s in scenes if s.get("aspect")), "")
     name = path.parent.name
     characters = []
     for item in (info.get("characters") if isinstance(info.get("characters"), list) else [])[:60]:
         if isinstance(item, dict) and str(item.get("code") or item.get("name") or "").strip():
             characters.append({k: " ".join(str(item.get(k) or "").split())[:2000] for k in ("code", "name", "description", "image_prompt", "image")})
-    return {"name": name, "file": str(path), "video": str(info.get("video") or ""), "scene_count": len(scenes),
+    return {"name": name, "file": str(path), "video": str(info.get("video") or ""), "aspect": doc_aspect,
+            "scene_count": len(scenes),
             "duration": _number(info.get("duration")), "cut_source": str(info.get("cut_source") or ""), "scenes": scenes,
             "characters": characters}
 
@@ -926,18 +969,20 @@ def batch_id(path):
     return str(uuid.uuid5(_NAMESPACE, signature(path)))
 
 
-def studio_prompt(scene):
-    """Prompt đưa vào Studio. Có số giây trong JSON mà prompt chưa ghi thì thêm "Duration X seconds" ngay sau số cảnh
-    (Studio đọc số giây từ prompt để đặt đúng thời lượng từng video)."""
-    from .store import prompt_seconds
+def studio_prompt(scene, default_aspect="", default_duration=0):
+    """Prompt đưa vào Studio: đảm bảo gắn đủ thông số video (tỷ lệ khung hình, thời lượng) khi có cấu hình / JSON.
+    Với prompt cũ dạng «SCENE 1 | …» không có aspect thì giữ nguyên kiểu «SCENE 1 | Duration X seconds | …»."""
+    from .store import ensure_prompt_video_spec, prompt_seconds
     prompt = scene["prompt"]
-    duration = scene.get("duration")
-    if duration and 1 <= duration <= 10 and not prompt_seconds(prompt):
-        text = f"{duration:g}"
-        match = re.match(r"(\s*SCENE\s+\d+\s*\|)", prompt, re.IGNORECASE)
-        prompt = (match.group(1) + f" Duration {text} seconds |" + prompt[match.end():]) if match else \
-            f"Duration {text} seconds. " + prompt
-    return prompt
+    aspect = _clean_aspect(scene.get("aspect") or default_aspect)
+    duration = scene.get("duration") or default_duration
+    match = re.match(r"(\s*SCENE\s+\d+\s*\|)", prompt, re.IGNORECASE)
+    if match and not aspect:
+        if duration and 1 <= duration <= 10 and not prompt_seconds(prompt):
+            text = f"{duration:g}"
+            prompt = match.group(1) + f" Duration {text} seconds |" + prompt[match.end():]
+        return prompt
+    return ensure_prompt_video_spec(prompt, aspect=aspect, duration=duration)
 
 
 def results(folder, imported=None):

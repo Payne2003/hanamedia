@@ -524,11 +524,15 @@ class AgentsPage(Page):
         cost = float(studio.cost.value() or 1)
 
         def work():
-            r = self.api.post("/api/claude/read", {"path": path})
+            r = self.api.post("/api/claude/read", {
+                "path": path,
+                "aspect": options.get("aspect") or "16:9",
+                "duration": options.get("duration") or 8,
+            })
             prompts = r.get("prompts") or []
             prompt_images = r.get("images") or []
             batch = str(uuid.uuid4()) if again else r.get("batch")
-            opts = dict(options, duration=0, folder=r.get("name"))
+            opts = dict(options, aspect=r.get("aspect") or options.get("aspect") or "16:9", duration=0, folder=r.get("name"))
             # Tránh lỗi do ảnh cố định / nick Muse cũ trong cấu hình giao diện đã bị xóa khỏi thư viện.
             state = self.window.state or {}
             valid_accounts = {a.get("id") for a in (state.get("accounts") or []) if a.get("id")}

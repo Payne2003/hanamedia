@@ -2085,12 +2085,16 @@ class SkillsPage(Page):
             import uuid
             if not already_approved:
                 self.c("review-approve", {"file": file})
-            r = self.api.post("/api/claude/read", {"path": file})
+            r = self.api.post("/api/claude/read", {
+                "path": file,
+                "aspect": options.get("aspect") or "16:9",
+                "duration": options.get("duration") or 8,
+            })
             prompts = r.get("prompts") or []
             prompt_images = r.get("images") or []
             if not prompts:
                 raise ValueError("Kịch bản chưa có prompt nào để đưa vào hàng đợi.")
-            opts = dict(options, duration=0, folder=r.get("name"))
+            opts = dict(options, aspect=r.get("aspect") or options.get("aspect") or "16:9", duration=0, folder=r.get("name"))
             state = self.window.state or {}
             valid_accounts = {a.get("id") for a in (state.get("accounts") or []) if a.get("id")}
             if opts.get("account_id") and valid_accounts and opts["account_id"] not in valid_accounts:

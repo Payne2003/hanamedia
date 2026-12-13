@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import simple_prompt
 
-VERSION = 9
+VERSION = 10
 MARK = "HANAMEDIA:action-analysis"
 
 
@@ -33,11 +33,12 @@ Khi nhận tờ ảnh (`sheets/sNN.jpg`, ảnh lưới storyboard hoặc `sheet_
    - **Ảnh 2 (Diễn biến & Tương tác / Action Beat):** Quan sát rõ dịch chuyển cơ thể/bộ phận nào, hướng di chuyển (trái→phải, lao về máy, bật lên...), điểm tiếp xúc vật lý (phân biệt rõ *tiến tới* < *chạm* < *bắt giữ*, bị che khuất thì không bịa), suy luận chuyển động camera từ độ dịch chuyển hậu cảnh (đứng yên / lia theo / bám sát / đẩy máy).
    - **Ảnh 3 (Kết thúc & Phản ứng / Final State):** Trạng thái kết thúc của chủ thể, phản ứng của đối tượng và môi trường (bụi bay, nước bắn, cỏ rạp, ánh sáng đổi), giữ móc nối liên tục sang cụm 3 ảnh liền sau.
 3. **Chỉ tạo Prompt — Tuyệt đối KHÔNG tạo ảnh:** Chỉ đọc và phân tích tờ ảnh có sẵn để viết prompt văn bản chi tiết; TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG vẽ hay cắt xuất lưu bất kỳ file ảnh (`.png`, `.jpg`, `.webp`) hoặc thư mục `anh-tham-chieu/` nào vào `output/`.
-4. **Viết Prompt tạo video chi tiết (kết hợp chuẩn bản cũ + Prompt Engineering V4.0):**
+4. **Viết Prompt tạo video chi tiết kèm Thông số Video (Tỷ lệ khung hình & Thời lượng):**
    - Giữ trọn phong cách, cấu trúc file và quy tắc chuyên môn của skill bản cũ; mỗi cụm 3 ảnh viết thành **1 prompt tiếng Anh chi tiết, giàu hình ảnh, tự nhiên**:
      - **Câu mở bối cảnh:** Chủ thể cụ thể + ngoại hình/số lượng + môi trường chi tiết + cỡ cảnh + góc quay/chuyển động camera + ánh sáng tự nhiên & chất phim.
      - **2–3 nhịp hành động đánh số (`1. ... 2. ... 3. ...`):** Bám sát đúng diễn biến vật lý Ảnh 1 → Ảnh 2 → Ảnh 3, kèm phản ứng môi trường và nhịp độ (`fast continuous action` cho cảnh kịch tính, `smooth steady motion` cho cảnh êm).
-   - **Tuyệt đối không chèn thẻ kỹ thuật rác** (`SCENE 1 |`, `Duration:`, `Setting:`, `Camera:`, `Action:`) vào nội dung prompt gửi cho Studio/Muse/Veo.
+     - **Thông số video bắt buộc ở cuối mỗi prompt:** Luôn kết thúc prompt bằng `Aspect ratio <tỷ lệ>, duration <số> seconds.` (lấy tỷ lệ khung hình từ `video_spec.json` / yêu cầu người dùng, mặc định `16:9`; thời lượng theo `shots.txt` / `groups.json`, mặc định `8 seconds` — ví dụ: `Aspect ratio 16:9, duration 8 seconds.`).
+   - **Tuyệt đối không chèn tiêu đề kỹ thuật ở đầu câu** (`SCENE 1 |`, `Setting:`, `Camera:`, `Action:`) hay dấu `|` vào nội dung prompt gửi cho Studio/Muse/Veo.
    - Lưu kết quả cuối vào thư mục `output/` (trạng thái **Chưa duyệt**) để mở trực tiếp trên trang **Duyệt kịch bản**."""
 
 
