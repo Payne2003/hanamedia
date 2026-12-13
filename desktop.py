@@ -76,6 +76,13 @@ def self_check():
         import hanaqt.pages.automation_panel  # noqa: F401
         import app  # noqa: F401
         from runner import automation, characters, engine, gemini_web, muse  # noqa: F401
+        import playwright.async_api  # noqa: F401
+        pw_drv = automation.ensure_playwright_driver()
+        if not pw_drv or not automation.is_playwright_available():
+            raise RuntimeError("Thiếu Playwright hoặc Playwright CLI driver trong bản đóng gói")
+        pw_node, pw_cli = pw_drv
+        if run([pw_node, pw_cli, "--version"], 30).returncode != 0:
+            raise RuntimeError(f"Playwright driver không chạy được: {pw_node} {pw_cli}")
         result, code = "ok", 0
     except Exception:
         result, code = traceback.format_exc(), 1
@@ -90,7 +97,17 @@ def self_check():
 PICK_FLAGS = ("--pick-folder", "--pick-video", "--pick-plugin")  # phải khớp với app.main()
 
 
+def _is_native_messaging_invocation(argv) -> bool:
+    return "--native-messaging-host" in argv or any(
+        str(arg).lower().startswith("chrome-extension://") for arg in argv[1:]
+    )
+
+
 def main(port=8765):
+    if _is_native_messaging_invocation(sys.argv):
+        from runner.automation.extension_host import run_stdio_native_host
+        from runner.paths import data_root
+        return run_stdio_native_host(data_root())
     if "--self-check" in sys.argv:
         return self_check()
     if any(flag in sys.argv for flag in PICK_FLAGS):  # hộp chọn thư mục / video / plugin (tiến trình riêng)

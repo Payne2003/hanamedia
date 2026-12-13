@@ -13,7 +13,12 @@ from .extension_host import (
     ExtensionEngine,
     NativeMessagingProtocol,
     NativeMessagingSecurityError,
+    clean_extension_id,
     generate_native_host_manifest,
+    install_native_messaging_host,
+    open_extension_folder,
+    prepare_user_extension_dir,
+    run_stdio_native_host,
 )
 from .interfaces import (
     BrowserAutomationEngine,
@@ -30,7 +35,11 @@ from .orchestrator import (
     IdempotencyGuard,
     check_hardware_backpressure,
 )
-from .playwright_engine import PlaywrightEngine, is_playwright_available
+from .playwright_engine import (
+    PlaywrightEngine,
+    ensure_playwright_driver,
+    is_playwright_available,
+)
 from .providers import (
     GoogleFlowProviderAdapter,
     GoogleVeoAPIProviderAdapter,
@@ -95,12 +104,18 @@ __all__ = [
     "VisualStateDetector",
     "can_transition",
     "check_hardware_backpressure",
+    "clean_extension_id",
     "ensure_automation_v2_tables",
+    "ensure_playwright_driver",
     "generate_native_host_manifest",
+    "install_native_messaging_host",
     "is_opencv_available",
     "is_playwright_available",
+    "open_extension_folder",
+    "prepare_user_extension_dir",
     "redact_diagnostic_text",
     "redact_structure",
+    "run_stdio_native_host",
     "unique_destination_path",
     "unsupported_capability",
     "validate_loopback_cdp_endpoint",

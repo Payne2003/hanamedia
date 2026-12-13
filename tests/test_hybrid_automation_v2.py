@@ -654,11 +654,13 @@ class BilingualQtAutomationPanelAndHttpApiTests(unittest.TestCase):
         # Muse disables model selector (no fake model dropdown!)
         self.assertFalse(panel.model_cb.isEnabled())
 
-        # Bilingual live switch VI <-> EN
+        # Bilingual live switch VI <-> EN (including Setup Extension / Cài Extension button)
         i18n.set_locale("en_US", persist=False)
         self.assertIn("Discover", panel.btn_discover.text())
+        self.assertIn("Extension", panel.btn_install_ext.text())
         i18n.set_locale("vi_VN", persist=False)
         self.assertIn("Quét", panel.btn_discover.text())
+        self.assertIn("Cài Extension", panel.btn_install_ext.text())
 
         # Honest indeterminate progress bar (0, 0) on GENERATING job
         panel._on_jobs({
@@ -676,6 +678,102 @@ class BilingualQtAutomationPanelAndHttpApiTests(unittest.TestCase):
         })
         self.assertEqual(panel.progress_bar.minimum(), 0)
         self.assertEqual(panel.progress_bar.maximum(), 0)
+
+    def test_extension_one_click_installer_and_live_stdio_bridge(self):
+        import time
+
+        import desktop
+        from runner.automation import (
+            clean_extension_id,
+            ensure_playwright_driver,
+            run_stdio_native_host,
+        )
+
+        # 1. Bundled Playwright driver resolves and is ready
+        drv = ensure_playwright_driver()
+        self.assertIsNotNone(drv)
+        self.assertTrue(os.path.isfile(drv[0]))
+        self.assertTrue(os.path.isfile(drv[1]))
+
+        # 2. Chrome Native Messaging argv detection in desktop.py
+        ext_32 = "a" * 32
+        self.assertTrue(desktop._is_native_messaging_invocation(["HanaMedia.exe", f"chrome-extension://{ext_32}/"]))
+        self.assertTrue(desktop._is_native_messaging_invocation(["python", "desktop.py", "--native-messaging-host"]))
+        self.assertFalse(desktop._is_native_messaging_invocation(["HanaMedia.exe"]))
+        self.assertEqual(clean_extension_id(f"chrome-extension://{ext_32}/"), ext_32)
+
+        # 3. 1-click install_extension creates deterministic manifest key + Native Host JSON + loopback bridge
+        orch = BatchGenerationOrchestrator(self.store, self.data_dir)
+        try:
+            self.assertFalse(orch.router.available_engines()["extension"]["available"])
+            inst1 = orch.install_extension(skip_os_registration=True)
+            self.assertTrue(inst1["ok"])
+            derived_id = inst1["extension_id"]
+            self.assertEqual(len(derived_id), 32)
+            self.assertTrue(all("a" <= c <= "p" for c in derived_id))
+            self.assertTrue(Path(inst1["manifest_path"]).is_file())
+            self.assertTrue((Path(inst1["extension_dir"]) / "manifest.json").is_file())
+            self.assertGreater(inst1["bridge_port"], 0)
+
+            # Re-installing preserves identical per-install Extension ID across updates
+            inst2 = orch.install_extension(skip_os_registration=True)
+            self.assertEqual(inst2["extension_id"], derived_id)
+            self.assertTrue(orch.router.available_engines()["extension"]["registered"])
+
+            # 4. Simulate Chrome launching stdio Native Host and exchanging real RPC frames with ExtensionEngine
+            ext_to_host_r, ext_to_host_w = os.pipe()
+            host_to_ext_r, host_to_ext_w = os.pipe()
+            host_in = os.fdopen(ext_to_host_r, "rb", buffering=0)
+            ext_out = os.fdopen(ext_to_host_w, "wb", buffering=0)
+            ext_in = os.fdopen(host_to_ext_r, "rb", buffering=0)
+            host_out = os.fdopen(host_to_ext_w, "wb", buffering=0)
+
+            host_thread = threading.Thread(
+                target=run_stdio_native_host,
+                args=(self.data_dir,),
+                kwargs={"stdin_stream": host_in, "stdout_stream": host_out},
+                daemon=True,
+            )
+            host_thread.start()
+
+            def _simulated_chrome_service_worker():
+                while True:
+                    req = NativeMessagingProtocol.decode_frame(ext_in)
+                    if req is None:
+                        break
+                    if req.get("type") == "ping":
+                        pong = NativeMessagingProtocol.encode_frame({
+                            "request_id": req.get("request_id", ""),
+                            "type": "pong",
+                            "ok": True,
+                            "origin": "https://flow.google.com",
+                        })
+                        ext_out.write(pong)
+                        ext_out.flush()
+
+            sw_thread = threading.Thread(target=_simulated_chrome_service_worker, daemon=True)
+            sw_thread.start()
+
+            try:
+                # Wait briefly for loopback handshake to complete
+                deadline = time.time() + 3.0
+                while time.time() < deadline and not orch.extension_engine.is_connected():
+                    time.sleep(0.02)
+                self.assertTrue(orch.extension_engine.is_connected())
+                self.assertTrue(orch.router.available_engines()["extension"]["available"])
+                hc = orch.extension_engine.health_check()
+                self.assertTrue(hc["ok"], hc)
+                self.assertTrue(hc["connected"])
+            finally:
+                for stream in (ext_out, host_in, host_out, ext_in):
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+                host_thread.join(timeout=2.0)
+                sw_thread.join(timeout=2.0)
+        finally:
+            orch.shutdown()
 
     def test_loopback_http_automation_endpoints(self):
         import urllib.error
@@ -720,6 +818,19 @@ class BilingualQtAutomationPanelAndHttpApiTests(unittest.TestCase):
                 enq = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(enq["ok"])
             self.assertTrue(enq["job_id"].startswith("aj_"))
+
+            # 3. 1-click Extension installer HTTP endpoint
+            req_ext = urllib.request.Request(
+                f"{srv.origin}/api/automation/install-extension",
+                data=b'{"skip_os_registration": true}',
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ext, timeout=10) as resp:
+                ext_res = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(ext_res["ok"])
+            self.assertEqual(len(ext_res["extension_id"]), 32)
+            self.assertTrue(ext_res["registered"])
         finally:
             srv.automation.shutdown()
             eng.shutdown()

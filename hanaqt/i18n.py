@@ -150,6 +150,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "auto.regenerate": "Tạo bản mới",
         "auto.diagnostics": "Chẩn đoán Trình duyệt & Selector",
         "auto.export_diag": "Xuất báo cáo chẩn đoán (Đã ẩn khóa)",
+        "auto.install_ext": "Cài Extension",
     },
     "en_US": {
         # Navigation groups
@@ -271,6 +272,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "auto.regenerate": "Regenerate Copy",
         "auto.diagnostics": "Browser & Selector Diagnostics",
         "auto.export_diag": "Export Redacted Diagnostics",
+        "auto.install_ext": "Setup Extension",
     },
 }
 

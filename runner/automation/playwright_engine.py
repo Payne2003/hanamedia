@@ -32,12 +32,44 @@ from .cdp_diagnostics import (
 from .interfaces import BrowserAutomationEngine, BrowserLaunchConfig, LocatorSpec
 
 
-def is_playwright_available() -> bool:
-    """Return True if `playwright` Python package is importable without side effects."""
+def ensure_playwright_driver() -> tuple[str, str] | None:
+    """Resolve `(node_bin, cli_js)` for Playwright, handling frozen PyInstaller `_MEIPASS` bundles and POSIX `+x` mode."""
     try:
-        return importlib.util.find_spec("playwright.async_api") is not None
+        if importlib.util.find_spec("playwright.async_api") is None:
+            return None
+        import os
+        import sys
+        from playwright._impl._driver import compute_driver_executable
+
+        try:
+            node_bin, cli_js = compute_driver_executable()
+        except Exception:  # noqa: BLE001
+            meipass = getattr(sys, "_MEIPASS", "")
+            if not meipass:
+                return None
+            drv_dir = Path(meipass) / "playwright" / "driver"
+            cand_node = drv_dir / ("node.exe" if sys.platform == "win32" else "node")
+            cand_cli = drv_dir / "package" / "cli.js"
+            if not (cand_node.is_file() and cand_cli.is_file()):
+                return None
+            os.environ["PLAYWRIGHT_NODEJS_PATH"] = str(cand_node)
+            node_bin, cli_js = str(cand_node), str(cand_cli)
+
+        if not (os.path.isfile(node_bin) and os.path.isfile(cli_js)):
+            return None
+        if os.name != "nt" and not os.access(node_bin, os.X_OK):
+            try:
+                os.chmod(node_bin, 0o755)
+            except OSError:
+                pass
+        return (node_bin, cli_js)
     except Exception:  # noqa: BLE001
-        return False
+        return None
+
+
+def is_playwright_available() -> bool:
+    """Return True if `playwright` Python package and its bundled Node CLI driver are ready."""
+    return ensure_playwright_driver() is not None
 
 
 def _resolve_chrome_executable(preferred: str = "") -> str:

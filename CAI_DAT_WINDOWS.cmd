@@ -23,13 +23,13 @@ if not exist ".venv\Scripts\python.exe" (
   if errorlevel 1 goto failed
 )
 
-echo Dang cai dat thu vien can thiet (bao gom PySide6, Selenium, certifi)...
+echo Dang cai dat thu vien can thiet (bao gom PySide6, Selenium, Playwright, certifi)...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip >nul 2>&1
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto failed
 
 echo Dang kiem tra cac thu vien quan trong...
-".venv\Scripts\python.exe" -c "import PySide6, selenium, cryptography, certifi, imageio_ffmpeg, openpyxl, yt_dlp"
+".venv\Scripts\python.exe" -c "import PySide6, selenium, playwright, cryptography, certifi, imageio_ffmpeg, openpyxl, yt_dlp"
 if errorlevel 1 (
   echo [LOI] Mot so thu vien chua nap duoc sau khi cai dat.
   goto failed
