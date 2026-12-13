@@ -44,8 +44,8 @@ class MuseProviderAdapter(GenerationProvider):
     provider_id = "muse"
     provider_name = "Muse AI"
     official_url = "https://www.muse.ai"
-    supported_engines = ("selenium", "playwright", "extension")
-    default_engine = "selenium"
+    supported_engines = ("playwright", "selenium", "extension")
+    default_engine = "playwright"
     max_concurrency = 3
 
     def __init__(self, discovery: SmartElementDiscovery, model_discovery: DynamicModelDiscovery):
@@ -186,7 +186,7 @@ class GoogleFlowProviderAdapter(GenerationProvider):
     provider_id = "google_flow"
     provider_name = "Google Flow (Veo / Imagen)"
     official_url = "https://flow.google.com"
-    supported_engines = ("selenium", "playwright", "extension")
+    supported_engines = ("playwright", "selenium", "extension")
     default_engine = "playwright"
     max_concurrency = 2
 

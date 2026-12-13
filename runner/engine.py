@@ -612,8 +612,12 @@ class Engine:
 
     @staticmethod
     def attach_router(browser):
-        """Gắn TabRouter (nhiều tab trong một Chrome). Driver giả lập trong kiểm thử: bỏ qua, chạy một tab như cũ."""
+        """Gắn TabRouter (nhiều tab trong một Chrome). Hỗ trợ PlaywrightChromeDriver mặc định và Selenium dự phòng."""
         try:
+            from .playwright_driver import PlaywrightChromeDriver, PlaywrightTabRouter
+            if isinstance(browser.driver, PlaywrightChromeDriver):
+                browser.router = PlaywrightTabRouter(browser.driver)
+                return True
             from .tabs import TabRouter
             from selenium.webdriver.remote.webdriver import WebDriver
             if isinstance(browser.driver, WebDriver):

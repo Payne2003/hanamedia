@@ -617,6 +617,93 @@ class HeadlessBrowserFixtureEndToEndTests(unittest.TestCase):
 
         self._run_full_e2e_on_engine("playwright")
 
+    def test_muse_browser_and_multitab_router_run_on_playwright_by_default(self):
+        import time
+
+        from runner.engine import Engine
+        from runner.muse import MuseBrowser, valid_mp4
+        from runner.playwright_driver import PlaywrightChromeDriver, PlaywrightTabRouter, action_chains
+
+        # 1. Both Muse and Google Flow Auto Router default to Playwright across all machines
+        self.assertEqual(self.orch.router.select_engine("muse", "auto")["engine"], "playwright")
+        self.assertEqual(self.orch.router.select_engine("google_flow", "auto")["engine"], "playwright")
+
+        # 2. Main MuseBrowser launches PlaywrightChromeDriver by default (preserving existing profile dir)
+        dl_dir = self.data_dir / "dl-muse-pw"
+        browser = MuseBrowser(self.data_dir / "profiles" / "muse-acc1", dl_dir, True)
+        try:
+            self.assertEqual(browser.engine_name, "playwright")
+            self.assertIsInstance(browser.driver, PlaywrightChromeDriver)
+            self.assertTrue(Engine.attach_router(browser))
+            self.assertIsInstance(browser.router, PlaywrightTabRouter)
+
+            # 3. Multi-tab thread isolation via PlaywrightTabRouter
+            tab_urls: dict[str, str] = {}
+            barrier = threading.Barrier(2)
+
+            def _tab_worker(idx: int):
+                _handle, _fresh = browser.router.acquire()
+                try:
+                    browser.driver.get(f"{self.fixture.url}/?tab={idx}")
+                    barrier.wait(timeout=10)
+                    tab_urls[f"w{idx}"] = browser.driver.current_url
+                finally:
+                    browser.router.release()
+
+            threads = [threading.Thread(target=_tab_worker, args=(i,)) for i in (1, 2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=15)
+            self.assertIn("tab=1", tab_urls["w1"])
+            self.assertIn("tab=2", tab_urls["w2"])
+
+            # 4. DOM elements, accessible_name, xpath=.., async script, file input, and real MP4 download
+            browser.driver.get(self.fixture.url)
+            async_val = browser.driver.execute_async_script(
+                "const cb = arguments[arguments.length - 1]; setTimeout(() => cb({ok: true, n: arguments[0] + 5}), 20);",
+                37,
+            )
+            self.assertEqual(async_val, {"ok": True, "n": 42})
+
+            file_inp = browser.driver.find_element("css selector", "input[type='file']")
+            file_inp.send_keys(str(self.sample_ref))
+            uploaded_count = browser.driver.execute_script("return arguments[0].files.length;", file_inp)
+            self.assertEqual(uploaded_count, 1)
+
+            parent_el = file_inp.find_element("xpath", "..")
+            self.assertTrue(parent_el.tag_name)
+            action_chains(browser.driver).move_to_element(file_inp).perform()
+
+            # Trigger real download via dynamically configured download directory
+            custom_dl = self.data_dir / "dl-muse-custom"
+            browser.set_download_directory(custom_dl)
+            browser.driver.execute_script(
+                """
+                const a = document.createElement('a');
+                a.id = 'pw-dl-test';
+                a.href = '/fixture.mp4';
+                a.download = 'muse_pw_out.mp4';
+                a.setAttribute('aria-label', 'Tải xuống video');
+                a.textContent = 'Download';
+                document.body.appendChild(a);
+                """
+            )
+            dl_link = browser.named("a", {"Tải xuống video"})
+            self.assertIsNotNone(dl_link)
+            dl_link.click()
+
+            deadline = time.time() + 10.0
+            out_mp4 = custom_dl / "fixture_result.mp4"
+            while time.time() < deadline:
+                partials = [p for p in custom_dl.iterdir() if p.suffix == ".crdownload"]
+                if out_mp4.is_file() and not partials and valid_mp4(out_mp4):
+                    break
+                time.sleep(0.1)
+            self.assertTrue(out_mp4.is_file() and valid_mp4(out_mp4))
+        finally:
+            browser.close()
+
 
 class BilingualQtAutomationPanelAndHttpApiTests(unittest.TestCase):
     def setUp(self):

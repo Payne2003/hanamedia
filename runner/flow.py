@@ -56,28 +56,43 @@ def chrome_profile_arguments(profile):
 class FlowImageSession:
     def __init__(self, profile, downloads, flow_url=FLOW_URL):
         from selenium import webdriver
-        from selenium.webdriver.chrome.service import Service
+
+        from .playwright_driver import launch_chrome_driver
 
         profile = Path(profile).expanduser().resolve()
         downloads = Path(downloads).resolve()
         self.debug_path = downloads.parent / "profiles" / "flow-debug.txt"
         profile.mkdir(parents=True, exist_ok=True)
         downloads.mkdir(parents=True, exist_ok=True)
-        options = webdriver.ChromeOptions()
-        for argument in chrome_profile_arguments(profile):
-            options.add_argument(argument)
-        options.add_argument("--lang=vi-VN")
-        options.add_argument("--window-size=1440,1000")
-        options.add_experimental_option("prefs", {
-            "intl.accept_languages": "vi-VN,vi,en",
-            "download.default_directory": str(downloads),
-            "download.prompt_for_download": False,
-            "download.directory_upgrade": True,
-        })
+
+        def _build_selenium_options():
+            options = webdriver.ChromeOptions()
+            for argument in chrome_profile_arguments(profile):
+                options.add_argument(argument)
+            options.add_argument("--lang=vi-VN")
+            options.add_argument("--window-size=1440,1000")
+            options.add_experimental_option("prefs", {
+                "intl.accept_languages": "vi-VN,vi,en",
+                "download.default_directory": str(downloads),
+                "download.prompt_for_download": False,
+                "download.directory_upgrade": True,
+            })
+            return options
+
         driver = None
         try:
-            driver = webdriver.Chrome(options=options, service=Service(log_output=os.devnull))
+            driver = launch_chrome_driver(
+                user_data_dir=profile.parent,
+                download_dir=downloads,
+                headless=False,
+                extra_args=[f"--profile-directory={profile.name}"],
+                window_size=(1440, 1000),
+                page_load_timeout_s=60.0,
+                script_timeout_s=30.0,
+                selenium_options_builder=_build_selenium_options,
+            )
             self.driver = driver
+            self.engine_name = getattr(driver, "engine_id", "selenium")
             self.driver.set_page_load_timeout(60)
             self.driver.get(flow_url)
             self.driver.execute_cdp_cmd("Page.setDownloadBehavior", {

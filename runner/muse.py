@@ -318,7 +318,10 @@ class MuseBrowser:
     def __init__(self, profile, downloads, headless, phase=lambda value: None, proxy=""):
         # Import lazily: the queue and HTTP server can be tested without a browser.
         from selenium import webdriver
-        from selenium.webdriver.chrome.service import Service
+
+        from .chrome_profile import short_error
+        from .playwright_driver import launch_chrome_driver
+
         self.phase = phase
         self.headless = headless
         self.downloads = Path(downloads).resolve()
@@ -326,42 +329,48 @@ class MuseBrowser:
         profile = Path(profile).resolve()
         profile.mkdir(parents=True, exist_ok=True)
         self.profile = profile
-        options = webdriver.ChromeOptions()
-        options.add_argument(f"--user-data-dir={profile}")
-        if proxy:
-            options.add_argument(f"--proxy-server={proxy}")
-        options.add_argument("--lang=vi-VN")
-        options.add_argument("--window-size=1280,900")
-        # Tab hộp thư nằm phía sau vẫn phải tự làm mới để thấy thư OTP mới.
-        options.add_argument("--disable-background-timer-throttling")
-        options.add_argument("--disable-renderer-backgrounding")
-        options.add_argument("--disable-backgrounding-occluded-windows")
-        # Chrome không được "ngủ": không giảm tốc tab nền, không tự xóa tab (Memory Saver), không bật Tiết kiệm pin.
-        options.add_argument("--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion,"
-                             "HeuristicMemorySaver,BatterySaverModeAvailable")
-        if headless:
-            options.add_argument("--headless=new")
-        options.add_experimental_option("prefs", {
-            "intl.accept_languages": "vi-VN,vi,en",
-            "translate": {"enabled": False},  # không để Google Dịch đổi chữ trong thư OTP
-            "performance_tuning": {"high_efficiency_mode": {"state": 0}, "battery_saver_mode": {"state": 0}},
-            "download.default_directory": str(self.downloads),
-            "download.prompt_for_download": False,
-            "download.directory_upgrade": True,
-        })
-        from .chrome_profile import free_profile, short_error
-        for attempt in range(2):
-            try:
-                self.driver = webdriver.Chrome(options=options, service=Service(log_output=os.devnull))
-                self.driver.set_page_load_timeout(60)
-                self.driver.set_script_timeout(30)
-                break
-            except Exception as error:
-                if attempt == 0:  # Chrome cũ của tool còn giữ hồ sơ tài khoản này: đóng nó rồi thử lại một lần
-                    free_profile(profile)
-                    continue
-                raise MuseFailure("Không khởi động được Chrome (đã thử đóng Chrome cũ đang giữ hồ sơ tài khoản). "
-                                  f"Kiểm tra Chrome rồi khởi động lại app. Chi tiết: {short_error(error)}") from None
+
+        def _build_selenium_options():
+            options = webdriver.ChromeOptions()
+            options.add_argument(f"--user-data-dir={profile}")
+            if proxy:
+                options.add_argument(f"--proxy-server={proxy}")
+            options.add_argument("--lang=vi-VN")
+            options.add_argument("--window-size=1280,900")
+            # Tab hộp thư nằm phía sau vẫn phải tự làm mới để thấy thư OTP mới.
+            options.add_argument("--disable-background-timer-throttling")
+            options.add_argument("--disable-renderer-backgrounding")
+            options.add_argument("--disable-backgrounding-occluded-windows")
+            # Chrome không được "ngủ": không giảm tốc tab nền, không tự xóa tab (Memory Saver), không bật Tiết kiệm pin.
+            options.add_argument("--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion,"
+                                 "HeuristicMemorySaver,BatterySaverModeAvailable")
+            if headless:
+                options.add_argument("--headless=new")
+            options.add_experimental_option("prefs", {
+                "intl.accept_languages": "vi-VN,vi,en",
+                "translate": {"enabled": False},  # không để Google Dịch đổi chữ trong thư OTP
+                "performance_tuning": {"high_efficiency_mode": {"state": 0}, "battery_saver_mode": {"state": 0}},
+                "download.default_directory": str(self.downloads),
+                "download.prompt_for_download": False,
+                "download.directory_upgrade": True,
+            })
+            return options
+
+        try:
+            self.driver = launch_chrome_driver(
+                user_data_dir=profile,
+                download_dir=self.downloads,
+                headless=headless,
+                proxy=proxy,
+                window_size=(1280, 900),
+                page_load_timeout_s=60.0,
+                script_timeout_s=30.0,
+                selenium_options_builder=_build_selenium_options,
+            )
+            self.engine_name = getattr(self.driver, "engine_id", "selenium")
+        except Exception as error:
+            raise MuseFailure("Không khởi động được Chrome (đã thử đóng Chrome cũ đang giữ hồ sơ tài khoản). "
+                              f"Kiểm tra Chrome rồi khởi động lại app. Chi tiết: {short_error(error)}") from None
 
     def close(self):
         self.closed = True  # ô của cửa sổ này trên lưới màn hình trống lại
@@ -414,8 +423,9 @@ class MuseBrowser:
     def enter_otp(self, code):
         """Điền mã: (1) gõ từng chữ số vào 6 ô, (2) dán cả mã bằng Ctrl+V vào ô đầu, (3) gõ vào ô Muse đang chọn sẵn.
         Muse tự xác nhận khi đủ 6 số; nếu không thì bấm Tiếp. Trả về True khi đã điền đủ hoặc đã vào Muse."""
-        from selenium.webdriver.common.action_chains import ActionChains
         from selenium.webdriver.common.keys import Keys
+
+        from .playwright_driver import action_chains
 
         def done():
             return bool(self.composer()) or self.otp_value() == code or self.verifying()
@@ -453,7 +463,7 @@ class MuseBrowser:
                 self.driver.execute_script("return navigator.clipboard.writeText(arguments[0])", code)
                 if boxes:
                     boxes[0].click()
-                ActionChains(self.driver).key_down(MOD_KEY).send_keys("v").key_up(MOD_KEY).perform()
+                action_chains(self.driver).key_down(MOD_KEY).send_keys("v").key_up(MOD_KEY).perform()
             except Exception:
                 pass
             time.sleep(0.5)
@@ -465,7 +475,7 @@ class MuseBrowser:
                     boxes[0].click()
                 except Exception:
                     pass
-            ActionChains(self.driver).send_keys(code).perform()  # Muse thường chọn sẵn ô đầu tiên
+            action_chains(self.driver).send_keys(code).perform()  # Muse thường chọn sẵn ô đầu tiên
             time.sleep(0.5)
         try:
             self.driver.execute_script("navigator.clipboard && navigator.clipboard.writeText('')")
@@ -1159,8 +1169,6 @@ return before>0 ? 'scrolled' : 'top';
         self.phase("Chuẩn bị gửi prompt")
 
     def generate(self, prompt, job_id, before_submit, automatic=True, timeout=1800, images=None, spec=""):
-        from selenium.webdriver.common.keys import Keys
-        from selenium.webdriver.common.action_chains import ActionChains
         self.guard()
         notice = self.quota_notice()
         if notice:  # hết hạn mức trước khi gửi: prompt chưa tới Muse
@@ -1188,14 +1196,15 @@ return before>0 ? 'scrolled' : 'top';
 
     def type_and_send(self, box, request, prompt, marker, images, before_submit, automatic):
         from selenium.webdriver.common.keys import Keys
-        from selenium.webdriver.common.action_chains import ActionChains
+
+        from .playwright_driver import action_chains
         def type_into(box):
             box.clear()
             box.click()
             for index, line in enumerate(request.split("\n")):
                 if index:
                     # Plain newlines in send_keys can trigger the chat's submit handler.
-                    ActionChains(self.driver).key_down(Keys.SHIFT).send_keys(Keys.ENTER).key_up(Keys.SHIFT).perform()
+                    action_chains(self.driver).key_down(Keys.SHIFT).send_keys(Keys.ENTER).key_up(Keys.SHIFT).perform()
                 if line:
                     box.send_keys(line)
         try:
@@ -1344,7 +1353,7 @@ return !leaves.some(e => e!==mine && !e.innerText.includes(marker)
         return card
 
     def download_card(self, new_card, files_before, automatic=True, marker=None):
-        from selenium.webdriver.common.action_chains import ActionChains
+        from .playwright_driver import action_chains
         self.phase("Đã có video; mở menu tải xuống" if automatic else "Video sẵn sàng; bấm ba chấm cạnh video → Tải xuống trên Muse")
         key = self.card_key(new_card)
         expected = re.search(r"([^\s/?#]+\.mp4)$", key)
@@ -1388,7 +1397,7 @@ return !leaves.some(e => e!==mine && !e.innerText.includes(marker)
                         if len(candidates) == 1:
                             menu = candidates[0]
                             break
-                    ActionChains(self.driver).move_to_element(new_card).perform()
+                    action_chains(self.driver).move_to_element(new_card).perform()
                     if menu is None:
                         self.write_video_debug()
                         raise MuseFailure("Đã có video nhưng không tìm thấy nút ··· để tải. Bấm ··· cạnh video → Tải xuống trên Muse, "

@@ -75,7 +75,7 @@ def self_check():
         import hanaqt.app  # noqa: F401
         import hanaqt.pages.automation_panel  # noqa: F401
         import app  # noqa: F401
-        from runner import automation, characters, engine, gemini_web, muse  # noqa: F401
+        from runner import automation, characters, engine, gemini_web, muse, playwright_driver  # noqa: F401
         import playwright.async_api  # noqa: F401
         pw_drv = automation.ensure_playwright_driver()
         if not pw_drv or not automation.is_playwright_available():
