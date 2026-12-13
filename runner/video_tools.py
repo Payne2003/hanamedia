@@ -46,6 +46,19 @@ def target_size(aspect, resolution):
     return width - width % 2, height - height % 2
 
 
+def detect_aspect(width, height):
+    """Nhận diện tỉ lệ khung hình chuẩn gần nhất ('16:9', '9:16', '1:1', '4:3', '3:4') từ kích thước video gốc."""
+    try:
+        w, h = float(width or 0), float(height or 0)
+    except (TypeError, ValueError):
+        return "16:9"
+    if w <= 0 or h <= 0:
+        return "16:9"
+    ratio = w / h
+    candidates = (("16:9", 16 / 9), ("9:16", 9 / 16), ("1:1", 1.0), ("4:3", 4 / 3), ("3:4", 3 / 4))
+    return min(candidates, key=lambda item: abs(ratio - item[1]))[0]
+
+
 def run(args, timeout):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:

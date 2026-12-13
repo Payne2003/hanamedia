@@ -900,23 +900,23 @@ Checks:
    - Frame 2 (Action & Physical Interaction): Trace exact body-part motion, travel direction (left-to-right, toward camera, leaping upward), contact certainty (distinguish approaching < touching < gripping; never fabricate occluded contact), and infer camera motion from background parallax (static, pan, tracking, dolly/push-in).
    - Frame 3 (Outcome & Environmental Reaction): Capture final posture, target reaction, secondary physics (dust clouds, water spray, bent grass, shifting light), and continuity bridge into the next 3-frame group.
    - Prompt-Only Output (No Image Generation): Workflows MUST ONLY produce text prompts/scripts; NEVER generate, draw, crop, or save image files (`.png`, `.jpg`, `.webp`) or `anh-tham-chieu/` folders into `output/`.
-3. Exact 1-to-1 Completeness & Detailed Natural Prompt Output:
+3. Exact 1-to-1 Completeness, Video Parameters & Detailed Natural Prompt Output:
    - Total generated prompts MUST equal the exact number of non-empty 3-frame groups across all sheets.
    - Combine the domain rules of the active workflow skill with a rich, natural English Simple Prompt:
-     1 detailed context sentence (exact subject count & appearance, concrete setting, shot size, camera angle/motion, realistic natural lighting & cinematic texture) + 2–3 numbered action beats ('1. ... 2. ... 3. ...') tracing Frame 1 -> Frame 2 -> Frame 3 with pacing cues.
-   - NEVER output forbidden technical headers ('SCENE 1', 'Duration:', 'Setting:', 'Camera:', 'Action:', '|') inside video prompt text.
+     1 detailed context sentence (exact subject count & appearance, concrete setting, shot size, camera angle/motion, realistic natural lighting & cinematic texture) + 2–3 numbered action beats ('1. ... 2. ... 3. ...') tracing Frame 1 -> Frame 2 -> Frame 3 with pacing cues + mandatory video parameters at the end: `Aspect ratio <16:9|9:16|1:1>, duration <N> seconds.` (matching `video_spec.json` / `shots.txt` or user brief, defaulting to `16:9` and `8 seconds`).
+   - NEVER output forbidden technical headers ('SCENE 1 |', 'Setting:', 'Camera:', 'Action:', '|') inside video prompt text.
    - Save final output to `output/` (Unreviewed state) ready for HanaMedia Script Review & Studio Queue.""",
             "workflow": [
-                "Inspect all contact sheet image(s) in `sheets/` (and `sheet_matrix_manifest.json` if present) directly via CLI Vision.",
+                "Inspect all contact sheet image(s) in `sheets/` (and `video_spec.json` / `sheet_matrix_manifest.json` if present) directly via CLI Vision.",
                 "Traverse every row left-to-right in groups of 3 consecutive frames (cols 1–3, cols 4–6, next row...), skipping only all-black trailing groups.",
                 "Deeply analyze Frame 1 (Initial State), Frame 2 (Action & Camera), and Frame 3 (Outcome & Reaction) for each 3-frame group while maintaining continuity with the previous group.",
-                "Synthesize 1 detailed English video prompt per 3-frame group (combining existing workflow rules + 3-Image Matrix deep visual cues) — text prompts ONLY, never generating or cropping/saving image files.",
-                "Export `hanamedia_<slug>.json` and `<slug>_prompts.txt` into `output/` (Unreviewed) for HanaMedia Script Review.",
+                "Synthesize 1 detailed English video prompt per 3-frame group ending with exact video specs (`Aspect ratio <aspect>, duration <N> seconds.`) — text prompts ONLY, never generating or cropping/saving image files.",
+                "Export `hanamedia_<slug>.json` (with `aspect` and `duration`) and `<slug>_prompts.txt` into `output/` (Unreviewed) for HanaMedia Script Review.",
             ],
             "examples": [
                 {
                     "title": "6x7 Contact Sheet Row 1 Cols 1-3 (Prompt 1)",
-                    "output": "Snow leopard stalking a brown-horned mountain goat on a steep rocky Himalayan ridge, medium tracking shot moving left to right, realistic like BBC, crisp morning daylight. 1. The snow leopard crouches low behind a jagged grey boulder, eyes locked onto the goat uphill. 2. It explodes forward across the loose scree in a rapid low sprint as the camera pans fast to follow. 3. The mountain goat leaps sharply sideways onto a higher ledge, kicking up a burst of dust and pebbles. Very fast, continuous action, no pauses.",
+                    "output": "Snow leopard stalking a brown-horned mountain goat on a steep rocky Himalayan ridge, medium tracking shot moving left to right, realistic like BBC, crisp morning daylight. 1. The snow leopard crouches low behind a jagged grey boulder, eyes locked onto the goat uphill. 2. It explodes forward across the loose scree in a rapid low sprint as the camera pans fast to follow. 3. The mountain goat leaps sharply sideways onto a higher ledge, kicking up a burst of dust and pebbles. Very fast, continuous action, no pauses. Aspect ratio 16:9, duration 8 seconds.",
                 },
             ],
             "negative_examples": [
@@ -929,7 +929,8 @@ Checks:
             "validation_rules": [
                 "Every non-black 3-frame matrix group MUST yield exactly 1 detailed prompt in reading order.",
                 "Each prompt must trace observable details from Frame 1 -> Frame 2 -> Frame 3 without fabricating occluded actions.",
-                "Prompts must be clean English without SCENE/Duration/Setting:/Camera:/Action:/| labels.",
+                "Every prompt MUST end with natural English video parameters: 'Aspect ratio <16:9|9:16|1:1>, duration <N> seconds.'.",
+                "Prompts must be clean English without SCENE/Setting:/Camera:/Action:/| labels.",
                 "Never fabricate placeholder prompts when visual evidence is missing.",
                 "Workflows must output prompts/scripts only — never generate, draw, crop, or export image files into output/.",
             ],
@@ -937,11 +938,11 @@ Checks:
             "dependencies": ["video-analysis-v3", "prompt-engineering-v4"],
             "source_references": [REF_AI_VIDEO_PROMPTING, REF_ANTHROPIC_SKILLS],
             "test_cases": [
-                {"name": "Enforces 3-frame row-major traversal & completeness", "must_contain": ["Columns 1", "Columns 4", "Simple Prompt", "1-to-1"], "must_not_contain": []},
+                {"name": "Enforces 3-frame row-major traversal & completeness", "must_contain": ["Columns 1", "Columns 4", "Simple Prompt", "1-to-1", "Aspect ratio"], "must_not_contain": []},
             ],
             "changelog": [
                 {"version": "3.0.0", "date": "2026-12-11", "note": "Added Contact Sheet Matrix 3-frames-per-prompt skill V3.0", "by": "HanaMedia"},
-                {"version": "4.1.0", "date": "2026-12-12", "note": "Upgraded to Deep 3-Image Matrix Analysis (Frame 1->2->3 detail, camera parallax, prompt-only output) for CLI workflows", "by": "HanaMedia"},
+                {"version": "4.1.0", "date": "2026-12-12", "note": "Upgraded to Deep 3-Image Matrix Analysis (Frame 1->2->3 detail, camera parallax, video specs aspect+duration, prompt-only output) for CLI workflows", "by": "HanaMedia"},
             ],
         },
     ]
@@ -954,7 +955,8 @@ Checks:
         "- Deeply analyze each 3-frame group before writing: Frame 1 (subject count/appearance, posture, setting, lighting) -> "
         "Frame 2 (exact physical movement, contact certainty, camera motion from background parallax) -> "
         "Frame 3 (outcome, environmental reaction, continuity handoff to the next group).\n"
-        "- Preserve 100% of this skill's core rules above while producing 1 detailed natural English video prompt per 3-frame group (no forbidden SCENE/Duration/Camera: header tags). "
+        "- Preserve 100% of this skill's core rules above while producing 1 detailed natural English video prompt per 3-frame group (no forbidden SCENE/Setting:/Camera:/| header tags), "
+        "ending every prompt with explicit video parameters (`Aspect ratio <16:9|9:16|1:1>, duration <N> seconds.`). "
         "Workflows MUST ONLY output text prompts/scripts into `output/` (Unreviewed) — NEVER generate, draw, crop, or save image files (`.png`, `.jpg`, `.webp`) or `anh-tham-chieu/` folders."
     )
     for sk in skills:

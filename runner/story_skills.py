@@ -4,7 +4,7 @@ Sườn lưu ở <HanaMedia>/outlines/<tên-sườn>/outline.json (+ outline.md 
 """
 SLUG = "kich-ban"
 # Bản gốc cũ chưa sửa tay (prompt «SCENE n | Duration…») → tool nâng lên bản mới; bản đã sửa tay giữ nguyên.
-UPGRADES = {f"story-outline-writer/SKILL.md": ("90a1aa900cfca7dc", "df6d40c652e32a77")}
+UPGRADES = {f"story-outline-writer/SKILL.md": ("90a1aa900cfca7dc", "df6d40c652e32a77", "39dc713484c4ef7b")}
 EXTRACTOR = "story-outline-extractor"
 WRITER = "story-outline-writer"
 
@@ -67,38 +67,38 @@ Ghi đúng file JSON HanaMedia chỉ định, theo mẫu:
 
 WRITER_SKILL = f'''---
 name: "{WRITER}"
-description: "Viết KỊCH BẢN MỚI bám đúng một sườn theo hồi trong outlines/<tên>/outline.json: chia cảnh theo từng hồi, đúng tỉ lệ thời lượng, mỗi cảnh có số giây + prompt video. Xuất hanamedia_<dự án>.json cho HanaMedia (bản này chờ duyệt trước khi vào Studio)."
+description: "Viết KỊCH BẢN MỚI bám đúng một sườn theo hồi trong outlines/<tên>/outline.json: chia cảnh theo từng hồi, đúng tỉ lệ thời lượng, mỗi cảnh có tỷ lệ khung hình + số giây + prompt video kèm thông số video. Xuất hanamedia_<dự án>.json cho HanaMedia (bản này chờ duyệt trước khi vào Studio)."
 ---
 # Viết kịch bản theo sườn
 
 ## Đầu vào (HanaMedia ghi trong lệnh)
 - `outlines/<tên-sườn>/outline.json` — sườn đã chọn (ĐỌC KỸ từng hồi, `rules`, `hook`, `ending`).
-- Chủ đề mới, nhân vật mới, thời lượng mục tiêu, ngôn ngữ, ghi chú — trong file lệnh.
+- Chủ đề mới, nhân vật mới, thời lượng mục tiêu, tỷ lệ khung hình (mặc định `16:9`), ngôn ngữ, ghi chú — trong file lệnh.
 
 ## Các bước
 1. Tính số giây cho từng hồi = thời lượng mục tiêu × `share`/100.
 2. Chia mỗi hồi thành các cảnh 4–10 giây (mặc định 8). Tổng giây các cảnh của một hồi lệch không quá 10% so với bước 1.
 3. Cảnh đầu tiên làm đúng `hook`; cảnh cuối làm đúng `ending`; mỗi hồi kết bằng `turning_point` của hồi đó.
-4. Mỗi cảnh ghi: `scene` (số thứ tự), `act` (số hồi, bắt đầu từ 1), `title`, `duration` (giây), `description`
-   (diễn biến, tiếng Việt), `dialogue` (lời thoại / lời dẫn nếu có), `camera`, `characters` (mã nhân vật),
-   `prompt` (prompt video theo KIỂU ĐƠN GIẢN ở mục cuối kỹ năng: một câu bối cảnh + «1. … 2. … 3. … 4. …»).
+4. Mỗi cảnh ghi: `scene` (số thứ tự), `act` (số hồi, bắt đầu từ 1), `title`, `aspect` (`16:9`, `9:16`, `1:1`...; mặc định `16:9`),
+   `duration` (giây), `description` (diễn biến, tiếng Việt), `dialogue` (lời thoại / lời dẫn nếu có), `camera`, `characters` (mã nhân vật),
+   `prompt` (prompt video theo KIỂU ĐƠN GIẢN ở mục cuối kỹ năng: một câu bối cảnh + «1. … 2. … 3. … 4. …» + kết thúc bằng thông số video `Aspect ratio <tỷ lệ>, duration <số> seconds.`).
 5. Nhân vật mới: mỗi nhân vật một `code` IN_HOA cố định, mô tả ngoại hình CỐ ĐỊNH dùng lại ở mọi cảnh.
 6. Tuân thủ mọi `rules` của sườn. Không chép nội dung câu chuyện gốc mà sườn học từ đó.
 
 ## Đầu ra (bắt buộc)
 - `output/<dự án>/hanamedia_<dự án>.json`:
 ```json
-{{"video": "", "duration": 120, "character": "tên nhân vật chính", "outline": "<tên-sườn>",
+{{"video": "", "aspect": "16:9", "duration": 120, "character": "tên nhân vật chính", "outline": "<tên-sườn>",
   "characters": [{{"code": "MAIN_GIRL", "name": "Linh", "description": "ngoại hình cố định"}}],
-  "scenes": [{{"scene": 1, "act": 1, "title": "...", "duration": 8, "description": "...", "dialogue": "...",
-              "camera": "...", "characters": ["MAIN_GIRL"], "prompt": "<câu bối cảnh>. 1. ... 2. ... 3. ... 4. ..."}}]}}
+  "scenes": [{{"scene": 1, "act": 1, "title": "...", "aspect": "16:9", "duration": 8, "description": "...", "dialogue": "...",
+              "camera": "...", "characters": ["MAIN_GIRL"], "prompt": "<câu bối cảnh>. 1. ... 2. ... 3. ... 4. ... Aspect ratio 16:9, duration 8 seconds."}}]}}
 ```
 - `output/<dự án>/kich-ban_<dự án>.md`: kịch bản dễ đọc, chia theo hồi.
 - Tiến độ: `output/_status/{SLUG}.json` dạng {{"agents": {{"{WRITER}": "working|done|error"}}, "item": "<dự án>", "percent": 0-100}}.
 
 ## Tiêu chí nghiệm thu (HanaMedia tự kiểm sau khi bạn xong)
-- Có đủ mọi hồi của sườn, cảnh nào cũng có `act`, `duration`, `prompt`.
-- Prompt nào cũng đúng kiểu đơn giản: có «1. … 2. …», không «SCENE», không «Duration», không trường có nhãn.
+- Có đủ mọi hồi của sườn, cảnh nào cũng có `act`, `aspect`, `duration`, `prompt`.
+- Prompt nào cũng đúng kiểu đơn giản: có «1. … 2. …», kết thúc bằng `Aspect ratio <tỷ lệ>, duration <số> seconds.`, không «SCENE», không trường có nhãn.
 - Tỉ lệ thời lượng từng hồi lệch sườn không quá 10 điểm phần trăm; tổng thời lượng lệch mục tiêu không quá 20%.
 - CHỈ tạo kịch bản và prompt video văn bản; TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG gọi công cụ tạo ảnh, KHÔNG vẽ/cắt xuất file ảnh (`.png`, `.jpg`, `.webp`) và KHÔNG tạo thư mục `anh-tham-chieu/`.
 - Kịch bản dừng ở trạng thái chờ duyệt: KHÔNG tự đưa vào Studio, KHÔNG tạo video, KHÔNG hỏi lại người dùng giữa chừng.

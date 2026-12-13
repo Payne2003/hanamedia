@@ -336,11 +336,13 @@ class Outlines:
             f"- Thời lượng mục tiêu: {seconds:g} giây · Ngôn ngữ lời thoại: {_t(language, 10) or 'en'}",
             "- Prompt video mỗi cảnh viết TIẾNG ANH theo kiểu đơn giản (câu bối cảnh + «1. … 2. …»), áp kiểu cho TỪNG cảnh; cảnh kịch tính "
             "viết mạnh theo mục «Cảnh kịch tính», chọn khung trong «Mẫu prompt Muse theo chủ đề» ở cuối kỹ năng.",
+            "- BẮT BUỘC ghi kèm thông số video (tỷ lệ khung hình & thời lượng) ở cuối mỗi prompt: «Aspect ratio <16:9|9:16|...>, duration <số> seconds.» "
+            "(mặc định 16:9 và thời lượng cảnh 8 seconds nếu ghi chú không yêu cầu tỷ lệ khác).",
         ]
         if note.strip():
             lines.append(f"- Ghi chú thêm: {redact(_t(note, 2000))}")
         lines += [f"- Ghi tiến độ vào output/_status/{SLUG}.json.",
-                  "- KHÔNG đưa vào Studio, KHÔNG tạo video, KHÔNG hỏi lại người dùng giữa chừng. Kịch bản sẽ chờ người dùng duyệt."]
+                  "- CHỈ tạo kịch bản & prompt văn bản (KHÔNG tự tạo ảnh / anh-tham-chieu/). KHÔNG đưa vào Studio, KHÔNG tạo video, KHÔNG hỏi lại người dùng giữa chừng. Kịch bản sẽ chờ người dùng duyệt."]
         meta = {"outline": slug, "outline_version": outline.get("version"), "project": project, "topic": topic,
                 "engine": engine, "by": actor, "at": time.time()}
         runs = self.root / "_runs"

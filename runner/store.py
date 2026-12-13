@@ -26,18 +26,58 @@ def folder_name(value):
     return name
 
 
+ASPECT_RE = re.compile(r"(?<![\d:])(16:9|9:16|1:1|4:3|3:4)(?![\d:])")
+
+
+def prompt_aspect(prompt):
+    """Tỉ lệ khung hình ghi trong prompt ('16:9', '9:16', '1:1', '4:3', '3:4'); không có thì ''."""
+    match = ASPECT_RE.search(str(prompt or ""))
+    return match.group(1) if match else ""
+
+
 def prompt_seconds(prompt):
-    """Số giây ghi trong prompt: "Generate a 2-second …", "8 seconds", "(duration 2.8 seconds)" (giữ số lẻ). Từ 1 đến 10
-    giây (Muse tối đa 10); không có / ngoài khoảng thì 0 (Muse tự chọn theo prompt)."""
-    head = str(prompt or "")[:600]
-    match = (re.search(r"\bduration\s*[:=]?\s*(\d{1,2}(?:[.,]\d+)?)\s*(?:seconds?|secs?|s\b)", head, re.IGNORECASE)
-             or re.search(r"(?<![\d.,])(\d{1,2}(?:[.,]\d+)?)[\s-]*(?:seconds?|secs?)\b", head, re.IGNORECASE))
+    """Số giây ghi trong prompt: 'Aspect ratio 16:9, duration 8 seconds.', 'Generate a 2-second …', '8 seconds',
+    '(duration 2.8 seconds)', 'thời lượng 8 giây'. Từ 1 đến 10 giây (Muse tối đa 10); không có / ngoài khoảng thì 0."""
+    text = str(prompt or "")
+    match = (re.search(r"\b(?:duration|thời\s+lượng)\s*[:=]?\s*(\d{1,2}(?:[.,]\d+)?)\s*(?:seconds?|secs?|giây|s\b)", text, re.IGNORECASE)
+             or re.search(r"(?<![\d.,:])(\d{1,2}(?:[.,]\d+)?)[\s-]*(?:seconds?|secs?|giây)\b", text, re.IGNORECASE))
     if not match:
         return 0
     value = round(float(match.group(1).replace(",", ".")), 1)
     if not 1 <= value <= 10:
         return 0
     return int(value) if value.is_integer() else value
+
+
+def ensure_prompt_video_spec(prompt, aspect="", duration=0):
+    """Đảm bảo prompt có ghi kèm thông số video (tỷ lệ khung hình, thời lượng) ở cuối câu bằng tiếng Anh tự nhiên.
+    Chỉ bổ sung thông số còn thiếu, không nhân đôi khi prompt đã có sẵn."""
+    from .video_tools import ASPECTS
+    text = str(prompt or "").strip()
+    if not text:
+        return text
+    clean_aspect = str(aspect or "").strip()
+    valid_aspect = clean_aspect if clean_aspect in ASPECTS else ""
+    try:
+        dur_val = round(float(duration or 0), 1)
+    except (TypeError, ValueError):
+        dur_val = 0.0
+    valid_dur = dur_val if 1 <= dur_val <= 10 else 0.0
+
+    need_aspect = bool(valid_aspect and not prompt_aspect(text))
+    need_dur = bool(valid_dur and not prompt_seconds(text))
+    if not need_aspect and not need_dur:
+        return text
+
+    dur_str = f"{int(valid_dur) if valid_dur.is_integer() else valid_dur:g}"
+    if need_aspect and need_dur:
+        suffix = f"Aspect ratio {valid_aspect}, duration {dur_str} seconds."
+    elif need_aspect:
+        suffix = f"Aspect ratio {valid_aspect}."
+    else:
+        suffix = f"Duration {dur_str} seconds."
+    sep = " " if text.endswith((".", "!", "?")) else ". "
+    return text + sep + suffix
 
 
 def video_options(options):
@@ -577,6 +617,7 @@ class Store:
             # để mỗi cảnh theo góc quay giữ đúng số giây và Studio hiện đúng thời lượng.
             # Prompt ghi số giây ("Generate a 3-second…", "(duration 2.8 seconds)") thì lấy đúng số đó (kể cả khi dán thẳng
             # vào Studio); prompt không ghi thì dùng thời lượng chọn ở Studio.
+            aspects = [prompt_aspect(p) or options["aspect"] for p in prompts]
             durations = [prompt_seconds(p) or options["duration"] for p in prompts]
             # Ưu tiên trường có sẵn trong chính prompt (khung chuẩn); không có thì lấy từ dòng cảnh gốc.
             details = [self.prompt_details(p) or self.scene_details(sources[n] if n < len(sources) else "")
@@ -585,7 +626,7 @@ class Store:
                               scene_id,aspect,duration,resolution,assigned_account_id,assigned_manual,folder,fixed_images)
                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                            [(uuid.uuid4().hex, p.strip(), cost, now, now, batch, start + n, json.dumps(images[n]), modes[n],
-                             json.dumps(details[n], ensure_ascii=False), scene_ids[n], options["aspect"],
+                             json.dumps(details[n], ensure_ascii=False), scene_ids[n], aspects[n],
                              durations[n], options["resolution"], account, int(bool(account)), options["folder"],
                              json.dumps(added[n]))
                             for n, p in enumerate(prompts)])
@@ -1225,7 +1266,8 @@ class Store:
                 if images_only:
                     aspect, duration, resolution = row["aspect"], row["duration"], row["resolution"]
                 else:
-                    aspect, resolution = options["aspect"], options["resolution"]
+                    aspect = options["aspect"] or prompt_aspect(row["prompt"])
+                    resolution = options["resolution"]
                     duration = prompt_seconds(row["prompt"]) or options["duration"]
                 values = (aspect, duration, resolution, json.dumps(merged), json.dumps(added), mode)
                 if values == (row["aspect"], row["duration"], row["resolution"], row["images"], row["fixed_images"],

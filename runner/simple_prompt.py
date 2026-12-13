@@ -9,29 +9,31 @@ import re
 EXAMPLE_VIDEO = ("Mountain goat mother and kid on a high rocky slope in North America, medium shot, realistic like BBC, natural "
                  "morning colors with no color cast, softly blurred background. 1. The mother and kid stand on the slope and "
                  "look ahead, startled. 2. Both turn around in fear, bodies tense, ready to run. 3. The mother leads and the kid "
-                 "follows as they rush down the slope. 4. Both run very fast down the rocky hill, the kid right behind.")
+                 "follows as they rush down the slope. 4. Both run very fast down the rocky hill, the kid right behind. "
+                 "Aspect ratio 16:9, duration 8 seconds.")
 
 EXAMPLE_CHASE = ("Pallas's cat and golden eagle by a narrow rock crevice, medium shot, camera tracking the animals at very high "
                  "speed, realistic like BBC, natural morning colors. 1. The cat sprints toward the crevice, the eagle diving fast "
                  "behind it. 2. The cat reaches the crevice entrance, the eagle right behind with talons spread to strike. "
                  "3. The cat squeezes into the crevice just in time and the eagle misses. 4. The eagle sweeps past, the cat safe "
-                 "inside. Continuous action, no pauses.")
+                 "inside. Continuous action, no pauses. Aspect ratio 16:9, duration 8 seconds.")
 
 EXAMPLE_FIGHT = ("Two male bighorn rams on a dusty mountain ledge, medium shot, camera tracking close at high speed, realistic like "
                  "BBC, natural afternoon light. 1. Both rams rear up and charge at each other very fast. 2. Their horns slam "
                  "together with a powerful crack, dust exploding around them. 3. The bigger ram drives forward and shoves the other "
                  "back toward the edge. 4. The smaller ram stumbles, spins away and flees down the slope. Very fast, powerful, "
-                 "continuous action, no pauses.")
+                 "continuous action, no pauses. Aspect ratio 16:9, duration 8 seconds.")
 
 EXAMPLE_HUNT = ("Snow leopard and blue sheep on a steep rocky cliff in the Himalayas, medium shot, camera tracking close, realistic "
                 "like BBC, natural cold morning light. 1. The snow leopard crouches low behind a boulder, eyes locked on the sheep. "
                 "2. It explodes forward and races down the cliff at full speed. 3. It leaps at the sheep, the sheep jumping away at "
                 "the last moment. 4. Both tumble down the scree in a cloud of snow and rocks. Explosive burst of speed, continuous "
-                "action, no pauses.")
+                "action, no pauses. Aspect ratio 16:9, duration 8 seconds.")
 
 EXAMPLE_CALM = ("African elephant mother and calf at a muddy riverbank at sunset, wide shot, slow gentle camera push-in, realistic "
                 "like BBC, warm natural colors. 1. The mother sprays water over her back with her trunk. 2. The calf splashes "
-                "beside her and leans against her leg. 3. Both walk slowly out of the water side by side.")
+                "beside her and leans against her leg. 3. Both walk slowly out of the water side by side. "
+                "Aspect ratio 16:9, duration 8 seconds.")
 
 # Video Muse nói theo ngôn ngữ của prompt: luôn dặn tiếng Anh (người dùng cần video tiếng Anh).
 ENGLISH = "All speech, dialogue, narration and on-screen text must be in English."
@@ -92,9 +94,12 @@ Người dùng viết tay kiểu này thì ra video đẹp; prompt dài nhiều 
    khựng lại, không đứng yên». Không cảnh đứng nhìn lâu, không lặp lại một động tác.
 4. **Không nhồi:** mỗi cảnh chỉ một diễn biến chính; không liệt kê nhiều góc máy, không mô tả lông / ánh sáng dài dòng, không
    danh sách điều cấm dài (tối đa một câu ngắn nếu thật cần).
-5. **TUYỆT ĐỐI KHÔNG** viết chữ kỹ thuật vào prompt: không «SCENE 1», không «Duration 8 seconds», không các trường có nhãn
-   (Setting:, Camera:, Character behavior:, Action:, Audio:, Style:, ENVIRONMENT:, CHARACTERS:, CONTINUITY:, NEGATIVE…), không dấu «|».
-   Số giây đã nằm ở trường `duration`, mã nhân vật nằm ở trường `characters` — KHÔNG lặp vào prompt.
+5. **BẮT BUỘC ghi kèm thông số video (tỷ lệ khung hình & thời lượng) ở cuối mỗi prompt** bằng câu tiếng Anh tự nhiên:
+   `Aspect ratio <tỷ lệ>, duration <số> seconds.` (ví dụ: `Aspect ratio 16:9, duration 8 seconds.` hoặc `Aspect ratio 9:16, duration 8 seconds.`).
+   - Lấy đúng tỷ lệ khung hình của video gốc (`input/<ten>_pack/video_spec.json` nếu có, hoặc theo yêu cầu người dùng; mặc định `16:9`).
+   - Lấy đúng thời lượng cảnh (`shots.txt` / `groups.json` / `scenes[].duration`, từ 2–10 giây; mặc định `8 seconds`).
+   - **TUYỆT ĐỐI KHÔNG** viết tiêu đề kỹ thuật ở đầu prompt kiểu «SCENE 1 | Duration 8 seconds |», không dùng các trường có nhãn
+     (Setting:, Camera:, Character behavior:, Action:, Audio:, Style:, ENVIRONMENT:, CHARACTERS:, CONTINUITY:, NEGATIVE…) và không dùng dấu «|».
 6. **Viết prompt bằng TIẾNG ANH** (video phải ra tiếng Anh; prompt tiếng Việt làm Muse nói tiếng Việt). Tên con vật gọi giống nhau ở mọi cảnh.
 
 7. **Áp kiểu cho TỪNG prompt, không áp chung cho cả video hay cả ngách:** trước khi viết mỗi cảnh, tự xác định kiểu của chính cảnh đó
@@ -120,13 +125,14 @@ Ví dụ prompt đúng (theo thứ tự: rượt đuổi / chạy trốn, rượ
 - {EXAMPLE_HUNT}
 - {EXAMPLE_CALM}
 
-CHỈ tạo prompt văn bản cho các cảnh; TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG gọi công cụ tạo ảnh, KHÔNG chạy script vẽ hay cắt xuất file ảnh (.png, .jpg, .webp) và KHÔNG tạo thư mục anh-tham-chieu/.
+CHỈ tạo prompt văn bản cho các cảnh (kèm thông số tỷ lệ khung hình & thời lượng ở cuối mỗi prompt); TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG gọi công cụ tạo ảnh, KHÔNG chạy script vẽ hay cắt xuất file ảnh (.png, .jpg, .webp) và KHÔNG tạo thư mục anh-tham-chieu/.
 
-Tự kiểm trước khi ghi file: prompt nào còn «SCENE», «Duration», dấu «|» hoặc nhãn «Xxx:» là SAI → viết lại cho đúng kiểu trên."""
+Tự kiểm trước khi ghi file: prompt nào thiếu `Aspect ratio ..., duration ... seconds.` hoặc còn «SCENE», dấu «|» hay nhãn «Xxx:» là SAI → viết lại cho đúng kiểu trên."""
 
 SHORT_RULE = ("Prompt viết bằng TIẾNG ANH theo KIỂU ĐƠN GIẢN: một câu bối cảnh tự nhiên (con gì, ở đâu, trung cảnh, chân thực như BBC, màu tự "
               "nhiên) rồi 2–4 tình tiết «1. … 2. … 3. … 4. …», mỗi tình tiết một hành động rõ, rất nhanh, liên tục, "
-              "không khựng lại. KHÔNG «SCENE n», KHÔNG «Duration», KHÔNG trường có nhãn (Setting:/Camera:/Action:…), KHÔNG dấu «|». "
+              "không khựng lại, và KẾT THÚC bằng thông số video «Aspect ratio <16:9|9:16|...>, duration <số> seconds.». "
+              "KHÔNG «SCENE n», KHÔNG trường có nhãn (Setting:/Camera:/Action:…), KHÔNG dấu «|». "
               "Ví dụ: «" + EXAMPLE_VIDEO + "»")
 
 HEADER = re.compile(r"^\s*(?:SCENE|CẢNH|SHOT)\s*#?\d[\w.\-]*\s*(?:\([^)]*\))?\s*(?:[|:—–\-]\s*)?"
@@ -183,7 +189,7 @@ def problems(prompt):
     """Lỗi so với kiểu đơn giản (để Duyệt kịch bản cảnh báo)."""
     text = str(prompt or "")
     out = []
-    if HEADER.match(text) or re.search(r"\bduration\s*:?\s*\d", text, re.I):
+    if HEADER.match(text) or DURATION_ONLY.match(text) or re.search(r"\bduration\s*:\s*\d", text, re.I):
         out.append("còn chữ kỹ thuật (SCENE / Duration)")
     if "|" in text or LABEL.search(text):
         out.append("còn trường có nhãn / dấu «|»")
@@ -196,11 +202,12 @@ def problems(prompt):
 # Người dùng không nhận prompt kiểu trường kỹ thuật nữa: giữ NỘI DUNG bối cảnh / nhân vật / hành động thành câu thường,
 # bỏ hẳn các trường kỹ thuật (máy quay, âm thanh, luật render, cấm…). Video Muse hay hơn với câu đơn giản.
 KEEP_FIELDS = {"environment", "setting", "location", "scene", "background", "context", "characters", "character", "subject",
-               "subjects", "animal", "animals", "action", "actions", "beats", "story", "motion", "event", "events", "moment"}
+               "subjects", "animal", "animals", "action", "actions", "beats", "story", "motion", "event", "events", "moment",
+               "aspect ratio", "duration"}
 DROP_FIELDS = {"camera", "camera move", "camera movement", "shot", "framing", "lens", "audio", "sound", "music", "sfx",
                "rendering rules", "rendering", "render", "rules", "negative", "negatives", "negative prompt", "avoid",
-               "style", "look", "quality", "format", "aspect ratio", "resolution", "technical", "constraints", "notes",
-               "lighting", "light", "color", "colour", "grade", "mood", "duration", "timing", "continuity", "lock",
+               "style", "look", "quality", "format", "resolution", "technical", "constraints", "notes",
+               "lighting", "light", "color", "colour", "grade", "mood", "timing", "continuity", "lock",
                "strict negative", "do not", "dont", "don't"}
 FIELD = re.compile(r"(?:^|[|\n;])\s*([A-Za-z][A-Za-z /&'_\-]{1,30}?)\s*:")
 

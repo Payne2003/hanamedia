@@ -360,7 +360,7 @@ class Workflows:
                         target.write_text(text, encoding="utf-8", newline="\n")
                 except OSError:
                     pass
-        (path / "skills" / ".builtin").write_text("3", encoding="utf-8")
+        (path / "skills" / ".builtin").write_text("4", encoding="utf-8")
 
     def lessons(self, slug="universal"):
         """Các bài học lỗi đã rút ra (chung cho mọi dự án của workflow Universal)."""
@@ -692,8 +692,12 @@ class Workflows:
                 "- Trong file JSON kết quả cho tool, thêm trường \"character\": tên nhân vật chính (tiếng Việt) để tool đặt "
                 "tên thư mục kết quả theo nhân vật.",
                 "- MỌI file kết quả (phân tích, prompt, hanamedia_<ten>.json, kịch bản) ghi vào output/<ten>/ — KHÔNG ghi kết quả vào "
-                "input/ (input/ chỉ để đọc video và gói _pack của tool). Trong hanamedia_<ten>.json mỗi cảnh của \"scenes\" phải có "
-                "\"scene\", \"duration\" (số giây) và \"prompt\" (tiếng Anh).",
+                "input/ (input/ chỉ để đọc video và gói _pack của tool). Trong hanamedia_<ten>.json ghi rõ \"aspect\" (tỷ lệ khung hình) "
+                "và mỗi cảnh của \"scenes\" phải có \"scene\", \"aspect\", \"duration\" (số giây) và \"prompt\" (tiếng Anh).",
+                "- THÔNG SỐ VIDEO TRONG TỪNG PROMPT (bắt buộc): Mỗi prompt trong scenes[].prompt (và file .txt) PHẢI ghi kèm cả thông số "
+                "tỷ lệ khung hình và thời lượng ngay ở cuối prompt theo mẫu tiếng Anh tự nhiên: "
+                "«Aspect ratio <16:9|9:16|1:1>, duration <số> seconds.» (lấy đúng tỷ lệ từ input/<ten>_pack/video_spec.json hoặc yêu cầu/brief, "
+                "mặc định 16:9; thời lượng theo từng cảnh 2–10 giây, mặc định 8 seconds).",
                 "- CHỈ TẠO PROMPT — KHÔNG TẠO ẢNH (bắt buộc cho mọi workflow): Chỉ phân tích dữ liệu và xuất prompt văn bản / kịch bản "
                 "(.json, .md, .txt, .srt). TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG gọi công cụ tạo ảnh (AI/MCP/API), KHÔNG chạy "
                 "Python/Pillow/FFmpeg/ImageMagick vẽ hay cắt xuất file ảnh (.png, .jpg, .webp) và KHÔNG tạo thư mục anh-tham-chieu/ trong output/.",

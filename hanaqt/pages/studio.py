@@ -1013,12 +1013,15 @@ class StudioPage(Page):
     def add_jobs(self, run):
         if self.busy:
             return
+        from runner.store import ensure_prompt_video_spec
         prompts = split_prompts(self.prompts.toPlainText(), self.separator.currentData())
         if self.provider == "veo":
             if not 1 <= len(prompts) <= 200:
                 return self.toast("Nhập từ 1 đến 200 prompt.", True)
             method = self.veo.get("method") or "chrome"
-            body = {"text": "\n".join(prompts), "model": self.veo_model.currentData(), "aspect": self.veo_aspect.currentData(),
+            veo_aspect = self.veo_aspect.currentData() or "16:9"
+            enriched_veo = [ensure_prompt_video_spec(p, aspect=veo_aspect, duration=8) for p in prompts]
+            body = {"text": "\n".join(enriched_veo), "model": self.veo_model.currentData(), "aspect": veo_aspect,
                     "provider": method}
 
             def work():
@@ -1049,6 +1052,8 @@ class StudioPage(Page):
             return self.toast("Chế độ Ảnh → video yêu cầu chọn ít nhất một ảnh cho từng prompt "
                               "(hoặc thêm Ảnh nhân vật cố định).", True)
         options = self.video_options()
+        prompts = [ensure_prompt_video_spec(p, aspect=options.get("aspect") or "", duration=options.get("duration") or 0)
+                   for p in prompts]
         over = [str(i + 1) for i, imgs in enumerate(images) if len(set(options["characters"]) | set(imgs)) > 10]
         if over:
             return self.toast(f"Prompt {', '.join(over[:20])}: ảnh nhân vật cố định cộng ảnh riêng vượt quá 10 ảnh. "

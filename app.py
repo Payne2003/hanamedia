@@ -1875,10 +1875,14 @@ class Handler(BaseHTTPRequestHandler):
                             continue
                 scene_images.append(tokens)
             effective = self.server.skills.review.approved_file(file) or Path(file)
+            default_aspect = str(body.get("aspect") or data.get("aspect") or "").strip()
+            default_duration = body.get("duration") or 0
             return self.reply({"name": data["name"], "batch": bridge.batch_id(effective), "signature": bridge.signature(effective),
                                "folder_key": bridge.folder_key(file),
+                               "aspect": data.get("aspect") or default_aspect,
                                "has_characters": bool(data["characters"]),
-                               "prompts": [bridge.studio_prompt(s) for s in data["scenes"]],
+                               "prompts": [bridge.studio_prompt(s, default_aspect=default_aspect, default_duration=default_duration)
+                                           for s in data["scenes"]],
                                "images": scene_images,
                                "scenes": [s["scene"] for s in data["scenes"]]})
         if path == "/api/claude/characters":

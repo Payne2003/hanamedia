@@ -264,6 +264,75 @@ class PromptOnlyWorkflowTests(unittest.TestCase):
         # Second V3 upgrade pass must be 100% idempotent (0 files rewritten)
         self.assertEqual(upgrade_workflow_skills(self.flows, "universal"), 0)
 
+    def test_prompts_include_video_parameters_aspect_and_duration_end_to_end(self):
+        import uuid
+        from runner import claude_bridge as bridge
+        from runner import simple_prompt, video_tools
+        from runner.muse import compose_request
+        from runner.store import Store, ensure_prompt_video_spec, prompt_aspect, prompt_seconds
+
+        # 1. Aspect detection from video dimensions
+        self.assertEqual(video_tools.detect_aspect(1920, 1080), "16:9")
+        self.assertEqual(video_tools.detect_aspect(1080, 1920), "9:16")
+        self.assertEqual(video_tools.detect_aspect(1080, 1080), "1:1")
+        self.assertEqual(video_tools.detect_aspect(1440, 1080), "4:3")
+        self.assertEqual(video_tools.detect_aspect(1080, 1440), "3:4")
+
+        # 2. All workflows require video specs (aspect ratio + duration) in every prompt
+        self.flows.list()
+        for slug in ("wildlife", "universal", "kich-ban", "thoai-phim"):
+            run_prompt = self.flows.prompt(slug, "run")
+            self.assertIn("THÔNG SỐ VIDEO TRONG TỪNG PROMPT", run_prompt, slug)
+            self.assertIn("Aspect ratio", run_prompt, slug)
+
+        # 3. ensure_prompt_video_spec + prompt_aspect + full-length prompt_seconds
+        long_body = (
+            "Snow leopard stalking a mountain goat on a steep snowy ridge, medium tracking shot, realistic like BBC. "
+            + ("1. The leopard crouches low behind a grey rock. " * 14)
+            + "2. It sprints uphill fast. 3. The goat leaps onto a high ledge."
+        )
+        self.assertGreater(len(long_body), 650)
+        enriched = ensure_prompt_video_spec(long_body, aspect="9:16", duration=8)
+        self.assertTrue(enriched.endswith("Aspect ratio 9:16, duration 8 seconds."))
+        # Calling again is idempotent (no duplication)
+        self.assertEqual(ensure_prompt_video_spec(enriched, aspect="16:9", duration=10), enriched)
+        self.assertEqual(prompt_aspect(enriched), "9:16")
+        self.assertEqual(prompt_seconds(enriched), 8)
+        self.assertTrue(simple_prompt.is_simple(enriched), simple_prompt.problems(enriched))
+
+        # 4. parse() + studio_prompt() inherit aspect from input/<name>_pack/video_spec.json and append specs cleanly
+        pack_dir = self.home / "input" / "demo_pack"
+        pack_dir.mkdir(parents=True)
+        (pack_dir / "video_spec.json").write_text(
+            json.dumps({"width": 1080, "height": 1920, "aspect": "9:16", "duration": 16.0}),
+            encoding="utf-8",
+        )
+        out_dir = self.home / "output" / "demo"
+        out_dir.mkdir(parents=True)
+        res_file = out_dir / "hanamedia_demo.json"
+        res_file.write_text(
+            json.dumps({
+                "scenes": [
+                    {"scene": 1, "duration": 8, "prompt": "A tiger walks through dense jungle. 1. Steps over roots. 2. Looks ahead."},
+                    {"scene": 2, "duration": 6, "prompt": "The tiger leaps across a stream. 1. Crouches low. 2. Jumps fast. Aspect ratio 9:16, duration 6 seconds."},
+                ]
+            }),
+            encoding="utf-8",
+        )
+        parsed = bridge.parse(res_file)
+        self.assertEqual(parsed["aspect"], "9:16")
+        p1, p2 = [bridge.studio_prompt(s) for s in parsed["scenes"]]
+        self.assertTrue(p1.endswith("Aspect ratio 9:16, duration 8 seconds."), p1)
+        self.assertEqual(p2.count("Aspect ratio"), 1, p2)
+
+        # 5. Store.enqueue extracts both aspect & duration straight from prompt text, and compose_request preserves them for Muse
+        store = Store(self.home / "test.db")
+        store.enqueue([p1, p2], 1, uuid.uuid4().hex)
+        jobs = sorted(store.snapshot()["jobs"], key=lambda j: j["ordinal"])
+        self.assertEqual([(j["aspect"], j["duration"]) for j in jobs], [("9:16", 8), ("9:16", 6)])
+        muse_msg = compose_request(jobs[0]["prompt"])
+        self.assertIn("Aspect ratio 9:16, duration 8 seconds.", muse_msg)
+
 
 if __name__ == "__main__":
     unittest.main()
