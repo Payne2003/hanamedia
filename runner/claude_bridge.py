@@ -49,8 +49,10 @@ Dành cho Claude hoặc Codex khi được yêu cầu "Chạy hanamedia-wildlife
 - Ghi kết quả BẮT BUỘC vào output/<ten-ngan>/: hanamedia_<ten-ngan>.json (+ Wildlife_Prompts_EN_<ten-ngan>.txt nếu cần).
   Mọi dự án trong output/ mặc định ở trạng thái CHƯA DUYỆT và đi vào trang Duyệt kịch bản trước khi đưa sang Studio.
   KHÔNG ghi kết quả (phân tích, prompt, hanamedia_*.json, kịch bản) vào input/ — input/ chỉ để đọc video và gói _pack của tool.
-  KHÔNG tạo thêm thư mục thừa bên ngoài input/ và output/<ten-ngan>/ (ảnh tham chiếu để trong output/<ten-ngan>/anh-tham-chieu/).
-- hanamedia_<ten-ngan>.json: mỗi cảnh trong "scenes" PHẢI có "scene", "duration" (số giây), "prompt" (tiếng Anh) và "images" (nếu có ảnh tham chiếu).
+  KHÔNG tạo thêm thư mục thừa bên ngoài input/ và output/<ten-ngan>/.
+- CHỈ TẠO PROMPT — KHÔNG TẠO ẢNH: Các workflow CHỈ phân tích video / tờ ảnh và xuất prompt văn bản (.json, .txt, .md, .srt).
+  TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG gọi công cụ tạo ảnh (AI/MCP/API), KHÔNG chạy Python/Pillow/FFmpeg/ImageMagick để vẽ hay cắt xuất file ảnh (.png, .jpg, .webp) và KHÔNG tạo thư mục anh-tham-chieu/ trong output/.
+- hanamedia_<ten-ngan>.json: mỗi cảnh trong "scenes" PHẢI có "scene", "duration" (số giây) và "prompt" (tiếng Anh).
 - Cảnh khó (hai con áp sát / giao nhau / bị che / chưa rõ chủ thể, hướng, kết quả tiếp xúc): XIN XEM KỸ, đừng đoán. Đọc
   input/<ten-ngan>_pack/REVIEW.md: ghi review_request.json → HanaMedia trích dải khung liên tiếp (ảnh lớn có giây thật) vào
   review/ + review_status.json → bạn ghi review_conclusions.json (kèm mức chắc chắn). Phân biệt "lao về phía" / "chạm" / "bắt

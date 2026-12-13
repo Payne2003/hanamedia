@@ -4,7 +4,7 @@ Sườn lưu ở <HanaMedia>/outlines/<tên-sườn>/outline.json (+ outline.md 
 """
 SLUG = "kich-ban"
 # Bản gốc cũ chưa sửa tay (prompt «SCENE n | Duration…») → tool nâng lên bản mới; bản đã sửa tay giữ nguyên.
-UPGRADES = {f"story-outline-writer/SKILL.md": ("90a1aa900cfca7dc",)}
+UPGRADES = {f"story-outline-writer/SKILL.md": ("90a1aa900cfca7dc", "df6d40c652e32a77")}
 EXTRACTOR = "story-outline-extractor"
 WRITER = "story-outline-writer"
 
@@ -89,7 +89,7 @@ description: "Viết KỊCH BẢN MỚI bám đúng một sườn theo hồi tro
 - `output/<dự án>/hanamedia_<dự án>.json`:
 ```json
 {{"video": "", "duration": 120, "character": "tên nhân vật chính", "outline": "<tên-sườn>",
-  "characters": [{{"code": "MAIN_GIRL", "name": "Linh", "description": "ngoại hình cố định", "image_prompt": "..."}}],
+  "characters": [{{"code": "MAIN_GIRL", "name": "Linh", "description": "ngoại hình cố định"}}],
   "scenes": [{{"scene": 1, "act": 1, "title": "...", "duration": 8, "description": "...", "dialogue": "...",
               "camera": "...", "characters": ["MAIN_GIRL"], "prompt": "<câu bối cảnh>. 1. ... 2. ... 3. ... 4. ..."}}]}}
 ```
@@ -100,6 +100,7 @@ description: "Viết KỊCH BẢN MỚI bám đúng một sườn theo hồi tro
 - Có đủ mọi hồi của sườn, cảnh nào cũng có `act`, `duration`, `prompt`.
 - Prompt nào cũng đúng kiểu đơn giản: có «1. … 2. …», không «SCENE», không «Duration», không trường có nhãn.
 - Tỉ lệ thời lượng từng hồi lệch sườn không quá 10 điểm phần trăm; tổng thời lượng lệch mục tiêu không quá 20%.
+- CHỈ tạo kịch bản và prompt video văn bản; TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG gọi công cụ tạo ảnh, KHÔNG vẽ/cắt xuất file ảnh (`.png`, `.jpg`, `.webp`) và KHÔNG tạo thư mục `anh-tham-chieu/`.
 - Kịch bản dừng ở trạng thái chờ duyệt: KHÔNG tự đưa vào Studio, KHÔNG tạo video, KHÔNG hỏi lại người dùng giữa chừng.
 '''
 

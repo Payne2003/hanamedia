@@ -306,6 +306,17 @@ class Workflows:
         self.ensure_universal()
         self.ensure_story()
 
+    @staticmethod
+    def _matches_upgrade_hashes(raw_text: str, hashes: tuple[str, ...]) -> bool:
+        import hashlib
+        stripped = raw_text.split("<!-- HANAMEDIA:", 1)[0].rstrip("\n")
+        candidates = {
+            hashlib.sha256(raw_text.encode("utf-8")).hexdigest()[:16],
+            hashlib.sha256(stripped.encode("utf-8")).hexdigest()[:16],
+            hashlib.sha256((stripped + "\n").encode("utf-8")).hexdigest()[:16],
+        }
+        return bool(candidates & set(hashes))
+
     def ensure_story(self):
         """Workflow "Kịch bản theo sườn": tạo lần đầu kèm 2 kỹ năng gốc + skill.json; file đã có thì KHÔNG ghi đè."""
         from . import story_skills as pack
@@ -313,7 +324,6 @@ class Workflows:
         path = self.root / pack.SLUG
         if not (path / "workflow.json").is_file():
             self.write_json(path / "workflow.json", pack.WORKFLOW)
-        import hashlib
         for rel, text in pack.files().items():
             target = path / "skills" / rel
             if not target.exists():
@@ -321,7 +331,7 @@ class Workflows:
                 target.write_text(text, encoding="utf-8", newline="\n")
             elif rel in pack.UPGRADES:  # bản gốc cũ chưa sửa tay → bản mới
                 try:
-                    if hashlib.sha256(target.read_text(encoding="utf-8").encode()).hexdigest()[:16] in pack.UPGRADES[rel]:
+                    if self._matches_upgrade_hashes(target.read_text(encoding="utf-8"), pack.UPGRADES[rel]):
                         target.write_text(text, encoding="utf-8", newline="\n")
                 except OSError:
                     pass
@@ -339,7 +349,6 @@ class Workflows:
         lessons = path / "lessons.md"
         if not lessons.exists():
             lessons.write_text(pack.LESSONS_TEMPLATE, encoding="utf-8", newline="\n")
-        import hashlib
         for rel, text in pack.files().items():
             target = path / "skills" / rel
             if not target.exists():
@@ -347,12 +356,11 @@ class Workflows:
                 target.write_text(text, encoding="utf-8", newline="\n")
             elif rel in pack.UPGRADES:  # bản cũ chưa sửa tay → nâng lên bản mới (bản đã sửa tay giữ nguyên)
                 try:
-                    digest = hashlib.sha256(target.read_text(encoding="utf-8").encode()).hexdigest()[:16]
-                    if digest in pack.UPGRADES[rel]:
+                    if self._matches_upgrade_hashes(target.read_text(encoding="utf-8"), pack.UPGRADES[rel]):
                         target.write_text(text, encoding="utf-8", newline="\n")
                 except OSError:
                     pass
-        (path / "skills" / ".builtin").write_text("2", encoding="utf-8")
+        (path / "skills" / ".builtin").write_text("3", encoding="utf-8")
 
     def lessons(self, slug="universal"):
         """Các bài học lỗi đã rút ra (chung cho mọi dự án của workflow Universal)."""
@@ -686,6 +694,9 @@ class Workflows:
                 "- MỌI file kết quả (phân tích, prompt, hanamedia_<ten>.json, kịch bản) ghi vào output/<ten>/ — KHÔNG ghi kết quả vào "
                 "input/ (input/ chỉ để đọc video và gói _pack của tool). Trong hanamedia_<ten>.json mỗi cảnh của \"scenes\" phải có "
                 "\"scene\", \"duration\" (số giây) và \"prompt\" (tiếng Anh).",
+                "- CHỈ TẠO PROMPT — KHÔNG TẠO ẢNH (bắt buộc cho mọi workflow): Chỉ phân tích dữ liệu và xuất prompt văn bản / kịch bản "
+                "(.json, .md, .txt, .srt). TUYỆT ĐỐI KHÔNG tự tạo hình ảnh, KHÔNG gọi công cụ tạo ảnh (AI/MCP/API), KHÔNG chạy "
+                "Python/Pillow/FFmpeg/ImageMagick vẽ hay cắt xuất file ảnh (.png, .jpg, .webp) và KHÔNG tạo thư mục anh-tham-chieu/ trong output/.",
                 f"- Trong lúc chạy, ghi tiến độ vào output/_status/{slug}.json dạng "
                 '{"agents": {"<tên kỹ năng>": "working|done|error"}, "item": "<video/việc đang làm>", "percent": 0-100, '
                 '"note": "<một câu>"} — cập nhật mỗi khi chuyển bước.',
