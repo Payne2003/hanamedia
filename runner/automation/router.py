@@ -37,16 +37,25 @@ class SmartAutomationRouter:
         api_engine: OfficialAPIEngine,
         *,
         extension_connected_fn=None,
+        extension_registered_fn=None,
     ):
         self.store = store
         self.providers = providers
         self.api_engine = api_engine
         self._extension_connected_fn = extension_connected_fn or (lambda: False)
+        self._extension_registered_fn = extension_registered_fn or (lambda: False)
 
     def available_engines(self) -> dict[str, dict[str, Any]]:
         api_hc = self.api_engine.health_check()
         pw_ok = is_playwright_available()
         ext_ok = bool(self._extension_connected_fn())
+        ext_reg = bool(self._extension_registered_fn())
+        if ext_ok:
+            ext_reason = ""
+        elif ext_reg:
+            ext_reason = "Đã cài Host — Mở tab Muse/Flow hoặc bấm icon Extension trên Chrome"
+        else:
+            ext_reason = "Bấm nút 'Cài Extension' để cài & kết nối"
         return {
             "official_api": {
                 "available": bool(api_hc.get("configured")),
@@ -62,7 +71,8 @@ class SmartAutomationRouter:
             },
             "extension": {
                 "available": ext_ok,
-                "reason": "" if ext_ok else "Chrome Extension Native Host chưa kết nối",
+                "registered": ext_reg,
+                "reason": ext_reason,
             },
         }
 

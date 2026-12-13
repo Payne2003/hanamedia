@@ -33,11 +33,24 @@ function sendNative(payload) {
   });
 }
 
+function setBadge(connected) {
+  try {
+    if (!chrome.action) return;
+    chrome.action.setBadgeText({ text: connected ? "ON" : "" });
+    if (connected) {
+      chrome.action.setBadgeBackgroundColor({ color: "#16A34A" });
+    }
+  } catch (_) {}
+}
+
 function connectNativeHost() {
+  if (nativePort) return;
   try {
     nativePort = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+    setBadge(true);
   } catch (_) {
     nativePort = null;
+    setBadge(false);
     return;
   }
 
@@ -81,10 +94,41 @@ function connectNativeHost() {
   });
 
   nativePort.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
     nativePort = null;
+    setBadge(false);
   });
 }
 
 chrome.runtime.onInstalled.addListener(() => {
   connectNativeHost();
 });
+
+chrome.runtime.onStartup.addListener(() => {
+  connectNativeHost();
+});
+
+if (chrome.action && chrome.action.onClicked) {
+  chrome.action.onClicked.addListener(() => {
+    connectNativeHost();
+  });
+}
+
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+  if (!nativePort && changeInfo.status === "complete" && tab && isAllowedUrl(tab.url || "")) {
+    connectNativeHost();
+  }
+});
+
+chrome.tabs.onActivated.addListener(async (activeInfo) => {
+  if (nativePort) return;
+  try {
+    const tab = await chrome.tabs.get(activeInfo.tabId);
+    if (tab && isAllowedUrl(tab.url || "")) {
+      connectNativeHost();
+    }
+  } catch (_) {}
+});
+
+connectNativeHost();
+

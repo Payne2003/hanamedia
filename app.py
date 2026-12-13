@@ -1283,6 +1283,20 @@ class Handler(BaseHTTPRequestHandler):
                     str(body.get("element") or ""),
                     body.get("locator") if isinstance(body.get("locator"), dict) else None,
                 ))
+            if action == "install-extension":
+                res = auto.install_extension(
+                    str(body.get("extension_id") or ""),
+                    skip_os_registration=bool(body.get("skip_os_registration", False)),
+                )
+                return self.reply(res, 200 if res.get("ok") else 400)
+            if action == "open-extension-folder":
+                res = auto.open_extension_dir(
+                    launch_file_manager=bool(body.get("launch_file_manager", True)),
+                    skip_os_registration=bool(body.get("skip_os_registration", False)),
+                )
+                return self.reply(res, 200 if res.get("ok") else 400)
+            if action == "extension-info":
+                return self.reply(auto.extension_info())
             return self.reply({"error": f"Không có thao tác automation: {action}"}, 404)
         except KeyError as error:
             return self.reply({"error": str(error)}, 404)
@@ -2370,6 +2384,12 @@ def stop_runner(server, engine, instance, wait=None):
 
 
 def main():
+    if "--native-messaging-host" in sys.argv or any(
+        str(arg).lower().startswith("chrome-extension://") for arg in sys.argv[1:]
+    ):
+        from runner.automation.extension_host import run_stdio_native_host
+        from runner.paths import data_root
+        return run_stdio_native_host(data_root())
     for flag in ("--pick-folder", "--pick-video", "--pick-plugin"):  # bản cài đặt: HanaMedia.exe --pick-… mở hộp chọn
         if flag in sys.argv:
             import folder_picker

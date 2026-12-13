@@ -30,7 +30,11 @@ from typing import Any
 
 from .cdp_diagnostics import BrowserDiagnosticsService, redact_diagnostic_text
 from .download_manager import UnifiedDownloadManager
-from .extension_host import ExtensionEngine
+from .extension_host import (
+    ExtensionEngine,
+    install_native_messaging_host,
+    open_extension_folder,
+)
 from .interfaces import BrowserAutomationEngine
 from .media_validator import MediaValidator
 from .model_discovery import DynamicModelDiscovery
@@ -208,12 +212,13 @@ class BatchGenerationOrchestrator:
         self.api_engine = OfficialAPIEngine(store, diagnostics=self.diagnostics)
         self.model_discovery = DynamicModelDiscovery(store, api_engine=self.api_engine)
         self.providers = ProviderRegistry(store, self.discovery, self.model_discovery, self.api_engine)
-        self.extension_engine = ExtensionEngine()
+        self.extension_engine = ExtensionEngine(store=store, data_dir=self.data_dir)
         self.router = SmartAutomationRouter(
             store,
             self.providers,
             self.api_engine,
             extension_connected_fn=self.extension_engine.is_connected,
+            extension_registered_fn=self.extension_engine.is_registered,
         )
         self.validator = MediaValidator(store)
         self.downloads = UnifiedDownloadManager(
@@ -1178,6 +1183,54 @@ class BatchGenerationOrchestrator:
             "engines": engines,
             "providers": providers_out,
             "stats": self.router.engine_stats(),
+        }
+
+    def install_extension(self, extension_id: str = "", *, skip_os_registration: bool = False) -> dict[str, Any]:
+        res = install_native_messaging_host(
+            self.store,
+            self.data_dir,
+            extension_id,
+            skip_os_registration=skip_os_registration,
+        )
+        bridge_port = self.extension_engine.ensure_bridge_started(self.data_dir)
+        return {
+            **res,
+            "bridge_port": bridge_port,
+            "connected": self.extension_engine.is_connected(),
+            "registered": self.extension_engine.is_registered(),
+        }
+
+    def open_extension_dir(
+        self,
+        *,
+        launch_file_manager: bool = True,
+        skip_os_registration: bool = False,
+    ) -> dict[str, Any]:
+        res = open_extension_folder(
+            self.store,
+            self.data_dir,
+            launch_file_manager=launch_file_manager,
+            skip_os_registration=skip_os_registration,
+        )
+        bridge_port = self.extension_engine.ensure_bridge_started(self.data_dir)
+        return {
+            **res,
+            "bridge_port": bridge_port,
+            "connected": self.extension_engine.is_connected(),
+            "registered": self.extension_engine.is_registered(),
+        }
+
+    def extension_info(self) -> dict[str, Any]:
+        ext_id = str(self.store.setting("automation_extension_id", "") or "").strip()
+        manifest_p = str(self.store.setting("automation_extension_manifest", "") or "").strip()
+        ext_dir = str((self.data_dir / "chrome_extension" / "hanamedia_assistant").resolve())
+        return {
+            "ok": True,
+            "registered": self.extension_engine.is_registered(),
+            "connected": self.extension_engine.is_connected(),
+            "extension_id": ext_id,
+            "extension_dir": ext_dir,
+            "manifest_path": manifest_p,
         }
 
     def start_workers(self, *, headless: bool = False) -> None:

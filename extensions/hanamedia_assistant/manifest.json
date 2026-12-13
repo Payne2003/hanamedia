@@ -13,6 +13,9 @@
     "https://muse.ai/*",
     "https://flow.google.com/*"
   ],
+  "action": {
+    "default_title": "HanaMedia Automation Assistant (Bấm để kết nối Native Host)"
+  },
   "background": {
     "service_worker": "background.js"
   },

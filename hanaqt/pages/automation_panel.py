@@ -15,11 +15,14 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QInputDialog,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
@@ -93,8 +96,12 @@ class AutomationEnginePanel(QWidget):
         self.provider_cb.addItem("Google Official API", "google_veo_api")
         self.provider_cb.currentIndexChanged.connect(self._on_provider_changed)
 
+        engine_row = QHBoxLayout()
         self.engine_cb = QComboBox()
         self._populate_engines(["auto", "playwright", "selenium", "official_api", "extension"], {})
+        self.btn_install_ext = button(tr("auto.install_ext"), icon="link", slot=self._open_extension_installer)
+        engine_row.addWidget(self.engine_cb, 1)
+        engine_row.addWidget(self.btn_install_ext)
 
         model_row = QHBoxLayout()
         self.model_cb = QComboBox()
@@ -115,7 +122,7 @@ class AutomationEnginePanel(QWidget):
         self.lbl_eng = label(tr("auto.engine"), "muted")
         self.lbl_mod = label(tr("auto.model"), "muted")
         form.addRow(self.lbl_prov, self.provider_cb)
-        form.addRow(self.lbl_eng, self.engine_cb)
+        form.addRow(self.lbl_eng, engine_row)
         form.addRow(self.lbl_mod, model_row)
         form.addRow("Aspect Ratio:", self.aspect_cb)
         if self.kind == "video":
@@ -197,6 +204,7 @@ class AutomationEnginePanel(QWidget):
         self.lbl_prov.setText(tr("auto.provider"))
         self.lbl_eng.setText(tr("auto.engine"))
         self.lbl_mod.setText(tr("auto.model"))
+        self.btn_install_ext.setText(tr("auto.install_ext"))
         self.btn_discover.setText(tr("auto.discover"))
         self.btn_enqueue.setText(tr("auto.enqueue"))
         self.btn_import.setText(tr("auto.import_file"))
@@ -528,3 +536,142 @@ class AutomationEnginePanel(QWidget):
             lambda: self.api.post("/api/automation/export-diagnostics", {"output_path": str(Path(out_path))}),
             lambda res: self.window.toast(f"Đã xuất báo cáo chẩn đoán an toàn: {Path(res.get('saved_to') or out_path).name}"),
         )
+
+    def _open_extension_installer(self) -> None:
+        """1-click auto-register Native Messaging Host & open guided Chrome Extension setup dialog."""
+        self.page.call(
+            lambda: self.api.post("/api/automation/install-extension", {}),
+            self._show_extension_dialog,
+        )
+
+    def _show_extension_dialog(self, info: dict) -> None:
+        self.refresh_status()
+        ext_dir = str(info.get("extension_dir") or "")
+        ext_id = str(info.get("extension_id") or "")
+        connected = bool(info.get("connected"))
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Cài đặt Chrome Extension (MV3) & Native Messaging Host")
+        dlg.setMinimumWidth(560)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        lay.addWidget(label("Cài đặt HanaMedia Chrome Extension (MV3)", "h2"))
+        status_txt = (
+            "Trạng thái: ĐÃ KẾT NỐI TRỰC TIẾP VỚI CHROME (ON)"
+            if connected
+            else "Trạng thái: Đã tự động đăng ký Native Host vào hệ thống — chỉ cần nạp thư mục Extension vào Chrome bên dưới:"
+        )
+        status_lbl = label(status_txt, "ok" if connected else "muted", wrap=True)
+        lay.addWidget(status_lbl)
+
+        steps_card, steps_l = card()
+        steps_l.setContentsMargins(12, 10, 12, 10)
+        steps_l.setSpacing(6)
+        steps_l.addWidget(
+            label(
+                "1. Bấm «Mở thư mục Extension» bên dưới.\n"
+                "2. Mở Google Chrome → dán địa chỉ  chrome://extensions  vào thanh URL.\n"
+                "3. Bật công tắc «Chế độ dành cho nhà phát triển» (Developer mode) ở góc phải trên.\n"
+                "4. Bấm «Tải tiện ích đã giải nén» (Load unpacked) → chọn đúng thư mục vừa mở.\n"
+                "5. Mở tab Muse AI hoặc Google Flow trên Chrome — biểu tượng Extension hiện chữ ON màu xanh!",
+                "body",
+                wrap=True,
+            )
+        )
+        dir_box = QLineEdit(ext_dir)
+        dir_box.setReadOnly(True)
+        steps_l.addWidget(dir_box)
+
+        row_actions = QHBoxLayout()
+        btn_open_dir = button(
+            "1. Mở thư mục Extension",
+            primary=True,
+            icon="folder",
+            slot=lambda: self.page.call(
+                lambda: self.api.post("/api/automation/open-extension-folder", {}),
+                lambda _: self.window.toast("Đã mở thư mục Extension."),
+            ),
+        )
+        btn_copy_url = button(
+            "2. Sao chép chrome://extensions",
+            icon="copy",
+            slot=lambda: (
+                QApplication.clipboard().setText("chrome://extensions"),
+                self.window.toast("Đã chép chrome://extensions — hãy dán vào thanh địa chỉ Chrome."),
+            ),
+        )
+        btn_copy_dir = button(
+            "Sao chép đường dẫn thư mục",
+            icon="copy",
+            slot=lambda: (
+                QApplication.clipboard().setText(ext_dir),
+                self.window.toast("Đã chép đường dẫn thư mục Extension."),
+            ),
+        )
+        row_actions.addWidget(btn_open_dir)
+        row_actions.addWidget(btn_copy_url)
+        row_actions.addWidget(btn_copy_dir)
+        steps_l.addLayout(row_actions)
+        lay.addWidget(steps_card)
+
+        id_card, id_l = card()
+        id_l.setContentsMargins(12, 10, 12, 10)
+        id_l.setSpacing(6)
+        id_l.addWidget(
+            label(
+                "Extension ID đã khóa tự động (chỉ chỉnh sửa nếu bạn nạp từ thư mục tùy chỉnh khác):",
+                "muted",
+                wrap=True,
+            )
+        )
+        id_row = QHBoxLayout()
+        id_input = QLineEdit(ext_id)
+        id_input.setPlaceholderText("32 ký tự chữ thường a–p (ví dụ: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)")
+
+        def _update_custom_id() -> None:
+            raw = id_input.text().strip()
+            self.page.call(
+                lambda: self.api.post("/api/automation/install-extension", {"extension_id": raw}),
+                lambda res: (
+                    self.refresh_status(),
+                    self.window.toast(f"Đã cập nhật Native Host cho ID: {res.get('extension_id')}"),
+                ),
+            )
+
+        btn_save_id = button("Cập nhật ID", icon="check", slot=_update_custom_id)
+        id_row.addWidget(id_input, 1)
+        id_row.addWidget(btn_save_id)
+        id_l.addLayout(id_row)
+        lay.addWidget(id_card)
+
+        foot = QHBoxLayout()
+        btn_recheck = button(
+            "Kiểm tra kết nối ngay",
+            icon="refresh",
+            slot=lambda: self.page.call(
+                lambda: self.api.post("/api/automation/extension-info", {}),
+                lambda res: (
+                    self.refresh_status(),
+                    status_lbl.setText(
+                        "Trạng thái: ĐÃ KẾT NỐI TRỰC TIẾP VỚI CHROME (ON)"
+                        if res.get("connected")
+                        else "Trạng thái: Đã cài Host — Hãy nạp Extension vào Chrome hoặc bấm icon Extension trên thanh công cụ Chrome."
+                    ),
+                    self.window.toast(
+                        "Chrome Extension đã kết nối thành công!"
+                        if res.get("connected")
+                        else "Chưa nhận tín hiệu từ Chrome — hãy kiểm tra bước Load unpacked trên Chrome."
+                    ),
+                ),
+            ),
+        )
+        btn_close = button("Đóng", slot=dlg.accept)
+        foot.addWidget(btn_recheck)
+        foot.addStretch(1)
+        foot.addWidget(btn_close)
+        lay.addLayout(foot)
+
+        dlg.exec()
+
