@@ -388,11 +388,81 @@ class MuseBrowser:
         })
         self.downloads = downloads
 
+    JS_NAMED_ELEMENT = r"""
+const sel = arguments[0], want = new Set(arguments[1] || []);
+const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
+const vis = e => {
+  if (!e) return false;
+  const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden';
+};
+const accName = el => {
+  const aria = clean(el.getAttribute && el.getAttribute('aria-label'));
+  if (aria) return aria;
+  const lb = clean(el.getAttribute && el.getAttribute('aria-labelledby'));
+  if (lb) {
+    const joined = clean(lb.split(/\s+/).map(id => document.getElementById(id)).filter(Boolean).map(n => clean(n.innerText || n.textContent)).join(' '));
+    if (joined) return joined;
+  }
+  if (el.labels && el.labels.length) {
+    const lbl = clean([...el.labels].map(n => clean(n.innerText || n.textContent)).join(' '));
+    if (lbl) return lbl;
+  }
+  const tag = (el.tagName || '').toLowerCase();
+  const role = clean(el.getAttribute && el.getAttribute('role')).toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || role === 'textbox' || el.isContentEditable) {
+    return clean((el.getAttribute && (el.getAttribute('placeholder') || el.getAttribute('data-placeholder') || el.getAttribute('title'))) || '');
+  }
+  return clean(el.innerText || (el.getAttribute && (el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('placeholder'))) || el.textContent || '');
+};
+for (const e of document.querySelectorAll(sel)) {
+  if (vis(e) && want.has(accName(e))) return e;
+}
+return null;
+"""
+
+    JS_DOWNLOAD_ITEM = r"""
+const vis = e => {
+  if (!e) return false;
+  const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden';
+};
+for (const e of document.querySelectorAll("[role='menuitem'],[role='menuitemradio'],[role='option']")) {
+  if (!vis(e)) continue;
+  const lbl = ((e.getAttribute('aria-label') || '') + ' ' + (e.innerText || e.textContent || '')).toLowerCase();
+  if (/tải xuống|tải về|tải video|lưu video|download/.test(lbl)) return e;
+}
+return null;
+"""
+
+    JS_GUARD_ALERTS = r"""
+const vis = e => {
+  if (!e) return false;
+  const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden';
+};
+return [...document.querySelectorAll("[role='alert'],[role='status']")]
+  .filter(vis)
+  .map(e => e.innerText || e.textContent || '')
+  .join(' ')
+  .toLowerCase();
+"""
+
+    def _is_playwright_driver(self):
+        return getattr(getattr(self, "driver", None), "engine_id", "") == "playwright"
+
     def elements(self, selector):
         return self.driver.find_elements("css selector", selector)
 
     def download_item(self):
         """Mục tải trong menu khi Muse đổi chữ (vd "Tải xuống video", "Lưu video", "Download MP4")."""
+        if self._is_playwright_driver():
+            try:
+                found = self.driver.execute_script(self.JS_DOWNLOAD_ITEM)
+                if found:
+                    return found
+            except Exception:
+                pass
         for e in self.elements("[role='menuitem'],[role='menuitemradio'],[role='option']"):
             try:
                 label = f"{e.accessible_name or ''} {e.text or ''}".lower()
@@ -403,6 +473,11 @@ class MuseBrowser:
         return None
 
     def named(self, selector, names):
+        if self._is_playwright_driver():
+            try:
+                return self.driver.execute_script(self.JS_NAMED_ELEMENT, selector, list(names))
+            except Exception:
+                pass
         for e in self.elements(selector):
             try:
                 if e.is_displayed() and (e.accessible_name or "").strip() in names:
@@ -596,7 +671,7 @@ return location.href + '|' + [...document.querySelectorAll('[role="log"] [data-m
                         and not self.named("button", {"Dừng"})):
                     self.side_chat_result = "thread/new"
                     return True
-                time.sleep(0.5)
+                time.sleep(0.15)
         except Exception:
             pass
         try:
@@ -619,14 +694,14 @@ return location.href + '|' + [...document.querySelectorAll('[role="log"] [data-m
                 clicked = f"lỗi {type(error).__name__}"
             if clicked != "toggle":
                 break
-            time.sleep(1)
+            time.sleep(0.4)
         self.side_chat_result = clicked
         if not clicked.startswith(("aria", "row")):
             self.write_side_chat_debug(clicked)
             return False
         until = time.monotonic() + 20
         while time.monotonic() < until:
-            time.sleep(0.5)
+            time.sleep(0.15)
             try:
                 if self.driver.execute_script(self.JS_SIDE_DIALOG):
                     continue
@@ -647,10 +722,24 @@ return location.href + '|' + [...document.querySelectorAll('[role="log"] [data-m
             return 0
 
     def new_chat(self):
-        """Mở cuộc trò chuyện Muse mới cho mỗi prompt: prompt sau không dùng ngữ cảnh/ảnh của prompt trước."""
-        if getattr(self, "side_chat", False) and self.open_side_chat():
-            self.phase("Đã mở Đoạn chat phụ mới cho luồng này (chạy song song với Đoạn chat chính)")
-            return
+        """Mở cuộc trò chuyện Muse mới cho mỗi prompt: ưu tiên tái sử dụng SPA đang mở để chuyển cảnh tức thì (~0.2s)."""
+        if getattr(self, "side_chat", False):
+            if self.open_side_chat():
+                self.phase("Đã mở Đoạn chat phụ mới cho luồng này (chạy song song với Đoạn chat chính)")
+                return
+        elif self._is_playwright_driver():
+            try:
+                if self.session_ready():
+                    if not self.turn_count() and not self.named("button", {"Dừng"}):
+                        return
+                    if self.driver.execute_script(self.JS_NEW_CHAT):
+                        until = time.monotonic() + 3.0
+                        while time.monotonic() < until:
+                            if not self.turn_count() and self.composer() and not self.named("button", {"Dừng"}):
+                                return
+                            time.sleep(0.15)
+            except Exception:
+                pass
         self.driver.get("https://muse.ai")
         try:
             self.wait(lambda: self.composer(), 60, "Không mở được cuộc trò chuyện Muse mới. Kiểm tra phiên Muse.")
@@ -667,7 +756,7 @@ return location.href + '|' + [...document.querySelectorAll('[role="log"] [data-m
             if clicked:
                 until = time.monotonic() + 15
                 while time.monotonic() < until and self.turn_count():
-                    time.sleep(0.5)
+                    time.sleep(0.15)
                 try:
                     self.wait(lambda: self.composer(), 30, "Không mở được cuộc trò chuyện Muse mới.")
                 except MuseFailure as error:
@@ -710,27 +799,33 @@ return location.href + '|' + [...document.querySelectorAll('[role="log"] [data-m
                 return "UNKNOWN", "Chrome của lần kiểm tra bị đóng hoặc mất kết nối."
             if time.monotonic() >= deadline:
                 return "UNKNOWN", "Không nhận diện được trang Muse sau khi tải. Thử lại sau."
-            time.sleep(1)
+            time.sleep(0.4)
 
-    def wait(self, action, timeout, error):
+    def wait(self, action, timeout, error, step=0.15):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             value = action()
             if value:
                 return value
-            time.sleep(1)
+            time.sleep(step)
         raise MuseFailure(error)
 
     def guard(self):
         # Only inspect visible alerts/status, never arbitrary user prompt text.
-        parts = []
-        for element in self.elements("[role='alert'],[role='status']"):
-            try:  # phần tử có thể biến mất giữa chừng khi Muse vẽ lại trang
-                if element.is_displayed():
-                    parts.append(element.text)
+        if self._is_playwright_driver():
+            try:
+                text = str(self.driver.execute_script(self.JS_GUARD_ALERTS) or "")
             except Exception:
-                continue
-        text = " ".join(parts).lower()
+                text = ""
+        else:
+            parts = []
+            for element in self.elements("[role='alert'],[role='status']"):
+                try:  # phần tử có thể biến mất giữa chừng khi Muse vẽ lại trang
+                    if element.is_displayed():
+                        parts.append(element.text)
+                except Exception:
+                    continue
+            text = " ".join(parts).lower()
         if any(t in text for t in ("captcha", "verify you are human", "xác minh bạn là con người")):
             raise MuseFailure("Muse yêu cầu xác minh. Mở phiên Muse để xử lý.", state="attention")
         if any(t in text for t in ("too many requests", "rate limit", "quá nhiều yêu cầu", "hết credit", "không đủ credit")):
@@ -972,7 +1067,7 @@ return false;
                 return
             if not box or not self.driver.execute_script(self.JS_REMOVE_ATTACHMENT, box):
                 break
-            time.sleep(0.7)
+            time.sleep(0.15)
         if self.attachments()["count"]:
             raise MuseFailure("Ô nhập Muse còn ảnh đính kèm từ lần trước và tool không gỡ được. "
                               "Mở phiên Muse, xóa ảnh trong ô nhập rồi chạy lại. Chưa gửi prompt.")
@@ -1015,7 +1110,7 @@ return false;
             for index, file in enumerate(files):
                 inputs = image_inputs if index == 0 else self.wait(image_file_inputs, 10, "Không tìm lại được ô chọn ảnh trên Muse.")
                 inputs[0].send_keys(file)
-                time.sleep(1.5)
+                time.sleep(0.4)
         self.phase(f"Đang chờ Muse tải lên {len(files)} ảnh")
         deadline, settled_since = time.monotonic() + timeout, None
         while time.monotonic() < deadline:
@@ -1024,11 +1119,11 @@ return false;
             added = state["count"] - before
             if added >= len(files) and not state["busy"]:
                 settled_since = settled_since or time.monotonic()
-                if time.monotonic() - settled_since >= 2:  # đứng yên 2 giây: đã tải lên xong
+                if time.monotonic() - settled_since >= 0.5:  # đứng yên 0.5 giây: đã tải lên xong
                     return
             else:
                 settled_since = None
-            time.sleep(1)
+            time.sleep(0.2)
         state = self.attachments(self.composer())
         added = state["count"] - before
         raise MuseFailure(f"Muse chưa tải lên xong ảnh nhân vật ({max(added, 0)}/{len(files)} ảnh sau {timeout} giây"
@@ -1131,9 +1226,28 @@ return before>0 ? 'scrolled' : 'top';
             time.sleep(1.5)
         return False
 
+    JS_CARD_KEY = r"""
+const c = arguments[0];
+if (!c) return '';
+const btn = c.querySelector && c.querySelector("[role='button'][aria-label]");
+if (btn && btn.getAttribute('aria-label')) return btn.getAttribute('aria-label');
+const vids = (c.tagName && c.tagName.toLowerCase() === 'video') ? [c] : [...(c.querySelectorAll ? c.querySelectorAll('video') : [])];
+for (const v of vids) {
+  const s = v.currentSrc || v.getAttribute('src') || v.src || (v.querySelector('source[src]') && v.querySelector('source[src]').getAttribute('src')) || '';
+  if (s) return s;
+}
+return '';
+"""
+
     @staticmethod
     def card_key(card):
         """Định danh khung video: nhãn nút tải (thường chứa tên file .mp4), không có thì địa chỉ của video."""
+        drv = getattr(card, "_driver", None)
+        if getattr(drv, "engine_id", "") == "playwright":
+            try:
+                return drv.execute_script(MuseBrowser.JS_CARD_KEY, card) or ""
+            except Exception:
+                pass
         buttons = card.find_elements("css selector", "[role='button'][aria-label]")
         if buttons and buttons[0].get_attribute("aria-label"):
             return buttons[0].get_attribute("aria-label")
@@ -1148,7 +1262,7 @@ return before>0 ? 'scrolled' : 'top';
         return ""
 
     BUSY_WAIT = 1800  # tối đa 30 phút chờ video trước của tài khoản xong
-    BUSY_POLL = 5
+    BUSY_POLL = 1.0
 
     def wait_previous(self):
         """Muse chỉ nhận MỘT yêu cầu mỗi lúc trên một tài khoản (mọi prompt chung một cuộc trò chuyện): đang tạo video
@@ -1335,7 +1449,7 @@ return !leaves.some(e => e!==mine && !e.innerText.includes(marker)
                     answered += 1
                     self.phase(f"Muse hỏi lại — tool đã tự trả lời đồng ý (lần {answered}), Muse tạo tiếp")
                     last_reply, reply_since = None, time.monotonic()
-            time.sleep(3)
+            time.sleep(0.75)
         if not new_card:
             self.write_video_debug()
             raise MuseFailure(f"Muse chưa trả video sau {timeout // 60} phút (prompt dài / 4K thường lâu hơn). "
@@ -1352,82 +1466,185 @@ return !leaves.some(e => e!==mine && !e.innerText.includes(marker)
                 continue
         return card
 
+    JS_CARD_MEDIA_INFO = r"""
+const card = arguments[0], menuLabels = new Set(arguments[1] || []);
+if (!card) return {hasMenu: false, videoSrc: '', durationOk: false};
+const video = (card.tagName || '').toLowerCase() === 'video' ? card : (card.querySelector ? card.querySelector('video') : null);
+let videoSrc = '', durationOk = false;
+if (video) {
+  try { if (!video.preload || video.preload === 'none') video.preload = 'metadata'; } catch (e) {}
+  durationOk = Number.isFinite(video.duration) && video.duration > 0;
+  videoSrc = video.currentSrc || video.getAttribute('src') || video.src || '';
+  if (!videoSrc) {
+    const inner = video.querySelector('source[src]');
+    if (inner) videoSrc = inner.getAttribute('src') || inner.src || '';
+  }
+}
+let host = card, hasMenu = false;
+for (let i = 0; i < 8 && host && host.parentElement; i++) {
+  host = host.parentElement;
+  if ((host.getAttribute('role') || '') === 'log') break;
+  const cands = [...host.querySelectorAll("button[aria-label],[role='button'][aria-label]")]
+    .filter(b => menuLabels.has((b.getAttribute('aria-label') || '').trim()));
+  if (cands.length === 1) { hasMenu = true; break; }
+}
+return {hasMenu, videoSrc: String(videoSrc || ''), durationOk};
+"""
+
+    JS_FIND_CARD_MENU = r"""
+const card = arguments[0], menuLabels = new Set(arguments[1] || []);
+if (!card) return null;
+let host = card;
+for (let i = 0; i < 8 && host && host.parentElement; i++) {
+  host = host.parentElement;
+  if ((host.getAttribute('role') || '') === 'log') break;
+  const cands = [...host.querySelectorAll("button[aria-label],[role='button'][aria-label]")]
+    .filter(b => menuLabels.has((b.getAttribute('aria-label') || '').trim()));
+  if (cands.length === 1) return cands[0];
+}
+return null;
+"""
+
+    def _try_direct_video_fetch(self, video_src, expected_stem=None):
+        """Tải trực tiếp luồng MP4 qua phiên HTTPS đã xác thực của trình duyệt khi có URL https:// hợp lệ."""
+        src = str(video_src or "").strip()
+        if not src.lower().startswith("https://"):
+            return None
+        fetcher = getattr(self.driver, "fetch_url_to_file", None)
+        if not callable(fetcher):
+            return None
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(expected_stem or "muse_video")).strip() or "muse_video"
+        dest = self.downloads / f"{stem}.mp4"
+        if dest.exists():
+            idx = 1
+            while (self.downloads / f"{stem} ({idx}).mp4").exists():
+                idx += 1
+            dest = self.downloads / f"{stem} ({idx}).mp4"
+        if fetcher(src, dest) and dest.is_file() and valid_mp4(dest):
+            return dest
+        dest.unlink(missing_ok=True)
+        return None
+
     def download_card(self, new_card, files_before, automatic=True, marker=None):
         from .playwright_driver import action_chains
         self.phase("Đã có video; mở menu tải xuống" if automatic else "Video sẵn sàng; bấm ba chấm cạnh video → Tải xuống trên Muse")
         key = self.card_key(new_card)
         expected = re.search(r"([^\s/?#]+\.mp4)$", key)
         expected_stem = Path(expected.group(1)).stem if expected else None
+
         def matching_download(p):
             # Thư mục tải là thư mục riêng của tác vụ này: không biết tên file thì nhận MP4 mới duy nhất tải về đó.
             if p.suffix.lower() != ".mp4":
                 return False
             return expected_stem is None or p.stem == expected_stem or bool(
                 re.fullmatch(re.escape(expected_stem) + r" \(\d+\)", p.stem))
-        # Video 4K tải chậm: đợi phát được tối đa 2 phút nhưng KHÔNG báo lỗi nếu chưa phát — vẫn thử tải.
-        until = time.monotonic() + 120
-        while time.monotonic() < until:
+
+        # Không chờ 120s cho video.duration (thẻ <video> ở tab nền hoặc preload=none luôn có duration=NaN):
+        # chỉ kiểm tra nhanh (tối đa 2.5s nếu DOM đang hydrate) và tải ngay khi đã có nút menu ··· hoặc nguồn video.
+        video_src = key if str(key or "").lower().startswith("https://") else ""
+        menu_labels_list = list(MENU_LABELS)
+        settle_until = time.monotonic() + 2.5
+        while True:
             try:
-                video = new_card if new_card.tag_name.lower() == "video" else new_card.find_element("css selector", "video")
-                if self.driver.execute_script("return Number.isFinite(arguments[0].duration)&&arguments[0].duration>0", video):
-                    break
+                info = self.driver.execute_script(self.JS_CARD_MEDIA_INFO, new_card, menu_labels_list) or {}
+                if isinstance(info, dict):
+                    if info.get("videoSrc"):
+                        video_src = str(info["videoSrc"])
+                    if info.get("hasMenu") or info.get("durationOk") or info.get("videoSrc"):
+                        break
             except Exception:
                 if marker:
                     new_card = self.relocate_card(marker, new_card)
-            time.sleep(2)
-        # Nhiều tab cùng tài khoản: thư mục tải của Chrome là chung, nên giữ tab này từ lúc đặt thư mục tải tới khi file
-        # bắt đầu tải vào đúng thư mục của tác vụ (tab khác không bấm tải hay đổi thư mục xen giữa).
+                break
+            if time.monotonic() >= settle_until:
+                break
+            time.sleep(0.2)
+
+        is_pw = self._is_playwright_driver()
+        if is_pw and automatic:
+            # Playwright định tuyến thư mục tải riêng cho từng tab (_page_download_dirs), không cần giữ khóa đa tab 30s.
+            self.set_download_directory(self.downloads)
+
         with self.exclusive():
-            if self.router and automatic:
+            if self.router and not is_pw and automatic:
                 self.set_download_directory(self.downloads)
             menu_error = None
             for attempt in range(3):
                 if not automatic or any(matching_download(p) for p in self.downloads.iterdir() if p not in files_before):
                     break
                 try:
+                    # Hover card first so hover-revealed overflow menus mount immediately on attempt 1.
+                    try:
+                        action_chains(self.driver).move_to_element(new_card).perform()
+                    except Exception:
+                        pass
                     # Nearest common ancestor of THIS card and its overflow menu; never global last menu.
-                    host = new_card
                     menu = None
-                    for _ in range(8):
-                        host = host.find_element("xpath", "..")
-                        if host.get_attribute("role") == "log":
-                            break
-                        candidates = [b for b in host.find_elements("css selector", "button[aria-label],[role='button'][aria-label]")
-                                      if (b.get_attribute("aria-label") or "").strip() in MENU_LABELS]
-                        if len(candidates) == 1:
-                            menu = candidates[0]
-                            break
-                    action_chains(self.driver).move_to_element(new_card).perform()
+                    pw_menu_checked = False
+                    if is_pw:
+                        try:
+                            menu = self.driver.execute_script(self.JS_FIND_CARD_MENU, new_card, menu_labels_list)
+                            pw_menu_checked = True
+                        except Exception:
+                            menu = None
+                    if menu is None and not pw_menu_checked:
+                        host = new_card
+                        for _ in range(8):
+                            try:
+                                host = host.find_element("xpath", "..")
+                            except Exception:
+                                break
+                            if host.get_attribute("role") == "log":
+                                break
+                            candidates = [b for b in host.find_elements("css selector", "button[aria-label],[role='button'][aria-label]")
+                                          if (b.get_attribute("aria-label") or "").strip() in MENU_LABELS]
+                            if len(candidates) == 1:
+                                menu = candidates[0]
+                                break
                     if menu is None:
+                        if automatic and video_src:
+                            direct = self._try_direct_video_fetch(video_src, expected_stem)
+                            if direct is not None:
+                                return direct
                         self.write_video_debug()
                         raise MuseFailure("Đã có video nhưng không tìm thấy nút ··· để tải. Bấm ··· cạnh video → Tải xuống trên Muse, "
                                           "hoặc bấm ⇩ Lấy video. Đã lưu data/logs/muse-video-debug.html để sửa tool.", pending=True)
                     menu.click()
                     download = self.wait(lambda: self.named("[role='menuitem'],[role='menuitemradio'],[role='option']",
-                                                            DOWNLOAD_LABELS) or self.download_item(), 15,
+                                                            DOWNLOAD_LABELS) or self.download_item(), 10,
                                          "Menu video không có Tải xuống; chưa thể tải tự động.")
                     download.click()
                     menu_error = None
                     break
                 except MuseFailure as error:
                     if "Menu video không có Tải xuống" in str(error):  # video đã có: để tool tự mở lại và tải sau
+                        if automatic and video_src:
+                            direct = self._try_direct_video_fetch(video_src, expected_stem)
+                            if direct is not None:
+                                return direct
                         raise MuseFailure(str(error) + " Tool sẽ tự mở lại cuộc trò chuyện để tải.", pending=True) from None
                     raise
                 except Exception as error:  # khung video bị vẽ lại giữa chừng: lấy lại khung rồi thử lại
                     menu_error = error
-                    time.sleep(2)
+                    time.sleep(0.5)
                     if marker:
                         new_card = self.relocate_card(marker, new_card)
-            if self.router and automatic and menu_error is None:
+            if self.router and not is_pw and automatic and menu_error is None:
                 started = time.monotonic() + 30
                 while time.monotonic() < started and not any(p not in files_before for p in self.downloads.iterdir()):
-                    time.sleep(.5)
+                    time.sleep(0.2)
         if menu_error is not None:
+            if automatic and video_src:
+                direct = self._try_direct_video_fetch(video_src, expected_stem)
+                if direct is not None:
+                    return direct
             raise MuseFailure("Muse đã có video nhưng tool không bấm được nút tải (giao diện Muse thay đổi giữa chừng). "
                               "Bấm ⇩ Lấy video để thử lại — không gửi lại prompt.", pending=True)
         if automatic:
             self.phase("Đang tải MP4 về thư mục đã chọn")
         stable, previous = 0, None
+        wait_started = time.monotonic()
+        tried_direct = False
         until = time.monotonic() + (600 if automatic else 1200)  # file 4K nặng: cho tải tối đa 10 phút
         while time.monotonic() < until:
             new_files = [p for p in self.downloads.iterdir() if p not in files_before and p.is_file()]
@@ -1439,8 +1656,13 @@ return !leaves.some(e => e!==mine && !e.innerText.includes(marker)
                 signature = (str(video), video.stat().st_size)
                 stable = stable + 1 if signature == previous else 0
                 previous = signature
-                if stable >= 2 and valid_mp4(video):
+                if stable >= 1 and valid_mp4(video):
                     return video
-            time.sleep(2)
+            elif automatic and not tried_direct and video_src and not new_files and (time.monotonic() - wait_started) >= 4.0:
+                tried_direct = True
+                direct = self._try_direct_video_fetch(video_src, expected_stem)
+                if direct is not None:
+                    return direct
+            time.sleep(0.15)
         raise MuseFailure("Đã bấm Tải xuống nhưng file MP4 chưa tải hoàn tất. Bấm ⇩ Lấy video để thử lại; không gửi lại prompt.",
                           pending=True)
