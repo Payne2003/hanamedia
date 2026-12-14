@@ -499,13 +499,17 @@ class Engine:
                                 self.launch(self.work_training, *training, self.headless)
                             pair = training
                 if not pair:
-                    with self.lock:
-                        enabled, limit = self.enabled, self.limit
-                    pair = (self.store.claim(limit) if enabled and self.license_ok()
-                            and time.monotonic() >= self.network_pause else None)
-                    if pair:
+                    while not self.closing:
                         with self.lock:
-                            self.launch(self.work, *pair, self.headless, self.store.setting("output_folder"), self.automatic)
+                            enabled, limit = self.enabled, self.limit
+                        if not (enabled and self.license_ok() and time.monotonic() >= self.network_pause):
+                            break
+                        claimed = self.store.claim(limit)
+                        if not claimed:
+                            break
+                        pair = claimed
+                        with self.lock:
+                            self.launch(self.work, *claimed, self.headless, self.store.setting("output_folder"), self.automatic)
             except Exception as error:
                 # Một lỗi tạm thời (CSDL bận, đọc giấy phép lỗi...) từng làm chết hẳn luồng điều phối: app vẫn báo
                 # "đang chạy" nhưng không bao giờ mở Chrome nữa. Ghi log rồi thử lại sau 2 giây.
@@ -845,6 +849,7 @@ class Engine:
                 self.store.plan_waiting()
         finally:
             self.release_tab(browser)
+            self.changed.set()
 
     # ---- ảnh tham chiếu qua Muse (Reference Studio) -------------------------------------------------------------
     def reference_limit(self):

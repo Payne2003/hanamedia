@@ -196,7 +196,7 @@ class VeoBatch:
                 deadline = time.monotonic() + 900
                 while time.monotonic() < deadline and not self.engine.closing:
                     self.check_page(flow.call("state"))
-                    watched = flow.call("watch", evidence, before["keys"], 8)
+                    watched = flow.call("watch", evidence, before["keys"], 4)
                     if watched["state"] != "running":
                         break
                 else:
@@ -268,7 +268,7 @@ class VeoBatch:
                         result = veo_api.poll(key, operation)
                         if result.get('done'):
                             break
-                        if self.paused.wait(10):
+                        if self.paused.wait(2.5):
                             break
                     else:
                         if not self.paused.is_set():

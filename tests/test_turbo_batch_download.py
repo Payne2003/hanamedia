@@ -1,0 +1,378 @@
+"""Regression & performance tests for Turbo Batch Video Generation & Instant Download (Playwright + Engine)."""
+from __future__ import annotations
+
+import copy
+import os
+import tempfile
+import threading
+import time
+import unittest
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from runner.automation import is_playwright_available
+from runner.engine import Engine
+from runner.muse import MuseBrowser, valid_mp4
+from runner.playwright_driver import chrome_executable, ensure_playwright_driver
+from runner.store import Store
+from runner.video_tools import ffmpeg
+from runner.video_tools import run as run_ffmpeg
+
+
+def _synthesize_mp4(target: Path, *, color: str = "navy") -> Path:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    proc = run_ffmpeg(
+        [
+            ffmpeg(),
+            "-hide_banner",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={color}:s=320x180:d=0.6:r=12",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(target),
+        ],
+        timeout=30,
+    )
+    if proc.returncode != 0 or not target.is_file():
+        raise RuntimeError(f"Failed to synthesize MP4: {proc.stderr}")
+    return target
+
+
+class _MuseCardFixtureServer:
+    """Loopback HTTP server mimicking a Muse chat card with preload=none (duration=NaN) and overflow menu."""
+
+    def __init__(self, mp4_a: bytes, mp4_b: bytes):
+        self.mp4_a = mp4_a
+        self.mp4_b = mp4_b
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def do_GET(self):
+                if self.path.startswith("/media_a.mp4"):
+                    self._serve_mp4(outer.mp4_a, "muse_scene_a.mp4")
+                    return
+                if self.path.startswith("/media_b.mp4"):
+                    self._serve_mp4(outer.mp4_b, "muse_scene_b.mp4")
+                    return
+                slot = "b" if "slot=b" in self.path else "a"
+                popup = "1" if "popup=1" in self.path else "0"
+                html = f"""<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="utf-8"><title>Muse Fixture {slot}</title></head>
+<body>
+  <div role="log" aria-label="Tin nhắn chat">
+    <div class="turn-wrap" data-message-turn-id="turn-{slot}">
+      <div class="card-host">
+        <div data-testid="hatch-chat-attachment-presentation-video" id="card-{slot}">
+          <video id="vid-{slot}" preload="none" poster="data:image/gif;base64,R0lGODlhAQABAAAAACw="></video>
+        </div>
+        <button type="button" id="menu-btn" aria-label="Tùy chọn khác">···</button>
+      </div>
+    </div>
+  </div>
+  <div id="menu-portal"></div>
+  <script>
+    const vid = document.getElementById('vid-{slot}');
+    // Simulate background-tab / preload=none <video> whose duration remains NaN indefinitely:
+    Object.defineProperty(vid, 'duration', {{ get: () => NaN }});
+    document.getElementById('menu-btn').addEventListener('click', () => {{
+      const portal = document.getElementById('menu-portal');
+      portal.innerHTML = '';
+      const item = document.createElement('a');
+      item.setAttribute('role', 'menuitem');
+      item.setAttribute('aria-label', 'Tải xuống');
+      item.href = '/media_{slot}.mp4';
+      item.setAttribute('download', 'muse_scene_{slot}.mp4');
+      if ('{popup}' === '1') item.setAttribute('target', '_blank');
+      item.textContent = 'Tải xuống';
+      portal.appendChild(item);
+    }});
+  </script>
+</body>
+</html>""".encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                self.wfile.write(html)
+
+            def _serve_mp4(self, payload: bytes, filename: str):
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _playwright_chrome_ready() -> bool:
+    return bool(is_playwright_available() and ensure_playwright_driver() and chrome_executable())
+
+
+class TurboBatchDownloadUnitTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = Path(self.tmp.name)
+        self.sample_mp4 = _synthesize_mp4(self.root / "fixture_a.mp4", color="navy")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_playwright_new_chat_reuses_spa_without_full_reload(self):
+        b = MuseBrowser.__new__(MuseBrowser)
+        b.phase = lambda _msg: None
+        b.side_chat = False
+
+        class FakeBox:
+            def is_displayed(self):
+                return True
+
+        class FakePlaywrightDriver:
+            engine_id = "playwright"
+
+            def __init__(self, has_turns: bool):
+                self.current_url = "https://muse.ai/t/existing"
+                self.has_turns = has_turns
+                self.visited: list[str] = []
+                self.new_chat_clicks = 0
+
+            def get(self, url: str):
+                self.visited.append(url)
+                self.current_url = url
+
+            def execute_script(self, script: str, *args):
+                if "data-message-turn-id" in script:
+                    return int(self.has_turns)
+                if "want = new Set" in script and args:
+                    sel = str(args[0])
+                    if "textbox" in sel:
+                        return FakeBox()
+                    return None
+                if "cuộc trò chuyện mới" in script.lower() or "new chat" in script.lower():
+                    self.new_chat_clicks += 1
+                    self.has_turns = False
+                    return True
+                return None
+
+        # Case 1: Already on an empty Muse chat -> 0 driver.get reloads, 0 clicks
+        drv_empty = FakePlaywrightDriver(has_turns=False)
+        b.driver = drv_empty
+        b.new_chat()
+        self.assertEqual(drv_empty.visited, [])
+        self.assertEqual(drv_empty.new_chat_clicks, 0)
+
+        # Case 2: Existing conversation turns -> clicks JS_NEW_CHAT in-place with 0 driver.get reloads
+        drv_turns = FakePlaywrightDriver(has_turns=True)
+        b.driver = drv_turns
+        b.new_chat()
+        self.assertEqual(drv_turns.visited, [])
+        self.assertEqual(drv_turns.new_chat_clicks, 1)
+
+    def test_direct_https_video_fetch_fallback_when_menu_missing(self):
+        b = MuseBrowser.__new__(MuseBrowser)
+        b.phase = lambda _msg: None
+        b.downloads = self.root / "dl_direct"
+        b.downloads.mkdir(parents=True, exist_ok=True)
+        b.router = None
+        mp4_bytes = self.sample_mp4.read_bytes()
+
+        class FakeCard:
+            tag_name = "video"
+
+            def get_attribute(self, name):
+                if name == "currentSrc":
+                    return "https://cdn.muse.ai/videos/clip_fast.mp4?token=xyz"
+                return ""
+
+            def find_elements(self, *_args):
+                return []
+
+            def find_element(self, *_args):
+                raise LookupError("no parent menu")
+
+        class FakeDriver:
+            engine_id = "playwright"
+
+            def __init__(self):
+                self.fetched_urls: list[str] = []
+
+            def execute_cdp_cmd(self, *_args, **_kwargs):
+                return {}
+
+            def execute_script(self, script: str, *_args):
+                if "hasMenu" in script:
+                    return {
+                        "hasMenu": False,
+                        "videoSrc": "https://cdn.muse.ai/videos/clip_fast.mp4?token=xyz",
+                        "durationOk": False,
+                    }
+                if "c.querySelector" in script:
+                    return "https://cdn.muse.ai/videos/clip_fast.mp4?token=xyz"
+                return None
+
+            def fetch_url_to_file(self, url: str, dest: Path, **_kwargs) -> bool:
+                if not str(url).startswith("https://"):
+                    return False
+                self.fetched_urls.append(url)
+                Path(dest).write_bytes(mp4_bytes)
+                return True
+
+        b.driver = FakeDriver()
+        # Non-https URLs must always be ignored by _try_direct_video_fetch
+        self.assertIsNone(b._try_direct_video_fetch("http://insecure.example/video.mp4"))
+        self.assertIsNone(b._try_direct_video_fetch("blob:https://muse.ai/1234"))
+
+        started = time.monotonic()
+        out = b.download_card(FakeCard(), set(), automatic=True)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.0)
+        self.assertTrue(valid_mp4(out))
+        self.assertEqual(len(b.driver.fetched_urls), 1)
+
+    def test_engine_supervise_burst_dispatches_multiple_accounts_simultaneously(self):
+        store = Store(self.root / "burst.sqlite3")
+        for idx in range(3):
+            store.add_account(f"acc{idx}@example.com", "", 10)
+        for acc in store.snapshot()["accounts"]:
+            store.set_account(acc["id"], "ready")
+        out_dir = self.root / "out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        store.save_setting("output_folder", str(out_dir))
+        store.enqueue([f"Cinematic shot {idx}" for idx in range(3)], 1, uuid.uuid4().hex)
+
+        engine = Engine(store, self.root / "data")
+        engine.max_parallel = max(engine.max_parallel, 3)
+        start_times: list[float] = []
+        lock = threading.Lock()
+        all_started = threading.Event()
+
+        def fast_work(job, account, headless, target, automatic):
+            with lock:
+                start_times.append(time.monotonic())
+                if len(start_times) == 3:
+                    all_started.set()
+            time.sleep(0.05)
+            out_file = self.root / "out" / f"{job['id']}.mp4"
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_bytes(self.sample_mp4.read_bytes())
+            store.finish(job["id"], output=str(out_file))
+            engine.changed.set()
+
+        engine.work = fast_work
+        try:
+            engine.start(3, False)
+            self.assertTrue(all_started.wait(timeout=2.0), "All 3 accounts should burst-start immediately")
+            spread = max(start_times) - min(start_times)
+            self.assertLess(spread, 0.35, f"Expected burst parallel dispatch, got spread={spread:.3f}s")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if all(j["status"] == "done" for j in store.snapshot()["jobs"]):
+                    break
+                time.sleep(0.05)
+            self.assertTrue(all(j["status"] == "done" for j in store.snapshot()["jobs"]))
+        finally:
+            engine.shutdown()
+
+
+@unittest.skipUnless(_playwright_chrome_ready(), "Playwright + Chrome required for live browser download tests")
+class TurboPlaywrightBrowserDownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = Path(self.tmp.name)
+        self.mp4_a = _synthesize_mp4(self.root / "src_a.mp4", color="navy").read_bytes()
+        self.mp4_b = _synthesize_mp4(self.root / "src_b.mp4", color="darkred").read_bytes()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_download_card_with_nan_duration_completes_under_4_seconds_and_supports_parallel_tabs(self):
+        with _MuseCardFixtureServer(self.mp4_a, self.mp4_b) as srv:
+            browser = MuseBrowser(
+                profile=self.root / "pw_profile",
+                downloads=self.root / "dl_default",
+                headless=True,
+            )
+            try:
+                self.assertEqual(browser.engine_name, "playwright")
+                # 1. Single-tab download_card with video.duration === NaN must NOT stall 120s or 6s post-download!
+                dl_single = self.root / "dl_single"
+                browser.set_download_directory(dl_single)
+                browser.driver.get(f"{srv.base_url}/?slot=a")
+                cards = browser.video_cards()
+                self.assertEqual(len(cards), 1)
+                t0 = time.monotonic()
+                saved = browser.download_card(cards[0], set(), automatic=True)
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 4.0, f"download_card took {elapsed:.2f}s (expected instant turbo download)")
+                self.assertEqual(saved.parent.resolve(), dl_single.resolve())
+                self.assertTrue(valid_mp4(saved))
+                self.assertEqual(saved.read_bytes(), self.mp4_a)
+
+                # 2. Multi-tab parallel downloads into isolated per-tab folders (including popup target=_blank)
+                self.assertTrue(Engine.attach_router(browser))
+                dir_a = self.root / "job_tab_a"
+                dir_b = self.root / "job_tab_b"
+                results: dict[str, Path] = {}
+                errors: list[Exception] = []
+                barrier = threading.Barrier(2)
+
+                def run_tab(key: str, slot: str, popup: int, folder: Path):
+                    browser.router.acquire()
+                    try:
+                        view = copy.copy(browser)
+                        view.phase = lambda _m: None
+                        view.driver.get(f"{srv.base_url}/?slot={slot}&popup={popup}")
+                        found = view.video_cards()
+                        assert len(found) == 1
+                        view.set_download_directory(folder)
+                        barrier.wait(timeout=10.0)
+                        results[key] = view.download_card(found[0], set(), automatic=True)
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(exc)
+                    finally:
+                        browser.router.release()
+
+                t_a = threading.Thread(target=run_tab, args=("a", "a", 0, dir_a))
+                t_b = threading.Thread(target=run_tab, args=("b", "b", 1, dir_b))
+                t_a.start()
+                t_b.start()
+                t_a.join(timeout=15.0)
+                t_b.join(timeout=15.0)
+
+                self.assertEqual(errors, [])
+                self.assertIn("a", results)
+                self.assertIn("b", results)
+                self.assertEqual(results["a"].parent.resolve(), dir_a.resolve())
+                self.assertEqual(results["b"].parent.resolve(), dir_b.resolve())
+                self.assertEqual(results["a"].read_bytes(), self.mp4_a)
+                self.assertEqual(results["b"].read_bytes(), self.mp4_b)
+            finally:
+                browser.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -504,6 +504,7 @@ class PlaywrightChromeDriver:
         self._handle_seq = 0
         self._handle_to_page: dict[str, Any] = {}
         self._page_to_handle: dict[int, str] = {}
+        self._page_download_dirs: dict[int, Path] = {}
         self._default_handle = ""
         self._download_tasks: set[Any] = set()
 
@@ -571,23 +572,42 @@ class PlaywrightChromeDriver:
             with self._lock:
                 self._page_to_handle.pop(pid, None)
                 self._handle_to_page.pop(handle, None)
+                self._page_download_dirs.pop(pid, None)
                 if self._default_handle == handle:
                     self._default_handle = next(iter(self._handle_to_page), "")
 
         page.on("close", _on_close)
-        page.on("download", lambda dl: self._schedule_download_save(dl))
+        page.on("download", lambda dl, p=page: self._schedule_download_save(dl, p))
         return handle
 
-    def _schedule_download_save(self, download: Any) -> None:
+    def _schedule_download_save(self, download: Any, page: Any = None) -> None:
         loop = self._loop._loop
         if loop is None:
             return
-        task = loop.create_task(self._save_download_coro(download))
+        with self._lock:
+            explicit_dir = self._page_download_dirs.get(id(page)) if page is not None else None
+            fallback_dir = self._download_dir
+        task = loop.create_task(self._save_download_coro(download, explicit_dir, fallback_dir, page))
         self._download_tasks.add(task)
         task.add_done_callback(self._download_tasks.discard)
 
-    async def _save_download_coro(self, download: Any) -> None:
-        target_dir = self._download_dir
+    async def _save_download_coro(
+        self,
+        download: Any,
+        explicit_dir: Path | None = None,
+        fallback_dir: Path | None = None,
+        page: Any = None,
+    ) -> None:
+        target_dir = explicit_dir
+        if target_dir is None and page is not None:
+            try:
+                opener = await page.opener()
+                if opener is not None:
+                    with self._lock:
+                        target_dir = self._page_download_dirs.get(id(opener))
+            except Exception:  # noqa: BLE001
+                pass
+        target_dir = target_dir or fallback_dir or self._download_dir
         target_dir.mkdir(parents=True, exist_ok=True)
         suggested = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(download.suggested_filename or "download.bin")).strip() or "download.bin"
         dest = target_dir / suggested
@@ -816,7 +836,14 @@ class PlaywrightChromeDriver:
             if params.get("downloadPath"):
                 dl_dir = Path(str(params["downloadPath"])).expanduser().resolve()
                 dl_dir.mkdir(parents=True, exist_ok=True)
-                self._download_dir = dl_dir
+                with self._lock:
+                    self._download_dir = dl_dir
+                    if cmd == "Page.setDownloadBehavior":
+                        try:
+                            page = self._active_page()
+                            self._page_download_dirs[id(page)] = dl_dir
+                        except Exception:  # noqa: BLE001
+                            pass
             return {}
         page = self._active_page()
 
@@ -832,6 +859,37 @@ class PlaywrightChromeDriver:
                     pass
 
         return self._loop.run(_coro(), timeout_s=20.0)
+
+    def fetch_url_to_file(self, url: str, dest: str | Path, *, timeout_s: float = 180.0) -> bool:
+        """Download an HTTPS media URL directly using this browser profile's authenticated session & proxy."""
+        clean_url = str(url or "").strip()
+        if not clean_url.lower().startswith("https://"):
+            return False
+        dest_path = Path(dest).expanduser().resolve()
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dest_path.with_name(f"{dest_path.name}.part")
+
+        async def _coro() -> bool:
+            if self._context is None:
+                return False
+            resp = await self._context.request.get(clean_url, timeout=int(max(10.0, float(timeout_s)) * 1000))
+            try:
+                if not resp.ok:
+                    return False
+                body = await resp.body()
+                if not body or len(body) < 1024:
+                    return False
+                tmp_path.write_bytes(body)
+                os.replace(tmp_path, dest_path)
+                return True
+            finally:
+                tmp_path.unlink(missing_ok=True)
+
+        try:
+            return bool(self._loop.run(_coro(), timeout_s=max(15.0, float(timeout_s) + 10.0)))
+        except Exception:  # noqa: BLE001
+            tmp_path.unlink(missing_ok=True)
+            return False
 
 
 def action_chains(driver: Any) -> Any:
