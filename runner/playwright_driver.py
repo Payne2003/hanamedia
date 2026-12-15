@@ -637,6 +637,7 @@ class PlaywrightChromeDriver:
         self._page_push_events: dict[int, threading.Event] = {}
         self._page_media_urls: dict[int, list[tuple[int, str]]] = {}
         self._page_media_baseline: dict[int, int] = {}
+        self._inflight_download_paths: set[Path] = set()
         self._media_seq = 0
         self._default_handle = ""
         self._download_tasks: set[Any] = set()
@@ -838,17 +839,21 @@ class PlaywrightChromeDriver:
         target_dir = target_dir or fallback_dir or self._download_dir
         target_dir.mkdir(parents=True, exist_ok=True)
         suggested = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(download.suggested_filename or "download.bin")).strip() or "download.bin"
-        dest = target_dir / suggested
-        if dest.exists():
-            stem, suffix = dest.stem, dest.suffix
-            idx = 1
-            while True:
-                cand = target_dir / f"{stem} ({idx}){suffix}"
-                if not cand.exists():
-                    dest = cand
-                    break
-                idx += 1
-        marker = target_dir / f"{dest.name}.crdownload"
+        with self._lock:
+            dest = target_dir / suggested
+            marker = target_dir / f"{dest.name}.crdownload"
+            if dest.exists() or marker.exists() or dest in self._inflight_download_paths:
+                stem, suffix = dest.stem, dest.suffix
+                idx = 1
+                while True:
+                    cand = target_dir / f"{stem} ({idx}){suffix}"
+                    cand_marker = target_dir / f"{cand.name}.crdownload"
+                    if not cand.exists() and not cand_marker.exists() and cand not in self._inflight_download_paths:
+                        dest = cand
+                        marker = cand_marker
+                        break
+                    idx += 1
+            self._inflight_download_paths.add(dest)
         saved_ok = False
         try:
             marker.write_bytes(b"")
@@ -858,11 +863,21 @@ class PlaywrightChromeDriver:
             saved_ok = False
         finally:
             marker.unlink(missing_ok=True)
+            with self._lock:
+                self._inflight_download_paths.discard(dest)
         if saved_ok and owner_pid:
             with self._lock:
                 self._page_completed_downloads.setdefault(owner_pid, []).append(dest)
                 ev = self._page_download_events.setdefault(owner_pid, threading.Event())
                 ev.set()
+
+    def bring_active_page_to_front(self) -> None:
+        """Activate the calling thread's Playwright tab briefly before opening hover-revealed UI popovers."""
+        try:
+            page = self._active_page()
+            self._loop.run(page.bring_to_front(), timeout_s=5.0)
+        except Exception:  # noqa: BLE001
+            return
 
     def _set_thread_handle(self, handle: str) -> None:
         with self._lock:
