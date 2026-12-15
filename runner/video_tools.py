@@ -69,16 +69,24 @@ def run(args, timeout):
 
 
 def probe(path):
-    """{"width", "height", "audio", "duration"} của một file video (đọc bằng ffmpeg -i)."""
+    """{"width", "height", "audio", "duration", ...} của một file video (đọc bằng ffmpeg -i)."""
     result = run([ffmpeg(), "-hide_banner", "-i", str(path)], 60)
     text = result.stderr
-    video = re.search(r"Stream #\S+.*?Video:.*?(\d{2,5})x(\d{2,5})", text)
+    video = re.search(r"Stream #\S+.*?Video:\s*([a-zA-Z0-9_]+).*?(\d{2,5})x(\d{2,5})", text)
     if not video:
         raise VideoError(f"Không đọc được video {Path(path).name}.")
+    audio_m = re.search(r"Stream #\S+.*?Audio:\s*([a-zA-Z0-9_]+)(?:,\s*(\d+)\s*Hz)?", text)
     duration = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", text)
     seconds = int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3]) if duration else 0.0
-    return {"width": int(video[1]), "height": int(video[2]), "audio": bool(re.search(r"Stream #\S+.*?Audio:", text)),
-            "duration": seconds}
+    return {
+        "width": int(video[2]),
+        "height": int(video[3]),
+        "vcodec": (video[1] or "").lower(),
+        "audio": bool(audio_m),
+        "acodec": (audio_m[1] or "").lower() if audio_m else "",
+        "sample_rate": int(audio_m[2]) if (audio_m and audio_m[2]) else 0,
+        "duration": seconds,
+    }
 
 
 def size_for(aspect, resolution, info):
@@ -111,7 +119,7 @@ def finish(temporary, destination):
     return Path(destination)
 
 
-CPU_VIDEO = ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]
+CPU_VIDEO = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
 
 
 def encode(build, temporary, timeout, video_args):
@@ -140,14 +148,50 @@ def upscale(source, destination, size, timeout=3600, video_args=None):
 
 
 def stitch(sources, destination, size=None, timeout=7200, video_args=None):
-    """Ghép các cảnh theo thứ tự thành một video. Các cảnh khác kích thước được đưa về cùng khung (size, hoặc khung
-    của cảnh đầu); cảnh không có tiếng được chèn khoảng lặng để ghép liền mạch."""
+    """Ghép các cảnh theo thứ tự thành một video. Khi mọi cảnh đã đồng nhất kích thước + H.264/AAC thì ghép stream-copy
+    tức thì (~0.2s, không mã hóa lại); khác kích thước hoặc thiếu tiếng thì chuẩn hóa bằng filter_complex."""
     sources = [Path(source) for source in sources]
     if len(sources) < 2:
         raise VideoError("Cần ít nhất 2 cảnh đã xong để ghép.")
     infos = [probe(source) for source in sources]
     if not size:
         size = (infos[0]["width"] - infos[0]["width"] % 2, infos[0]["height"] - infos[0]["height"] % 2)
+    temporary = Path(destination).with_name(Path(destination).stem + ".part.mp4")
+    temporary.parent.mkdir(parents=True, exist_ok=True)
+
+    first_sr = infos[0].get("sample_rate") or 0
+    can_fast_copy = bool(first_sr) and all(
+        info["audio"]
+        and (info["width"], info["height"]) == size
+        and info.get("vcodec") == "h264"
+        and info.get("acodec") == "aac"
+        and info.get("sample_rate") == first_sr
+        for info in infos
+    )
+    if can_fast_copy:
+        list_file = temporary.with_name(temporary.stem + ".concat.txt")
+        try:
+            lines = []
+            for src in sources:
+                escaped = str(src.resolve()).replace("'", r"'\''")
+                lines.append(f"file '{escaped}'")
+            list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            fast_res = run(
+                [ffmpeg(), "-hide_banner", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
+                 "-c", "copy", "-movflags", "+faststart", str(temporary)],
+                min(timeout, 300),
+            )
+            if fast_res.returncode == 0 and temporary.is_file():
+                out_info = probe(temporary)
+                expected_dur = sum(info["duration"] for info in infos)
+                if out_info["audio"] and (out_info["width"], out_info["height"]) == size and abs(out_info["duration"] - expected_dur) <= 1.0:
+                    return finish(temporary, destination)
+        except Exception:
+            pass
+        finally:
+            list_file.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
+
     args = [ffmpeg(), "-hide_banner", "-y"]
     for source in sources:
         args += ["-i", str(source)]
@@ -163,7 +207,6 @@ def stitch(sources, destination, size=None, timeout=7200, video_args=None):
             silent += 1
         pairs.append(f"[v{index}][a{index}]")
     filters.append(f"{''.join(pairs)}concat=n={len(sources)}:v=1:a=1[v][a]")
-    temporary = Path(destination).with_name(Path(destination).stem + ".part.mp4")
     def build(video):
         return args + ["-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]", *video,
                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(temporary)]

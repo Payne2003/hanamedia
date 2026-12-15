@@ -505,6 +505,8 @@ class PlaywrightChromeDriver:
         self._handle_to_page: dict[str, Any] = {}
         self._page_to_handle: dict[int, str] = {}
         self._page_download_dirs: dict[int, Path] = {}
+        self._page_completed_downloads: dict[int, list[Path]] = {}
+        self._page_download_events: dict[int, threading.Event] = {}
         self._default_handle = ""
         self._download_tasks: set[Any] = set()
 
@@ -565,6 +567,7 @@ class PlaywrightChromeDriver:
             handle = f"pw-tab-{self._handle_seq}"
             self._page_to_handle[pid] = handle
             self._handle_to_page[handle] = page
+            self._page_download_events.setdefault(pid, threading.Event())
             if not self._default_handle or self._default_handle not in self._handle_to_page:
                 self._default_handle = handle
 
@@ -573,6 +576,10 @@ class PlaywrightChromeDriver:
                 self._page_to_handle.pop(pid, None)
                 self._handle_to_page.pop(handle, None)
                 self._page_download_dirs.pop(pid, None)
+                self._page_completed_downloads.pop(pid, None)
+                ev = self._page_download_events.pop(pid, None)
+                if ev is not None:
+                    ev.set()
                 if self._default_handle == handle:
                     self._default_handle = next(iter(self._handle_to_page), "")
 
@@ -598,13 +605,16 @@ class PlaywrightChromeDriver:
         fallback_dir: Path | None = None,
         page: Any = None,
     ) -> None:
+        owner_pid = id(page) if page is not None else 0
         target_dir = explicit_dir
-        if target_dir is None and page is not None:
+        if page is not None:
             try:
                 opener = await page.opener()
                 if opener is not None:
-                    with self._lock:
-                        target_dir = self._page_download_dirs.get(id(opener))
+                    owner_pid = id(opener)
+                    if target_dir is None:
+                        with self._lock:
+                            target_dir = self._page_download_dirs.get(owner_pid)
             except Exception:  # noqa: BLE001
                 pass
         target_dir = target_dir or fallback_dir or self._download_dir
@@ -621,13 +631,20 @@ class PlaywrightChromeDriver:
                     break
                 idx += 1
         marker = target_dir / f"{dest.name}.crdownload"
+        saved_ok = False
         try:
             marker.write_bytes(b"")
             await download.save_as(str(dest))
+            saved_ok = dest.is_file()
         except Exception:  # noqa: BLE001
-            pass
+            saved_ok = False
         finally:
             marker.unlink(missing_ok=True)
+        if saved_ok and owner_pid:
+            with self._lock:
+                self._page_completed_downloads.setdefault(owner_pid, []).append(dest)
+                ev = self._page_download_events.setdefault(owner_pid, threading.Event())
+                ev.set()
 
     def _set_thread_handle(self, handle: str) -> None:
         with self._lock:
@@ -889,6 +906,74 @@ class PlaywrightChromeDriver:
             return bool(self._loop.run(_coro(), timeout_s=max(15.0, float(timeout_s) + 10.0)))
         except Exception:  # noqa: BLE001
             tmp_path.unlink(missing_ok=True)
+            return False
+
+    def clear_page_downloads(self) -> None:
+        """Reset completed download notifications for the calling thread's active tab."""
+        try:
+            pid = id(self._active_page())
+        except Exception:  # noqa: BLE001
+            return
+        with self._lock:
+            self._page_completed_downloads[pid] = []
+            ev = self._page_download_events.setdefault(pid, threading.Event())
+            ev.clear()
+
+    def wait_for_page_download(self, timeout_s: float = 0.15) -> Path | None:
+        """Wait for a completed Playwright download on the calling thread's active tab and pop its Path."""
+        try:
+            pid = id(self._active_page())
+        except Exception:  # noqa: BLE001
+            return None
+        with self._lock:
+            queue = self._page_completed_downloads.setdefault(pid, [])
+            ev = self._page_download_events.setdefault(pid, threading.Event())
+            if queue:
+                item = queue.pop(0)
+                if not queue:
+                    ev.clear()
+                return item
+        ev.wait(max(0.01, float(timeout_s)))
+        with self._lock:
+            queue = self._page_completed_downloads.get(pid)
+            ev2 = self._page_download_events.get(pid)
+            if queue:
+                item = queue.pop(0)
+                if not queue and ev2 is not None:
+                    ev2.clear()
+                return item
+            if ev2 is not None:
+                ev2.clear()
+        return None
+
+    def fill_multiline_fast(self, element: Any, text: str) -> bool:
+        """Insert a full multi-line prompt into a composer element in ONE single async loop call (<30ms)."""
+        if not isinstance(element, PlaywrightElement):
+            return False
+        raw = str(text or "")
+
+        async def _coro() -> bool:
+            h = element._handle
+            page = element._page
+            is_ce = await h.evaluate("e => Boolean(e.isContentEditable)")
+            if not is_ce:
+                await h.fill(raw, timeout=8000)
+                return True
+            await h.evaluate(
+                "e => { e.focus(); e.innerHTML = ''; e.dispatchEvent(new Event('input', {bubbles: true})); }"
+            )
+            await h.click(timeout=5000)
+            lines = raw.split("\n")
+            for idx, line in enumerate(lines):
+                if idx > 0:
+                    await page.keyboard.press("Shift+Enter")
+                if line:
+                    await page.keyboard.insert_text(line)
+            return True
+
+        try:
+            return bool(self._loop.run(_coro(), timeout_s=30.0))
+        except Exception:  # noqa: BLE001
             return False
 
 

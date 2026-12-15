@@ -556,7 +556,7 @@ class Engine:
 
     def session(self, job, account, headless, target):
         """Phiên Muse cho tác vụ. Một tài khoản chỉ có một Chrome; tài khoản chạy nhiều luồng thì mỗi tác vụ một TAB riêng
-        trong Chrome đó (TabRouter). Mở Chrome / đăng nhập / mở tab của cùng tài khoản lần lượt từng luồng."""
+        trong Chrome đó (TabRouter). Trên Playwright mỗi luồng có Page độc lập nên mở chat song song ngoài account_lock."""
         lock = self.account_lock(account["id"])
         with lock:
             root = self.root_session(job, account, headless, target)
@@ -576,6 +576,31 @@ class Engine:
             # Tab khác của tài khoản đang chạy: luồng này dùng Đoạn chat phụ riêng, không chờ video của Đoạn chat chính.
             mode = account.get("chat_mode") or "auto"
             tab.side_chat = mode == "side" or (mode == "auto" and router.active() > 1)  # main: luôn Đoạn chat chính
+            just_logged_in = bool(getattr(root, "just_logged_in", False))
+            root.just_logged_in = False
+            is_pw = getattr(getattr(root, "driver", None), "engine_id", "") == "playwright"
+            if not is_pw:
+                try:
+                    if fresh or not tab.session_ready():
+                        self.store.phase(job["id"], "Mở tab Muse mới cho luồng này")
+                        try:
+                            tab.new_chat()
+                        except Exception:
+                            pass
+                        if not tab.session_ready():
+                            tab.login(account)
+                    elif hasattr(tab, "new_chat") and (tab.side_chat or not just_logged_in):
+                        self.store.phase(job["id"], "Mở cuộc trò chuyện Muse mới")
+                        tab.new_chat()
+                        if not tab.session_ready():
+                            tab.login(account)
+                except Exception:
+                    self.release_tab(tab)
+                    raise
+                return tab
+
+        # Playwright: mỗi luồng gắn thẳng với Page riêng nên mở Đoạn chat mới / Đoạn chat phụ song song, không chặn nhau.
+        try:
             if fresh or not tab.session_ready():
                 self.store.phase(job["id"], "Mở tab Muse mới cho luồng này")
                 try:
@@ -583,14 +608,18 @@ class Engine:
                 except Exception:
                     pass
                 if not tab.session_ready():
-                    tab.login(account)
-            elif hasattr(tab, "new_chat") and (tab.side_chat or not getattr(root, "just_logged_in", False)):
+                    with lock:
+                        tab.login(account)
+            elif hasattr(tab, "new_chat") and (tab.side_chat or not just_logged_in):
                 self.store.phase(job["id"], "Mở cuộc trò chuyện Muse mới")
                 tab.new_chat()
                 if not tab.session_ready():
-                    tab.login(account)
-            root.just_logged_in = False
+                    with lock:
+                        tab.login(account)
             return tab
+        except Exception:
+            self.release_tab(tab)
+            raise
 
     def release_tab(self, browser):
         """Tác vụ xong: trả tab cho tác vụ sau (Chrome vẫn mở)."""
@@ -736,8 +765,12 @@ class Engine:
             spec = request_spec(job.get("aspect"), job.get("duration"), job.get("resolution"))
             # Prompt chọn thông số: gửi kèm, và chờ lâu hơn cho 4K (Muse làm 4K / prompt dài thường mất 20–40 phút).
             extra = {"spec": spec, "timeout": 2700 if job.get("resolution") == "4K" else 1800} if spec else {}
+            def mark_submitting():
+                self.store.submitting(job["id"])
+                self.changed.set()  # đánh thức điều phối mở ngay tab song song kế tiếp (nếu tài khoản đặt >1 tab)
+
             try:
-                file = browser.generate(job["prompt"], job["id"], lambda: self.store.submitting(job["id"]),
+                file = browser.generate(job["prompt"], job["id"], mark_submitting,
                                         automatic=automatic, images=job["images"], **extra)
             except MuseFailure as error:
                 if not error.pending or not automatic or not hasattr(browser, "fetch_existing"):

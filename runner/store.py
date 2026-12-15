@@ -466,6 +466,15 @@ class Store:
         self.plan_waiting()
         return proxy_changed
 
+    def set_all_account_threads(self, threads):
+        """Đặt đồng bộ số tab song song (1..5) cho các tài khoản Muse đang bật (áp dụng ngay từ khung Tạo video)."""
+        if type(threads) is not int or threads not in THREAD_CHOICES:
+            raise ValueError("Số tab mỗi tài khoản từ 1 đến 5.")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute("UPDATE accounts SET threads=? WHERE enabled=1", (threads,))
+            return cur.rowcount
+
     def delete_account(self, account_id):
         """Xóa tài khoản khỏi danh sách. Prompt đang chờ được chia lại cho tài khoản khác; video đã tải giữ nguyên."""
         with self.connect() as db:

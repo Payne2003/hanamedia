@@ -629,7 +629,16 @@ class StudioPage(Page):
         ft.addWidget(self.fixed_clear)
         mg.addWidget(self.fixed_tile, 5, 0, 1, 2)
         self.parallel = QComboBox()
-        mg.addWidget(field("Số luồng", self.parallel), 6, 0, 1, 2)
+        saved_tabs = int(saved.get("tabs_per_account") or 3)
+        if saved_tabs not in (1, 2, 3, 4, 5):
+            saved_tabs = 3
+        self.tabs_per_account = combo(
+            [(1, "1 tab / nick"), (2, "2 tab / nick"), (3, "3 tab / nick"), (4, "4 tab / nick"), (5, "5 tab / nick")],
+            saved_tabs,
+        )
+        self.tabs_per_account.setToolTip("Chạy song song nhiều tab (Đoạn chat phụ) trên mỗi nick Muse để tăng tốc tạo hàng loạt gấp 3–5 lần.")
+        mg.addWidget(field("Số nick chạy", self.parallel), 6, 0)
+        mg.addWidget(field("Số tab / nick", self.tabs_per_account), 6, 1)
         self.cost = QDoubleSpinBox()
         self.cost.setRange(0.01, 100000)
         self.cost.setValue(1)
@@ -655,7 +664,7 @@ class StudioPage(Page):
         mg.addWidget(self.advanced_btn, 7, 0, 1, 2, Qt.AlignLeft)
         mg.addWidget(self.advanced, 8, 0, 1, 2)
         cl.addWidget(self.muse_box)
-        for w in (self.v_aspect, self.v_duration, self.v_resolution, self.v_account):
+        for w in (self.v_aspect, self.v_duration, self.v_resolution, self.v_account, self.tabs_per_account):
             w.currentIndexChanged.connect(self.save_video_settings)
         self.v_stitch.toggled.connect(self.save_video_settings)
         self.v_project.editingFinished.connect(self.save_video_settings)
@@ -729,11 +738,11 @@ class StudioPage(Page):
             self.parallel_max = mx
             self.parallel.clear()
             for i in range(1, mx + 1):
-                self.parallel.addItem(f"{i} tài khoản đồng thời", i)
+                self.parallel.addItem(f"{i} nick song song", i)
             self.parallel.setCurrentIndex((mx if first else min(prev or mx, mx)) - 1)
         ram = f"RAM {hw.get('ram_gb')} GB" if hw.get("ram_gb") else "RAM ?"
         gpu = f", GPU {hw['gpu']}" if hw.get("gpu") else ""
-        self.parallel.setToolTip(f"Máy này: {ram}, CPU {hw.get('cores')} nhân{gpu} → tối đa {mx} luồng.")
+        self.parallel.setToolTip(f"Máy này: {ram}, CPU {hw.get('cores')} nhân{gpu} → mở tối đa {mx} nick Chrome song song (mỗi nick chạy tối đa 5 tab).")
 
     def _accounts(self, accounts):
         current = self.v_account.currentData()
@@ -879,11 +888,18 @@ class StudioPage(Page):
 
     def save_video_settings(self, *_):
         options = self.video_options()
-        prefs.set_json("hana-video-settings", {**options, "fixed": self.fixed})
+        prefs.set_json(
+            "hana-video-settings",
+            {**options, "fixed": self.fixed, "tabs_per_account": int(self.tabs_per_account.currentData() or 3)},
+        )
 
     def start_body(self):
-        return {"parallel": int(self.parallel.currentData() or 1), "headless": self.headless.isChecked(),
-                "automatic": self.operation.currentData() == "auto"}
+        return {
+            "parallel": int(self.parallel.currentData() or 1),
+            "tabs_per_account": int(self.tabs_per_account.currentData() or 3),
+            "headless": self.headless.isChecked(),
+            "automatic": self.operation.currentData() == "auto",
+        }
 
     def run(self):
         if self.provider == "veo":
