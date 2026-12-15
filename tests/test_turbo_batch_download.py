@@ -436,6 +436,176 @@ class TurboPlaywrightBrowserDownloadTests(unittest.TestCase):
             finally:
                 browser.close()
 
+    def test_event_driven_push_and_network_mp4_interception_zero_click_generate(self):
+        from runner.playwright_driver import _extract_mp4_urls_from_text, _is_safe_direct_media_url
+
+        # 1. Verify secure MP4 URL extraction, HD priority, and SSRF protection
+        self.assertTrue(_is_safe_direct_media_url("https://scontent.xx.fbcdn.net/v/clip.mp4?token=1", "https://muse.ai/"))
+        self.assertFalse(_is_safe_direct_media_url("http://insecure.example/clip.mp4", "https://muse.ai/"))
+        self.assertFalse(_is_safe_direct_media_url("https://169.254.169.254/latest/clip.mp4", "https://muse.ai/"))
+        self.assertFalse(_is_safe_direct_media_url("https://127.0.0.1/clip.mp4", "https://muse.ai/"))
+        self.assertFalse(_is_safe_direct_media_url("http://127.0.0.1:9999/clip.mp4", "https://muse.ai/"))
+        self.assertTrue(_is_safe_direct_media_url("http://127.0.0.1:9999/clip.mp4", "http://127.0.0.1:9999/chat"))
+
+        sample_graphql = (
+            r'{"data":{"sticker":"https:\/\/cdn.muse.ai\/sticker\/fun.mp4",'
+            r'"sd_src":"https:\/\/cdn.muse.ai\/video\/low_360p.mp4?a=1\u0026b=2",'
+            r'"browser_native_hd_url":"https:\/\/cdn.muse.ai\/video\/master_1080p.mp4?a=1\u0026hd=1"}}'
+        )
+        extracted = _extract_mp4_urls_from_text(sample_graphql, "https://muse.ai/")
+        self.assertEqual(
+            extracted,
+            [
+                "https://cdn.muse.ai/video/low_360p.mp4?a=1&b=2",
+                "https://cdn.muse.ai/video/master_1080p.mp4?a=1&hd=1",
+            ],
+        )
+
+        # 2. Live Chrome end-to-end test: MutationObserver 0ms wakeup + GraphQL MP4 interception + 0-click direct stream download
+        mp4_sd = self.mp4_a
+        mp4_hd = self.mp4_b
+
+        class PushSpaHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def do_GET(self):
+                if self.path.startswith("/preview_sd.mp4"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Content-Length", str(len(mp4_sd)))
+                    self.end_headers()
+                    self.wfile.write(mp4_sd)
+                    return
+                if self.path.startswith("/generated_hd.mp4"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Content-Length", str(len(mp4_hd)))
+                    self.end_headers()
+                    self.wfile.write(mp4_hd)
+                    return
+                if self.path.startswith("/api/graphql_render"):
+                    origin = f"http://127.0.0.1:{self.server.server_address[1]}".replace("/", r"\/")
+                    payload = (
+                        '{"data":{"video_attachment":{'
+                        f'"sd_src":"{origin}\\/preview_sd.mp4?q=sd",'
+                        f'"browser_native_hd_url":"{origin}\\/generated_hd.mp4?q=hd\\u0026ok=1"'
+                        "}}}"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                # Note: NO overflow menu button (···) at all and <video> has NO src attribute!
+                # Only Network Response MP4 Interception + MutationObserver push can complete 0-click download.
+                page = b"""<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="utf-8"><title>Muse Push SPA</title></head>
+<body>
+  <div role="log" aria-label="Tin nh\xe1\xba\xafn chat" id="chat-log"></div>
+  <form id="chat-form">
+    <textarea aria-label="Nh\xe1\xba\xafn tin" id="composer"></textarea>
+  </form>
+  <script>
+    const box = document.getElementById('composer');
+    const log = document.getElementById('chat-log');
+    let seq = 0;
+    box.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        const promptText = box.value;
+        box.value = '';
+        seq += 1;
+        const userTurn = document.createElement('div');
+        userTurn.setAttribute('data-message-turn-id', 'u-' + seq);
+        userTurn.setAttribute('data-message-role', 'user');
+        const p = document.createElement('p');
+        p.textContent = promptText;
+        userTurn.appendChild(p);
+        log.appendChild(userTurn);
+        setTimeout(async () => {
+          await fetch('/api/graphql_render?turn=' + seq);
+          const botTurn = document.createElement('div');
+          botTurn.setAttribute('data-message-turn-id', 'a-' + seq);
+          botTurn.setAttribute('data-message-role', 'assistant');
+          const card = document.createElement('div');
+          card.setAttribute('data-testid', 'hatch-chat-attachment-presentation-video');
+          const vid = document.createElement('video');
+          vid.setAttribute('preload', 'none');
+          Object.defineProperty(vid, 'duration', { get: () => NaN });
+          card.appendChild(vid);
+          botTurn.appendChild(card);
+          log.appendChild(botTurn);
+        }, 90);
+      }
+    });
+  </script>
+</body>
+</html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), PushSpaHandler)
+        srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        srv_thread.start()
+        base_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+        browser = MuseBrowser(
+            profile=self.root / "pw_push_profile",
+            downloads=self.root / "dl_push",
+            headless=True,
+        )
+        try:
+            # Verify exclusive() does not hold router.lock on Playwright
+            self.assertTrue(Engine.attach_router(browser))
+            with browser.exclusive():
+                acquired_elsewhere: list[bool] = []
+
+                def try_lock():
+                    got = browser.router.lock.acquire(blocking=False)
+                    if got:
+                        browser.router.lock.release()
+                    acquired_elsewhere.append(got)
+
+                t_lock = threading.Thread(target=try_lock)
+                t_lock.start()
+                t_lock.join(timeout=2.0)
+                self.assertEqual(acquired_elsewhere, [True], "Playwright tabs must not block each other on router.lock")
+
+            browser.driver.get(f"{base_url}/")
+            # Verify MutationObserver wakes wait_for_page_push in <0.4s (instead of waiting full 3.0s timeout)
+            browser.driver.clear_page_push()
+            browser.driver.execute_script(
+                "setTimeout(() => { const s = document.createElement('span'); s.textContent = 'mut'; document.body.appendChild(s); }, 60);"
+            )
+            t_mut = time.monotonic()
+            self.assertTrue(browser.driver.wait_for_page_push(timeout_s=3.0))
+            self.assertLess(time.monotonic() - t_mut, 0.6)
+
+            # End-to-end 0-click generate() via GraphQL MP4 interception + MutationObserver wakeup (no ··· menu in DOM!)
+            submitted_marks: list[int] = []
+            t_gen = time.monotonic()
+            out_video = browser.generate(
+                "Golden eagle soaring over dramatic misty canyon at sunrise. Aspect ratio 16:9, duration 8 seconds.",
+                "job_push_1",
+                lambda: submitted_marks.append(1),
+                automatic=True,
+                timeout=10,
+            )
+            gen_elapsed = time.monotonic() - t_gen
+            self.assertEqual(submitted_marks, [1])
+            self.assertLess(gen_elapsed, 2.0, f"Expected instant 0-click push generate+download, took {gen_elapsed:.2f}s")
+            self.assertTrue(valid_mp4(out_video))
+            self.assertEqual(out_video.read_bytes(), mp4_hd, "Should prioritize HD stream URL from GraphQL response")
+        finally:
+            browser.close()
+            httpd.shutdown()
+            httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

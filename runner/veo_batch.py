@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .flow import FLOW_URL, FlowImageSession
-from .hana_short.veo import FlowVeo, wait_download
+from .hana_short.veo import FlowVeo, try_flow_direct_mp4_fetch, wait_download
 from .muse import valid_mp4
 from . import veo_api
 from .simple_prompt import strip_header
@@ -138,6 +138,7 @@ class VeoBatch:
 
     def process(self, flow, folder, flow_url=FLOW_URL):
         project = ""
+        applied_spec = None
         account_path = urlsplit(flow_url).path.rstrip("/")
         while not self.paused.is_set() and not self.engine.closing:
             job = self.claim()
@@ -160,13 +161,20 @@ class VeoBatch:
                             raise ValueError("Hãy đăng nhập Google Flow rồi đóng cửa sổ Chrome đăng nhập.")
                         raise ValueError(opened.get("detail") or "Không mở được dự án Flow.")
                     project = opened["url"]
+                    applied_spec = None
                 elif not state.get("onProject") or state.get("url") != project:
                     raise ValueError("Chrome đã rời dự án Veo đang chạy.")
-                settings = flow.call("applySettings", {
-                    "model": job["model"], "aspect_ratio": job["aspect"], "outputs": "x1", "duration_label": "8 giây",
-                })
-                if not settings.get("ok"):
-                    raise ValueError(settings.get("detail") or "Flow chưa áp dụng cài đặt Veo.")
+                drv = getattr(flow, "driver", None) if getattr(flow, "session", None) is not None else None
+                is_pw = getattr(drv, "engine_id", "") == "playwright"
+                want_spec = (job["model"], job["aspect"])
+                if not (is_pw and applied_spec == want_spec):
+                    settings = flow.call("applySettings", {
+                        "model": job["model"], "aspect_ratio": job["aspect"], "outputs": "x1", "duration_label": "8 giây",
+                    })
+                    if not settings.get("ok"):
+                        raise ValueError(settings.get("detail") or "Flow chưa áp dụng cài đặt Veo.")
+                    if is_pw and settings.get("summary"):
+                        applied_spec = want_spec
                 prompt = flow.call("setPrompt", strip_header(job["prompt"]))
                 if not prompt.get("ok"):
                     raise ValueError(prompt.get("detail") or "Flow chưa nhận prompt.")
@@ -185,6 +193,11 @@ class VeoBatch:
                     self.license.refund_jobs(reserved, 1)
                     raise
                 submitted = True
+                if drv is None and getattr(flow, "session", None) is not None:
+                    drv = getattr(flow, "driver", None)
+                    is_pw = getattr(drv, "engine_id", "") == "playwright"
+                if is_pw and hasattr(drv, "mark_page_media_baseline"):
+                    drv.mark_page_media_baseline()
                 self.engine.flow_status = "Đã gửi prompt, đang chờ video từ Google Flow"
                 result = flow.call("clickGenerateAndConfirm", 60, before)
                 if not result.get("ok"):
@@ -210,11 +223,15 @@ class VeoBatch:
                 new_keys = set(flow.call("snapshot")["keys"]) - set(before["keys"])
                 if new_keys != {tile["key"]}:
                     raise ValueError("Không xác định được duy nhất một video mới cho prompt này.")
-                files = {file.name for file in folder.iterdir()}
-                download = flow.call("download", tile["key"], 0)
-                if not download.get("ok"):
-                    raise ValueError(download.get("detail") or "Không tải được video.")
-                path = wait_download(folder, files, 120)
+                path = try_flow_direct_mp4_fetch(drv, tile, folder, allow_intercepted=(len(new_keys) == 1)) if is_pw else None
+                if path is None:
+                    files = {file.name for file in folder.iterdir()}
+                    if is_pw and hasattr(drv, "clear_page_downloads"):
+                        drv.clear_page_downloads()
+                    download = flow.call("download", tile["key"], 0)
+                    if not download.get("ok"):
+                        raise ValueError(download.get("detail") or "Không tải được video.")
+                    path = wait_download(folder, files, 120, drv)
                 if not path or not valid_mp4(path):
                     raise ValueError("Flow chưa tải về một video MP4 hợp lệ.")
                 path.replace(self.output / f"{job_id}.mp4")

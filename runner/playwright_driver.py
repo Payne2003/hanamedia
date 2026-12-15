@@ -11,11 +11,13 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import inspect
+import ipaddress
 import os
 import re
 import threading
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .automation.playwright_engine import ensure_playwright_driver, is_playwright_available
 from .chrome_profile import free_profile
@@ -107,6 +109,131 @@ _JS_ACCESSIBLE_NAME = r"""
   );
 }
 """
+
+# Coalesced Blink MutationObserver injected at document creation: pushes DOM mutations to Python in ~16ms with 0% idle CPU.
+_JS_DOM_PUSH_OBSERVER = r"""
+(() => {
+  if (window.__hanaDomPushInstalled) return;
+  window.__hanaDomPushInstalled = true;
+  let queued = false;
+  const notify = () => {
+    if (queued) return;
+    queued = true;
+    setTimeout(() => {
+      queued = false;
+      try {
+        if (typeof window.__hanaPushMutation === 'function') {
+          window.__hanaPushMutation(1);
+        }
+      } catch (_) {}
+    }, 16);
+  };
+  const attach = () => {
+    const root = document.documentElement || document.body;
+    if (!root) {
+      setTimeout(attach, 25);
+      return;
+    }
+    const obs = new MutationObserver(notify);
+    obs.observe(root, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: [
+        'src', 'href', 'aria-label', 'aria-disabled', 'disabled',
+        'role', 'data-testid', 'data-media-id', 'class'
+      ]
+    });
+  };
+  if (document.documentElement) attach();
+  else window.addEventListener('DOMContentLoaded', attach, { once: true });
+})();
+"""
+
+_RAW_URL_RE = re.compile(r"""https?://[^\s"'<>\\`)\]}]+""", re.IGNORECASE)
+_UI_DECORATIVE_RE = re.compile(r"/(?:sticker|stickers|emoji|avatar|avatars|onboarding|tutorial)[/_.-]", re.IGNORECASE)
+_HD_CONTEXT_RE = re.compile(
+    r"(?:browser_native_hd_url|playable_url_quality_hd|hd_src|download_url|original_url|video_delivery|high_res|1080p|4k)",
+    re.IGNORECASE,
+)
+
+
+def _is_safe_direct_media_url(url: str, page_url: str = "") -> bool:
+    """Validate direct media URLs: allow external HTTPS (blocking private/metadata hosts) or same-origin loopback for local tests."""
+    clean = str(url or "").strip()
+    if not clean or any(ch.isspace() or ord(ch) < 32 for ch in clean):
+        return False
+    try:
+        parsed = urlsplit(clean)
+    except ValueError:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if not host or host in ("metadata.google.internal", "metadata"):
+        return False
+    if scheme == "http":
+        if host not in ("127.0.0.1", "localhost", "::1") or not page_url:
+            return False
+        try:
+            page_parsed = urlsplit(str(page_url))
+        except ValueError:
+            return False
+        return (page_parsed.scheme or "").lower() == "http" and (page_parsed.netloc or "").lower() == (parsed.netloc or "").lower()
+    if scheme != "https":
+        return False
+    if host in ("localhost",):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def _looks_like_mp4_url(url: str) -> bool:
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    path_low = (parsed.path or "").lower()
+    query_low = (parsed.query or "").lower()
+    if _UI_DECORATIVE_RE.search(path_low):
+        return False
+    if path_low.endswith(".mp4"):
+        return True
+    return any(tok in query_low for tok in ("mime_type=video_mp4", "mime=video%2fmp4", "mime=video/mp4", "content_type=video%2fmp4"))
+
+
+def _extract_mp4_urls_from_text(raw_text: str, page_url: str = "") -> list[str]:
+    """Extract & unescape generated MP4 URLs from JSON/GraphQL/SSE responses, placing HD/download URLs last (highest priority)."""
+    if not raw_text or ("mp4" not in raw_text.lower()):
+        return []
+    unescaped = (
+        raw_text.replace(r"\/", "/")
+        .replace(r"\u0026amp;", "&")
+        .replace(r"\u0026", "&")
+        .replace(r"\u003d", "=")
+        .replace(r"\u003D", "=")
+        .replace(r"\u0025", "%")
+    )
+    normal: list[str] = []
+    preferred: list[str] = []
+    seen: set[str] = set()
+    for match in _RAW_URL_RE.finditer(unescaped):
+        cand = match.group(0).rstrip(".,;:")
+        if cand in seen or not _looks_like_mp4_url(cand) or not _is_safe_direct_media_url(cand, page_url):
+            continue
+        seen.add(cand)
+        ctx_start = max(0, match.start() - 80)
+        prefix = unescaped[ctx_start:match.start()]
+        if _HD_CONTEXT_RE.search(prefix):
+            preferred.append(cand)
+        else:
+            normal.append(cand)
+    return [*normal, *preferred]
 
 
 def _wrap_playwright_error(exc: BaseException) -> RuntimeError:
@@ -507,8 +634,13 @@ class PlaywrightChromeDriver:
         self._page_download_dirs: dict[int, Path] = {}
         self._page_completed_downloads: dict[int, list[Path]] = {}
         self._page_download_events: dict[int, threading.Event] = {}
+        self._page_push_events: dict[int, threading.Event] = {}
+        self._page_media_urls: dict[int, list[tuple[int, str]]] = {}
+        self._page_media_baseline: dict[int, int] = {}
+        self._media_seq = 0
         self._default_handle = ""
         self._download_tasks: set[Any] = set()
+        self._response_tasks: set[Any] = set()
 
         self._pw: Any = None
         self._context: Any = None
@@ -551,11 +683,90 @@ class PlaywrightChromeDriver:
         self._pw = await async_playwright().start()
         self._context = await self._pw.chromium.launch_persistent_context(**launch_kwargs)
         self._context.set_default_navigation_timeout(self._page_load_timeout_ms)
+        await self._context.expose_binding("__hanaPushMutation", self._on_dom_push_binding)
+        await self._context.add_init_script(_JS_DOM_PUSH_OBSERVER)
         self._context.on("page", self._on_new_page)
         if not self._context.pages:
             await self._context.new_page()
         for page in list(self._context.pages):
             self._on_new_page(page)
+            try:
+                await page.evaluate(_JS_DOM_PUSH_OBSERVER)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_dom_push_binding(self, source: dict[str, Any], _payload: Any = None) -> None:
+        page = (source or {}).get("page") if isinstance(source, dict) else None
+        if page is None:
+            return
+        with self._lock:
+            ev = self._page_push_events.get(id(page))
+        if ev is not None:
+            ev.set()
+
+    def _record_page_media_urls(self, pid: int, urls: list[str]) -> None:
+        if not urls:
+            return
+        with self._lock:
+            if pid not in self._page_to_handle:
+                return
+            bucket = self._page_media_urls.setdefault(pid, [])
+            existing = {u for _, u in bucket}
+            added = False
+            for u in urls:
+                if u not in existing:
+                    self._media_seq += 1
+                    bucket.append((self._media_seq, u))
+                    existing.add(u)
+                    added = True
+            if len(bucket) > 64:
+                del bucket[:-64]
+            ev = self._page_push_events.get(pid)
+        if added and ev is not None:
+            ev.set()
+
+    def _on_page_response(self, response: Any, page: Any) -> None:
+        try:
+            status = int(response.status)
+            if status not in (200, 206):
+                return
+            resp_url = str(response.url or "")
+            page_url = str(page.url or "")
+            headers = response.headers or {}
+            ctype = str(headers.get("content-type", "")).lower()
+            pid = id(page)
+            if ("video/mp4" in ctype or "application/mp4" in ctype or _looks_like_mp4_url(resp_url)) and _is_safe_direct_media_url(
+                resp_url, page_url
+            ):
+                self._record_page_media_urls(pid, [resp_url])
+                return
+            if any(tok in ctype for tok in ("json", "event-stream", "text/plain", "javascript", "x-ndjson")):
+                clen = headers.get("content-length")
+                if clen is not None:
+                    try:
+                        if int(clen) > 2_000_000:
+                            return
+                    except ValueError:
+                        pass
+                loop = self._loop._loop
+                if loop is not None and loop.is_running():
+                    task = loop.create_task(self._extract_media_from_response_coro(response, page_url, pid))
+                    self._response_tasks.add(task)
+                    task.add_done_callback(self._response_tasks.discard)
+        except Exception:  # noqa: BLE001
+            return
+
+    async def _extract_media_from_response_coro(self, response: Any, page_url: str, pid: int) -> None:
+        try:
+            body = await response.body()
+            if not body or len(body) > 2_000_000:
+                return
+            text = body.decode("utf-8", errors="ignore")
+            urls = _extract_mp4_urls_from_text(text, page_url)
+            if urls:
+                self._record_page_media_urls(pid, urls)
+        except Exception:  # noqa: BLE001
+            return
 
     def _on_new_page(self, page: Any) -> str:
         with self._lock:
@@ -568,6 +779,7 @@ class PlaywrightChromeDriver:
             self._page_to_handle[pid] = handle
             self._handle_to_page[handle] = page
             self._page_download_events.setdefault(pid, threading.Event())
+            self._page_push_events.setdefault(pid, threading.Event())
             if not self._default_handle or self._default_handle not in self._handle_to_page:
                 self._default_handle = handle
 
@@ -577,14 +789,20 @@ class PlaywrightChromeDriver:
                 self._handle_to_page.pop(handle, None)
                 self._page_download_dirs.pop(pid, None)
                 self._page_completed_downloads.pop(pid, None)
+                self._page_media_urls.pop(pid, None)
+                self._page_media_baseline.pop(pid, None)
                 ev = self._page_download_events.pop(pid, None)
                 if ev is not None:
                     ev.set()
+                push_ev = self._page_push_events.pop(pid, None)
+                if push_ev is not None:
+                    push_ev.set()
                 if self._default_handle == handle:
                     self._default_handle = next(iter(self._handle_to_page), "")
 
         page.on("close", _on_close)
         page.on("download", lambda dl, p=page: self._schedule_download_save(dl, p))
+        page.on("response", lambda resp, p=page: self._on_page_response(resp, p))
         return handle
 
     def _schedule_download_save(self, download: Any, page: Any = None) -> None:
@@ -731,8 +949,9 @@ class PlaywrightChromeDriver:
     def quit(self) -> None:
         """Close the entire Playwright persistent Chrome context and stop the loop thread."""
         async def _coro() -> None:
-            if self._download_tasks:
-                await asyncio.gather(*list(self._download_tasks), return_exceptions=True)
+            pending = [*list(self._download_tasks), *list(self._response_tasks)]
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
             ctx, self._context = self._context, None
             pw, self._pw = self._pw, None
             if ctx is not None:
@@ -798,7 +1017,14 @@ class PlaywrightChromeDriver:
         if kind == "el_array":
             props = await js_handle.get_properties()
             out: list[Any] = []
-            for k in sorted(props.keys(), key=lambda x: int(x) if x.isdigit() else x):
+            index_keys = sorted(
+                (k for k in props.keys() if str(k).isdigit()),
+                key=lambda x: int(x),
+            )
+            for k, sub in props.items():
+                if not str(k).isdigit():
+                    await sub.dispose()
+            for k in index_keys:
                 sub = props[k]
                 sub_el = sub.as_element()
                 if sub_el is not None:
@@ -878,20 +1104,34 @@ class PlaywrightChromeDriver:
         return self._loop.run(_coro(), timeout_s=20.0)
 
     def fetch_url_to_file(self, url: str, dest: str | Path, *, timeout_s: float = 180.0) -> bool:
-        """Download an HTTPS media URL directly using this browser profile's authenticated session & proxy."""
+        """Download a direct media URL using this browser profile's authenticated session & proxy."""
         clean_url = str(url or "").strip()
-        if not clean_url.lower().startswith("https://"):
+        try:
+            page_url = str(self._active_page().url or "")
+        except Exception:  # noqa: BLE001
+            page_url = ""
+        if not _is_safe_direct_media_url(clean_url, page_url):
             return False
         dest_path = Path(dest).expanduser().resolve()
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = dest_path.with_name(f"{dest_path.name}.part")
+        headers: dict[str, str] = {}
+        if page_url and _is_safe_direct_media_url(page_url, page_url):
+            headers["Referer"] = page_url
 
         async def _coro() -> bool:
             if self._context is None:
                 return False
-            resp = await self._context.request.get(clean_url, timeout=int(max(10.0, float(timeout_s)) * 1000))
+            resp = await self._context.request.get(
+                clean_url,
+                headers=headers or None,
+                timeout=int(max(10.0, float(timeout_s)) * 1000),
+            )
             try:
                 if not resp.ok:
+                    return False
+                ctype = str((resp.headers or {}).get("content-type", "")).lower()
+                if "text/html" in ctype:
                     return False
                 body = await resp.body()
                 if not body or len(body) < 1024:
@@ -907,6 +1147,59 @@ class PlaywrightChromeDriver:
         except Exception:  # noqa: BLE001
             tmp_path.unlink(missing_ok=True)
             return False
+
+    def clear_page_push(self) -> None:
+        """Clear pending DOM/Network push signal on the calling thread's active tab before running a state check."""
+        try:
+            pid = id(self._active_page())
+        except Exception:  # noqa: BLE001
+            return
+        with self._lock:
+            ev = self._page_push_events.setdefault(pid, threading.Event())
+            ev.clear()
+
+    def wait_for_page_push(self, timeout_s: float = 1.0) -> bool:
+        """Block until the calling thread's active tab fires a Blink MutationObserver or Network MP4 push event."""
+        try:
+            pid = id(self._active_page())
+        except Exception:  # noqa: BLE001
+            time.sleep(min(0.1, max(0.01, float(timeout_s))))
+            return False
+        with self._lock:
+            ev = self._page_push_events.setdefault(pid, threading.Event())
+        fired = ev.wait(max(0.01, float(timeout_s)))
+        if fired:
+            with self._lock:
+                ev2 = self._page_push_events.get(pid)
+                if ev2 is not None:
+                    ev2.clear()
+        return bool(fired)
+
+    def mark_page_media_baseline(self) -> None:
+        """Record the current network media watermark on the calling thread's active tab right before prompt submission."""
+        try:
+            pid = id(self._active_page())
+        except Exception:  # noqa: BLE001
+            return
+        with self._lock:
+            self._page_media_baseline[pid] = self._media_seq
+
+    def new_page_media_urls(self) -> list[str]:
+        """Return safe MP4 URLs intercepted via network responses on the active tab since `mark_page_media_baseline()` (newest/HD first)."""
+        try:
+            pid = id(self._active_page())
+        except Exception:  # noqa: BLE001
+            return []
+        with self._lock:
+            baseline = self._page_media_baseline.get(pid, 0)
+            entries = list(self._page_media_urls.get(pid, ()))
+        out: list[str] = []
+        seen: set[str] = set()
+        for seq, u in reversed(entries):
+            if seq > baseline and u not in seen:
+                seen.add(u)
+                out.append(u)
+        return out
 
     def clear_page_downloads(self) -> None:
         """Reset completed download notifications for the calling thread's active tab."""
