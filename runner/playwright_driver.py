@@ -9,12 +9,15 @@ cleanly to Selenium 4 only if Playwright cannot launch.
 from __future__ import annotations
 
 import asyncio
+import base64
 import concurrent.futures
 import inspect
 import ipaddress
 import os
 import re
+import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -110,11 +113,30 @@ _JS_ACCESSIBLE_NAME = r"""
 }
 """
 
-# Coalesced Blink MutationObserver injected at document creation: pushes DOM mutations to Python in ~16ms with 0% idle CPU.
+# Coalesced Blink MutationObserver + <video> readiness push + Blob registry injected at document creation.
 _JS_DOM_PUSH_OBSERVER = r"""
 (() => {
   if (window.__hanaDomPushInstalled) return;
   window.__hanaDomPushInstalled = true;
+  if (!window.__hanaBlobRegistry) {
+    window.__hanaBlobRegistry = new Map();
+    try {
+      const origCreate = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = function(obj) {
+        const u = origCreate(obj);
+        try {
+          if (obj instanceof Blob && (obj.size >= 1024 || String(obj.type || '').includes('video'))) {
+            window.__hanaBlobRegistry.set(u, obj);
+            if (window.__hanaBlobRegistry.size > 16) {
+              const firstKey = window.__hanaBlobRegistry.keys().next().value;
+              if (firstKey) window.__hanaBlobRegistry.delete(firstKey);
+            }
+          }
+        } catch (_) {}
+        return u;
+      };
+    } catch (_) {}
+  }
   let queued = false;
   const notify = () => {
     if (queued) return;
@@ -128,6 +150,22 @@ _JS_DOM_PUSH_OBSERVER = r"""
       } catch (_) {}
     }, 16);
   };
+  const onVideoReady = (ev) => {
+    try {
+      const t = ev && ev.target;
+      if (t && (t.tagName || '').toLowerCase() === 'video') {
+        const src = String(t.currentSrc || t.src || '');
+        if (/^https?:\/\//i.test(src) && typeof window.__hanaPushMutation === 'function') {
+          window.__hanaPushMutation(src);
+          return;
+        }
+      }
+    } catch (_) {}
+    notify();
+  };
+  for (const evName of ['loadedmetadata', 'loadeddata', 'canplay']) {
+    document.addEventListener(evName, onVideoReady, true);
+  }
   const attach = () => {
     const root = document.documentElement || document.body;
     if (!root) {
@@ -154,7 +192,12 @@ _JS_DOM_PUSH_OBSERVER = r"""
 _RAW_URL_RE = re.compile(r"""https?://[^\s"'<>\\`)\]}]+""", re.IGNORECASE)
 _UI_DECORATIVE_RE = re.compile(r"/(?:sticker|stickers|emoji|avatar|avatars|onboarding|tutorial)[/_.-]", re.IGNORECASE)
 _HD_CONTEXT_RE = re.compile(
-    r"(?:browser_native_hd_url|playable_url_quality_hd|hd_src|download_url|original_url|video_delivery|high_res|1080p|4k)",
+    r"(?:browser_native_hd_url|playable_url_quality_hd|hd_src_no_ratelimit|hd_src|download_url|original_url|video_delivery|high_res|1080p|4k)",
+    re.IGNORECASE,
+)
+_EXPLICIT_VIDEO_KEY_URL_RE = re.compile(
+    r'"(?P<key>browser_native_hd_url|playable_url_quality_hd|download_url|hd_src_no_ratelimit|hd_src|'
+    r'video_delivery_url|progressive_url|playable_url|browser_native_sd_url|sd_src|video_url)"\s*:\s*"(?P<url>https?://[^"\s\\]+)"',
     re.IGNORECASE,
 )
 
@@ -202,14 +245,36 @@ def _looks_like_mp4_url(url: str) -> bool:
     query_low = (parsed.query or "").lower()
     if _UI_DECORATIVE_RE.search(path_low):
         return False
-    if path_low.endswith(".mp4"):
+    if path_low.endswith((".mp4", ".webm", ".m3u8")):
         return True
-    return any(tok in query_low for tok in ("mime_type=video_mp4", "mime=video%2fmp4", "mime=video/mp4", "content_type=video%2fmp4"))
+    return any(
+        tok in query_low
+        for tok in (
+            "mime_type=video_mp4",
+            "mime_type=video%2fmp4",
+            "mime_type=video/mp4",
+            "mime=video%2fmp4",
+            "mime=video/mp4",
+            "content_type=video%2fmp4",
+            "mime_type=video_webm",
+            "mime_type=video%2fwebm",
+            "mime_type=video/webm",
+            "mime=video%2fwebm",
+            "mime=video/webm",
+            "format=m3u8",
+        )
+    )
 
 
 def _extract_mp4_urls_from_text(raw_text: str, page_url: str = "") -> list[str]:
-    """Extract & unescape generated MP4 URLs from JSON/GraphQL/SSE responses, placing HD/download URLs last (highest priority)."""
-    if not raw_text or ("mp4" not in raw_text.lower()):
+    """Extract & unescape generated video/MP4/WEBM/HLS URLs from JSON/GraphQL/SSE/WS payloads, placing HD URLs last."""
+    if not raw_text:
+        return []
+    low_raw = raw_text.lower()
+    if not any(
+        tok in low_raw
+        for tok in ("mp4", "webm", "m3u8", "playable_url", "browser_native_", "download_url", "video_url", "hd_src")
+    ):
         return []
     unescaped = (
         raw_text.replace(r"\/", "/")
@@ -222,6 +287,16 @@ def _extract_mp4_urls_from_text(raw_text: str, page_url: str = "") -> list[str]:
     normal: list[str] = []
     preferred: list[str] = []
     seen: set[str] = set()
+    for kv_match in _EXPLICIT_VIDEO_KEY_URL_RE.finditer(unescaped):
+        key_name = kv_match.group("key").lower()
+        cand = kv_match.group("url").rstrip(".,;:")
+        if cand in seen or _UI_DECORATIVE_RE.search(cand) or not _is_safe_direct_media_url(cand, page_url):
+            continue
+        seen.add(cand)
+        if any(k in key_name for k in ("hd", "download", "delivery", "progressive")):
+            preferred.append(cand)
+        else:
+            normal.append(cand)
     for match in _RAW_URL_RE.finditer(unescaped):
         cand = match.group(0).rstrip(".,;:")
         if cand in seen or not _looks_like_mp4_url(cand) or not _is_safe_direct_media_url(cand, page_url):
@@ -415,9 +490,23 @@ class PlaywrightElement:
         async def _coro() -> None:
             is_ce = await self._handle.evaluate("e => Boolean(e.isContentEditable)")
             if is_ce:
-                await self._handle.evaluate(
-                    "e => { e.focus(); e.innerHTML = ''; e.dispatchEvent(new Event('input', {bubbles: true})); }"
+                has_text = await self._handle.evaluate(
+                    "e => (e.innerText || e.textContent || '').replace(/[\\u200b\\n\\r]/g, '').trim().length > 0"
                 )
+                if not has_text:
+                    await self._handle.focus()
+                    return
+                await self._handle.click(timeout=5000)
+                sel_all = "Meta+a" if sys.platform == "darwin" else "Control+a"
+                await self._page.keyboard.press(sel_all)
+                await self._page.keyboard.press("Backspace")
+                still_has = await self._handle.evaluate(
+                    "e => (e.innerText || e.textContent || '').replace(/[\\u200b\\n\\r]/g, '').trim().length > 0"
+                )
+                if still_has:
+                    await self._handle.evaluate(
+                        "e => { e.focus(); document.execCommand('selectAll', false, null); document.execCommand('delete', false, null); }"
+                    )
             else:
                 await self._handle.fill("", timeout=8000)
 
@@ -696,12 +785,21 @@ class PlaywrightChromeDriver:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _on_dom_push_binding(self, source: dict[str, Any], _payload: Any = None) -> None:
+    def _on_dom_push_binding(self, source: dict[str, Any], payload: Any = None) -> None:
         page = (source or {}).get("page") if isinstance(source, dict) else None
         if page is None:
             return
+        pid = id(page)
+        if isinstance(payload, str) and payload.startswith(("https://", "http://")):
+            try:
+                page_url = str(page.url or "")
+            except Exception:  # noqa: BLE001
+                page_url = ""
+            if not _UI_DECORATIVE_RE.search(payload) and _is_safe_direct_media_url(payload, page_url):
+                self._record_page_media_urls(pid, [payload])
+                return
         with self._lock:
-            ev = self._page_push_events.get(id(page))
+            ev = self._page_push_events.get(pid)
         if ev is not None:
             ev.set()
 
@@ -726,6 +824,43 @@ class PlaywrightChromeDriver:
         if added and ev is not None:
             ev.set()
 
+    def _on_page_request(self, request: Any, page: Any) -> None:
+        try:
+            req_url = str(request.url or "")
+            if not req_url or _UI_DECORATIVE_RE.search(req_url):
+                return
+            rtype = str(getattr(request, "resource_type", "") or "").lower()
+            page_url = str(page.url or "")
+            if (rtype == "media" or _looks_like_mp4_url(req_url)) and _is_safe_direct_media_url(req_url, page_url):
+                self._record_page_media_urls(id(page), [req_url])
+        except Exception:  # noqa: BLE001
+            return
+
+    def _on_page_websocket(self, ws: Any, page: Any) -> None:
+        pid = id(page)
+
+        def _on_frame(payload: Any) -> None:
+            try:
+                if isinstance(payload, bytes):
+                    if len(payload) > 1_500_000:
+                        return
+                    text = payload.decode("utf-8", errors="ignore")
+                else:
+                    text = str(payload or "")
+                    if len(text) > 1_500_000:
+                        return
+                page_url = str(page.url or "")
+                urls = _extract_mp4_urls_from_text(text, page_url)
+                if urls:
+                    self._record_page_media_urls(pid, urls)
+            except Exception:  # noqa: BLE001
+                return
+
+        try:
+            ws.on("framereceived", _on_frame)
+        except Exception:  # noqa: BLE001
+            return
+
     def _on_page_response(self, response: Any, page: Any) -> None:
         try:
             status = int(response.status)
@@ -736,8 +871,17 @@ class PlaywrightChromeDriver:
             headers = response.headers or {}
             ctype = str(headers.get("content-type", "")).lower()
             pid = id(page)
-            if ("video/mp4" in ctype or "application/mp4" in ctype or _looks_like_mp4_url(resp_url)) and _is_safe_direct_media_url(
-                resp_url, page_url
+            if (
+                (
+                    "video/mp4" in ctype
+                    or "application/mp4" in ctype
+                    or "video/webm" in ctype
+                    or "video/quicktime" in ctype
+                    or "mpegurl" in ctype
+                    or _looks_like_mp4_url(resp_url)
+                )
+                and not _UI_DECORATIVE_RE.search(resp_url)
+                and _is_safe_direct_media_url(resp_url, page_url)
             ):
                 self._record_page_media_urls(pid, [resp_url])
                 return
@@ -803,7 +947,9 @@ class PlaywrightChromeDriver:
 
         page.on("close", _on_close)
         page.on("download", lambda dl, p=page: self._schedule_download_save(dl, p))
+        page.on("request", lambda req, p=page: self._on_page_request(req, p))
         page.on("response", lambda resp, p=page: self._on_page_response(resp, p))
+        page.on("websocket", lambda ws, p=page: self._on_page_websocket(ws, p))
         return handle
 
     def _schedule_download_save(self, download: Any, page: Any = None) -> None:
@@ -859,6 +1005,27 @@ class PlaywrightChromeDriver:
             marker.write_bytes(b"")
             await download.save_as(str(dest))
             saved_ok = dest.is_file()
+            if saved_ok and dest.suffix.lower() != ".mp4":
+                try:
+                    with dest.open("rb") as fh:
+                        head = fh.read(12)
+                    if len(head) >= 8 and head[4:8] == b"ftyp":
+                        with self._lock:
+                            mp4_dest = target_dir / f"{dest.stem}.mp4"
+                            if mp4_dest.exists() or mp4_dest in self._inflight_download_paths:
+                                idx = 1
+                                while True:
+                                    cand_mp4 = target_dir / f"{dest.stem} ({idx}).mp4"
+                                    if not cand_mp4.exists() and cand_mp4 not in self._inflight_download_paths:
+                                        mp4_dest = cand_mp4
+                                        break
+                                    idx += 1
+                            os.replace(dest, mp4_dest)
+                            self._inflight_download_paths.discard(dest)
+                            dest = mp4_dest
+                            self._inflight_download_paths.add(dest)
+                except OSError:
+                    pass
         except Exception:  # noqa: BLE001
             saved_ok = False
         finally:
@@ -1119,43 +1286,146 @@ class PlaywrightChromeDriver:
         return self._loop.run(_coro(), timeout_s=20.0)
 
     def fetch_url_to_file(self, url: str, dest: str | Path, *, timeout_s: float = 180.0) -> bool:
-        """Download a direct media URL using this browser profile's authenticated session & proxy."""
+        """Download a direct media URL using this browser profile's authenticated session & proxy (with in-tab Blink fallback)."""
         clean_url = str(url or "").strip()
         try:
-            page_url = str(self._active_page().url or "")
+            active_page = self._active_page()
+            page_url = str(active_page.url or "")
         except Exception:  # noqa: BLE001
+            active_page = None
             page_url = ""
         if not _is_safe_direct_media_url(clean_url, page_url):
             return False
         dest_path = Path(dest).expanduser().resolve()
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = dest_path.with_name(f"{dest_path.name}.part")
-        headers: dict[str, str] = {}
+        headers: dict[str, str] = {
+            "Accept": "video/mp4,video/*;q=0.9,application/octet-stream;q=0.8,*/*;q=0.7",
+        }
         if page_url and _is_safe_direct_media_url(page_url, page_url):
             headers["Referer"] = page_url
 
         async def _coro() -> bool:
             if self._context is None:
                 return False
-            resp = await self._context.request.get(
-                clean_url,
-                headers=headers or None,
-                timeout=int(max(10.0, float(timeout_s)) * 1000),
-            )
             try:
-                if not resp.ok:
-                    return False
-                ctype = str((resp.headers or {}).get("content-type", "")).lower()
-                if "text/html" in ctype:
-                    return False
-                body = await resp.body()
-                if not body or len(body) < 1024:
-                    return False
-                tmp_path.write_bytes(body)
-                os.replace(tmp_path, dest_path)
-                return True
+                resp = await self._context.request.get(
+                    clean_url,
+                    headers=headers,
+                    timeout=int(max(10.0, float(timeout_s)) * 1000),
+                )
+                if resp.ok:
+                    ctype = str((resp.headers or {}).get("content-type", "")).lower()
+                    if "text/html" not in ctype:
+                        body = await resp.body()
+                        if body and len(body) >= 1024:
+                            tmp_path.write_bytes(body)
+                            os.replace(tmp_path, dest_path)
+                            return True
+            except Exception:  # noqa: BLE001
+                pass
             finally:
                 tmp_path.unlink(missing_ok=True)
+
+            # Fallback: fetch directly inside the active Blink tab so Partitioned Cookies, Origin & Sec-Fetch headers match 100%
+            if active_page is None:
+                return False
+            try:
+                b64_data = await active_page.evaluate(
+                    r"""async (targetUrl) => {
+                      const ctrl = new AbortController();
+                      const timer = setTimeout(() => ctrl.abort(), 90000);
+                      try {
+                        const r = await fetch(targetUrl, { credentials: 'include', signal: ctrl.signal });
+                        if (!r.ok) return '';
+                        const ct = String(r.headers.get('content-type') || '').toLowerCase();
+                        if (ct.includes('text/html')) return '';
+                        const blob = await r.blob();
+                        if (!blob || blob.size < 1024 || blob.size > 160 * 1024 * 1024) return '';
+                        return await new Promise((resolve) => {
+                          const fr = new FileReader();
+                          fr.onloadend = () => {
+                            const s = String(fr.result || '');
+                            const comma = s.indexOf(',');
+                            resolve(comma >= 0 ? s.slice(comma + 1) : '');
+                          };
+                          fr.onerror = () => resolve('');
+                          fr.readAsDataURL(blob);
+                        });
+                      } catch (_) {
+                        return '';
+                      } finally {
+                        clearTimeout(timer);
+                      }
+                    }""",
+                    clean_url,
+                )
+                if isinstance(b64_data, str) and len(b64_data) >= 1360:
+                    raw_bytes = base64.b64decode(b64_data)
+                    if len(raw_bytes) >= 1024:
+                        tmp_path.write_bytes(raw_bytes)
+                        os.replace(tmp_path, dest_path)
+                        return True
+            finally:
+                tmp_path.unlink(missing_ok=True)
+            return False
+
+        try:
+            return bool(self._loop.run(_coro(), timeout_s=max(20.0, float(timeout_s) + 15.0)))
+        except Exception:  # noqa: BLE001
+            tmp_path.unlink(missing_ok=True)
+            return False
+
+    def fetch_blob_to_file(self, blob_url: str, dest: str | Path, *, timeout_s: float = 60.0) -> bool:
+        """Read a genuine `blob:` video URL directly from the active tab's memory (`__hanaBlobRegistry` or `fetch`) into `dest`."""
+        clean_blob = str(blob_url or "").strip()
+        if not clean_blob.lower().startswith("blob:"):
+            return False
+        try:
+            active_page = self._active_page()
+        except Exception:  # noqa: BLE001
+            return False
+        dest_path = Path(dest).expanduser().resolve()
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dest_path.with_name(f"{dest_path.name}.part")
+
+        async def _coro() -> bool:
+            try:
+                b64_data = await active_page.evaluate(
+                    r"""async (u) => {
+                      try {
+                        let blob = (window.__hanaBlobRegistry && window.__hanaBlobRegistry.get(u)) || null;
+                        if (!blob) {
+                          const r = await fetch(u);
+                          if (!r.ok) return '';
+                          blob = await r.blob();
+                        }
+                        if (!blob || blob.size < 1024 || blob.size > 160 * 1024 * 1024) return '';
+                        return await new Promise((resolve) => {
+                          const fr = new FileReader();
+                          fr.onloadend = () => {
+                            const s = String(fr.result || '');
+                            const comma = s.indexOf(',');
+                            resolve(comma >= 0 ? s.slice(comma + 1) : '');
+                          };
+                          fr.onerror = () => resolve('');
+                          fr.readAsDataURL(blob);
+                        });
+                      } catch (_) {
+                        return '';
+                      }
+                    }""",
+                    clean_blob,
+                )
+                if isinstance(b64_data, str) and len(b64_data) >= 1360:
+                    raw_bytes = base64.b64decode(b64_data)
+                    if len(raw_bytes) >= 1024:
+                        tmp_path.write_bytes(raw_bytes)
+                        os.replace(tmp_path, dest_path)
+                        return True
+            finally:
+                tmp_path.unlink(missing_ok=True)
+            return False
 
         try:
             return bool(self._loop.run(_coro(), timeout_s=max(15.0, float(timeout_s) + 10.0)))
@@ -1255,7 +1525,7 @@ class PlaywrightChromeDriver:
         return None
 
     def fill_multiline_fast(self, element: Any, text: str) -> bool:
-        """Insert a full multi-line prompt into a composer element in ONE single async loop call (<30ms)."""
+        """Insert a full multi-line prompt into a composer element in ONE single async loop call without breaking Lexical/React state."""
         if not isinstance(element, PlaywrightElement):
             return False
         raw = str(text or "")
@@ -1263,14 +1533,30 @@ class PlaywrightChromeDriver:
         async def _coro() -> bool:
             h = element._handle
             page = element._page
+            try:
+                await h.scroll_into_view_if_needed(timeout=3000)
+            except Exception:  # noqa: BLE001
+                pass
             is_ce = await h.evaluate("e => Boolean(e.isContentEditable)")
             if not is_ce:
+                await h.click(timeout=5000)
                 await h.fill(raw, timeout=8000)
                 return True
-            await h.evaluate(
-                "e => { e.focus(); e.innerHTML = ''; e.dispatchEvent(new Event('input', {bubbles: true})); }"
-            )
             await h.click(timeout=5000)
+            has_existing = await h.evaluate(
+                "e => (e.innerText || e.textContent || '').replace(/[\\u200b\\n\\r]/g, '').trim().length > 0"
+            )
+            if has_existing:
+                sel_all = "Meta+a" if sys.platform == "darwin" else "Control+a"
+                await page.keyboard.press(sel_all)
+                await page.keyboard.press("Backspace")
+                still_has = await h.evaluate(
+                    "e => (e.innerText || e.textContent || '').replace(/[\\u200b\\n\\r]/g, '').trim().length > 0"
+                )
+                if still_has:
+                    await h.evaluate(
+                        "e => { e.focus(); document.execCommand('selectAll', false, null); document.execCommand('delete', false, null); }"
+                    )
             lines = raw.split("\n")
             for idx, line in enumerate(lines):
                 if idx > 0:

@@ -60,6 +60,9 @@ def poll(key, name):
     return json.loads(request('GET', BASE + name, key))
 
 
+_DEFAULT_REQUEST = request
+
+
 def download(key, result, path):
     response = result.get('response') or {}
     generated = response.get('generateVideoResponse') or {}
@@ -67,8 +70,50 @@ def download(key, result, path):
     if len(samples) != 1:
         raise ValueError('Google API chưa trả về một video. Kiểm tra kết quả và chính sách nội dung.')
     uri = (samples[0].get('video') or {}).get('uri', '')
-    data = request('GET', uri, key)
     path = Path(path)
+    if request is _DEFAULT_REQUEST:
+        parsed = urlsplit(uri)
+        if (
+            parsed.scheme == 'https'
+            and parsed.hostname == 'generativelanguage.googleapis.com'
+            and not parsed.username
+            and not parsed.port
+        ):
+            from .smart_download import (
+                GoogleVeoApiMediaAdapter,
+                SmartDownloadRequest,
+                get_smart_download_engine,
+            )
+
+            adapter = GoogleVeoApiMediaAdapter()
+            task_name = str(result.get('name') or path.stem)
+            candidates = adapter.collect_candidates({'uri': uri, 'task_id': task_name})
+            if candidates:
+                dl_dir = path.parent / f".veo_smart_{path.stem}"
+                dl_res = get_smart_download_engine().download_sync(
+                    SmartDownloadRequest(
+                        candidates=candidates,
+                        destination_dir=dl_dir,
+                        filename_stem=path.stem,
+                        task_id=task_name,
+                        provider=adapter.provider_id,
+                        headers={'x-goog-api-key': key},
+                        timeout_s=90.0,
+                    )
+                )
+                try:
+                    if dl_res.ok and dl_res.path and valid_mp4(dl_res.path):
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        dl_res.path.replace(path)
+                        return
+                finally:
+                    for item in dl_dir.glob("*"):
+                        item.unlink(missing_ok=True)
+                    try:
+                        dl_dir.rmdir()
+                    except OSError:
+                        pass
+    data = request('GET', uri, key)
     tmp = path.with_suffix('.part')
     try:
         tmp.write_bytes(data)
@@ -81,3 +126,4 @@ def download(key, result, path):
     finally:
         tmp.unlink(missing_ok=True)
         path.with_suffix('.download.mp4').unlink(missing_ok=True)
+

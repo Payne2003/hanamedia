@@ -253,6 +253,10 @@ class Store:
                               updated=? WHERE status='error' AND submitted=0
                               AND error LIKE 'Muse đang xử lý yêu cầu trước đó%'""", (time.time(),))
                 db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('threads_reset_v1','true')")
+            # Bản 1.1.485–1.1.489 tự ghi đè threads=3 khi bấm Chạy: đưa về 1 tab mặc định (một lần; khách vẫn chỉnh riêng ở trang Tài khoản).
+            if not db.execute("SELECT 1 FROM settings WHERE key='repair_forced_tabs_v1'").fetchone():
+                db.execute("UPDATE accounts SET threads=1 WHERE threads=3")
+                db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('repair_forced_tabs_v1','true')")
         with self.connect() as db:
             # Tùy chọn của mỗi lượt thêm prompt: ghép tất cả cảnh thành một video khi xong.
             db.execute("""CREATE TABLE IF NOT EXISTS batch_options (

@@ -1405,6 +1405,8 @@ class Engine:
             self.changed.set()
 
     def snapshot(self):
+        from .smart_download import get_smart_download_engine
+        dl_telemetry = get_smart_download_engine().telemetry.snapshot()
         with self.lock:
             return {"enabled": self.enabled, "parallel": self.limit, "max_parallel": self.max_parallel,
                     "keep_awake": self.awake.on,
@@ -1415,7 +1417,8 @@ class Engine:
                     "flow_profile_used": (self.flow_profile.parent / "Local State").exists(),
                     "login_all": self.login_all_status, "login_all_running": self.login_all_running,
                     "post_status": self.post_status,
-                    "health": self.health.status()}
+                    "health": self.health.status(),
+                    "download_engine": dl_telemetry}
 
     def shutdown(self):
         with self.lock:
