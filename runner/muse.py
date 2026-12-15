@@ -462,23 +462,26 @@ for (const e of document.querySelectorAll("[role='menuitem'],[role='menuitemradi
   if (isSaveLabel(aria) || isSaveLabel(txt) || isSaveLabel(aria + ' ' + txt)) return e;
 }
 const inPopup = e => {
-  if (e.closest('form,[role="log"],aside,nav')) return false;
+  if (e.closest('form,aside,nav')) return false;
   if (e.closest("[role='menu'],[role='dialog'],[role='listbox'],[data-radix-popper-content-wrapper]")) return true;
   let p = e;
-  for (let i = 0; i < 6 && p && p !== document.body; i++) {
+  for (let i = 0; i < 8 && p && p !== document.body; i++) {
     const st = getComputedStyle(p);
-    if ((st.position === 'fixed' || st.position === 'absolute') && (/\b(trả lời|reply)\b/i.test(p.innerText || '') || parseInt(st.zIndex || '0', 10) >= 10)) {
+    if ((st.position === 'fixed' || st.position === 'absolute') && (/\b(trả lời|reply)\b/i.test(p.innerText || '') || parseInt(st.zIndex || '0', 10) >= 5)) {
       return true;
     }
     p = p.parentElement;
   }
   return false;
 };
-for (const e of document.querySelectorAll("button,a,[role='button'],[tabindex='0']")) {
+for (const e of document.querySelectorAll("button,a,[role='button'],[tabindex='0'],[tabindex='-1'],li,div")) {
   if (!vis(e) || !inPopup(e)) continue;
   const aria = e.getAttribute('aria-label') || '';
-  const txt = e.innerText || e.textContent || '';
-  if (isSaveLabel(aria) || isSaveLabel(txt)) return e;
+  const txt = clean(e.innerText || e.textContent || '');
+  if (txt.length > 32 && !aria) continue;
+  if (isSaveLabel(aria) || isSaveLabel(txt)) {
+    return e.closest("button,a,[role='button'],[role='menuitem']") || e;
+  }
 }
 return null;
 """
@@ -624,8 +627,33 @@ return [...document.querySelectorAll("[role='alert'],[role='status']")]
         except Exception:
             return False
 
+    JS_FIND_COMPOSER = r"""
+const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
+const vis = e => {
+  if (!e) return false;
+  const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden';
+};
+const labelOf = el => clean(
+  (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('data-placeholder') || el.getAttribute('title'))) || ''
+);
+const cands = [...document.querySelectorAll("textarea,[role='textbox'],[contenteditable='true']")].filter(vis);
+const exact = cands.find(e => labelOf(e) === 'Nhắn tin');
+if (exact) return exact;
+const fuzzy = cands.find(e => /^(nhắn tin|nhập tin nhắn|hỏi bất cứ điều gì|message|ask anything|write a message)/i.test(labelOf(e)));
+if (fuzzy) return fuzzy;
+const inForm = cands.filter(e => !e.closest('[role="log"],aside,nav,[role="dialog"]') && (e.closest('form') || e.closest('main')));
+return inForm.length === 1 ? inForm[0] : null;
+"""
+
     def composer(self):
-        return self.named("textarea,input,[role='textbox']", {"Nhắn tin"})
+        found = self.named("textarea,input,[role='textbox']", {"Nhắn tin"})
+        if found or not self._is_playwright_driver():
+            return found
+        try:
+            return self.driver.execute_script(self.JS_FIND_COMPOSER)
+        except Exception:
+            return None
 
     # Muse mở lại cuộc trò chuyện cũ khi vào muse.ai (mọi prompt dồn vào một cuộc trò chuyện dài, trang ngày càng nặng,
     # Muse còn chạy song song các yêu cầu cũ): bấm nút "Mới" / "New chat" để có cuộc trò chuyện trống.
@@ -1316,12 +1344,21 @@ return before>0 ? 'scrolled' : 'top';
     JS_CARD_KEY = r"""
 const c = arguments[0];
 if (!c) return '';
-const btn = c.querySelector && c.querySelector("[role='button'][aria-label]");
-if (btn && btn.getAttribute('aria-label')) return btn.getAttribute('aria-label');
+const btns = c.querySelectorAll ? [...c.querySelectorAll("[role='button'][aria-label]")] : [];
+for (const b of btns) {
+  const lbl = (b.getAttribute('aria-label') || '').trim();
+  if (/\.mp4($|[?#\s])/i.test(lbl)) return lbl;
+}
 const vids = (c.tagName && c.tagName.toLowerCase() === 'video') ? [c] : [...(c.querySelectorAll ? c.querySelectorAll('video') : [])];
 for (const v of vids) {
   const s = v.currentSrc || v.getAttribute('src') || v.src || (v.querySelector('source[src]') && v.querySelector('source[src]').getAttribute('src')) || '';
   if (s) return s;
+}
+for (const b of btns) {
+  const lbl = (b.getAttribute('aria-label') || '').trim();
+  if (lbl && !/^(phát|play|tạm dừng|pause|tắt tiếng|bật tiếng|mute|unmute|toàn màn hình|fullscreen|trả lời|reply|chia sẻ|share|lưu|save|tùy chọn|tuỳ chọn|xem thêm|more)/i.test(lbl)) {
+    return lbl;
+  }
 }
 return '';
 """
@@ -1336,8 +1373,10 @@ return '';
             except Exception:
                 pass
         buttons = card.find_elements("css selector", "[role='button'][aria-label]")
-        if buttons and buttons[0].get_attribute("aria-label"):
-            return buttons[0].get_attribute("aria-label")
+        for b in buttons:
+            lbl = (b.get_attribute("aria-label") or "").strip()
+            if lbl.lower().endswith(".mp4"):
+                return lbl
         videos = [card] if card.tag_name.lower() == "video" else card.find_elements("css selector", "video")
         for video in videos:
             source = video.get_attribute("currentSrc") or video.get_attribute("src") or ""
@@ -1346,6 +1385,8 @@ return '';
                 source = inner[0].get_attribute("src") if inner else ""
             if source:
                 return source
+        if buttons and buttons[0].get_attribute("aria-label"):
+            return buttons[0].get_attribute("aria-label")
         return ""
 
     BUSY_WAIT = 1800  # tối đa 30 phút chờ video trước của tài khoản xong
@@ -1404,8 +1445,12 @@ for (const b of document.querySelectorAll('button')) {
   if (vis(b) && accName(b) === 'Dừng') { hasStop = true; break; }
 }
 let composer = null;
-for (const e of document.querySelectorAll("textarea,input,[role='textbox']")) {
-  if (vis(e) && accName(e) === 'Nhắn tin') { composer = e; break; }
+const boxCands = [...document.querySelectorAll("textarea,input:not([type='file']):not([type='hidden']):not([type='checkbox']):not([type='radio']),[role='textbox'],[contenteditable='true']")].filter(vis);
+composer = boxCands.find(e => accName(e) === 'Nhắn tin') ||
+           boxCands.find(e => /^(nhắn tin|nhập tin nhắn|hỏi bất cứ điều gì|message|ask anything|write a message)/i.test(accName(e))) || null;
+if (!composer) {
+  const formBoxes = boxCands.filter(e => (e.isContentEditable || (e.tagName || '').toLowerCase() === 'textarea') && !e.closest('[role="log"],aside,nav,[role="dialog"]') && (e.closest('form') || e.closest('main')));
+  if (formBoxes.length === 1) composer = formBoxes[0];
 }
 let attCount = 0;
 if (composer) {
@@ -1417,12 +1462,19 @@ if (composer) {
 }
 const cardKey = c => {
   if (!c) return '';
-  const btn = c.querySelector && c.querySelector("[role='button'][aria-label]");
-  if (btn && btn.getAttribute('aria-label')) return btn.getAttribute('aria-label');
+  const btns = c.querySelectorAll ? [...c.querySelectorAll("[role='button'][aria-label]")] : [];
+  for (const b of btns) {
+    const lbl = (b.getAttribute('aria-label') || '').trim();
+    if (/\.mp4($|[?#\s])/i.test(lbl)) return lbl;
+  }
   const vids = (c.tagName && c.tagName.toLowerCase() === 'video') ? [c] : [...(c.querySelectorAll ? c.querySelectorAll('video') : [])];
   for (const v of vids) {
     const s = v.currentSrc || v.getAttribute('src') || v.src || (v.querySelector('source[src]') && v.querySelector('source[src]').getAttribute('src')) || '';
     if (s) return s;
+  }
+  for (const b of btns) {
+    const lbl = (b.getAttribute('aria-label') || '').trim();
+    if (lbl && !/^(phát|play|tạm dừng|pause|tắt tiếng|bật tiếng|mute|unmute|toàn màn hình|fullscreen|trả lời|reply|chia sẻ|share|lưu|save|tùy chọn|tuỳ chọn|xem thêm|more)/i.test(lbl)) return lbl;
   }
   return '';
 };
@@ -1510,15 +1562,130 @@ return [alerts, quotaText, hasStop, attCount, keys, composer];
             self.type_and_send(box, request, request, marker, images, before_submit, automatic)
         return self.finish_generation(marker, before, files_before, automatic, timeout)
 
+    JS_CHECK_PROMPT_SUBMITTED = r"""
+const box = arguments[0], marker = String(arguments[1] || '').replace(/\s+/g, ' ').trim();
+const shortMarker = marker.slice(0, 32);
+const vis = e => {
+  if (!e) return false;
+  const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden';
+};
+for (const b of document.querySelectorAll("button,[role='button']")) {
+  if (!vis(b)) continue;
+  const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')).replace(/\s+/g, ' ').trim();
+  if (/^(dừng|stop|dừng tạo|stop generating)$/i.test(lbl)) return true;
+}
+if (shortMarker) {
+  for (const log of document.querySelectorAll('[role="log"]')) {
+    const logTxt = (log.innerText || log.textContent || '').replace(/\s+/g, ' ');
+    if (logTxt.includes(shortMarker)) return true;
+  }
+}
+if (!box || !box.isConnected) return true;
+const boxTxt = ([box.value, box.innerText, box.textContent].filter(Boolean).join(' ')).replace(/\s+/g, ' ').trim();
+if (!boxTxt) return true;
+if (shortMarker && !boxTxt.includes(shortMarker)) return true;
+return false;
+"""
+
+    JS_FIND_SEND_BUTTON = r"""
+const box = arguments[0];
+if (!box) return null;
+const vis = e => {
+  if (!e || e.disabled || e.getAttribute('aria-disabled') === 'true') return false;
+  const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden';
+};
+const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
+const partsOf = b => {
+  const svgArias = [...b.querySelectorAll('[aria-label]')].map(n => clean(n.getAttribute('aria-label')));
+  return [clean(b.getAttribute('aria-label')), clean(b.getAttribute('title')), ...svgArias, clean(b.innerText), clean(b.textContent)].filter(Boolean);
+};
+const labelOf = b => [...new Set(partsOf(b))].join(' ');
+const isExcluded = lbl => /đính kèm|attach|upload|tải lên|tải ảnh|thêm ảnh|thêm tệp|add (photo|image|file)|mic|thoại|voice|audio|emoji|biểu cảm|dừng|stop|mới|new chat|xóa|xoá|remove|clear|tạo ảnh|imagine/i.test(lbl);
+const isSendPart = s => /^(gửi|gửi tin nhắn|send|send message|submit|enter)$/i.test(s) || /\b(gửi tin nhắn|send message)\b/i.test(s);
+const isSendButton = b => {
+  const full = labelOf(b);
+  if (isExcluded(full)) return false;
+  return partsOf(b).some(isSendPart) || /\b(gửi|send|submit)\b/i.test(full);
+};
+
+let host = box.closest('form');
+if (!host) {
+  host = box.parentElement;
+  for (let i = 0; i < 6 && host && host.parentElement; i++) {
+    if (host.querySelectorAll("button,[role='button']").length >= 1) {
+      const r = host.getBoundingClientRect();
+      if (r.height <= 360) break;
+    }
+    host = host.parentElement;
+  }
+}
+const roots = [box.closest('form'), host, host && host.parentElement].filter(Boolean);
+for (const root of roots) {
+  if (root.getAttribute && root.getAttribute('role') === 'log') continue;
+  const btns = [...root.querySelectorAll("button,[role='button']")].filter(b => vis(b) && b !== box && !box.contains(b));
+  const byType = btns.find(b => (b.getAttribute('type') || '').toLowerCase() === 'submit' && !isExcluded(labelOf(b)));
+  if (byType) return byType;
+  const byName = btns.find(isSendButton);
+  if (byName) return byName;
+}
+if (host && (!host.getAttribute || host.getAttribute('role') !== 'log')) {
+  const boxRect = box.getBoundingClientRect();
+  const cands = [...host.querySelectorAll("button,[role='button']")]
+    .filter(b => vis(b) && b !== box && !box.contains(b) && !isExcluded(labelOf(b)))
+    .filter(b => {
+      const br = b.getBoundingClientRect();
+      return br.left >= boxRect.left + Math.min(40, boxRect.width * 0.25) || br.top >= boxRect.bottom - 8;
+    });
+  if (cands.length) {
+    cands.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+    return cands[0];
+  }
+}
+return null;
+"""
+
+    def _verify_prompt_submitted(self, box, marker, timeout_s=0.45):
+        deadline = time.monotonic() + max(0.05, float(timeout_s))
+        while True:
+            self._clear_push()
+            try:
+                if self.driver.execute_script(self.JS_CHECK_PROMPT_SUBMITTED, box, marker):
+                    return True
+            except Exception:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self._wait_push(min(0.1, max(0.03, remaining)))
+
+    def _click_composer_send_button(self, box):
+        try:
+            send_btn = self.driver.execute_script(self.JS_FIND_SEND_BUTTON, box)
+        except Exception:
+            send_btn = None
+        if not send_btn:
+            return False
+        try:
+            send_btn.click()
+            return True
+        except Exception:
+            try:
+                self.driver.execute_script("arguments[0].click();", send_btn)
+                return True
+            except Exception:
+                return False
+
     def type_and_send(self, box, request, prompt, marker, images, before_submit, automatic):
         from selenium.webdriver.common.keys import Keys
 
         from .playwright_driver import action_chains
 
-        if self._is_playwright_driver() and self.router and hasattr(self.driver, "bring_active_page_to_front"):
+        is_pw = self._is_playwright_driver()
+        if is_pw and hasattr(self.driver, "bring_active_page_to_front"):
             try:
-                if len(self.driver.window_handles) > 1:
-                    self.driver.bring_active_page_to_front()
+                self.driver.bring_active_page_to_front()
             except Exception:
                 pass
 
@@ -1540,7 +1707,7 @@ return [alerts, quotaText, hasStop, attCount, keys, composer];
 
         flat = lambda text: re.sub(r"\s+", " ", str(text or "")).strip()  # ô nhập có thể đổi cách xuống dòng
         fast_filled = False
-        if self._is_playwright_driver() and hasattr(self.driver, "fill_multiline_fast"):
+        if is_pw and hasattr(self.driver, "fill_multiline_fast"):
             fast_filled = bool(self.driver.fill_multiline_fast(box, request))
         if not fast_filled:
             try:
@@ -1566,6 +1733,24 @@ return [alerts, quotaText, hasStop, attCount, keys, composer];
         before_submit()
         if automatic:
             box.send_keys(Keys.ENTER)
+            if is_pw and not self._verify_prompt_submitted(box, marker, timeout_s=0.45):
+                # Dự phòng 1: bấm trực tiếp nút Gửi (Send) cạnh ô Nhắn tin nếu phím Enter bị chặn hoặc Lexical chưa gửi.
+                self._click_composer_send_button(box)
+                if not self._verify_prompt_submitted(box, marker, timeout_s=0.55):
+                    # Dự phòng 2: focus lại đúng ô nhập hiện tại rồi gửi Enter + nút Gửi thêm một lần.
+                    fresh_box = self.composer() or box
+                    try:
+                        fresh_box.click()
+                        fresh_box.send_keys(Keys.ENTER)
+                    except Exception:
+                        pass
+                    if not self._verify_prompt_submitted(fresh_box, marker, timeout_s=0.35):
+                        self._click_composer_send_button(fresh_box)
+                        if not self._verify_prompt_submitted(fresh_box, marker, timeout_s=0.6):
+                            raise MuseFailure(
+                                "Muse chưa nhận lệnh gửi prompt (ô nhập vẫn còn nguyên nội dung). Tool tự đưa lại hàng đợi để gửi lại.",
+                                unsent=True,
+                            )
 
     def answer_question(self):
         """Gõ câu trả lời đồng ý vào ô chat của Muse và gửi. True nếu đã gửi."""
@@ -1579,6 +1764,8 @@ return [alerts, quotaText, hasStop, attCount, keys, composer];
                 box.click()
                 box.send_keys(AUTO_REPLY)
                 box.send_keys(Keys.ENTER)
+                if self._is_playwright_driver() and not self._verify_prompt_submitted(box, AUTO_REPLY_TAG, timeout_s=0.4):
+                    self._click_composer_send_button(box)
             return True
         except Exception:
             return False
@@ -1593,8 +1780,6 @@ return [alerts, quotaText, hasStop, attCount, keys, composer];
     JS_IN_SEGMENT = r"""
 const node=arguments[0], marker=arguments[1];
 const root=node.closest('[role="log"]') || document;
-// Muse ghi lại "Mã tác vụ: …" trong lượt trả lời có video: lượt trả lời nào nhắc mã thì video thuộc đúng tác vụ đó
-// (cần khi nhiều tab cùng tài khoản gửi prompt vào chung một cuộc trò chuyện, câu trả lời có thể xen kẽ).
 const turn=node.closest('[data-message-turn-id]');
 if (turn) {
   const id=turn.getAttribute('data-message-turn-id');
@@ -1605,17 +1790,19 @@ if (turn) {
 const leaves=[...root.querySelectorAll('p,div,span')].filter(e => e.childElementCount===0 && (e.innerText||'').includes('Mã tác vụ:'));
 const follows=(a,b)=>Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 if (!marker.startsWith('Mã tác vụ:')) {
-  // Bản mới: tin nhắn chỉ có prompt; dấu nhận dạng = đoạn đầu prompt. Lấy lần xuất hiện CUỐI (prompt gửi lại),
-  // video phải nằm sau nó và trước tin nhắn người dùng kế tiếp (cùng kiểu khung tin nhắn).
-  const own=[...root.querySelectorAll('p,div,span')].filter(e => e.childElementCount===0 && (e.innerText||'').replace(/\s+/g,' ').includes(marker)).pop();
+  const shortM = marker.slice(0, 48);
+  let own=[...root.querySelectorAll('p,div,span')].filter(e => e.childElementCount===0 && (e.innerText||'').replace(/\s+/g,' ').includes(marker)).pop();
+  if (!own && shortM) {
+    own=[...root.querySelectorAll('[data-message-turn-id],p,div,span')].filter(e => !e.contains(node) && ((e.innerText||'').replace(/\s+/g,' ').includes(marker) || (e.innerText||'').replace(/\s+/g,' ').includes(shortM))).pop();
+  }
   if (!own || !follows(own,node)) return false;
   const myTurn=own.closest('[data-message-turn-id]');
   if (myTurn) {
-    const role=myTurn.getAttribute('data-message-role');  // khung tin nhắn người dùng (Muse ghi role="user")
+    const role=myTurn.getAttribute('data-message-role');
     const sameKind=t => role ? t.getAttribute('data-message-role')===role : t.className===myTurn.className;
     const later=[...root.querySelectorAll('[data-message-turn-id]')].filter(t => t!==myTurn && !t.contains(node)
       && sameKind(t) && t.getAttribute('data-message-turn-id')!==myTurn.getAttribute('data-message-turn-id')
-      && !(t.innerText||'').includes('Đồng ý, hãy tạo video ngay')   // lượt tool tự trả lời Muse: vẫn là tác vụ này
+      && !(t.innerText||'').includes('Đồng ý, hãy tạo video ngay')
       && follows(myTurn,t) && follows(t,node));
     if (later.length) return false;
   }
@@ -1642,12 +1829,19 @@ const alerts = [...document.querySelectorAll("[role='alert'],[role='status']")]
   .toLowerCase();
 const cardKey = c => {
   if (!c) return '';
-  const btn = c.querySelector && c.querySelector("[role='button'][aria-label]");
-  if (btn && btn.getAttribute('aria-label')) return btn.getAttribute('aria-label');
+  const btns = c.querySelectorAll ? [...c.querySelectorAll("[role='button'][aria-label]")] : [];
+  for (const b of btns) {
+    const lbl = (b.getAttribute('aria-label') || '').trim();
+    if (/\.mp4($|[?#\s])/i.test(lbl)) return lbl;
+  }
   const vids = (c.tagName && c.tagName.toLowerCase() === 'video') ? [c] : [...(c.querySelectorAll ? c.querySelectorAll('video') : [])];
   for (const v of vids) {
     const s = v.currentSrc || v.getAttribute('src') || v.src || (v.querySelector('source[src]') && v.querySelector('source[src]').getAttribute('src')) || '';
     if (s) return s;
+  }
+  for (const b of btns) {
+    const lbl = (b.getAttribute('aria-label') || '').trim();
+    if (lbl && !/^(phát|play|tạm dừng|pause|tắt tiếng|bật tiếng|mute|unmute|toàn màn hình|fullscreen|trả lời|reply|chia sẻ|share|lưu|save|tùy chọn|tuỳ chọn|xem thêm|more)/i.test(lbl)) return lbl;
   }
   return '';
 };
@@ -1663,7 +1857,11 @@ const inSegment = node => {
   const leaves = [...root.querySelectorAll('p,div,span')].filter(e => e.childElementCount === 0 && (e.innerText || '').includes('Mã tác vụ:'));
   const follows = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
   if (!marker.startsWith('Mã tác vụ:')) {
-    const own = [...root.querySelectorAll('p,div,span')].filter(e => e.childElementCount === 0 && (e.innerText || '').replace(/\s+/g, ' ').includes(marker)).pop();
+    const shortM = marker.slice(0, 48);
+    let own = [...root.querySelectorAll('p,div,span')].filter(e => e.childElementCount === 0 && (e.innerText || '').replace(/\s+/g, ' ').includes(marker)).pop();
+    if (!own && shortM) {
+      own = [...root.querySelectorAll('[data-message-turn-id],p,div,span')].filter(e => !e.contains(node) && ((e.innerText || '').replace(/\s+/g, ' ').includes(marker) || (e.innerText || '').replace(/\s+/g, ' ').includes(shortM))).pop();
+    }
     if (!own || !follows(own, node)) return false;
     const myTurn = own.closest('[data-message-turn-id]');
     if (myTurn) {
@@ -1707,10 +1905,14 @@ for (const c of cards) {
 }
 if (found) return [alerts, '', '', found];
 let reply = '';
+const shortReplyMarker = marker.slice(0, 48);
 for (const log of document.querySelectorAll('[role="log"]')) {
-  const ps = [...log.querySelectorAll('p')];
+  const ps = [...log.querySelectorAll('p,div[dir="auto"]')];
   let idx = -1;
-  ps.forEach((p, k) => { if ((p.innerText || '').replace(/\s+/g, ' ').includes(marker)) idx = k; });
+  ps.forEach((p, k) => {
+    const t = (p.innerText || '').replace(/\s+/g, ' ');
+    if (t.includes(marker) || (shortReplyMarker && t.includes(shortReplyMarker))) idx = k;
+  });
   if (idx >= 0) {
     const rest = ps.slice(idx + 1), next = rest.findIndex(p => (p.innerText || '').includes('Mã tác vụ:'));
     reply = (next >= 0 ? rest.slice(0, next) : rest).map(p => p.innerText || '').join(' ').slice(0, 4000);
@@ -1832,7 +2034,7 @@ return [alerts, reply, quotaText, null];
 
     JS_CARD_MEDIA_INFO = r"""
 const card = arguments[0], menuLabels = new Set((arguments[1] || []).map(s => String(s || '').trim().toLowerCase()));
-if (!card) return {hasMenu: false, videoSrc: '', durationOk: false, totalCards: 0};
+if (!card) return {hasMenu: false, videoSrc: '', durationOk: false, totalCards: 0, fiberUrls: [], domUrls: [], blobReadable: false};
 const hoverEl = el => {
   try {
     const r = el.getBoundingClientRect();
@@ -1854,27 +2056,123 @@ if (video) {
     if (inner) videoSrc = inner.getAttribute('src') || inner.src || '';
   }
 }
-const isMenuBtn = b => {
-  const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '')).trim().toLowerCase();
-  if (!lbl || /trả lời|reply|chia sẻ|share|cảm xúc|react|biểu cảm/i.test(lbl)) return false;
-  return menuLabels.has((b.getAttribute('aria-label') || '').trim().toLowerCase()) ||
-         /tùy chọn|tuỳ chọn|lựa chọn|thao tác|hành động khác|xem thêm|more options|more actions|^thêm$|^more$/i.test(lbl);
+const blobReadable = Boolean(
+  videoSrc && /^blob:/i.test(videoSrc) && window.__hanaBlobRegistry && window.__hanaBlobRegistry.has(videoSrc)
+);
+const btnLabel = b => {
+  const svgA = [...b.querySelectorAll('[aria-label]')].map(n => n.getAttribute('aria-label') || '').join(' ');
+  return ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + svgA).trim().toLowerCase();
 };
-let host = card, hasMenu = false;
-for (let i = 0; i < 8 && host && host.parentElement; i++) {
+const isMenuBtn = b => {
+  const lbl = btnLabel(b);
+  if (/trả lời|reply|chia sẻ|share|cảm xúc|react|biểu cảm|phát|play|tạm dừng|pause|tắt tiếng|mute/i.test(lbl)) return false;
+  if (lbl && (menuLabels.has((b.getAttribute('aria-label') || '').trim().toLowerCase()) ||
+      /tùy chọn|tuỳ chọn|lựa chọn|thao tác|hành động khác|xem thêm|more options|more actions|^thêm$|^more$|khác/i.test(lbl))) {
+    return true;
+  }
+  const haspop = (b.getAttribute('aria-haspopup') || '').toLowerCase();
+  if (haspop === 'menu' || haspop === 'true' || haspop === 'dialog') return true;
+  const txt = (b.innerText || b.textContent || '').trim();
+  return txt === '···' || txt === '...' || txt === '⋯' || txt === '•••';
+};
+let host = card, hasMenu = false, turnRoot = card;
+for (let i = 0; i < 16 && host && host.parentElement; i++) {
   host = host.parentElement;
   if ((host.getAttribute('role') || '') === 'log') break;
+  turnRoot = host;
   hoverEl(host);
-  const cands = [...host.querySelectorAll("button[aria-label],[role='button'][aria-label],button[title],[role='button'][title]")].filter(isMenuBtn);
-  if (cands.length === 1) { hasMenu = true; break; }
+  const cands = [...host.querySelectorAll("button,[role='button']")].filter(isMenuBtn);
+  if (cands.length >= 1) { hasMenu = true; break; }
 }
+const domUrls = [];
+try {
+  if (turnRoot && turnRoot.querySelectorAll) {
+    for (const a of turnRoot.querySelectorAll('a[href]')) {
+      const h = String(a.href || a.getAttribute('href') || '').trim();
+      if (/^https?:\/\//i.test(h) && (a.hasAttribute('download') || /\.(mp4|webm|m3u8)($|[?#])/i.test(h))) {
+        domUrls.push(h);
+      }
+    }
+  }
+} catch (e) {}
+
+// Inspect React Fiber / Props on THIS video card & its turn wrapper for direct HD/download video URLs
+const hdFiber = [], sdFiber = [], seenFiber = new Set();
+const prioKeys = /^(download_url|browser_native_hd_url|playable_url_quality_hd|hd_src_no_ratelimit|hd_src|video_delivery_url|original_url)$/i;
+const mediaKeys = /^(playable_url|browser_native_sd_url|sd_src|video_url|progressive_url|media_url|src|uri|url)$/i;
+const isMediaUrl = (k, val) => {
+  if (typeof val !== 'string' || !/^https?:\/\//i.test(val) || /\s/.test(val)) return false;
+  if (/\/(sticker|emoji|avatar|onboarding)\b/i.test(val)) return false;
+  if (prioKeys.test(k)) return 'hd';
+  if (/\.(mp4|webm|m3u8)($|[?#])/i.test(val) || /mime_type=video_mp4|mime=video/i.test(val)) {
+    return /hd|1080|4k|download/i.test(k + ' ' + val) ? 'hd' : 'sd';
+  }
+  if (mediaKeys.test(k) && /fbcdn\.net|cdninstagram\.com|muse\.ai|scontent|video/i.test(val) && !/\.(png|jpe?g|webp|gif|svg)($|[?#])/i.test(val)) {
+    return 'sd';
+  }
+  return false;
+};
+try {
+  const visited = new WeakSet();
+  let visits = 0;
+  const scanObj = (obj, depth) => {
+    if (!obj || typeof obj !== 'object' || depth > 6 || visits > 320 || visited.has(obj)) return;
+    if (obj.nodeType) return;
+    visited.add(obj);
+    visits += 1;
+    const keys = Object.keys(obj);
+    for (let i = 0; i < keys.length && i < 45; i++) {
+      const k = keys[i];
+      if (k === 'children' || k === '_owner' || k === 'stateNode' || k === 'return' || k === 'alternate') continue;
+      let v;
+      try { v = obj[k]; } catch (_) { continue; }
+      const kind = isMediaUrl(k, v);
+      if (kind && !seenFiber.has(v)) {
+        seenFiber.add(v);
+        if (kind === 'hd') hdFiber.push(v); else sdFiber.push(v);
+      } else if (v && typeof v === 'object') {
+        scanObj(v, depth + 1);
+      }
+    }
+  };
+  let el = video || card;
+  for (let lv = 0; lv < 12 && el && el !== document.body; lv++) {
+    if (el.getAttribute && el.getAttribute('role') === 'log') break;
+    for (const pk of Object.keys(el)) {
+      if (pk.startsWith('__reactProps$') || pk.startsWith('__reactEventHandlers$')) {
+        scanObj(el[pk], 0);
+      } else if (pk.startsWith('__reactFiber$')) {
+        let fib = el[pk];
+        for (let f = 0; f < 6 && fib && visits <= 320; f++) {
+          if (fib.memoizedProps) scanObj(fib.memoizedProps, 0);
+          fib = fib.return;
+        }
+      }
+    }
+    el = el.parentElement;
+  }
+} catch (e) {}
+
 const allCards = document.querySelectorAll("[role='log'] video, main video");
-return {hasMenu, videoSrc: String(videoSrc || ''), durationOk, totalCards: allCards.length || 1};
+return {
+  hasMenu,
+  videoSrc: String(videoSrc || ''),
+  durationOk,
+  totalCards: allCards.length || 1,
+  fiberUrls: [...hdFiber, ...sdFiber].slice(0, 6),
+  domUrls: domUrls.slice(0, 4),
+  blobReadable
+};
 """
 
     JS_FIND_CARD_MENU = r"""
 const card = arguments[0], menuLabels = new Set((arguments[1] || []).map(s => String(s || '').trim().toLowerCase()));
 if (!card) return null;
+const vis = e => {
+  if (!e) return false;
+  const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden';
+};
 const hoverEl = el => {
   try {
     const r = el.getBoundingClientRect();
@@ -1884,28 +2182,52 @@ const hoverEl = el => {
     }
   } catch (e) {}
 };
+const btnLabel = b => {
+  const svgA = [...b.querySelectorAll('[aria-label]')].map(n => n.getAttribute('aria-label') || '').join(' ');
+  return ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + svgA).trim().toLowerCase();
+};
 const isMenuBtn = b => {
+  if (!vis(b)) return false;
   const aria = (b.getAttribute('aria-label') || '').trim().toLowerCase();
   const title = (b.getAttribute('title') || '').trim().toLowerCase();
-  const lbl = (aria + ' ' + title).trim();
-  if (!lbl || /trả lời|reply|chia sẻ|share|cảm xúc|react|biểu cảm/i.test(lbl)) return false;
-  return menuLabels.has(aria) || menuLabels.has(title) ||
-         /tùy chọn|tuỳ chọn|lựa chọn|thao tác|hành động khác|xem thêm|more options|more actions|^thêm$|^more$/i.test(lbl);
+  const lbl = btnLabel(b);
+  if (/trả lời|reply|chia sẻ|share|cảm xúc|react|biểu cảm|phát|play|tạm dừng|pause|tắt tiếng|mute/i.test(lbl)) return false;
+  if (lbl && (menuLabels.has(aria) || menuLabels.has(title) ||
+      /tùy chọn|tuỳ chọn|lựa chọn|thao tác|hành động khác|xem thêm|more options|more actions|^thêm$|^more$|khác/i.test(lbl))) {
+    return true;
+  }
+  const haspop = (b.getAttribute('aria-haspopup') || '').toLowerCase();
+  if (haspop === 'menu' || haspop === 'true' || haspop === 'dialog') return true;
+  const txt = (b.innerText || b.textContent || '').trim();
+  return txt === '···' || txt === '...' || txt === '⋯' || txt === '•••';
 };
 hoverEl(card);
 let host = card;
-for (let i = 0; i < 8 && host && host.parentElement; i++) {
+for (let i = 0; i < 16 && host && host.parentElement; i++) {
   host = host.parentElement;
   if ((host.getAttribute('role') || '') === 'log') break;
   hoverEl(host);
-  const cands = [...host.querySelectorAll("button[aria-label],[role='button'][aria-label],button[title],[role='button'][title]")].filter(isMenuBtn);
+  const cands = [...host.querySelectorAll("button,[role='button']")].filter(isMenuBtn);
   if (cands.length === 1) return cands[0];
+  if (cands.length > 1) {
+    // Chọn nút ··· nằm gần khung video nhất theo toạ độ Y
+    const cr = card.getBoundingClientRect();
+    const cy = cr.top + cr.height / 2;
+    cands.sort((a, b) => Math.abs(a.getBoundingClientRect().top - cy) - Math.abs(b.getBoundingClientRect().top - cy));
+    return cands[0];
+  }
+  // Dự phòng dải 3 nút hành động [☺] [📤] [···] khi Muse ẩn aria-label trên nút thứ 3
+  const allBtns = [...host.querySelectorAll("button,[role='button']")].filter(b => vis(b) && !card.contains(b));
+  if (allBtns.length >= 2 && allBtns.length <= 4 && allBtns.some(b => /cảm xúc|react|chia sẻ|share/i.test(btnLabel(b)))) {
+    const lastBtn = allBtns[allBtns.length - 1];
+    if (!/cảm xúc|react|chia sẻ|share|trả lời|reply/i.test(btnLabel(lastBtn))) return lastBtn;
+  }
 }
 return null;
 """
 
     def _try_direct_video_fetch(self, video_src, expected_stem=None):
-        """Dự phòng: tải trực tiếp luồng MP4 qua phiên đã xác thực của trình duyệt khi nút ··· / Lưu bị ẩn hoặc lỗi."""
+        """Tải trực tiếp luồng MP4 hợp lệ qua phiên trình duyệt hoặc Smart Media Download Engine V2."""
         from .playwright_driver import _is_safe_direct_media_url
 
         src = str(video_src or "").strip()
@@ -1917,10 +2239,41 @@ return null;
             page_url = ""
         if not _is_safe_direct_media_url(src, page_url):
             return None
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(expected_stem or "muse_video")).strip() or "muse_video"
+        if self._is_playwright_driver():
+            from .smart_download import MediaDetectionEngine, SmartDownloadRequest, get_smart_download_engine
+
+            cand = MediaDetectionEngine.build_candidate(src, page_url=page_url, source="direct", media_id=stem)
+            if cand is not None:
+                last_phase_t = [0.0]
+
+                def _on_prog(done_b: int, total_b: int, speed_bps: float) -> None:
+                    now_t = time.monotonic()
+                    if now_t - last_phase_t[0] < 0.25:
+                        return
+                    last_phase_t[0] = now_t
+                    mb_s = speed_bps / (1024.0 * 1024.0)
+                    pct = f" ({min(99, int(done_b * 100 / total_b))}%)" if total_b > 0 else ""
+                    self.phase(f"Đang tải trực tiếp từ link video · {mb_s:.1f} MB/s{pct}")
+
+                dl_res = get_smart_download_engine().download_sync(
+                    SmartDownloadRequest(
+                        candidates=[cand],
+                        destination_dir=self.downloads,
+                        filename_stem=stem,
+                        media_id=stem,
+                        provider="muse",
+                        page_url=page_url,
+                        browser_driver=self.driver,
+                        on_progress=_on_prog,
+                    )
+                )
+                if dl_res.ok and dl_res.path is not None and dl_res.path.is_file() and valid_mp4(dl_res.path):
+                    return dl_res.path
+
         fetcher = getattr(self.driver, "fetch_url_to_file", None)
         if not callable(fetcher):
             return None
-        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(expected_stem or "muse_video")).strip() or "muse_video"
         dest = self.downloads / f"{stem}.mp4"
         if dest.exists():
             idx = 1
@@ -1932,8 +2285,8 @@ return null;
         dest.unlink(missing_ok=True)
         return None
 
-    def _collect_direct_stream_candidates(self, video_src, expected_stem, total_cards):
-        """Gộp nguồn MP4 dự phòng từ thẻ <video> và URL .mp4 bắt được từ gói tin mạng của tab hiện tại."""
+    def _collect_direct_stream_candidates(self, video_src, expected_stem, total_cards, fiber_urls=None, dom_urls=None):
+        """Gộp danh sách link video trực tiếp theo thứ tự ưu tiên: React Fiber HD -> DOM <a/video> -> Network/WS CDP."""
         candidates = []
         seen = set()
 
@@ -1942,6 +2295,11 @@ return null;
             if s and not s.lower().startswith("blob:") and s not in seen:
                 seen.add(s)
                 candidates.append(s)
+
+        for u in fiber_urls or ():
+            _add(u)
+        for u in dom_urls or ():
+            _add(u)
 
         intercepted = []
         if self._is_playwright_driver() and hasattr(self.driver, "new_page_media_urls"):
@@ -1959,11 +2317,99 @@ return null;
         if total_cards <= 1:
             for u in intercepted:
                 _add(u)
-        return candidates[:3]
+        return candidates[:6]
+
+    def _run_smart_direct_download(
+        self,
+        *,
+        video_src,
+        expected_stem,
+        total_cards,
+        fiber_urls,
+        dom_urls,
+        blob_readable,
+        detection_latency_ms=0.0,
+        task_id="",
+    ):
+        """Cắm thẳng vào link video (Direct URL / Parallel Range / Browser Stream / Blob) để tải về ngay (0-click)."""
+        if not self._is_playwright_driver():
+            for cand_url in self._collect_direct_stream_candidates(
+                video_src, expected_stem, total_cards, fiber_urls=fiber_urls, dom_urls=dom_urls
+            ):
+                direct = self._try_direct_video_fetch(cand_url, expected_stem)
+                if direct is not None:
+                    return direct
+            return None
+
+        from .smart_download import SmartDownloadRequest, get_smart_download_engine
+
+        engine = get_smart_download_engine()
+        try:
+            page_url = str(getattr(self.driver, "current_url", "") or "")
+        except Exception:
+            page_url = ""
+        intercepted = []
+        if hasattr(self.driver, "new_page_media_urls"):
+            try:
+                intercepted = list(self.driver.new_page_media_urls() or [])
+            except Exception:
+                intercepted = []
+
+        cands = engine.adapter_for("muse").collect_candidates(
+            {
+                "page_url": page_url,
+                "task_id": task_id,
+                "expected_stem": expected_stem or "",
+                "total_cards": total_cards,
+                "fiber_urls": fiber_urls or [],
+                "dom_urls": dom_urls or [],
+                "video_src": video_src or "",
+                "intercepted_urls": intercepted,
+                "blob_readable": blob_readable,
+            }
+        )
+        if not cands:
+            return None
+
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(expected_stem or "muse_video")).strip() or "muse_video"
+        last_phase_t = [0.0]
+
+        def _on_prog(done_b: int, total_b: int, speed_bps: float) -> None:
+            now_t = time.monotonic()
+            if now_t - last_phase_t[0] < 0.25:
+                return
+            last_phase_t[0] = now_t
+            mb_s = speed_bps / (1024.0 * 1024.0)
+            pct = f" ({min(99, int(done_b * 100 / total_b))}%)" if total_b > 0 else ""
+            self.phase(f"Đang tải trực tiếp từ link video · {mb_s:.1f} MB/s{pct}")
+
+        res = engine.download_sync(
+            SmartDownloadRequest(
+                candidates=cands,
+                destination_dir=self.downloads,
+                filename_stem=stem,
+                task_id=task_id,
+                media_id=expected_stem or "",
+                provider="muse",
+                page_url=page_url,
+                detection_latency_ms=detection_latency_ms,
+                browser_driver=self.driver,
+                on_progress=_on_prog,
+            )
+        )
+        if res.ok and res.path is not None and res.path.is_file() and valid_mp4(res.path):
+            return res.path
+        return None
 
     def download_card(self, new_card, files_before, automatic=True, marker=None):
         from .playwright_driver import action_chains
-        self.phase("Đã có video; bấm ··· → Lưu" if automatic else "Video sẵn sàng; bấm ba chấm cạnh video → Lưu trên Muse")
+
+        t_detected = time.monotonic()
+        self.phase(
+            "Đã phát hiện video; đang bắt link tải tốc độ cao"
+            if automatic
+            else "Video sẵn sàng; bấm ba chấm cạnh video → Lưu trên Muse"
+        )
         key = self.card_key(new_card)
         expected = re.search(r"([^\s/?#]+\.mp4)$", key)
         expected_stem = Path(expected.group(1)).stem if expected else None
@@ -1978,10 +2424,14 @@ return null;
         has_pw_event_dl = is_pw and automatic and hasattr(self.driver, "wait_for_page_download")
         video_src = key if str(key or "").lower().startswith(("https://", "http://127.0.0.1:", "http://localhost:")) else ""
         total_cards = 1
+        fiber_urls: list[str] = []
+        dom_urls: list[str] = []
+        blob_readable = False
         menu_labels_list = list(MENU_LABELS)
-        settle_until = time.monotonic() + 1.2
+        settle_until = time.monotonic() + 0.8
         while True:
             self._clear_push()
+            has_net = bool(self.driver.new_page_media_urls()) if (is_pw and hasattr(self.driver, "new_page_media_urls")) else False
             try:
                 info = self.driver.execute_script(self.JS_CARD_MEDIA_INFO, new_card, menu_labels_list) or {}
                 if isinstance(info, dict):
@@ -1989,7 +2439,19 @@ return null;
                         video_src = str(info["videoSrc"])
                     if info.get("totalCards") is not None:
                         total_cards = int(info.get("totalCards") or 1)
-                    if info.get("hasMenu") or info.get("durationOk") or info.get("videoSrc"):
+                    if info.get("fiberUrls"):
+                        fiber_urls = [str(u) for u in info["fiberUrls"] if u]
+                    if info.get("domUrls"):
+                        dom_urls = [str(u) for u in info["domUrls"] if u]
+                    blob_readable = bool(info.get("blobReadable"))
+                    if (
+                        fiber_urls
+                        or dom_urls
+                        or info.get("videoSrc")
+                        or has_net
+                        or info.get("hasMenu")
+                        or info.get("durationOk")
+                    ):
                         break
             except Exception:
                 if marker:
@@ -1997,19 +2459,35 @@ return null;
                 break
             if time.monotonic() >= settle_until:
                 break
-            self._wait_push(0.12)
+            self._wait_push(0.08)
 
+        det_latency_ms = max(0.5, (time.monotonic() - t_detected) * 1000.0)
+
+        # TẦNG 1 — SMART MEDIA DOWNLOAD ENGINE V2 (0-CLICK DIRECT LINK PLUG-IN):
+        # Vừa thấy video là cắm thẳng vào link gốc (React Fiber HD / <video> / CDP Network / WebSocket / Blob) tải ngay!
+        if automatic:
+            direct_fast = self._run_smart_direct_download(
+                video_src=video_src,
+                expected_stem=expected_stem,
+                total_cards=total_cards,
+                fiber_urls=fiber_urls,
+                dom_urls=dom_urls,
+                blob_readable=blob_readable,
+                detection_latency_ms=det_latency_ms,
+                task_id=str(marker or "")[:40],
+            )
+            if direct_fast is not None:
+                return direct_fast
+
+        # TẦNG 2 — DỰ PHÒNG GIAO DIỆN (··· → Lưu) KHI VIDEO DÙNG MSE CHƯA LỘ LINK TRỰC TIẾP:
         if is_pw and automatic:
-            # Định tuyến thư mục tải riêng cho tab này (_page_download_dirs).
             self.set_download_directory(self.downloads)
 
-        # Trên thư mục lưu dùng chung cho nhiều tab, tuyệt đối không lấy nhầm file .mp4 do tab khác vừa tải xong trước đó.
         click_files_before = set(files_before)
         with self.exclusive():
-            if is_pw and self.router and automatic and hasattr(self.driver, "bring_active_page_to_front"):
+            if is_pw and automatic and hasattr(self.driver, "bring_active_page_to_front"):
                 try:
-                    if len(self.driver.window_handles) > 1:
-                        self.driver.bring_active_page_to_front()
+                    self.driver.bring_active_page_to_front()
                 except Exception:
                     pass
             if self.router and not is_pw and automatic:
@@ -2023,7 +2501,7 @@ return null;
                 ):
                     break
                 try:
-                    # Di chuột vào khung video để Muse hiện dải nút [☺] [📤] [···] bên cạnh khung video.
+                    # Di chuột thật vào khung video để kích hoạt CSS :hover và React dải nút [☺] [📤] [···].
                     try:
                         action_chains(self.driver).move_to_element(new_card).perform()
                     except Exception:
@@ -2038,32 +2516,44 @@ return null;
                             menu = None
                     if menu is None and not pw_menu_checked:
                         host = new_card
-                        for _ in range(8):
+                        for _ in range(14):
                             try:
                                 host = host.find_element("xpath", "..")
                             except Exception:
                                 break
                             if host.get_attribute("role") == "log":
                                 break
-                            candidates = [b for b in host.find_elements("css selector", "button[aria-label],[role='button'][aria-label]")
-                                          if (b.get_attribute("aria-label") or "").strip() in MENU_LABELS]
+                            candidates = [
+                                b for b in host.find_elements("css selector", "button[aria-label],[role='button'][aria-label]")
+                                if (b.get_attribute("aria-label") or "").strip() in MENU_LABELS
+                            ]
                             if len(candidates) == 1:
                                 menu = candidates[0]
                                 break
                     if menu is None:
                         if automatic:
-                            for cand_url in self._collect_direct_stream_candidates(video_src, expected_stem, total_cards):
-                                direct = self._try_direct_video_fetch(cand_url, expected_stem)
-                                if direct is not None:
-                                    return direct
+                            retry_direct = self._run_smart_direct_download(
+                                video_src=video_src,
+                                expected_stem=expected_stem,
+                                total_cards=total_cards,
+                                fiber_urls=fiber_urls,
+                                dom_urls=dom_urls,
+                                blob_readable=blob_readable,
+                                detection_latency_ms=det_latency_ms,
+                            )
+                            if retry_direct is not None:
+                                return retry_direct
                         self.write_video_debug()
                         raise MuseFailure("Đã có video nhưng không tìm thấy nút ··· để lưu. Bấm ··· cạnh video → Lưu trên Muse, "
                                           "hoặc bấm ⇩ Lấy video. Đã lưu data/logs/muse-video-debug.html để sửa tool.", pending=True)
-                    menu.click()
+                    try:
+                        menu.click()
+                    except Exception:
+                        self.driver.execute_script("arguments[0].click();", menu)
                     download = self.wait(
                         lambda: self.named("[role='menuitem'],[role='menuitemradio'],[role='option']", DOWNLOAD_LABELS)
                         or self.download_item(),
-                        10,
+                        8,
                         "Menu video không có nút Lưu / Tải xuống; chưa thể tải tự động.",
                     )
                     click_files_before = set(self.downloads.iterdir())
@@ -2078,15 +2568,22 @@ return null;
                 except MuseFailure as error:
                     if "Menu video không có" in str(error):
                         if automatic:
-                            for cand_url in self._collect_direct_stream_candidates(video_src, expected_stem, total_cards):
-                                direct = self._try_direct_video_fetch(cand_url, expected_stem)
-                                if direct is not None:
-                                    return direct
+                            retry_direct = self._run_smart_direct_download(
+                                video_src=video_src,
+                                expected_stem=expected_stem,
+                                total_cards=total_cards,
+                                fiber_urls=fiber_urls,
+                                dom_urls=dom_urls,
+                                blob_readable=blob_readable,
+                                detection_latency_ms=det_latency_ms,
+                            )
+                            if retry_direct is not None:
+                                return retry_direct
                         raise MuseFailure(str(error) + " Tool sẽ tự mở lại cuộc trò chuyện để tải.", pending=True) from None
                     raise
                 except Exception as error:
                     menu_error = error
-                    time.sleep(0.4)
+                    time.sleep(0.35)
                     if marker:
                         new_card = self.relocate_card(marker, new_card)
             if self.router and not is_pw and automatic and menu_error is None:
@@ -2095,30 +2592,44 @@ return null;
                     time.sleep(0.2)
         if menu_error is not None:
             if automatic:
-                for cand_url in self._collect_direct_stream_candidates(video_src, expected_stem, total_cards):
-                    direct = self._try_direct_video_fetch(cand_url, expected_stem)
-                    if direct is not None:
-                        return direct
+                retry_direct = self._run_smart_direct_download(
+                    video_src=video_src,
+                    expected_stem=expected_stem,
+                    total_cards=total_cards,
+                    fiber_urls=fiber_urls,
+                    dom_urls=dom_urls,
+                    blob_readable=blob_readable,
+                    detection_latency_ms=det_latency_ms,
+                )
+                if retry_direct is not None:
+                    return retry_direct
             raise MuseFailure("Muse đã có video nhưng tool không bấm được nút Lưu (giao diện Muse thay đổi giữa chừng). "
                               "Bấm ⇩ Lấy video để thử lại — không gửi lại prompt.", pending=True)
         if automatic:
             self.phase("Đã bấm Lưu; đang tải MP4 về thư mục đã chọn")
         stable, previous = 0, None
         wait_started = time.monotonic()
-        tried_direct = False
+        tried_post_click_direct = False
         until = time.monotonic() + (600 if automatic else 1200)
         while time.monotonic() < until:
             if has_pw_event_dl:
-                # Chỉ nhận file tải về thuộc ĐÚNG tab Playwright này (owner_pid), không bao giờ lấy nhầm file của tab khác!
                 pw_file = self.driver.wait_for_page_download(timeout_s=0.25)
                 if pw_file is not None and pw_file.is_file() and pw_file.suffix.lower() == ".mp4" and valid_mp4(pw_file):
                     return pw_file
-                if automatic and not tried_direct and (time.monotonic() - wait_started) >= 6.0:
-                    tried_direct = True
-                    for cand_url in self._collect_direct_stream_candidates(video_src, expected_stem, total_cards):
-                        direct = self._try_direct_video_fetch(cand_url, expected_stem)
-                        if direct is not None:
-                            return direct
+                # Nếu cú bấm Lưu vừa kích hoạt API trả về link MP4 mới trên mạng mà chưa tạo sự kiện download trình duyệt:
+                if automatic and not tried_post_click_direct and (time.monotonic() - wait_started) >= 2.0:
+                    tried_post_click_direct = True
+                    post_direct = self._run_smart_direct_download(
+                        video_src=video_src,
+                        expected_stem=expected_stem,
+                        total_cards=total_cards,
+                        fiber_urls=fiber_urls,
+                        dom_urls=dom_urls,
+                        blob_readable=blob_readable,
+                        detection_latency_ms=det_latency_ms,
+                    )
+                    if post_direct is not None:
+                        return post_direct
                 continue
             new_files = [p for p in self.downloads.iterdir() if p not in click_files_before and p.is_file()]
             partial = any(p.suffix.lower() in (".crdownload", ".tmp", ".part") for p in new_files)
@@ -2130,12 +2641,19 @@ return null;
                 previous = signature
                 if stable >= 1 and valid_mp4(video):
                     return video
-            elif automatic and not tried_direct and (time.monotonic() - wait_started) >= 4.0 and not new_files:
-                tried_direct = True
-                for cand_url in self._collect_direct_stream_candidates(video_src, expected_stem, total_cards):
-                    direct = self._try_direct_video_fetch(cand_url, expected_stem)
-                    if direct is not None:
-                        return direct
+            elif automatic and not tried_post_click_direct and (time.monotonic() - wait_started) >= 2.5 and not new_files:
+                tried_post_click_direct = True
+                post_direct = self._run_smart_direct_download(
+                    video_src=video_src,
+                    expected_stem=expected_stem,
+                    total_cards=total_cards,
+                    fiber_urls=fiber_urls,
+                    dom_urls=dom_urls,
+                    blob_readable=blob_readable,
+                    detection_latency_ms=det_latency_ms,
+                )
+                if post_direct is not None:
+                    return post_direct
             time.sleep(0.15)
         raise MuseFailure("Đã bấm Lưu nhưng file MP4 chưa tải hoàn tất. Bấm ⇩ Lấy video để thử lại; không gửi lại prompt.",
                           pending=True)

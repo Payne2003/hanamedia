@@ -264,37 +264,51 @@ return [...document.querySelectorAll('a,button')].some(e => v(e) &&
 
 
 def try_flow_direct_mp4_fetch(driver, tile: dict, folder: Path, *, allow_intercepted: bool = True) -> Path | None:
-    """0-click direct MP4 stream fetch on Playwright using `<video>` source or intercepted network MP4 URLs."""
+    """0-click direct MP4 stream download via Smart Media Download Engine V2 (`GoogleFlowMediaAdapter`)."""
     if getattr(driver, "engine_id", "") != "playwright":
         return None
-    fetcher = getattr(driver, "fetch_url_to_file", None)
-    if not callable(fetcher):
-        return None
     from ..muse import valid_mp4
+    from ..smart_download import SmartDownloadRequest, get_smart_download_engine
 
-    candidates: list[str] = []
-    seen: set[str] = set()
-    vsrc = str((tile or {}).get("videoSrc") or "").strip()
-    if vsrc and not vsrc.lower().startswith("blob:"):
-        seen.add(vsrc)
-        candidates.append(vsrc)
+    try:
+        page_url = str(getattr(driver, "current_url", "") or "")
+    except Exception:
+        page_url = ""
+    intercepted: list[str] = []
     if allow_intercepted and hasattr(driver, "new_page_media_urls"):
         try:
-            for u in driver.new_page_media_urls() or []:
-                s = str(u or "").strip()
-                if s and not s.lower().startswith("blob:") and s not in seen:
-                    seen.add(s)
-                    candidates.append(s)
+            intercepted = list(driver.new_page_media_urls() or [])
         except Exception:
-            pass
-    if not candidates:
+            intercepted = []
+
+    engine = get_smart_download_engine()
+    media_id = str((tile or {}).get("mediaId") or (tile or {}).get("key") or "")
+    cands = engine.adapter_for("google_flow").collect_candidates(
+        {
+            "page_url": page_url,
+            "media_id": media_id,
+            "video_src": str((tile or {}).get("videoSrc") or ""),
+            "intercepted_urls": intercepted,
+            "allow_intercepted": allow_intercepted,
+        }
+    )
+    if not cands:
         return None
     folder.mkdir(parents=True, exist_ok=True)
-    for idx_cand, cand in enumerate(candidates[:3]):
-        dest = folder / f"flow_direct_{int(time.time() * 1000)}_{idx_cand}.mp4"
-        if fetcher(cand, dest) and dest.is_file() and valid_mp4(dest):
-            return dest
-        dest.unlink(missing_ok=True)
+    stem = f"flow_direct_{int(time.time() * 1000)}"
+    res = engine.download_sync(
+        SmartDownloadRequest(
+            candidates=cands,
+            destination_dir=folder,
+            filename_stem=stem,
+            media_id=media_id,
+            provider="google_flow",
+            page_url=page_url,
+            browser_driver=driver,
+        )
+    )
+    if res.ok and res.path is not None and res.path.is_file() and valid_mp4(res.path):
+        return res.path
     return None
 
 

@@ -337,24 +337,67 @@ class UnifiedDownloadManager:
             temp_path=temp_part,
             final_path=dest_dir / desired,
         )
-        req = urllib.request.Request(url, headers=headers or {}, method="GET")
-        try:
-            opener = urllib.request.build_opener() if is_fixture else urllib.request.build_opener(NoRedirect())
-            with opener.open(req, timeout=90) as resp, open(temp_part, "wb") as out_fh:
-                total = 0
-                while True:
-                    chunk = resp.read(512 * 1024)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > 350 * 1024 * 1024:
-                        raise ValueError("File tải vượt quá giới hạn an toàn 350MB.")
-                    out_fh.write(chunk)
-        except Exception as exc:  # noqa: BLE001
-            temp_part.unlink(missing_ok=True)
-            err = redact_diagnostic_text(str(exc))
-            self._update_download_record(dl_id, status="failed", error=err)
-            return {"ok": False, "download_id": dl_id, "download_failed": True, "error": err}
+        smart_done = False
+        if media_type == "video":
+            smart_dir = dest_dir / f".smart_{uuid.uuid4().hex[:8]}"
+            try:
+                from runner.smart_download import (
+                    DetectedMediaCandidate,
+                    SmartDownloadRequest,
+                    get_smart_download_engine,
+                )
+
+                cand = DetectedMediaCandidate(
+                    url=url,
+                    mime_type="video/mp4",
+                    source="unified_download_manager",
+                    task_id=job_id,
+                    quality_score=200,
+                )
+                sreq = SmartDownloadRequest(
+                    candidates=[cand],
+                    destination_dir=smart_dir,
+                    filename_stem=temp_part.stem.lstrip(".") or "video",
+                    task_id=job_id,
+                    provider="generic",
+                    page_url=url if is_fixture else "",
+                    headers=dict(headers or {}),
+                    require_mp4_output=False,
+                    timeout_s=90.0,
+                )
+                sres = get_smart_download_engine().download_sync(sreq)
+                if sres.ok and sres.path and sres.path.is_file() and sres.path.stat().st_size > 0:
+                    sres.path.replace(temp_part)
+                    smart_done = True
+            except Exception:  # noqa: BLE001
+                smart_done = False
+            finally:
+                for item in smart_dir.glob("*"):
+                    item.unlink(missing_ok=True)
+                try:
+                    smart_dir.rmdir()
+                except OSError:
+                    pass
+
+        if not smart_done:
+            req = urllib.request.Request(url, headers=headers or {}, method="GET")
+            try:
+                opener = urllib.request.build_opener() if is_fixture else urllib.request.build_opener(NoRedirect())
+                with opener.open(req, timeout=90) as resp, open(temp_part, "wb") as out_fh:
+                    total = 0
+                    while True:
+                        chunk = resp.read(512 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > 350 * 1024 * 1024:
+                            raise ValueError("File tải vượt quá giới hạn an toàn 350MB.")
+                        out_fh.write(chunk)
+            except Exception as exc:  # noqa: BLE001
+                temp_part.unlink(missing_ok=True)
+                err = redact_diagnostic_text(str(exc))
+                self._update_download_record(dl_id, status="failed", error=err)
+                return {"ok": False, "download_id": dl_id, "download_failed": True, "error": err}
 
         return self.finalize_from_temp(
             temp_part,

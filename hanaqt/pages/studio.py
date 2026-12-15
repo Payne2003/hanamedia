@@ -412,10 +412,6 @@ class StudioPage(Page):
         self.st_error = StatCard("alert", "Cần kiểm tra", "0", "Xem lỗi / kết quả")
         root.addWidget(stat_row(self.st_total, self.st_running, self.st_done, self.st_error))
 
-        from .automation_panel import AutomationEnginePanel
-        self.automation_panel = AutomationEnginePanel(self, kind="video", collapsed_by_default=True)
-        root.addWidget(self.automation_panel)
-
         main = QHBoxLayout()
         main.setSpacing(16)
         root.addLayout(main, 1)
@@ -628,17 +624,6 @@ class StudioPage(Page):
         self.fixed_clear.clicked.connect(self.clear_fixed)
         ft.addWidget(self.fixed_clear)
         mg.addWidget(self.fixed_tile, 5, 0, 1, 2)
-        self.parallel = QComboBox()
-        saved_tabs = int(saved.get("tabs_per_account") or 3)
-        if saved_tabs not in (1, 2, 3, 4, 5):
-            saved_tabs = 3
-        self.tabs_per_account = combo(
-            [(1, "1 tab / nick"), (2, "2 tab / nick"), (3, "3 tab / nick"), (4, "4 tab / nick"), (5, "5 tab / nick")],
-            saved_tabs,
-        )
-        self.tabs_per_account.setToolTip("Chạy song song nhiều tab (Đoạn chat phụ) trên mỗi nick Muse để tăng tốc tạo hàng loạt gấp 3–5 lần.")
-        mg.addWidget(field("Số nick chạy", self.parallel), 6, 0)
-        mg.addWidget(field("Số tab / nick", self.tabs_per_account), 6, 1)
         self.cost = QDoubleSpinBox()
         self.cost.setRange(0.01, 100000)
         self.cost.setValue(1)
@@ -661,10 +646,10 @@ class StudioPage(Page):
         self.advanced.hide()
         self.advanced_btn.toggled.connect(lambda on: (self.advanced.setVisible(on), set_icon(
             self.advanced_btn, "chevron-down" if on else "chevron-right", "muted", size=12)))
-        mg.addWidget(self.advanced_btn, 7, 0, 1, 2, Qt.AlignLeft)
-        mg.addWidget(self.advanced, 8, 0, 1, 2)
+        mg.addWidget(self.advanced_btn, 6, 0, 1, 2, Qt.AlignLeft)
+        mg.addWidget(self.advanced, 7, 0, 1, 2)
         cl.addWidget(self.muse_box)
-        for w in (self.v_aspect, self.v_duration, self.v_resolution, self.v_account, self.tabs_per_account):
+        for w in (self.v_aspect, self.v_duration, self.v_resolution, self.v_account):
             w.currentIndexChanged.connect(self.save_video_settings)
         self.v_stitch.toggled.connect(self.save_video_settings)
         self.v_project.editingFinished.connect(self.save_video_settings)
@@ -728,21 +713,7 @@ class StudioPage(Page):
             self.detail.on_state(state)
 
     def _hardware(self, engine):
-        hw = engine.get("hardware")
-        if not hw:
-            return
-        mx = int(engine.get("max_parallel") or 1)
-        if mx != self.parallel_max:
-            prev = self.parallel.currentData() or 0
-            first = not self.parallel_max
-            self.parallel_max = mx
-            self.parallel.clear()
-            for i in range(1, mx + 1):
-                self.parallel.addItem(f"{i} nick song song", i)
-            self.parallel.setCurrentIndex((mx if first else min(prev or mx, mx)) - 1)
-        ram = f"RAM {hw.get('ram_gb')} GB" if hw.get("ram_gb") else "RAM ?"
-        gpu = f", GPU {hw['gpu']}" if hw.get("gpu") else ""
-        self.parallel.setToolTip(f"Máy này: {ram}, CPU {hw.get('cores')} nhân{gpu} → mở tối đa {mx} nick Chrome song song (mỗi nick chạy tối đa 5 tab).")
+        self.parallel_max = max(1, int(engine.get("max_parallel") or 1))
 
     def _accounts(self, accounts):
         current = self.v_account.currentData()
@@ -761,8 +732,6 @@ class StudioPage(Page):
         super().on_show()
         if self.views.currentWidget() is self.detail:
             self.window.crumb_now.setText("Prompt Studio")
-        if hasattr(self, "automation_panel"):
-            self.automation_panel.refresh_status()
         if self.provider == "veo":
             self.load_veo()
             self.veo_timer.start()
@@ -888,15 +857,11 @@ class StudioPage(Page):
 
     def save_video_settings(self, *_):
         options = self.video_options()
-        prefs.set_json(
-            "hana-video-settings",
-            {**options, "fixed": self.fixed, "tabs_per_account": int(self.tabs_per_account.currentData() or 3)},
-        )
+        prefs.set_json("hana-video-settings", {**options, "fixed": self.fixed})
 
     def start_body(self):
         return {
-            "parallel": int(self.parallel.currentData() or 1),
-            "tabs_per_account": int(self.tabs_per_account.currentData() or 3),
+            "parallel": max(1, int(self.parallel_max or 1)),
             "headless": self.headless.isChecked(),
             "automatic": self.operation.currentData() == "auto",
         }
@@ -1231,7 +1196,29 @@ class StudioPage(Page):
             for w in (self.pager, self.prev_btn, self.next_btn):
                 w.setVisible(False)
         n_shown = len(self.visible[self.page_index * PAGE_SIZE:][:PAGE_SIZE]) if self.view_mode == "grid" else len(self.visible)
-        self.shown.setText(f"Hiển thị {n_shown} / {total} tác vụ · tự lưu trên máy")
+        dl_info = ((self.state or {}).get("engine") or {}).get("download_engine") or {}
+        dl_active = int(dl_info.get("active_downloads") or 0)
+        dl_queued = int(dl_info.get("queued_downloads") or 0)
+        dl_speed = str(dl_info.get("live_speed_human") or "")
+        dl_mb_s = float(dl_info.get("live_speed_mb_s") or 0.0)
+        dl_suffix = ""
+        if dl_active > 0 or dl_queued > 0 or dl_mb_s > 0.05:
+            parts = []
+            if dl_active > 0:
+                parts.append(f"{dl_active} đang tải")
+            if dl_queued > 0:
+                parts.append(f"{dl_queued} chờ tải")
+            if dl_speed and dl_mb_s > 0.01:
+                parts.append(dl_speed)
+            if parts:
+                dl_suffix = " · Tải nhanh: " + " · ".join(parts)
+        self.shown.setText(f"Hiển thị {n_shown} / {total} tác vụ · tự lưu trên máy{dl_suffix}")
+        if dl_info:
+            dl_tip = (
+                f"\nSmart Download V2: hoàn tất {int(dl_info.get('completed_downloads') or 0)}"
+                f" · tốc độ {dl_speed or '0 B/s'}"
+            )
+            hint = f"{hint}{dl_tip}"
         self.engine_pill.setToolTip(hint)
         over_ids = {j["id"] for j in jobs if j.get("status") == "waiting"}
         self.fixed_over = [o for o in self.fixed_over if o.get("id") in over_ids]

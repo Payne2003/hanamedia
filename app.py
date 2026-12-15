@@ -2150,8 +2150,6 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/settings/gpu":
                 store.save_setting("gpu_encode", body.get("enabled") is True)
             elif path == "/api/start":
-                if body.get("tabs_per_account") is not None:
-                    store.set_all_account_threads(body["tabs_per_account"])
                 engine.start(body["parallel"], body["headless"], body.get("automatic", True))
             elif path == "/api/pause":
                 engine.pause()
