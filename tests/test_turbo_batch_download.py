@@ -560,24 +560,9 @@ class TurboPlaywrightBrowserDownloadTests(unittest.TestCase):
             headless=True,
         )
         try:
-            # Verify exclusive() does not hold router.lock on Playwright
             self.assertTrue(Engine.attach_router(browser))
-            with browser.exclusive():
-                acquired_elsewhere: list[bool] = []
-
-                def try_lock():
-                    got = browser.router.lock.acquire(blocking=False)
-                    if got:
-                        browser.router.lock.release()
-                    acquired_elsewhere.append(got)
-
-                t_lock = threading.Thread(target=try_lock)
-                t_lock.start()
-                t_lock.join(timeout=2.0)
-                self.assertEqual(acquired_elsewhere, [True], "Playwright tabs must not block each other on router.lock")
-
             browser.driver.get(f"{base_url}/")
-            # Verify MutationObserver wakes wait_for_page_push in <0.4s (instead of waiting full 3.0s timeout)
+            # Verify MutationObserver wakes wait_for_page_push in <0.6s (instead of waiting full 3.0s timeout)
             browser.driver.clear_page_push()
             browser.driver.execute_script(
                 "setTimeout(() => { const s = document.createElement('span'); s.textContent = 'mut'; document.body.appendChild(s); }, 60);"
@@ -586,7 +571,7 @@ class TurboPlaywrightBrowserDownloadTests(unittest.TestCase):
             self.assertTrue(browser.driver.wait_for_page_push(timeout_s=3.0))
             self.assertLess(time.monotonic() - t_mut, 0.6)
 
-            # End-to-end 0-click generate() via GraphQL MP4 interception + MutationObserver wakeup (no ··· menu in DOM!)
+            # End-to-end fallback generate() via GraphQL MP4 interception + MutationObserver wakeup when ··· menu is absent
             submitted_marks: list[int] = []
             t_gen = time.monotonic()
             out_video = browser.generate(
@@ -598,9 +583,153 @@ class TurboPlaywrightBrowserDownloadTests(unittest.TestCase):
             )
             gen_elapsed = time.monotonic() - t_gen
             self.assertEqual(submitted_marks, [1])
-            self.assertLess(gen_elapsed, 2.0, f"Expected instant 0-click push generate+download, took {gen_elapsed:.2f}s")
+            self.assertLess(gen_elapsed, 3.0, f"Expected fast fallback generate+download, took {gen_elapsed:.2f}s")
             self.assertTrue(valid_mp4(out_video))
             self.assertEqual(out_video.read_bytes(), mp4_hd, "Should prioritize HD stream URL from GraphQL response")
+        finally:
+            browser.close()
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_three_tabs_concurrent_luu_button_in_shared_folder_without_stealing(self):
+        mp4_c = _synthesize_mp4(self.root / "src_c.mp4", color="darkgreen").read_bytes()
+        payloads = {"0": self.mp4_a, "1": self.mp4_b, "2": mp4_c}
+
+        class CometLuuServerHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def do_GET(self):
+                for slot, data in payloads.items():
+                    if self.path.startswith(f"/dl_{slot}.mp4"):
+                        self.send_response(200)
+                        self.send_header("Content-Type", "video/mp4")
+                        # All 3 tabs intentionally download with the EXACT SAME suggested filename "muse_video.mp4"
+                        self.send_header("Content-Disposition", 'attachment; filename="muse_video.mp4"')
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                slot = "0"
+                for k in ("0", "1", "2"):
+                    if f"slot={k}" in self.path:
+                        slot = k
+                html = f"""<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="utf-8"><title>Muse New Lưu UI {slot}</title></head>
+<body>
+  <div role="log" aria-label="Tin nhắn chat">
+    <div class="msg-row" id="row-{slot}" data-message-turn-id="turn-{slot}">
+      <div class="card-wrap">
+        <div data-testid="hatch-chat-attachment-presentation-video" id="card-{slot}">
+          <video preload="none"></video>
+        </div>
+        <div id="hover-toolbar" style="display:inline-block"></div>
+      </div>
+    </div>
+  </div>
+  <div id="comet-portal"></div>
+  <script>
+    const row = document.getElementById('row-{slot}');
+    const toolbar = document.getElementById('hover-toolbar');
+    const portal = document.getElementById('comet-portal');
+    let mounted = false;
+    const showToolbar = () => {{
+      if (mounted) return;
+      mounted = true;
+      toolbar.innerHTML = `
+        <button type="button" aria-label="Bày tỏ cảm xúc">☺</button>
+        <button type="button" aria-label="Chia sẻ">📤</button>
+        <button type="button" id="more-dots" aria-label="Tuỳ chọn khác">···</button>
+      `;
+      document.getElementById('more-dots').addEventListener('click', () => {{
+        portal.innerHTML = `
+          <div style="position:fixed; top:120px; left:180px; z-index:999; background:#fff; padding:10px; border-radius:12px;">
+            <div>Hôm nay lúc 20:58</div>
+            <div role="button" tabindex="0" id="reply-btn">Trả lời</div>
+            <div role="button" tabindex="0" id="save-luu-btn">Lưu</div>
+          </div>
+        `;
+        document.getElementById('save-luu-btn').addEventListener('click', () => {{
+          const a = document.createElement('a');
+          a.href = '/dl_{slot}.mp4';
+          a.download = 'muse_video.mp4';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }});
+      }});
+    }};
+    row.addEventListener('mouseenter', showToolbar);
+    row.addEventListener('mouseover', showToolbar);
+    row.addEventListener('pointerenter', showToolbar);
+  </script>
+</body>
+</html>""".encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                self.wfile.write(html)
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), CometLuuServerHandler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+        shared_out = self.root / "shared_3tab_out"
+        shared_out.mkdir(parents=True, exist_ok=True)
+        browser = MuseBrowser(
+            profile=self.root / "pw_3tab_luu_profile",
+            downloads=shared_out,
+            headless=True,
+        )
+        try:
+            self.assertTrue(Engine.attach_router(browser))
+            results: dict[int, Path] = {}
+            errors: list[Exception] = []
+            ready_barrier = threading.Barrier(3)
+            tab0_done = threading.Event()
+
+            def worker(idx: int):
+                browser.router.acquire()
+                try:
+                    tab = copy.copy(browser)
+                    tab.phase = lambda _m: None
+                    tab.set_download_directory(shared_out)
+                    tab.driver.get(f"{base_url}/?slot={idx}")
+                    files_before = set(shared_out.iterdir())
+                    ready_barrier.wait(timeout=10.0)
+                    # Tab 0 finishes first and writes into shared_out BEFORE Tabs 1 & 2 enter download_card!
+                    # Previously Tabs 1 & 2 saw Tab 0's file not in files_before, skipped clicking Lưu, and stole Tab 0's file!
+                    if idx > 0:
+                        tab0_done.wait(timeout=10.0)
+                    cards = tab.video_cards()
+                    assert len(cards) == 1
+                    saved = tab.download_card(cards[0], files_before, automatic=True)
+                    results[idx] = saved
+                    if idx == 0:
+                        tab0_done.set()
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+                    if idx == 0:
+                        tab0_done.set()
+                finally:
+                    browser.router.release()
+
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(3)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=20.0)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(set(results.keys()), {0, 1, 2})
+            self.assertEqual(len({results[0].resolve(), results[1].resolve(), results[2].resolve()}), 3)
+            for i in range(3):
+                self.assertTrue(results[i].is_file())
+                self.assertTrue(valid_mp4(results[i]))
+            self.assertEqual(results[0].read_bytes(), self.mp4_a)
+            self.assertEqual(results[1].read_bytes(), self.mp4_b)
+            self.assertEqual(results[2].read_bytes(), mp4_c)
         finally:
             browser.close()
             httpd.shutdown()

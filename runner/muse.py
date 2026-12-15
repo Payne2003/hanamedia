@@ -275,8 +275,15 @@ def reply_problem(text):
     return None
 
 
-MENU_LABELS = {"Lựa chọn khác", "Tùy chọn khác", "Thêm tùy chọn", "Thêm", "More options", "More", "Options"}
-DOWNLOAD_LABELS = {"Tải xuống", "Tải video", "Tải về", "Download", "Download video"}
+MENU_LABELS = {
+    "Lựa chọn khác", "Tùy chọn khác", "Tuỳ chọn khác", "Thêm tùy chọn", "Thêm tuỳ chọn",
+    "Xem thêm", "Thao tác khác", "Hành động khác", "Tùy chọn", "Tuỳ chọn", "Thêm",
+    "More options", "More actions", "More", "Options", "Menu",
+}
+DOWNLOAD_LABELS = {
+    "Lưu", "Lưu video", "Tải xuống", "Tải video", "Tải về",
+    "Save", "Save video", "Download", "Download video",
+}
 
 
 def valid_mp4(path):
@@ -311,12 +318,9 @@ class MuseBrowser:
     router = None  # TabRouter khi tài khoản chạy nhiều luồng (nhiều tab trong cùng Chrome)
 
     def exclusive(self):
-        """Giữ tab này trong một đoạn nhiều lệnh liền mạch (gõ + gửi prompt, bấm tải + chờ file bắt đầu tải).
-        Trên Playwright mỗi luồng điều khiển một Page độc lập (không switchToWindow toàn cục, thư mục tải và sự kiện
-        tách biệt từng tab), nên không khóa chéo các tab song song của cùng tài khoản."""
+        """Giữ khóa ngắn (~0.15s) khi một tab mở menu nổi ··· → bấm Lưu hoặc gõ + Enter để tab khác cùng cửa sổ
+        không cướp focus làm đóng menu; quá trình chờ tạo video và luồng tải file MP4 vẫn chạy song song ngoài khóa."""
         import contextlib
-        if self._is_playwright_driver():
-            return contextlib.nullcontext()
         return self.router.lock if self.router else contextlib.nullcontext()
 
     def _has_push_events(self):
@@ -444,10 +448,37 @@ const vis = e => {
   const r = e.getBoundingClientRect();
   return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden';
 };
+const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
+const isSaveLabel = s => {
+  const low = clean(s).toLowerCase();
+  if (!low || /bỏ lưu|đã lưu|lưu nháp|unsave|saved|save draft/.test(low)) return false;
+  if (/^(lưu|save|lưu video|save video|lưu ảnh|save image|tải xuống|tải về|tải video|download|download video|download mp4)$/.test(low)) return true;
+  return /tải xuống|tải về|tải video|lưu video|save video|download/.test(low);
+};
 for (const e of document.querySelectorAll("[role='menuitem'],[role='menuitemradio'],[role='option']")) {
   if (!vis(e)) continue;
-  const lbl = ((e.getAttribute('aria-label') || '') + ' ' + (e.innerText || e.textContent || '')).toLowerCase();
-  if (/tải xuống|tải về|tải video|lưu video|download/.test(lbl)) return e;
+  const aria = e.getAttribute('aria-label') || '';
+  const txt = e.innerText || e.textContent || '';
+  if (isSaveLabel(aria) || isSaveLabel(txt) || isSaveLabel(aria + ' ' + txt)) return e;
+}
+const inPopup = e => {
+  if (e.closest('form,[role="log"],aside,nav')) return false;
+  if (e.closest("[role='menu'],[role='dialog'],[role='listbox'],[data-radix-popper-content-wrapper]")) return true;
+  let p = e;
+  for (let i = 0; i < 6 && p && p !== document.body; i++) {
+    const st = getComputedStyle(p);
+    if ((st.position === 'fixed' || st.position === 'absolute') && (/\b(trả lời|reply)\b/i.test(p.innerText || '') || parseInt(st.zIndex || '0', 10) >= 10)) {
+      return true;
+    }
+    p = p.parentElement;
+  }
+  return false;
+};
+for (const e of document.querySelectorAll("button,a,[role='button'],[tabindex='0']")) {
+  if (!vis(e) || !inPopup(e)) continue;
+  const aria = e.getAttribute('aria-label') || '';
+  const txt = e.innerText || e.textContent || '';
+  if (isSaveLabel(aria) || isSaveLabel(txt)) return e;
 }
 return null;
 """
@@ -472,7 +503,7 @@ return [...document.querySelectorAll("[role='alert'],[role='status']")]
         return self.driver.find_elements("css selector", selector)
 
     def download_item(self):
-        """Mục tải trong menu khi Muse đổi chữ (vd "Tải xuống video", "Lưu video", "Download MP4")."""
+        """Mục tải/lưu trong menu ··· của Muse (giao diện mới dùng "Lưu" / "Save", bản cũ dùng "Tải xuống" / "Download")."""
         if self._is_playwright_driver():
             try:
                 found = self.driver.execute_script(self.JS_DOWNLOAD_ITEM)
@@ -480,10 +511,15 @@ return [...document.querySelectorAll("[role='alert'],[role='status']")]
                     return found
             except Exception:
                 pass
-        for e in self.elements("[role='menuitem'],[role='menuitemradio'],[role='option']"):
+        for e in self.elements("[role='menuitem'],[role='menuitemradio'],[role='option'],[role='menu'] button,[role='menu'] [role='button'],[role='dialog'] [role='button']"):
             try:
-                label = f"{e.accessible_name or ''} {e.text or ''}".lower()
-                if e.is_displayed() and re.search(r"tải xuống|tải về|tải video|lưu video|download", label):
+                acc = (e.accessible_name or "").strip().lower()
+                txt = (e.text or "").strip().lower()
+                combined = f"{acc} {txt}".strip()
+                if not e.is_displayed() or re.search(r"bỏ lưu|đã lưu|lưu nháp|unsave|saved", combined):
+                    continue
+                if (acc in ("lưu", "save") or txt in ("lưu", "save")
+                        or re.search(r"tải xuống|tải về|tải video|lưu video|save video|download", combined)):
                     return e
             except Exception:
                 continue
@@ -1479,6 +1515,13 @@ return [alerts, quotaText, hasStop, attCount, keys, composer];
 
         from .playwright_driver import action_chains
 
+        if self._is_playwright_driver() and self.router and hasattr(self.driver, "bring_active_page_to_front"):
+            try:
+                if len(self.driver.window_handles) > 1:
+                    self.driver.bring_active_page_to_front()
+            except Exception:
+                pass
+
         def type_into(box):
             box.clear()
             box.click()
@@ -1788,8 +1831,18 @@ return [alerts, reply, quotaText, null];
         return card
 
     JS_CARD_MEDIA_INFO = r"""
-const card = arguments[0], menuLabels = new Set(arguments[1] || []);
+const card = arguments[0], menuLabels = new Set((arguments[1] || []).map(s => String(s || '').trim().toLowerCase()));
 if (!card) return {hasMenu: false, videoSrc: '', durationOk: false, totalCards: 0};
+const hoverEl = el => {
+  try {
+    const r = el.getBoundingClientRect();
+    const o = {bubbles: true, cancelable: true, view: window, clientX: r.x + Math.max(4, r.width / 2), clientY: r.y + Math.max(4, r.height / 2)};
+    for (const t of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'mousemove']) {
+      el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, o));
+    }
+  } catch (e) {}
+};
+hoverEl(card);
 const video = (card.tagName || '').toLowerCase() === 'video' ? card : (card.querySelector ? card.querySelector('video') : null);
 let videoSrc = '', durationOk = false;
 if (video) {
@@ -1801,12 +1854,18 @@ if (video) {
     if (inner) videoSrc = inner.getAttribute('src') || inner.src || '';
   }
 }
+const isMenuBtn = b => {
+  const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '')).trim().toLowerCase();
+  if (!lbl || /trả lời|reply|chia sẻ|share|cảm xúc|react|biểu cảm/i.test(lbl)) return false;
+  return menuLabels.has((b.getAttribute('aria-label') || '').trim().toLowerCase()) ||
+         /tùy chọn|tuỳ chọn|lựa chọn|thao tác|hành động khác|xem thêm|more options|more actions|^thêm$|^more$/i.test(lbl);
+};
 let host = card, hasMenu = false;
 for (let i = 0; i < 8 && host && host.parentElement; i++) {
   host = host.parentElement;
   if ((host.getAttribute('role') || '') === 'log') break;
-  const cands = [...host.querySelectorAll("button[aria-label],[role='button'][aria-label]")]
-    .filter(b => menuLabels.has((b.getAttribute('aria-label') || '').trim()));
+  hoverEl(host);
+  const cands = [...host.querySelectorAll("button[aria-label],[role='button'][aria-label],button[title],[role='button'][title]")].filter(isMenuBtn);
   if (cands.length === 1) { hasMenu = true; break; }
 }
 const allCards = document.querySelectorAll("[role='log'] video, main video");
@@ -1814,21 +1873,39 @@ return {hasMenu, videoSrc: String(videoSrc || ''), durationOk, totalCards: allCa
 """
 
     JS_FIND_CARD_MENU = r"""
-const card = arguments[0], menuLabels = new Set(arguments[1] || []);
+const card = arguments[0], menuLabels = new Set((arguments[1] || []).map(s => String(s || '').trim().toLowerCase()));
 if (!card) return null;
+const hoverEl = el => {
+  try {
+    const r = el.getBoundingClientRect();
+    const o = {bubbles: true, cancelable: true, view: window, clientX: r.x + Math.max(4, r.width / 2), clientY: r.y + Math.max(4, r.height / 2)};
+    for (const t of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'mousemove']) {
+      el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, o));
+    }
+  } catch (e) {}
+};
+const isMenuBtn = b => {
+  const aria = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+  const title = (b.getAttribute('title') || '').trim().toLowerCase();
+  const lbl = (aria + ' ' + title).trim();
+  if (!lbl || /trả lời|reply|chia sẻ|share|cảm xúc|react|biểu cảm/i.test(lbl)) return false;
+  return menuLabels.has(aria) || menuLabels.has(title) ||
+         /tùy chọn|tuỳ chọn|lựa chọn|thao tác|hành động khác|xem thêm|more options|more actions|^thêm$|^more$/i.test(lbl);
+};
+hoverEl(card);
 let host = card;
 for (let i = 0; i < 8 && host && host.parentElement; i++) {
   host = host.parentElement;
   if ((host.getAttribute('role') || '') === 'log') break;
-  const cands = [...host.querySelectorAll("button[aria-label],[role='button'][aria-label]")]
-    .filter(b => menuLabels.has((b.getAttribute('aria-label') || '').trim()));
+  hoverEl(host);
+  const cands = [...host.querySelectorAll("button[aria-label],[role='button'][aria-label],button[title],[role='button'][title]")].filter(isMenuBtn);
   if (cands.length === 1) return cands[0];
 }
 return null;
 """
 
     def _try_direct_video_fetch(self, video_src, expected_stem=None):
-        """Tải trực tiếp luồng MP4 qua phiên đã xác thực của trình duyệt (0-click, không cần mở menu giao diện)."""
+        """Dự phòng: tải trực tiếp luồng MP4 qua phiên đã xác thực của trình duyệt khi nút ··· / Lưu bị ẩn hoặc lỗi."""
         from .playwright_driver import _is_safe_direct_media_url
 
         src = str(video_src or "").strip()
@@ -1856,7 +1933,7 @@ return null;
         return None
 
     def _collect_direct_stream_candidates(self, video_src, expected_stem, total_cards):
-        """Gộp nguồn MP4 trực tiếp từ thẻ <video> và các URL .mp4 bắt được trực tiếp từ gói tin mạng của tab hiện tại."""
+        """Gộp nguồn MP4 dự phòng từ thẻ <video> và URL .mp4 bắt được từ gói tin mạng của tab hiện tại."""
         candidates = []
         seen = set()
 
@@ -1873,7 +1950,6 @@ return null;
             except Exception:
                 intercepted = []
 
-        # Ưu tiên URL mạng khớp trực tiếp tên file hoặc chất lượng cao vừa bắt được ở tab độc lập (1 chat = 1 video).
         if expected_stem:
             low_stem = expected_stem.lower()
             for u in intercepted:
@@ -1887,26 +1963,25 @@ return null;
 
     def download_card(self, new_card, files_before, automatic=True, marker=None):
         from .playwright_driver import action_chains
-        self.phase("Đã có video; đang tải tốc độ cao" if automatic else "Video sẵn sàng; bấm ba chấm cạnh video → Tải xuống trên Muse")
+        self.phase("Đã có video; bấm ··· → Lưu" if automatic else "Video sẵn sàng; bấm ba chấm cạnh video → Lưu trên Muse")
         key = self.card_key(new_card)
         expected = re.search(r"([^\s/?#]+\.mp4)$", key)
         expected_stem = Path(expected.group(1)).stem if expected else None
 
         def matching_download(p):
-            # Thư mục tải là thư mục riêng của tác vụ này: không biết tên file thì nhận MP4 mới duy nhất tải về đó.
             if p.suffix.lower() != ".mp4":
                 return False
             return expected_stem is None or p.stem == expected_stem or bool(
                 re.fullmatch(re.escape(expected_stem) + r" \(\d+\)", p.stem))
 
         is_pw = self._is_playwright_driver()
+        has_pw_event_dl = is_pw and automatic and hasattr(self.driver, "wait_for_page_download")
         video_src = key if str(key or "").lower().startswith(("https://", "http://127.0.0.1:", "http://localhost:")) else ""
         total_cards = 1
         menu_labels_list = list(MENU_LABELS)
         settle_until = time.monotonic() + 1.2
         while True:
             self._clear_push()
-            has_net = bool(self.driver.new_page_media_urls()) if (is_pw and hasattr(self.driver, "new_page_media_urls")) else False
             try:
                 info = self.driver.execute_script(self.JS_CARD_MEDIA_INFO, new_card, menu_labels_list) or {}
                 if isinstance(info, dict):
@@ -1914,7 +1989,7 @@ return null;
                         video_src = str(info["videoSrc"])
                     if info.get("totalCards") is not None:
                         total_cards = int(info.get("totalCards") or 1)
-                    if info.get("hasMenu") or info.get("durationOk") or info.get("videoSrc") or has_net:
+                    if info.get("hasMenu") or info.get("durationOk") or info.get("videoSrc"):
                         break
             except Exception:
                 if marker:
@@ -1924,31 +1999,35 @@ return null;
                 break
             self._wait_push(0.12)
 
-        # Tầng 0-Click Stream: kéo thẳng file .mp4 qua kết nối mạng của trình duyệt ngay khi bắt được URL (bỏ qua mở menu ···).
-        if automatic:
-            for cand_url in self._collect_direct_stream_candidates(video_src, expected_stem, total_cards):
-                direct = self._try_direct_video_fetch(cand_url, expected_stem)
-                if direct is not None:
-                    return direct
-
         if is_pw and automatic:
-            # Playwright định tuyến thư mục tải riêng cho từng tab (_page_download_dirs), không cần giữ khóa đa tab 30s.
+            # Định tuyến thư mục tải riêng cho tab này (_page_download_dirs).
             self.set_download_directory(self.downloads)
 
+        # Trên thư mục lưu dùng chung cho nhiều tab, tuyệt đối không lấy nhầm file .mp4 do tab khác vừa tải xong trước đó.
+        click_files_before = set(files_before)
         with self.exclusive():
+            if is_pw and self.router and automatic and hasattr(self.driver, "bring_active_page_to_front"):
+                try:
+                    if len(self.driver.window_handles) > 1:
+                        self.driver.bring_active_page_to_front()
+                except Exception:
+                    pass
             if self.router and not is_pw and automatic:
                 self.set_download_directory(self.downloads)
             menu_error = None
             for attempt in range(3):
-                if not automatic or any(matching_download(p) for p in self.downloads.iterdir() if p not in files_before):
+                if not automatic:
+                    break
+                if not has_pw_event_dl and not self.router and any(
+                    matching_download(p) for p in self.downloads.iterdir() if p not in click_files_before
+                ):
                     break
                 try:
-                    # Hover card first so hover-revealed overflow menus mount immediately on attempt 1.
+                    # Di chuột vào khung video để Muse hiện dải nút [☺] [📤] [···] bên cạnh khung video.
                     try:
                         action_chains(self.driver).move_to_element(new_card).perform()
                     except Exception:
                         pass
-                    # Nearest common ancestor of THIS card and its overflow menu; never global last menu.
                     menu = None
                     pw_menu_checked = False
                     if is_pw:
@@ -1978,19 +2057,26 @@ return null;
                                 if direct is not None:
                                     return direct
                         self.write_video_debug()
-                        raise MuseFailure("Đã có video nhưng không tìm thấy nút ··· để tải. Bấm ··· cạnh video → Tải xuống trên Muse, "
+                        raise MuseFailure("Đã có video nhưng không tìm thấy nút ··· để lưu. Bấm ··· cạnh video → Lưu trên Muse, "
                                           "hoặc bấm ⇩ Lấy video. Đã lưu data/logs/muse-video-debug.html để sửa tool.", pending=True)
                     menu.click()
-                    download = self.wait(lambda: self.named("[role='menuitem'],[role='menuitemradio'],[role='option']",
-                                                            DOWNLOAD_LABELS) or self.download_item(), 10,
-                                         "Menu video không có Tải xuống; chưa thể tải tự động.")
+                    download = self.wait(
+                        lambda: self.named("[role='menuitem'],[role='menuitemradio'],[role='option']", DOWNLOAD_LABELS)
+                        or self.download_item(),
+                        10,
+                        "Menu video không có nút Lưu / Tải xuống; chưa thể tải tự động.",
+                    )
+                    click_files_before = set(self.downloads.iterdir())
                     if is_pw and hasattr(self.driver, "clear_page_downloads"):
                         self.driver.clear_page_downloads()
-                    download.click()
+                    try:
+                        download.click()
+                    except Exception:
+                        self.driver.execute_script("arguments[0].click();", download)
                     menu_error = None
                     break
                 except MuseFailure as error:
-                    if "Menu video không có Tải xuống" in str(error):  # video đã có: để tool tự mở lại và tải sau
+                    if "Menu video không có" in str(error):
                         if automatic:
                             for cand_url in self._collect_direct_stream_candidates(video_src, expected_stem, total_cards):
                                 direct = self._try_direct_video_fetch(cand_url, expected_stem)
@@ -1998,14 +2084,14 @@ return null;
                                     return direct
                         raise MuseFailure(str(error) + " Tool sẽ tự mở lại cuộc trò chuyện để tải.", pending=True) from None
                     raise
-                except Exception as error:  # khung video bị vẽ lại giữa chừng: lấy lại khung rồi thử lại
+                except Exception as error:
                     menu_error = error
-                    time.sleep(0.5)
+                    time.sleep(0.4)
                     if marker:
                         new_card = self.relocate_card(marker, new_card)
             if self.router and not is_pw and automatic and menu_error is None:
                 started = time.monotonic() + 30
-                while time.monotonic() < started and not any(p not in files_before for p in self.downloads.iterdir()):
+                while time.monotonic() < started and not any(p not in click_files_before for p in self.downloads.iterdir()):
                     time.sleep(0.2)
         if menu_error is not None:
             if automatic:
@@ -2013,38 +2099,43 @@ return null;
                     direct = self._try_direct_video_fetch(cand_url, expected_stem)
                     if direct is not None:
                         return direct
-            raise MuseFailure("Muse đã có video nhưng tool không bấm được nút tải (giao diện Muse thay đổi giữa chừng). "
+            raise MuseFailure("Muse đã có video nhưng tool không bấm được nút Lưu (giao diện Muse thay đổi giữa chừng). "
                               "Bấm ⇩ Lấy video để thử lại — không gửi lại prompt.", pending=True)
         if automatic:
-            self.phase("Đang tải MP4 về thư mục đã chọn")
+            self.phase("Đã bấm Lưu; đang tải MP4 về thư mục đã chọn")
         stable, previous = 0, None
         wait_started = time.monotonic()
         tried_direct = False
-        has_pw_event_dl = is_pw and automatic and hasattr(self.driver, "wait_for_page_download")
-        until = time.monotonic() + (600 if automatic else 1200)  # file 4K nặng: cho tải tối đa 10 phút
+        until = time.monotonic() + (600 if automatic else 1200)
         while time.monotonic() < until:
             if has_pw_event_dl:
-                pw_file = self.driver.wait_for_page_download(timeout_s=0.15)
-                if pw_file is not None and pw_file.is_file() and matching_download(pw_file) and valid_mp4(pw_file):
+                # Chỉ nhận file tải về thuộc ĐÚNG tab Playwright này (owner_pid), không bao giờ lấy nhầm file của tab khác!
+                pw_file = self.driver.wait_for_page_download(timeout_s=0.25)
+                if pw_file is not None and pw_file.is_file() and pw_file.suffix.lower() == ".mp4" and valid_mp4(pw_file):
                     return pw_file
-            new_files = [p for p in self.downloads.iterdir() if p not in files_before and p.is_file()]
+                if automatic and not tried_direct and (time.monotonic() - wait_started) >= 6.0:
+                    tried_direct = True
+                    for cand_url in self._collect_direct_stream_candidates(video_src, expected_stem, total_cards):
+                        direct = self._try_direct_video_fetch(cand_url, expected_stem)
+                        if direct is not None:
+                            return direct
+                continue
+            new_files = [p for p in self.downloads.iterdir() if p not in click_files_before and p.is_file()]
             partial = any(p.suffix.lower() in (".crdownload", ".tmp", ".part") for p in new_files)
             videos = [p for p in new_files if matching_download(p)]
             if not partial and videos:
-                # Chỉ nhận 1 video: Chrome/Muse lỡ tải trùng ("x (1).mp4") thì lấy bản tải đầu; bản thừa bị xóa cùng thư mục tạm.
                 video = min(videos, key=lambda p: (p.stat().st_mtime, len(p.name)))
                 signature = (str(video), video.stat().st_size)
                 stable = stable + 1 if signature == previous else 0
                 previous = signature
                 if stable >= 1 and valid_mp4(video):
                     return video
-            elif automatic and not tried_direct and not new_files and (time.monotonic() - wait_started) >= 3.0:
+            elif automatic and not tried_direct and (time.monotonic() - wait_started) >= 4.0 and not new_files:
                 tried_direct = True
                 for cand_url in self._collect_direct_stream_candidates(video_src, expected_stem, total_cards):
                     direct = self._try_direct_video_fetch(cand_url, expected_stem)
                     if direct is not None:
                         return direct
-            if not has_pw_event_dl:
-                time.sleep(0.15)
-        raise MuseFailure("Đã bấm Tải xuống nhưng file MP4 chưa tải hoàn tất. Bấm ⇩ Lấy video để thử lại; không gửi lại prompt.",
+            time.sleep(0.15)
+        raise MuseFailure("Đã bấm Lưu nhưng file MP4 chưa tải hoàn tất. Bấm ⇩ Lấy video để thử lại; không gửi lại prompt.",
                           pending=True)
