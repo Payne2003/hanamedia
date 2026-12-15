@@ -17,12 +17,12 @@ RESERVE_GB = 4.0      # để lại cho Windows, app và bước xử lý video
 HARD_CAP = 8          # trần an toàn dù máy rất mạnh
 
 ENCODERS = {
-    "h264_nvenc": ("NVIDIA (NVENC)", ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"]),
-    "h264_qsv": ("Intel (Quick Sync)", ["-c:v", "h264_qsv", "-global_quality", "20", "-preset", "medium"]),
-    "h264_amf": ("AMD (AMF)", ["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "18", "-qp_p", "20"]),
+    "h264_nvenc": ("NVIDIA (NVENC)", ["-c:v", "h264_nvenc", "-preset", "p3", "-rc", "vbr", "-cq", "19", "-b:v", "0"]),
+    "h264_qsv": ("Intel (Quick Sync)", ["-c:v", "h264_qsv", "-global_quality", "20", "-preset", "veryfast"]),
+    "h264_amf": ("AMD (AMF)", ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "18", "-qp_p", "20"]),
     "h264_videotoolbox": ("Apple (VideoToolbox)", ["-c:v", "h264_videotoolbox", "-q:v", "65", "-allow_sw", "0"]),
 }
-CPU_ARGS = ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]
+CPU_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
 
 _lock = threading.Lock()
 _gpu = {"done": False, "name": None}

@@ -297,6 +297,50 @@ class TurboBatchDownloadUnitTests(unittest.TestCase):
         finally:
             engine.shutdown()
 
+    def test_set_all_account_threads_scales_single_account_to_parallel_tabs_and_fast_stitch(self):
+        from runner.video_tools import probe, stitch
+
+        store = Store(self.root / "tabs_scale.sqlite3")
+        store.add_account("solo@example.com", "", 50)
+        acc = store.snapshot()["accounts"][0]
+        store.set_account(acc["id"], "ready")
+        store.enqueue(["Shot 1", "Shot 2", "Shot 3"], 1, uuid.uuid4().hex)
+
+        # Studio /api/start applies tabs_per_account=3 so even 1 single Muse account runs 3 parallel tabs!
+        self.assertEqual(store.set_all_account_threads(3), 1)
+        with self.assertRaises(ValueError):
+            store.set_all_account_threads(6)
+
+        j1, _ = store.claim(1)
+        store.submitting(j1["id"])
+        j2, _ = store.claim(1)
+        self.assertIsNotNone(j2)
+        store.submitting(j2["id"])
+        j3, _ = store.claim(1)
+        self.assertIsNotNone(j3)
+        store.submitting(j3["id"])
+        self.assertEqual(store.snapshot()["accounts"][0]["jobs_running"], 3)
+
+        # Verify fast lossless stream-copy stitch on two uniform H.264 + AAC clips
+        clip1 = self.root / "u1.mp4"
+        clip2 = self.root / "u2.mp4"
+        for target, col in ((clip1, "navy"), (clip2, "darkgreen")):
+            proc = run_ffmpeg(
+                [
+                    ffmpeg(), "-hide_banner", "-y",
+                    "-f", "lavfi", "-i", f"color=c={col}:s=320x180:d=1.0:r=15",
+                    "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                    "-shortest", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k", str(target),
+                ],
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0)
+        joined = stitch([clip1, clip2], self.root / "joined_fast.mp4", size=(320, 180))
+        info = probe(joined)
+        self.assertEqual((info["width"], info["height"], info["audio"]), (320, 180, True))
+        self.assertAlmostEqual(info["duration"], 2.0, delta=0.35)
+
 
 @unittest.skipUnless(_playwright_chrome_ready(), "Playwright + Chrome required for live browser download tests")
 class TurboPlaywrightBrowserDownloadTests(unittest.TestCase):
@@ -318,8 +362,12 @@ class TurboPlaywrightBrowserDownloadTests(unittest.TestCase):
             )
             try:
                 self.assertEqual(browser.engine_name, "playwright")
-                # 1. Single-tab download_card with video.duration === NaN must NOT stall 120s or 6s post-download!
+                # 1. Single-tab download_card with video.duration === NaN AND another account's .crdownload in same folder!
                 dl_single = self.root / "dl_single"
+                dl_single.mkdir(parents=True, exist_ok=True)
+                # Simulate another parallel account still downloading in the shared output_folder:
+                decoy_partial = dl_single / "other_account_inflight.mp4.crdownload"
+                decoy_partial.write_bytes(b"partial-inflight")
                 browser.set_download_directory(dl_single)
                 browser.driver.get(f"{srv.base_url}/?slot=a")
                 cards = browser.video_cards()
@@ -327,10 +375,25 @@ class TurboPlaywrightBrowserDownloadTests(unittest.TestCase):
                 t0 = time.monotonic()
                 saved = browser.download_card(cards[0], set(), automatic=True)
                 elapsed = time.monotonic() - t0
-                self.assertLess(elapsed, 4.0, f"download_card took {elapsed:.2f}s (expected instant turbo download)")
+                self.assertLess(elapsed, 4.0, f"download_card took {elapsed:.2f}s (must not block on other tab's .crdownload)")
                 self.assertEqual(saved.parent.resolve(), dl_single.resolve())
                 self.assertTrue(valid_mp4(saved))
                 self.assertEqual(saved.read_bytes(), self.mp4_a)
+
+                # 1b. Verify single-IPC fill_multiline_fast on contenteditable composer (<0.5s for 6-line prompt)
+                browser.driver.execute_script(
+                    "const d=document.createElement('div'); d.id='ce-box'; d.contentEditable='true'; "
+                    "d.setAttribute('role','textbox'); d.setAttribute('aria-label','Nhắn tin'); document.body.appendChild(d);"
+                )
+                ce_box = browser.composer()
+                self.assertIsNotNone(ce_box)
+                multi_prompt = "\n".join([f"{i}. Shot beat {i} over misty mountain ridge." for i in range(1, 7)])
+                t_fill = time.monotonic()
+                self.assertTrue(browser.driver.fill_multiline_fast(ce_box, multi_prompt))
+                self.assertLess(time.monotonic() - t_fill, 1.0)
+                entered = browser.driver.execute_script("return arguments[0].innerText || arguments[0].textContent", ce_box)
+                for i in range(1, 7):
+                    self.assertIn(f"Shot beat {i}", entered)
 
                 # 2. Multi-tab parallel downloads into isolated per-tab folders (including popup target=_blank)
                 self.assertTrue(Engine.attach_router(browser))

@@ -661,24 +661,42 @@ return location.href + '|' + [...document.querySelectorAll('[role="log"] [data-m
     SIDE_CHAT_URL = "https://muse.ai/thread/new"  # nút + cạnh "Đoạn chat phụ" mở đúng trang này
 
     def open_side_chat(self):
-        """Mở một Đoạn chat phụ mới: vào thẳng muse.ai/thread/new (như bấm + cạnh "Đoạn chat phụ"); không được thì bấm
-        nút +. False nếu không mở được (tool dùng Đoạn chat chính như cũ)."""
+        """Mở một Đoạn chat phụ mới: trên Playwright đang mở sẵn Muse thì bấm + trực tiếp trên SPA (~0.2s, không tải lại trang);
+        không được thì vào muse.ai/thread/new, và nếu bị chuyển về trang chính thì thoát ngay thay vì chờ đủ 30 giây."""
+        is_pw = self._is_playwright_driver()
+        if is_pw:
+            try:
+                if self.session_ready() and self.click_side_chat():
+                    return True
+            except Exception:
+                pass
+        already_on_main_composer = False
         try:
             self.driver.get(self.SIDE_CHAT_URL)
             until = time.monotonic() + self.SIDE_CHAT_WAIT
+            non_thread_since = None
             while time.monotonic() < until:
-                if ("/thread/" in (self.driver.current_url or "") and self.composer() and not self.turn_count()
-                        and not self.named("button", {"Dừng"})):
+                cur_url = self.driver.current_url or ""
+                has_box = bool(self.composer())
+                if "/thread/" in cur_url and has_box and not self.turn_count() and not self.named("button", {"Dừng"}):
                     self.side_chat_result = "thread/new"
                     return True
+                if is_pw and has_box and "/thread/" not in cur_url:
+                    non_thread_since = non_thread_since or time.monotonic()
+                    if time.monotonic() - non_thread_since >= 1.2:
+                        already_on_main_composer = True
+                        break
+                else:
+                    non_thread_since = None
                 time.sleep(0.15)
         except Exception:
             pass
-        try:
-            self.driver.get("https://muse.ai")
-            self.wait(lambda: self.composer(), 60, "Không mở được trang Muse.")
-        except Exception:
-            pass
+        if not already_on_main_composer:
+            try:
+                self.driver.get("https://muse.ai")
+                self.wait(lambda: self.composer(), 60, "Không mở được trang Muse.")
+            except Exception:
+                pass
         return self.click_side_chat()
 
     def click_side_chat(self):
@@ -1312,6 +1330,7 @@ return '';
         from selenium.webdriver.common.keys import Keys
 
         from .playwright_driver import action_chains
+
         def type_into(box):
             box.clear()
             box.click()
@@ -1321,16 +1340,31 @@ return '';
                     action_chains(self.driver).key_down(Keys.SHIFT).send_keys(Keys.ENTER).key_up(Keys.SHIFT).perform()
                 if line:
                     box.send_keys(line)
-        try:
-            type_into(box)
-        except Exception as error:  # Muse vẽ lại ô nhập giữa lúc gõ (stale element): lấy lại ô nhập, gõ lại từ đầu (chưa gửi)
-            if "stale" not in f"{type(error).__name__} {error}".lower():
-                raise
+
+        def read_entered(target_box):
+            return self.driver.execute_script(
+                "const e=arguments[0]; return [e.value,e.innerText,e.textContent].filter(Boolean).join('\\n')",
+                target_box,
+            )
+
+        flat = lambda text: re.sub(r"\s+", " ", str(text or "")).strip()  # ô nhập có thể đổi cách xuống dòng
+        fast_filled = False
+        if self._is_playwright_driver() and hasattr(self.driver, "fill_multiline_fast"):
+            fast_filled = bool(self.driver.fill_multiline_fast(box, request))
+        if not fast_filled:
+            try:
+                type_into(box)
+            except Exception as error:  # Muse vẽ lại ô nhập giữa lúc gõ (stale element): lấy lại ô nhập, gõ lại từ đầu (chưa gửi)
+                if "stale" not in f"{type(error).__name__} {error}".lower():
+                    raise
+                box = self.wait(self.composer, 10, "Muse vẽ lại ô nhập khi đang gõ prompt. Chưa gửi yêu cầu.")
+                type_into(box)
+        entered_text = read_entered(box)
+        if fast_filled and (flat(marker) not in flat(entered_text) or flat(prompt) not in flat(entered_text)):
+            # Nếu React/Lexical vẽ lại ô nhập khi điền nhanh thì gõ lại bằng đường truyền thống rồi kiểm tra lại.
             box = self.wait(self.composer, 10, "Muse vẽ lại ô nhập khi đang gõ prompt. Chưa gửi yêu cầu.")
             type_into(box)
-        entered_text = self.driver.execute_script(
-            "const e=arguments[0]; return [e.value,e.innerText,e.textContent].filter(Boolean).join('\\n')", box)
-        flat = lambda text: re.sub(r"\s+", " ", str(text or "")).strip()  # ô nhập có thể đổi cách xuống dòng
+            entered_text = read_entered(box)
         if flat(marker) not in flat(entered_text) or flat(prompt) not in flat(entered_text):
             raise MuseFailure("Muse không hiển thị đầy đủ prompt trong ô nhập. Chưa gửi yêu cầu.")
         attached = self.attachments(box)
@@ -1403,12 +1437,99 @@ return !leaves.some(e => e!==mine && !e.innerText.includes(marker)
   && (e.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
 """
 
+    JS_POLL_WAIT_STATE = r"""
+const marker = arguments[0], beforeSet = new Set(arguments[1] || []);
+const vis = e => {
+  if (!e) return false;
+  const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden';
+};
+const alerts = [...document.querySelectorAll("[role='alert'],[role='status']")]
+  .filter(vis)
+  .map(e => e.innerText || e.textContent || '')
+  .join(' ')
+  .toLowerCase();
+const cardKey = c => {
+  if (!c) return '';
+  const btn = c.querySelector && c.querySelector("[role='button'][aria-label]");
+  if (btn && btn.getAttribute('aria-label')) return btn.getAttribute('aria-label');
+  const vids = (c.tagName && c.tagName.toLowerCase() === 'video') ? [c] : [...(c.querySelectorAll ? c.querySelectorAll('video') : [])];
+  for (const v of vids) {
+    const s = v.currentSrc || v.getAttribute('src') || v.src || (v.querySelector('source[src]') && v.querySelector('source[src]').getAttribute('src')) || '';
+    if (s) return s;
+  }
+  return '';
+};
+const inSegment = node => {
+  const root = node.closest('[role="log"]') || document;
+  const turn = node.closest('[data-message-turn-id]');
+  if (turn) {
+    const id = turn.getAttribute('data-message-turn-id');
+    const parts = [...root.querySelectorAll('[data-message-turn-id]')].filter(e => e.getAttribute('data-message-turn-id') === id);
+    const text = parts.map(e => e.innerText || '').join('\n');
+    if (marker.startsWith('Mã tác vụ:') && text.includes('Mã tác vụ:')) return text.includes(marker);
+  }
+  const leaves = [...root.querySelectorAll('p,div,span')].filter(e => e.childElementCount === 0 && (e.innerText || '').includes('Mã tác vụ:'));
+  const follows = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  if (!marker.startsWith('Mã tác vụ:')) {
+    const own = [...root.querySelectorAll('p,div,span')].filter(e => e.childElementCount === 0 && (e.innerText || '').replace(/\s+/g, ' ').includes(marker)).pop();
+    if (!own || !follows(own, node)) return false;
+    const myTurn = own.closest('[data-message-turn-id]');
+    if (myTurn) {
+      const role = myTurn.getAttribute('data-message-role');
+      const sameKind = t => role ? t.getAttribute('data-message-role') === role : t.className === myTurn.className;
+      const later = [...root.querySelectorAll('[data-message-turn-id]')].filter(t => t !== myTurn && !t.contains(node)
+        && sameKind(t) && t.getAttribute('data-message-turn-id') !== myTurn.getAttribute('data-message-turn-id')
+        && !(t.innerText || '').includes('Đồng ý, hãy tạo video ngay')
+        && follows(myTurn, t) && follows(t, node));
+      if (later.length) return false;
+    }
+    return !leaves.some(e => follows(own, e) && follows(e, node));
+  }
+  const mine = leaves.filter(e => e.innerText.includes(marker)).pop();
+  if (!mine || !(mine.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+  return !leaves.some(e => e !== mine && !e.innerText.includes(marker)
+    && (mine.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING)
+    && (e.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
+};
+let cards = [...document.querySelectorAll("[role='log'][aria-label='Tin nhắn chat'] [data-testid='hatch-chat-attachment-presentation-video']")];
+if (!cards.length) cards = [...document.querySelectorAll("[role='log'] video")];
+if (!cards.length) cards = [...document.querySelectorAll("main video")];
+let found = null;
+for (const c of cards) {
+  try {
+    const k = cardKey(c);
+    if (k && !beforeSet.has(k) && inSegment(c)) { found = c; break; }
+  } catch (e) {}
+}
+if (found) return [alerts, '', '', found];
+let reply = '';
+for (const log of document.querySelectorAll('[role="log"]')) {
+  const ps = [...log.querySelectorAll('p')];
+  let idx = -1;
+  ps.forEach((p, k) => { if ((p.innerText || '').replace(/\s+/g, ' ').includes(marker)) idx = k; });
+  if (idx >= 0) {
+    const rest = ps.slice(idx + 1), next = rest.findIndex(p => (p.innerText || '').includes('Mã tác vụ:'));
+    reply = (next >= 0 ? rest.slice(0, next) : rest).map(p => p.innerText || '').join(' ').slice(0, 4000);
+    break;
+  }
+}
+const quotaText = [...document.querySelectorAll('[role="alert"],[role="dialog"],[role="status"],[aria-live="assertive"]')]
+  .filter(e => !e.closest('[role="log"]'))
+  .map(e => e.innerText || '')
+  .join(' ')
+  .slice(0, 3000);
+return [alerts, reply, quotaText, null];
+"""
+
     def wait_for_card(self, marker, before, timeout):
         """Chờ video MỚI nằm sau prompt có mã tác vụ này. Hết giờ: báo 'pending' (Muse có thể vẫn đang tạo)."""
         until = time.monotonic() + timeout
         new_card = None
         seen_url = None
         last_reply, reply_since, answered = None, time.monotonic(), 0
+        is_pw = self._is_playwright_driver()
+        before_list = list(before)
         while time.monotonic() < until:
             try:  # báo địa chỉ cuộc trò chuyện (đổi sau khi gửi) để Chrome có tắt ngang vẫn mở lại lấy được video
                 url = self.driver.current_url
@@ -1417,6 +1538,42 @@ return !leaves.some(e => e!==mine && !e.innerText.includes(marker)
                     self.url_seen(url)
             except Exception:
                 pass
+            if is_pw:
+                polled = None
+                try:
+                    polled = self.driver.execute_script(self.JS_POLL_WAIT_STATE, marker, before_list)
+                except Exception:
+                    polled = None
+                if isinstance(polled, list) and len(polled) == 4:
+                    alert_text, reply, quota_text, found_card = polled
+                    alert_text = str(alert_text or "")
+                    if any(t in alert_text for t in ("captcha", "verify you are human", "xác minh bạn là con người")):
+                        raise MuseFailure("Muse yêu cầu xác minh. Mở phiên Muse để xử lý.", state="attention")
+                    if any(t in alert_text for t in ("too many requests", "rate limit", "quá nhiều yêu cầu", "hết credit", "không đủ credit")):
+                        raise MuseFailure("Muse báo giới hạn hoặc hết credit. Tài khoản đã tạm dừng; kiểm tra trên Muse.")
+                    if found_card is not None:
+                        new_card = found_card
+                        break
+                    reply = str(reply or "")
+                    problem = reply_problem(reply.split(AUTO_REPLY_TAG)[-1] if AUTO_REPLY_TAG in reply else reply)
+                    if problem:
+                        raise MuseFailure(*problem)
+                    quota_text = str(quota_text or "")
+                    if quota_text and QUOTA.search(quota_text):
+                        q_until = quota_reset(quota_text)
+                        when = time.strftime("%d/%m", time.localtime(q_until)) if q_until else ""
+                        raise MuseFailure(f"Tài khoản Muse hết hạn mức tạo video{f' (đặt lại {when})' if when else ''}. Tool chuyển prompt "
+                                          "sang tài khoản khác.", "limited", kind="quota", until=q_until)
+                    if reply != last_reply:
+                        last_reply, reply_since = reply, time.monotonic()
+                    elif (needs_answer(reply) and time.monotonic() - reply_since >= 8 and answered < AUTO_REPLY_MAX
+                          and not self.named("button", {"Dừng", "Stop"})):
+                        if self.answer_question():
+                            answered += 1
+                            self.phase(f"Muse hỏi lại — tool đã tự trả lời đồng ý (lần {answered}), Muse tạo tiếp")
+                            last_reply, reply_since = None, time.monotonic()
+                    time.sleep(0.4)
+                    continue
             self.guard()
             for card in self.video_cards():
                 try:
@@ -1449,7 +1606,7 @@ return !leaves.some(e => e!==mine && !e.innerText.includes(marker)
                     answered += 1
                     self.phase(f"Muse hỏi lại — tool đã tự trả lời đồng ý (lần {answered}), Muse tạo tiếp")
                     last_reply, reply_since = None, time.monotonic()
-            time.sleep(0.75)
+            time.sleep(0.5)
         if not new_card:
             self.write_video_debug()
             raise MuseFailure(f"Muse chưa trả video sau {timeout // 60} phút (prompt dài / 4K thường lâu hơn). "
@@ -1613,6 +1770,8 @@ return null;
                     download = self.wait(lambda: self.named("[role='menuitem'],[role='menuitemradio'],[role='option']",
                                                             DOWNLOAD_LABELS) or self.download_item(), 10,
                                          "Menu video không có Tải xuống; chưa thể tải tự động.")
+                    if is_pw and hasattr(self.driver, "clear_page_downloads"):
+                        self.driver.clear_page_downloads()
                     download.click()
                     menu_error = None
                     break
@@ -1645,8 +1804,13 @@ return null;
         stable, previous = 0, None
         wait_started = time.monotonic()
         tried_direct = False
+        has_pw_event_dl = is_pw and automatic and hasattr(self.driver, "wait_for_page_download")
         until = time.monotonic() + (600 if automatic else 1200)  # file 4K nặng: cho tải tối đa 10 phút
         while time.monotonic() < until:
+            if has_pw_event_dl:
+                pw_file = self.driver.wait_for_page_download(timeout_s=0.15)
+                if pw_file is not None and pw_file.is_file() and matching_download(pw_file) and valid_mp4(pw_file):
+                    return pw_file
             new_files = [p for p in self.downloads.iterdir() if p not in files_before and p.is_file()]
             partial = any(p.suffix.lower() in (".crdownload", ".tmp", ".part") for p in new_files)
             videos = [p for p in new_files if matching_download(p)]
@@ -1663,6 +1827,7 @@ return null;
                 direct = self._try_direct_video_fetch(video_src, expected_stem)
                 if direct is not None:
                     return direct
-            time.sleep(0.15)
+            if not has_pw_event_dl:
+                time.sleep(0.15)
         raise MuseFailure("Đã bấm Tải xuống nhưng file MP4 chưa tải hoàn tất. Bấm ⇩ Lấy video để thử lại; không gửi lại prompt.",
                           pending=True)
