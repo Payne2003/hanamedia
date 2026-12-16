@@ -73,6 +73,7 @@ class PathTests(unittest.TestCase):
 
     def test_installed_linux_app_uses_xdg_data_home_and_skips_win_drives(self):
         with patch.object(sys, "frozen", True, create=True), patch.object(sys, "platform", "linux"), \
+                patch.object(paths.Path, "home", return_value=Path("/home/tester")), \
                 patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root / "xdg")}, clear=False):
             os.environ.pop("HANAMEDIA_DATA", None)
             self.assertEqual(paths.data_root(), self.root / "xdg" / "HanaMedia" / "data")
