@@ -885,6 +885,7 @@ class StudioPage(Page):
             self.post("/api/folder", {}, timeout=320)
 
     def import_file(self):
+        from pathlib import Path
         path, _ = QFileDialog.getOpenFileName(self, "Nhập prompt từ tệp", "", "Văn bản (*.txt *.md *.csv);;Tất cả (*)")
         if not path:
             return
