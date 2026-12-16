@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -33,6 +34,31 @@ SILENCE = .28                # khoảng lặng giữa các đoạn (giây)
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_PARALLEL = 4             # tối đa số worker (bản mô hình) đọc cùng lúc
 MAX_PROJECT_VOICES = 500     # một dự án (nhiều dòng, mỗi dòng một file voice) tối đa 500 voice
+LINE_RETRIES = 3             # số lần thử lại khi đọc một dòng bị lỗi (1 lần đầu + 3 lần thử lại)
+RETRY_DELAYS = (1, 2, 4)     # giây chờ theo cấp số nhân giữa các lần thử lại dòng lỗi
+_WINDOWS_RESERVED = {
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+}
+
+
+def voice_slug(text, fallback="dong", max_len=48):
+    """Tạo slug ASCII an toàn cho tên tệp (không dấu, không ký tự đặc biệt, tránh tên dành riêng Windows)."""
+    raw = str(text or "").replace("đ", "d").replace("Đ", "D")
+    ascii_text = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii").lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text).strip("-")[:max_len].strip("-")
+    if not slug or slug in _WINDOWS_RESERVED:
+        slug = fallback if not slug else f"{slug}-line"
+    return slug
+
+
+def line_filename(job):
+    """Tên tệp chuẩn cho từng dòng trong dự án: `001_<slug>.mp3`."""
+    idx = max(1, int(job.get("index") or 1))
+    ext = "wav" if job.get("format") == "wav" else "mp3"
+    slug = voice_slug(job.get("title") or job.get("raw_text") or "dong")
+    return f"{idx:03d}_{slug}.{ext}"
 
 WORKER_SCRIPT = r'''# HanaMedia AI Voice worker (chạy trong venv của engine). Giao thức: mỗi dòng JSON vào stdin → một dòng JSON ra.
 import argparse, json, os, sys, traceback
@@ -214,7 +240,8 @@ def measured_lufs(path):
 
 def split_text(text, limit=CHUNK_CHARS):
     """Cắt văn bản thành đoạn ≤ limit ký tự, ưu tiên ranh giới câu → dấu phẩy → khoảng trắng."""
-    text = re.sub(r"[ \t]+", " ", str(text or "").replace("\r", "")).strip()
+    normalized = "\n".join(str(text or "").splitlines())
+    text = re.sub(r"[ \t]+", " ", normalized).strip()
     sentences = [s.strip() for s in re.split(r"(?<=[.!?…。])\s+|\n+", text) if s.strip()]
     pieces = []
     for sentence in sentences:
@@ -223,7 +250,7 @@ def split_text(text, limit=CHUNK_CHARS):
             if cut < limit // 3:
                 cut = sentence.rfind(" ", 0, limit)
             if cut < limit // 3:
-                cut = limit
+                cut = max(0, limit - 1)
             pieces.append(sentence[:cut + 1].strip())
             sentence = sentence[cut + 1:].strip()
         if sentence:
@@ -248,12 +275,12 @@ def build_chunks(text, split="sentence", limit=CHUNK_CHARS):
     Thẻ [ngắt 1.5s] trong văn bản = khoảng lặng đúng 1,5 giây sau đoạn đứng trước nó."""
     chunks = []
     position = 0
-    text = str(text or "").replace("\r", "")
+    text = "\n".join(str(text or "").splitlines())
     for match in list(PAUSE.finditer(text)) + [None]:
         segment = text[position:match.start() if match else len(text)]
         position = match.end() if match else len(text)
         if split == "line":
-            pieces = [c for line in segment.split("\n") for c in split_text(line, limit)]
+            pieces = [c for line in segment.splitlines() for c in split_text(line, limit)]
         else:
             pieces = split_text(segment, limit)
         chunks += [{"text": piece, "done": False, "pause": None} for piece in pieces]
@@ -482,6 +509,7 @@ class EngineWorker:
                 if not self.alive():
                     raise VoiceError("AI Engine dừng đột ngột (xem nhật ký engine).")
                 if time.time() > deadline:
+                    self.stop()
                     raise VoiceError(slow)
                 self.cond.wait(timeout=2)
             return self.responses.pop(request_id)
@@ -826,10 +854,16 @@ class VoiceStudio:
         return text
 
     def synth(self, ref_audio, ref_text, text, out, speed=1.0, timeout=900, nfe=None, seed=None):
-        msg = self.request({"ref_audio": str(ref_audio), "ref_text": ref_text, "text": text, "out": str(out),
-                            "speed": speed, "nfe": int(nfe or self.config()["nfe"]), "seed": seed}, timeout)
-        if not msg.get("ok") or not Path(out).is_file():
-            raise VoiceError(msg.get("error") or "Không tạo được âm thanh cho đoạn này.")
+        out_path = Path(out)
+        stage_path = out_path.with_name(f".{out_path.stem}.{uuid.uuid4().hex[:6]}.wav")
+        try:
+            msg = self.request({"ref_audio": str(ref_audio), "ref_text": ref_text, "text": text, "out": str(stage_path),
+                                "speed": speed, "nfe": int(nfe or self.config()["nfe"]), "seed": seed}, timeout)
+            if not msg.get("ok") or not stage_path.is_file() or stage_path.stat().st_size < 256:
+                raise VoiceError(msg.get("error") or "Không tạo được âm thanh cho đoạn này.")
+            os.replace(stage_path, out_path)
+        finally:
+            stage_path.unlink(missing_ok=True)
 
     # ---------- hồ sơ giọng ----------
     def profiles(self):
@@ -935,12 +969,24 @@ class VoiceStudio:
             self.save_job(job)
             return job
 
+    retry_delays = RETRY_DELAYS
+
+    def _voice_log(self, message):
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            with (self.root / "voice.log").open("a", encoding="utf-8") as fh:
+                fh.write(f"[{stamp}] {message}\n")
+        except OSError:
+            pass
+
     def public(self, job):
         done = sum(1 for c in job["chunks"] if c.get("done"))
+        full_text = str(job.get("raw_text") if job.get("raw_text") is not None else " ".join(c["text"] for c in job["chunks"]))
         return {k: job.get(k) for k in ("id", "title", "profile", "profile_name", "status", "note", "error", "format", "speed",
                                          "created", "updated", "output", "seconds", "split", "gap", "nfe", "group", "group_title",
-                                         "index", "seed")} | {"text": " ".join(c["text"] for c in job["chunks"])[:400]} | {"total": len(job["chunks"]), "done": done,
-                                                                                         "chars": sum(len(c["text"]) for c in job["chunks"])}
+                                         "index", "seed")} | {"text": full_text[:400], "full_text": full_text} | {
+            "total": len(job["chunks"]), "done": done, "chars": sum(len(c["text"]) for c in job["chunks"])}
 
     def jobs(self):
         out = []
@@ -969,6 +1015,7 @@ class VoiceStudio:
                "nfe": max(8, min(64, int(nfe or self.config()["nfe"]))),
                # seed cố định cả tác vụ: mọi đoạn cùng một "lần gieo" nên giọng nhất quán; "Tạo lại" bản mới thì đổi seed
                "seed": random.randint(1, 2 ** 31 - 1),
+               "raw_text": text,
                "status": "waiting", "note": "", "error": "", "output": "", "seconds": 0,
                "created": time.time(), "updated": time.time(), "chunks": chunks, **(extra or {})}
         self.save_job(job)
@@ -978,9 +1025,13 @@ class VoiceStudio:
     def create_batch(self, profile_id, text, title="", fmt="mp3", speed=1.0, gap=SILENCE, nfe=None, group=None, start=False,
                      extra=None):
         """Mỗi dòng một file âm thanh riêng, gom thành một dự án (group). group có sẵn = thêm dòng vào dự án đó."""
-        lines = [line.strip() for line in str(text or "").replace("\r", "").split("\n") if line.strip()]
+        raw_str = str(text or "")
+        if len(raw_str) > MAX_TEXT * 4:
+            raise VoiceError(f"Văn bản dự án dài quá giới hạn {MAX_TEXT * 4:,} ký tự.".replace(",", "."))
+        lines = [line.strip() for line in raw_str.splitlines() if line.strip()]
         if not lines:
             raise VoiceError("Nhập văn bản: mỗi dòng sẽ thành một file âm thanh.")
+        self.profile(profile_id)
         existing = [j for j in self.jobs() if group and j.get("group") == group]
         if group and not existing:
             raise VoiceError("Không tìm thấy dự án.")
@@ -996,34 +1047,71 @@ class VoiceStudio:
         created = []
         for offset, line in enumerate(lines, 1):
             name = re.sub(r"\s+", " ", PAUSE.sub(" ", line)).strip()[:40] or f"Dòng {first + offset}"
-            created.append(self.create_job(profile_id, line, name, fmt, speed, "sentence", gap, nfe,
-                                           extra={"group": group, "group_title": project, "index": first + offset,
-                                                  "created": time.time() + offset * 1e-3, **(extra or {}),
-                                                  **({} if start else {"status": "draft"})}))
+            try:
+                created.append(self.create_job(profile_id, line, name, fmt, speed, "sentence", gap, nfe,
+                                               extra={"group": group, "group_title": project, "index": first + offset,
+                                                      "created": time.time() + offset * 1e-3, **(extra or {}),
+                                                      **({} if start else {"status": "draft"})}))
+            except VoiceError as err:
+                self._voice_log(f"Bỏ qua dòng {first + offset} khi tạo dự án {group}: {err}")
+                continue
+        if not created:
+            raise VoiceError("Không tạo được dòng hợp lệ nào trong văn bản.")
         self.wake.set()
         return {"group": group, "title": project, "jobs": created}
 
     def start_group(self, group, settings=None):
-        """Bấm "Tạo giọng nói" trong dự án: mọi dòng Sẵn sàng / Lỗi chạy (dùng cài đặt mới nhất nếu có)."""
+        """Bấm "Tạo giọng nói" trong dự án: bỏ qua dòng đã hoàn thành có tệp hợp lệ, chỉ chạy dòng sẵn sàng / lỗi."""
         settings = settings or {}
         count = 0
         for job in self.jobs():
-            if job.get("group") == group and job["status"] in ("draft", "error"):
+            if job.get("group") != group:
+                continue
+            folder = self.jobs_dir / job["id"]
+            if job["status"] == "done":
+                out_name = str(job.get("output") or "")
+                out_path = folder / out_name
+                if out_name and out_path.is_file() and out_path.stat().st_size >= 256:
+                    continue  # đã hoàn thành và file còn nguyên vẹn -> giữ nguyên (resume)
+                # File output bị mất/rỗng: xếp chạy lại sạch sẽ
+                job["status"] = "error"
+            if job["status"] in ("draft", "error"):
                 fields = {"status": "waiting", "error": "", "note": ""}
+                new_profile = job.get("profile")
+                new_speed = job.get("speed")
+                new_format = job.get("format")
+                new_nfe = job.get("nfe")
                 if settings.get("profile"):
                     profile = self.profile(settings["profile"])
+                    new_profile = profile["id"]
                     fields.update(profile=profile["id"], profile_name=profile["name"])
                 if settings.get("speed"):
-                    fields["speed"] = max(.6, min(1.6, float(settings["speed"])))
+                    new_speed = max(.6, min(1.6, float(settings["speed"])))
+                    fields["speed"] = new_speed
                 if settings.get("format") in ("mp3", "wav"):
-                    fields["format"] = settings["format"]
+                    new_format = settings["format"]
+                    fields["format"] = new_format
                 if settings.get("gap") is not None:
                     fields["gap"] = max(0.0, min(3.0, float(settings["gap"])))
                 if settings.get("nfe"):
-                    fields["nfe"] = max(8, min(64, int(settings["nfe"])))
+                    new_nfe = max(8, min(64, int(settings["nfe"])))
+                    fields["nfe"] = new_nfe
                 for key in ("music", "music_volume", "normalize"):
                     if key in settings:
                         fields[key] = settings[key]
+                voice_changed = (
+                    new_profile != job.get("profile")
+                    or new_speed != job.get("speed")
+                    or new_nfe != job.get("nfe")
+                    or new_format != job.get("format")
+                )
+                if voice_changed:
+                    chunks = [dict(c, done=False) for c in job.get("chunks") or []]
+                    fields["chunks"] = chunks
+                    fields["output"] = ""
+                    fields["seconds"] = 0
+                    for stale in folder.glob("chunk_*.wav"):
+                        stale.unlink(missing_ok=True)
                 self.update_job(job["id"], **fields)
                 count += 1
         if not count:
@@ -1043,38 +1131,99 @@ class VoiceStudio:
         for file in folder.glob("*.*"):
             if file.name != "job.json":
                 file.unlink(missing_ok=True)
-        job.update(chunks=chunks, status="draft" if job.get("group") else "waiting", error="", note="", output="", seconds=0,
-                   updated=time.time())
+        job.update(chunks=chunks, raw_text=str(text or ""), status="draft" if job.get("group") else "waiting",
+                   error="", note="", output="", seconds=0, updated=time.time())
         if name is not None and str(name).strip():
             job["title"] = re.sub(r"\s+", " ", str(name)).strip()[:60]
         self.save_job(job)
         self.wake.set()
         return self.public(job)
 
+    def save_group(self, group, target_root):
+        """Xuất toàn bộ dự án ra thư mục `<slug>_<group>_<mã>/` gồm `001_<slug>.mp3` và `voice_manifest.json`."""
+        if not re.fullmatch(r"[a-f0-9]{12}", str(group or "")):
+            raise VoiceError("Dự án không hợp lệ.")
+        all_jobs = sorted((j for j in self.jobs() if j.get("group") == group),
+                          key=lambda j: (j.get("index", 0), j.get("created", 0), j["id"]))
+        if not all_jobs:
+            raise VoiceError("Không tìm thấy dự án.")
+        if any(j.get("status") in ("waiting", "running") for j in all_jobs):
+            raise VoiceError("Dự án vẫn còn dòng đang chờ hoặc đang chạy; đợi hoàn thành trước khi xuất.")
+        done_jobs = [j for j in all_jobs if j.get("status") == "done" and j.get("output")]
+        if not done_jobs:
+            raise VoiceError("Dự án chưa có file nào xong.")
+        root_dir = Path(target_root)
+        root_dir.mkdir(parents=True, exist_ok=True)
+        base_slug = voice_slug(all_jobs[0].get("group_title") or "du-an", fallback="du-an")
+        stamp = time.strftime("%y%m%d-%H%M%S")
+        out_dir = root_dir / f"{base_slug}_{group[:6]}_{stamp}"
+        suffix = 2
+        while out_dir.exists():
+            out_dir = root_dir / f"{base_slug}_{group[:6]}_{stamp}_{suffix}"
+            suffix += 1
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        manifest = []
+        seen = set()
+        for job in all_jobs:
+            idx = int(job.get("index") or 0)
+            raw_text = str(job.get("raw_text") if job.get("raw_text") is not None else " ".join(c["text"] for c in job.get("chunks") or []))
+            status = job.get("status") or ""
+            filename = None
+            src_name = str(job.get("output") or "")
+            src_file = self.jobs_dir / job["id"] / src_name if src_name else None
+            if status == "done" and src_file is not None and src_file.is_file() and src_file.stat().st_size >= 256:
+                cand_name = line_filename(job)
+                stem, ext = Path(cand_name).stem, Path(cand_name).suffix
+                n = 2
+                while cand_name.lower() in seen:
+                    cand_name = f"{stem}_{n}{ext}"
+                    n += 1
+                seen.add(cand_name.lower())
+                shutil.copy2(src_file, out_dir / cand_name)
+                filename = cand_name
+            entry = {
+                "index": idx,
+                "text": raw_text,
+                "filename": filename,
+                "duration": round(float(job.get("seconds") or 0), 2),
+                "status": status if filename else ("error" if status == "done" else status),
+            }
+            if job.get("error"):
+                entry["error"] = str(job["error"])
+            manifest.append(entry)
+        (out_dir / "voice_manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return out_dir
+
     def export_group(self, group):
-        """Zip mọi file đã xong của một dự án: 001_ten.mp3, 002_… (tránh trùng tên giữa các dự án hoặc dòng trùng tên)."""
+        """Zip mọi file đã xong của một dự án: 001_<slug>.mp3, 002_… (tránh trùng tên giữa các dự án hoặc dòng trùng tên)."""
         import zipfile
         if not re.fullmatch(r"[a-f0-9]{12}", str(group or "")):
             raise VoiceError("Dự án không hợp lệ.")
-        jobs = sorted((j for j in self.jobs() if j.get("group") == group and j["status"] == "done" and j.get("output")),
-                      key=lambda j: (j.get("index", 0), j.get("created", 0), j["id"]))
+        all_jobs = sorted((j for j in self.jobs() if j.get("group") == group),
+                          key=lambda j: (j.get("index", 0), j.get("created", 0), j["id"]))
+        if any(j.get("status") in ("waiting", "running") for j in all_jobs):
+            raise VoiceError("Dự án vẫn còn dòng đang chờ hoặc đang chạy; đợi hoàn thành trước khi xuất.")
+        jobs = [j for j in all_jobs if j.get("status") == "done" and j.get("output")]
         if not jobs:
             raise VoiceError("Dự án chưa có file nào xong.")
         target = self.root / "exports"
         target.mkdir(exist_ok=True)
-        title = re.sub(r"[^\w\- ]+", "", jobs[0].get("group_title") or "du-an", flags=re.UNICODE).strip()[:50] or "du-an"
+        title = voice_slug(jobs[0].get("group_title") or "du-an", fallback="du-an")
         path = target / f"{title}_{group[:6]}.zip"
         seen = set()
         with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
             for job in jobs:
                 file = self.jobs_dir / job["id"] / job["output"]
                 if file.is_file():
-                    name = re.sub(r"[^\w\- ]+", "", job["title"], flags=re.UNICODE).strip()[:40] or "dong"
-                    stem = f"{job.get('index', 0):03d}_{name}"
-                    arcname = f"{stem}{file.suffix}"
+                    arcname = line_filename(job)
+                    stem, ext = Path(arcname).stem, Path(arcname).suffix
                     suffix_num = 2
                     while arcname.lower() in seen:
-                        arcname = f"{stem}_{suffix_num}{file.suffix}"
+                        arcname = f"{stem}_{suffix_num}{ext}"
                         suffix_num += 1
                     seen.add(arcname.lower())
                     z.write(file, arcname)
@@ -1186,59 +1335,95 @@ class VoiceStudio:
         ref = self.profiles_dir / profile["id"] / "ref.wav"
         folder = self.jobs_dir / job_id
         self.current = job_id
+        retries = LINE_RETRIES if job.get("group") else 0
+        delays = tuple(self.retry_delays) or (0,)
         try:
             if not (profile.get("ref_text") or "").strip():
                 self.update_job(job_id, note="Đang nhận dạng lời mẫu (chỉ lần đầu)…")
                 profile = dict(profile, ref_text=self.ensure_ref_text(profile))
-            todo = [index for index, chunk in enumerate(job["chunks"])
-                    if not (chunk.get("done") and (folder / f"chunk_{index:04d}.wav").is_file())]
-            total = len(job["chunks"])
-            failed = []
 
-            def read(index):
-                if failed or self.load_job(job_id)["status"] != "running":
-                    return  # đoạn khác lỗi hoặc người dùng bấm dừng
-                out = folder / f"chunk_{index:04d}.wav"
-                try:
-                    self.synth(ref, profile.get("ref_text", ""), job["chunks"][index]["text"], out, job["speed"],
-                               nfe=job.get("nfe"), seed=job.get("seed"))
-                except VoiceError as error:
-                    failed.append((index, error))
+            last_error = None
+            for attempt in range(retries + 1):
+                if attempt:
+                    wait_s = delays[min(attempt - 1, len(delays) - 1)]
+                    self._voice_log(f"Thử lại dòng {job_id} lần {attempt}/{retries} sau {wait_s}s ({last_error})")
+                    self.update_job(job_id, note=f"Lỗi tạm thời — thử lại lần {attempt}/{retries}…")
+                    if wait_s > 0:
+                        time.sleep(wait_s)
+                    if self.load_job(job_id)["status"] != "running":
+                        return
+
+                cur_job = self.load_job(job_id)
+                todo = [
+                    index for index, chunk in enumerate(cur_job["chunks"])
+                    if not (
+                        chunk.get("done")
+                        and (folder / f"chunk_{index:04d}.wav").is_file()
+                        and (folder / f"chunk_{index:04d}.wav").stat().st_size >= 256
+                    )
+                ]
+                total = len(cur_job["chunks"])
+                failed = []
+
+                def read(index):
+                    if failed or self.load_job(job_id)["status"] != "running":
+                        return  # đoạn khác lỗi hoặc người dùng bấm dừng
+                    out = folder / f"chunk_{index:04d}.wav"
+                    try:
+                        self.synth(ref, profile.get("ref_text", ""), cur_job["chunks"][index]["text"], out, cur_job["speed"],
+                                   nfe=cur_job.get("nfe"), seed=cur_job.get("seed"))
+                        if not out.is_file() or out.stat().st_size < 256:
+                            raise VoiceError("File âm thanh đoạn tạo ra bị rỗng.")
+                    except VoiceError as error:
+                        failed.append((index, error))
+                        return
+                    with self.lock:
+                        fresh = self.load_job(job_id)
+                        fresh["chunks"][index]["done"] = True
+                        done = sum(1 for c in fresh["chunks"] if c.get("done"))
+                        fresh.update(updated=time.time(), note=f"Đang đọc {done}/{total} đoạn"
+                                     + (f" · {workers} luồng song song" if workers > 1 else ""))
+                        self.save_job(fresh)
+
+                workers = max(1, min(self.parallel(), len(todo)))
+                if todo:
+                    self.update_job(job_id, note=f"Đang đọc {total - len(todo)}/{total} đoạn"
+                                    + (f" · {workers} luồng song song" if workers > 1 else ""))
+                if workers == 1:
+                    for index in todo:
+                        read(index)
+                        if failed:
+                            break
+                else:
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        list(pool.map(read, todo))
+                if failed:
+                    index, error = min(failed, key=lambda item: item[0])
+                    last_error = f"Đoạn {index + 1}: {error}"
+                    self._voice_log(f"Lỗi job {job_id} (attempt {attempt + 1}/{retries + 1}): {last_error}")
+                    if attempt < retries:
+                        continue
+                    self.update_job(job_id, status="error", error=last_error, note="")
                     return
-                with self.lock:
-                    fresh = self.load_job(job_id)
-                    fresh["chunks"][index]["done"] = True
-                    done = sum(1 for c in fresh["chunks"] if c.get("done"))
-                    fresh.update(updated=time.time(), note=f"Đang đọc {done}/{total} đoạn"
-                                 + (f" · {workers} luồng song song" if workers > 1 else ""))
-                    self.save_job(fresh)
-
-            workers = max(1, min(self.parallel(), len(todo)))
-            if todo:
-                self.update_job(job_id, note=f"Đang đọc {total - len(todo)}/{total} đoạn"
-                                + (f" · {workers} luồng song song" if workers > 1 else ""))
-            if workers == 1:
-                for index in todo:
-                    read(index)
-                    if failed:
-                        break
-            else:
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    list(pool.map(read, todo))
-            if failed:
-                index, error = min(failed, key=lambda item: item[0])
-                self.update_job(job_id, status="error", error=f"Đoạn {index + 1}: {error}", note="")
+                if self.load_job(job_id)["status"] != "running":
+                    return
+                self.update_job(job_id, note="Đang ghép và xuất file…")
+                try:
+                    with self.merge_lock:  # ghép bằng ffmpeg lần lượt (last_quiet dùng chung)
+                        self.last_quiet = []
+                        output, seconds = self.merge(job_id)
+                        quiet = self.last_quiet
+                except VoiceError as merge_err:
+                    last_error = str(merge_err)
+                    self._voice_log(f"Lỗi ghép job {job_id} (attempt {attempt + 1}/{retries + 1}): {last_error}")
+                    if attempt < retries:
+                        continue
+                    self.update_job(job_id, status="error", error=last_error[:400], note="")
+                    return
+                self.update_job(job_id, status="done", output=output, seconds=seconds,
+                                note=(f"Cảnh báo: đoạn {', '.join(map(str, quiet[:10]))} gần như không có tiếng — thử giọng mẫu "
+                                      "rõ hơn / có lời mẫu, rồi bấm Tạo lại." if quiet else ""))
                 return
-            if self.load_job(job_id)["status"] != "running":
-                return
-            self.update_job(job_id, note="Đang ghép và xuất file…")
-            with self.merge_lock:  # ghép bằng ffmpeg lần lượt (last_quiet dùng chung)
-                self.last_quiet = []
-                output, seconds = self.merge(job_id)
-                quiet = self.last_quiet
-            self.update_job(job_id, status="done", output=output, seconds=seconds,
-                            note=(f"Cảnh báo: đoạn {', '.join(map(str, quiet[:10]))} gần như không có tiếng — thử giọng mẫu "
-                                  "rõ hơn / có lời mẫu, rồi bấm Tạo lại." if quiet else ""))
         finally:
             self.current = None
 
@@ -1246,6 +1431,10 @@ class VoiceStudio:
         job = self.load_job(job_id)
         folder = self.jobs_dir / job_id
         cache = {}
+
+        def concat_line(path):
+            escaped = Path(path).name.replace("'", "'\\''")
+            return f"file '{escaped}'"
 
         def silence(seconds):
             key = f"{round(seconds, 2):.2f}"
@@ -1265,7 +1454,7 @@ class VoiceStudio:
             norm = folder / f"norm_{index:04d}.wav"
             result = video.run([video.ffmpeg(), "-v", "error", "-y", "-i", str(source), "-af", f"aresample={SAMPLE_RATE}",
                                 "-ac", "1", "-c:a", "pcm_s16le", str(norm)], 300)
-            if result.returncode != 0 or not norm.is_file():
+            if result.returncode != 0 or not norm.is_file() or norm.stat().st_size < 64:
                 raise VoiceError(f"Đoạn {index + 1}: file âm thanh hỏng ({(result.stderr or '').strip()[-200:]}).")
             if peak_db(norm) < -45:
                 quiet.append(index + 1)
@@ -1275,15 +1464,15 @@ class VoiceStudio:
                                  "-ac", "1", "-c:a", "pcm_s16le", str(trimmed)], 300)
                 if cut.returncode == 0 and trimmed.is_file() and audio_seconds(trimmed) >= 0.2:
                     norm = trimmed
-            lines.append(f"file '{norm.as_posix()}'")
+            lines.append(concat_line(norm))
             pause = chunk.get("pause")
             seconds = pause if pause is not None else (gap if index < len(job["chunks"]) - 1 else 0)
             if seconds > 0.01:
-                lines.append(f"file '{silence(seconds).as_posix()}'")
+                lines.append(concat_line(silence(seconds)))
         listing = folder / "concat.txt"
         listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
         safe = re.sub(r"[^\w\- ]+", "", job["title"], flags=re.UNICODE).strip()[:50] or "voice"
-        name = f"{safe}.{job['format']}"
+        name = line_filename(job) if job.get("group") else f"{safe}.{job['format']}"
         codec = ["-c:a", "libmp3lame", "-b:a", "192k"] if job["format"] == "mp3" else ["-c:a", "pcm_s16le"]
         voice_only = folder / "_voice.wav"
         result = video.run([video.ffmpeg(), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-ar",

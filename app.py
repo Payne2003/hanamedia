@@ -1610,8 +1610,24 @@ class Handler(BaseHTTPRequestHandler):
         voice = self.server.voice
         try:
             if path == "/api/voice/status":
-                return self.reply({"status": voice.status(), "profiles": voice.profiles(),
-                                   "jobs": [voice.public(j) for j in voice.jobs()[:100]]})
+                all_jobs = voice.jobs()
+                open_groups = []
+                for j in all_jobs:
+                    g = j.get("group")
+                    if g and g not in open_groups:
+                        open_groups.append(g)
+                    if len(open_groups) >= 20:
+                        break
+                kept = []
+                standalone_count = 0
+                open_set = set(open_groups)
+                for j in all_jobs:
+                    if j.get("group") in open_set:
+                        kept.append(voice.public(j))
+                    elif not j.get("group") and standalone_count < 100:
+                        kept.append(voice.public(j))
+                        standalone_count += 1
+                return self.reply({"status": voice.status(), "profiles": voice.profiles(), "jobs": kept})
             if path == "/api/voice/install":
                 return self.reply({"status": voice.install()})
             if path == "/api/voice/config":
@@ -1625,6 +1641,13 @@ class Handler(BaseHTTPRequestHandler):
                 voice.delete_profile(str(body.get("id")))
                 return self.reply({"ok": True})
             if path == "/api/voice/create":
+                if body.get("split") == "line":
+                    return self.reply({"ok": True, **voice.create_batch(
+                        str(body.get("profile")), body.get("text"), body.get("title"), body.get("format"),
+                        body.get("speed") or 1.0, body.get("gap"), body.get("nfe"),
+                        str(body.get("group") or "") or None, body.get("start") is not False,
+                        extra=audio_extra(body),
+                    )})
                 return self.reply({"job": voice.create_job(str(body.get("profile")), body.get("text"), body.get("title"),
                                                           body.get("format"), body.get("speed") or 1.0, body.get("split"),
                                                           body.get("gap"), body.get("nfe"), extra=audio_extra(body))})
@@ -1646,8 +1669,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/voice/edit":
                 return self.reply({"job": voice.edit(str(body.get("id")), body.get("text"), body.get("name"))})
             if path == "/api/voice/normalize":
-                from runner.voice import normalize_vi
-                return self.reply({"text": normalize_vi(str(body.get("text") or "")[:200_000])})
+                from runner.voice import MAX_TEXT, normalize_vi
+                raw_text = str(body.get("text") or "")
+                if len(raw_text) > MAX_TEXT:
+                    raise VoiceError(f"Văn bản dài quá {MAX_TEXT:,} ký tự ({len(raw_text):,}). Hãy chia nhỏ trước khi chuẩn hóa.".replace(",", "."))
+                return self.reply({"text": normalize_vi(raw_text)})
             if path == "/api/voice/retry":
                 return self.reply({"job": voice.retry(str(body.get("id")), bool(body.get("again")))})
             if path == "/api/voice/cancel":
@@ -1661,11 +1687,12 @@ class Handler(BaseHTTPRequestHandler):
                 projects, voices = voice.delete_old(int(body.get("days") or 0) if body.get("days") is not None else 7)
                 return self.reply({"ok": True, "projects": projects, "voices": voices})
             if path == "/api/voice/save":
-                # Lưu file vào Downloads/HanaMedia Voice rồi mở thư mục, chọn sẵn file (cửa sổ app không tải link được).
+                # Lưu dự án ra thư mục Downloads/HanaMedia Voice/<dự-án>/ (gồm 001_<slug>.mp3 + voice_manifest.json).
                 if body.get("group"):
-                    source = voice.export_group(str(body.get("group")))
-                else:
-                    source = voice.output_file(str(body.get("id")))
+                    target = voice.save_group(str(body.get("group")), downloads_folder() / "HanaMedia Voice")
+                    open_folder(target)
+                    return self.reply({"ok": True, "path": str(target)})
+                source = voice.output_file(str(body.get("id")))
                 target_dir = downloads_folder() / "HanaMedia Voice"
                 target_dir.mkdir(parents=True, exist_ok=True)
                 target, n = target_dir / source.name, 2
