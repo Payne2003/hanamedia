@@ -91,7 +91,7 @@ def write_cuts(target, cuts):
     return len(values)
 
 
-def send(folder, video, cuts=None, duration=None, pack=False, stop=None, status=lambda text: None, keep=None):
+def send(folder, video, cuts=None, duration=None, pack=False, stop=None, status=lambda text: None, keep=None, precomputed=None):
     """Chép video vào input/ (tên chuẩn của workflow). cuts: danh sách giây đổi cảnh (None = để Claude tự dò).
     pack=True (cần cuts + duration): làm thêm input/<ten>_pack/ (tờ ảnh, shots, motion) cho Claude / Codex dùng luôn."""
     source = Path(video)
@@ -123,7 +123,7 @@ def send(folder, video, cuts=None, duration=None, pack=False, stop=None, status=
     packed = None
     pack_dir = root / "input" / f"{name}_pack"
     if pack and cuts is not None and duration:
-        packed = build_pack(target, pack_dir, cuts, float(duration), stop, status)
+        packed = build_pack(target, pack_dir, cuts, float(duration), stop, status, precomputed=precomputed)
     elif pack_dir.exists():
         shutil.rmtree(pack_dir, ignore_errors=True)
     return {"name": name, "video": str(target), "cuts": count, "folder": str(root), "pack": packed}
@@ -425,7 +425,7 @@ def group_shots(shots):
     return out
 
 
-def build_pack(source, target, cuts, duration, stop=None, status=lambda text: None):
+def build_pack(source, target, cuts, duration, stop=None, status=lambda text: None, precomputed=None):
     """Gói dữ liệu máy đo sẵn cho Claude / Codex (máy khách không cần Python, opencv):
     shots.txt (cảnh · đầu · cuối · dài), allcuts.txt, sheets/sNN.jpg + sheets.txt (vị trí từng cảnh trên tờ ảnh),
     frames.txt / frames.json (số cảnh + giây THẬT của từng ảnh), frame_pts.json, REVIEW.md (cách xin xem kỹ cảnh khó),
@@ -433,6 +433,8 @@ def build_pack(source, target, cuts, duration, stop=None, status=lambda text: No
 
     Khung hình lấy theo mốc hiển thị THẬT của từng khung (runner/frames.py), không theo "giây danh nghĩa": mỗi cảnh tối đa 3
     khung khác nhau theo thứ tự thời gian, đều nằm trong cảnh; cảnh chỉ có 1–2 khung thì ghi đúng số khung có được."""
+    import concurrent.futures
+    import os
     from . import frames as framelib
     from . import scene_review
     from . import video_tools as video
@@ -449,18 +451,23 @@ def build_pack(source, target, cuts, duration, stop=None, status=lambda text: No
                                       encoding="utf-8", newline="\n")
     (target / "groups.json").write_text(json.dumps(group_shots(shots), ensure_ascii=False, indent=1), encoding="utf-8",
                                         newline="\n")
-    status("Đọc mốc thời gian từng khung hình…")
-    times = framelib.frame_pts(source, stop)
+    pre_scores, pre_times = (precomputed if isinstance(precomputed, tuple) and len(precomputed) == 2 else (None, None))
+    if pre_times:
+        times = sorted(float(t) for t in pre_times if float(t) >= 0)
+    else:
+        status("Đọc mốc thời gian từng khung hình…")
+        times = framelib.frame_pts(source, stop)
     if times:
         scene_review.write_json(target / scene_review.PTS_FILE, {"video": scene_review.video_signature(source), "times": times})
+
     index = []
     frame_rows = []   # mỗi cảnh: các khung thật đã chọn
     total = len(shots)
+    shot_plans = []
+    extract_jobs = []
     for number, (start, end) in enumerate(shots):
         if stop is not None and stop.is_set():
             raise BridgeError("Đã dừng.")
-        if number % 20 == 0:
-            status(f"Trích khung hình cảnh {number + 1}/{total}…")
         if times:
             moments = framelib.pick_overview(times, start, end)
             valid = len(framelib.scene_frames_in(times, start, end))
@@ -468,12 +475,45 @@ def build_pack(source, target, cuts, duration, stop=None, status=lambda text: No
             span = max(end - start, 0.0)
             moments = sorted({round(start + span * f, 3) for f in ((.1, .5, .9) if span > .3 else (.5,))})
             valid = None
+        shot_plans.append((number, start, end, moments, valid))
+        for slot in range(3):
+            out = frames / f"{number * 3 + slot:05d}.jpg"
+            if slot < len(moments):
+                extract_jobs.append((number, slot, moments[slot], out))
+
+    extracted = {}
+    if extract_jobs:
+        workers = min(6, max(2, os.cpu_count() or 2))
+        completed_count = 0
+        total_jobs = len(extract_jobs)
+        status(f"Trích {total_jobs} khung hình cho {total} cảnh…")
+
+        def _extract_one(item):
+            number, slot, moment, out = item
+            if stop is not None and stop.is_set():
+                return number, slot, out, None
+            real = framelib.extract(source, moment, out, FRAME_W, FRAME_H)
+            if real is not None:
+                framelib.label(out, f"C{number + 1} {real:.2f}s", size=11)
+            return number, slot, out, real
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(_extract_one, job) for job in extract_jobs]
+            for fut in concurrent.futures.as_completed(futs):
+                if stop is not None and stop.is_set():
+                    raise BridgeError("Đã dừng.")
+                number, slot, out, real = fut.result()
+                extracted[(number, slot)] = real
+                completed_count += 1
+                if completed_count % 24 == 0:
+                    status(f"Trích khung hình {completed_count}/{total_jobs}…")
+
+    for number, start, end, moments, valid in shot_plans:
         row = []
         for slot in range(3):
             out = frames / f"{number * 3 + slot:05d}.jpg"
-            real = framelib.extract(source, moments[slot], out, FRAME_W, FRAME_H) if slot < len(moments) else None
+            real = extracted.get((number, slot))
             if real is not None:
-                framelib.label(out, f"C{number + 1} {real:.2f}s", size=11)
                 row.append({"time": round(real, 3), "wanted": round(moments[slot], 3),
                             "verified": bool(times) and start - framelib.EPS <= real < end - framelib.EPS})
             elif not out.exists():  # cảnh ít khung (hoặc khung không đọc được): ô đen, KHÔNG nhân bản khung khác
@@ -482,6 +522,7 @@ def build_pack(source, target, cuts, duration, stop=None, status=lambda text: No
         for item, name in zip(row, names):
             item["slot"] = name
         frame_rows.append({"scene": number + 1, "start": start, "end": end, "valid_frames": valid, "frames": row})
+
     for sheet, first in enumerate(range(0, total, SHEET_SCENES)):
         group = shots[first:first + SHEET_SCENES]
         name = f"s{sheet + 1:02d}.jpg"
@@ -513,11 +554,14 @@ def build_pack(source, target, cuts, duration, stop=None, status=lambda text: No
     (target / "frames.json").write_text(json.dumps({"source": "pts" if times else "nominal", "scenes": frame_rows},
                                                    ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
     shutil.rmtree(frames, ignore_errors=True)
-    status("Đo độ chuyển động từng cảnh…")
-    try:
-        scores, mtimes = frame_differences(source, stop)
-    except Exception:
-        scores, mtimes = [], []
+    if pre_scores is not None and pre_times is not None:
+        scores, mtimes = list(pre_scores), list(pre_times)
+    else:
+        status("Đo độ chuyển động từng cảnh…")
+        try:
+            scores, mtimes = frame_differences(source, stop)
+        except Exception:
+            scores, mtimes = [], []
     times = mtimes
     if scores and len(times) < len(scores) + 1:  # không đọc được mốc thời gian: chia đều theo thời lượng
         step = float(duration) / (len(scores) + 1)

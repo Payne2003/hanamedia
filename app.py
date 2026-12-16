@@ -184,26 +184,120 @@ class AppServer(ThreadingHTTPServer):
         import uuid
         self.notices = (self.notices + [dict(data, id=uuid.uuid4().hex[:10], kind=kind, at=time.time(), seen=False)])[-20:]
 
-    def prepare_video(self, video, auto=False, slug="wildlife", keep=None):
+    def prepare_video(self, video, auto=False, slug="wildlife", keep=None, progress=None):
         """Chép video vào input/ của thư mục HanaMedia (dọn dự án cũ), kèm điểm cắt + gói ảnh tool đo."""
         from runner import claude_bridge as bridge
         store = self.store
         folder = Path(store.setting("claude_folder") or bridge.default_folder())
-        cuts, duration = None, None
+        cuts, duration, precomputed = None, None, None
+        status_cb = progress if callable(progress) else (lambda _text: None)
         if store.setting("claude_cuts", True) is not False:
             from runner import reverse_engineer
             try:
-                shots, duration = reverse_engineer.quick_shots(Path(video))
+                status_cb("Đang phân tích điểm cắt FFmpeg…")
+                shots, duration, scores, times = reverse_engineer.quick_shots_with_metrics(Path(video))
                 cuts = [float(s["start"]) for s in shots or [] if float(s["start"]) > 0]
+                if scores is not None and times is not None:
+                    precomputed = (scores, times)
             except Exception:
                 cuts = None  # không đo được: để Claude / Codex tự dò điểm cắt
         # Gói đo sẵn (tờ ảnh, shots, motion): Codex trên máy khách không cần Python / opencv.
-        sent = bridge.send(folder, video, cuts, duration, pack=store.setting("claude_pack", True) is not False, keep=keep)
+        status_cb("Đang chép video & tạo gói khung hình…")
+        sent = bridge.send(
+            folder,
+            video,
+            cuts,
+            duration,
+            pack=store.setting("claude_pack", True) is not False,
+            status=status_cb,
+            keep=keep,
+            precomputed=precomputed,
+        )
         pack = sent.get("pack") or {}
         # báo người dùng: đã cắt cảnh xong → vào Claude / Codex phân tích (tự động thì cửa sổ đang được mở)
         self.notify("cut_done", name=sent["name"], video=Path(video).name, cuts=sent.get("cuts"),
                     scenes=pack.get("scenes"), sheets=pack.get("sheets"), auto=bool(auto))
         return sent
+
+    def get_prepare_status(self):
+        with self.prepare_lock:
+            return dict(self.prepare_state)
+
+    def start_prepare_background(self, videos, slug="wildlife", multi=False):
+        from runner import claude_bridge as bridge
+        videos = [str(v) for v in (videos or []) if str(v).strip()]
+        if not videos:
+            raise ValueError("Chưa chọn file video nào.")
+        for v in videos:
+            p = Path(v)
+            if not p.is_file():
+                raise ValueError(f"Không thấy file video: {p.name}")
+            if p.suffix.lower() not in bridge.VIDEO_TYPES:
+                raise ValueError("Workflow nhận video " + ", ".join(bridge.VIDEO_TYPES) + ".")
+        with self.prepare_lock:
+            if self.prepare_state.get("active"):
+                raise ValueError(f"Đang cắt cảnh video \"{self.prepare_state.get('video')}\". Đợi xong lượt này rồi gửi tiếp.")
+            seq = int(self.prepare_state.get("seq") or 0) + 1
+            first_name = Path(videos[0]).name
+            self.prepare_state = {
+                "active": True,
+                "seq": seq,
+                "name": bridge.short_name(first_name),
+                "video": first_name,
+                "phase": "Đang chuẩn bị…",
+                "done": 0,
+                "total": len(videos),
+                "multi": bool(multi),
+                "items": [],
+                "failed": [],
+                "error": "",
+                "sent": None,
+            }
+
+        def _worker():
+            keep = {bridge.short_name(Path(v).name) for v in videos} if multi else None
+            sent_items, failed_items = [], []
+            last_sent = None
+            err_msg = ""
+            try:
+                if multi:
+                    self.workflows.folder("universal")
+                for idx, vid in enumerate(videos):
+                    vname = Path(vid).name
+                    with self.prepare_lock:
+                        self.prepare_state["video"] = vname
+                        self.prepare_state["name"] = bridge.short_name(vname)
+                        self.prepare_state["done"] = idx
+
+                    def _on_phase(msg, cur_vid=vname):
+                        with self.prepare_lock:
+                            self.prepare_state["phase"] = str(msg or "")[:140]
+                            self.prepare_state["video"] = cur_vid
+
+                    try:
+                        res = self.prepare_video(vid, slug=slug, keep=keep, progress=_on_phase)
+                        sent_items.append(res["name"])
+                        last_sent = res
+                    except (ValueError, OSError) as exc:
+                        failed_items.append(f"{vname}: {exc}")
+                        if not multi:
+                            err_msg = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                err_msg = str(exc)
+            finally:
+                with self.prepare_lock:
+                    self.prepare_state.update({
+                        "active": False,
+                        "done": len(videos),
+                        "phase": "Hoàn tất" if not err_msg else "Lỗi",
+                        "items": sent_items,
+                        "failed": failed_items,
+                        "error": err_msg or (failed_items[0] if (failed_items and not sent_items) else ""),
+                        "sent": last_sent,
+                    })
+
+        threading.Thread(target=_worker, name="prepare-video-worker", daemon=True).start()
+        return self.get_prepare_status()
 
     def plugin_public(self):
         plugin = content.PLUGIN
@@ -246,6 +340,9 @@ class AppServer(ThreadingHTTPServer):
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.secret = secrets.token_urlsafe(32)
         self.folder_lock = threading.Lock()
+        self.prepare_lock = threading.Lock()
+        self.prepare_state = {"active": False, "seq": 0, "name": "", "video": "", "phase": "", "done": 0,
+                              "total": 0, "multi": False, "items": [], "failed": [], "error": "", "sent": None}
         self._stop = threading.Event()
         if store.setting("gemini_api_key"):  # Chế độ Gemini API đã bỏ: không giữ khóa API cũ trên máy.
             store.save_setting("gemini_api_key", "")
@@ -1739,6 +1836,7 @@ class Handler(BaseHTTPRequestHandler):
                     "autorun": False,  # đã bỏ chế độ tự chạy: người dùng tự mở từng đoạn chat và chạy từng dự án
                     "engine": store.setting("claude_engine") or "auto", "window": store.setting("claude_window", True) is not False, "chat": store.setting("claude_chat", True) is not False, "engines": self.server.workflows.engines(),
                     "queue": self.server.autorun.status(),
+                    "prepare": self.server.get_prepare_status(),
                     "notices": [n for n in self.server.notices if not n["seen"]][-3:],
                     "review_required": self.server.skills.review_required(),
                     "results": bridge.results(folder, imported) if exists else []}
@@ -1806,6 +1904,9 @@ class Handler(BaseHTTPRequestHandler):
             videos = [str(v) for v in (body.get("paths") or [])][:100] or self.pick_videos()
             if not videos:
                 return self.reply(dict(status(), sent=None))
+            if body.get("background"):
+                prep = self.server.start_prepare_background(videos, slug="universal", multi=True)
+                return self.reply(dict(status(), accepted=True, prepare=prep))
             self.server.workflows.folder("universal")
             keep = {bridge.short_name(Path(v).name) for v in videos}
             sent, failed = [], []
@@ -1822,6 +1923,9 @@ class Handler(BaseHTTPRequestHandler):
             slug = str(body.get("workflow") or "wildlife")
             if not self.can_workflow(slug):
                 slug = "wildlife"  # workflow riêng: máy Super Admin, hoặc tài khoản có quyền Thoại phim / Universal
+            if body.get("background"):
+                prep = self.server.start_prepare_background([video], slug=slug, multi=False)
+                return self.reply(dict(status(), accepted=True, prepare=prep))
             sent = self.server.prepare_video(video, slug=slug)  # trước status(): để thông báo "cắt xong" có ngay
             return self.reply(dict(status(), sent=sent))
         if path == "/api/claude/notice-seen":
