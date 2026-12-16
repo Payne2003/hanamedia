@@ -411,7 +411,7 @@ class Updater:
             self.launcher(installer)
             self.log("Đã chạy bộ cài; tắt app để bộ cài chép đè.")
             if self.exit_app:
-                self.sleep(0.2)  # tắt nhanh trước khi bộ cài chạm vào thư mục _internal
+                self.sleep(0.05)  # tắt ngay trước khi bộ cài kiểm tra tiến trình đang mở
                 self.exit_app()
         except Exception as error:  # noqa: BLE001
             self.log(f"Cập nhật lỗi: {type(error).__name__}: {str(error)[:300]}")
@@ -431,7 +431,8 @@ class Updater:
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         setup_log = self.log_file.parent / "update-setup.log"
         subprocess.Popen([str(installer), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
-                          "/RELAUNCH=1", f"/LOG={setup_log}"], creationflags=flags, close_fds=True)
+                          "/FORCECLOSEAPPLICATIONS", "/RELAUNCH=1", f"/LOG={setup_log}"],
+                         creationflags=flags, close_fds=True)
 
     def release_page(self):
         return f"https://github.com/{self.repo}/releases/latest"

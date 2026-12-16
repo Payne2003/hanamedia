@@ -511,6 +511,9 @@ class AppServer(ThreadingHTTPServer):
     def exit_for_update(self):
         """Bộ cài đã chạy: đóng Chrome & worker của tool rồi tắt app để bộ cài chép đè (bộ cài tự mở lại app)."""
         self._stop.set()
+        watchdog = threading.Timer(2.5, os._exit, args=(0,))
+        watchdog.daemon = True
+        watchdog.start()
         for close in (self.engine.close_browsers, self.gemini_web.close, self.chatgpt_web.close,
                       getattr(getattr(self, "veo", None), "pause", None),
                       getattr(getattr(self, "voice", None), "stop_worker", None)):

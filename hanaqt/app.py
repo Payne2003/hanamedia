@@ -592,6 +592,11 @@ class MainWindow(QMainWindow):
         run_async(lambda: self.api.post("/api/update/install", {}), lambda _r: self.refresh(), lambda e: self.toast(e, True))
 
     def closeEvent(self, event):
+        if (self.state or {}).get("update", {}).get("phase") == "installing":
+            self.timer.stop()
+            self.feature_timer.stop()
+            event.accept()
+            return
         running = sum((self.state or {}).get("totals", {}).get(k, 0) for k in ("running",))
         text = f"Tắt {DISPLAY_NAME}?" + (" Tác vụ đang chạy sẽ dừng; tác vụ đã gửi cần kiểm tra lại trên Muse." if running else "")
         if QMessageBox.question(self, "Tắt", text) != QMessageBox.Yes:

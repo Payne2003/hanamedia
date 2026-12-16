@@ -338,3 +338,21 @@ class FallbackTests(UpdaterTests):
         self.assertTrue(updates_dir.is_dir())
         self.assertEqual(_tag_from_url(f"{BASE}/tag/{tag}/?from=latest#notes"), tag)
         self.assertEqual(_tag_from_url("https://github.com/Payne2003/hanamedia/releases"), "")
+
+    def test_installer_force_close_and_inno_setup_wait(self):
+        from unittest import mock
+
+        u = self.make()
+        installer = self.root / "updates" / "HanaMedia-Setup-1.1.60.exe"
+        with mock.patch("runner.updater.subprocess.Popen") as popen:
+            u.launch_installer(installer)
+        cmd = popen.call_args.args[0]
+        for flag in ("/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+                     "/FORCECLOSEAPPLICATIONS", "/RELAUNCH=1"):
+            self.assertIn(flag, cmd)
+
+        iss = (Path(__file__).resolve().parent.parent / "packaging" / "HanaMedia.iss").read_text(encoding="utf-8")
+        self.assertIn("CloseApplications=force", iss)
+        self.assertIn("function PrepareToInstall", iss)
+        self.assertIn("taskkill.exe", iss)
+        self.assertIn("HanaMedia.exe", iss)
