@@ -157,9 +157,23 @@ class SkillHTTPTests(unittest.TestCase):
         self.thread.start()
 
     def tearDown(self):
+        stop_ev = getattr(self.server, "_stop", None)
+        if stop_ev is not None:
+            stop_ev.set()
+        for svc_name, method in (("automation", "shutdown"), ("veo", "stop"), ("autorun", "stop"), ("voice", "stop")):
+            svc = getattr(self.server, svc_name, None)
+            fn = getattr(svc, method, None) if svc is not None else None
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
         self.server.shutdown()
         self.server.server_close()
-        self.thread.join()
+        self.thread.join(timeout=5)
+        refresh_t = getattr(self.server, "_skill_refresh_thread", None)
+        if refresh_t is not None:
+            refresh_t.join(timeout=5)
         self.role_patch.stop()
         self.patch.stop()
         self.temp.cleanup()
