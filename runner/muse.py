@@ -1994,15 +1994,49 @@ const quotaText = [...document.querySelectorAll('[role="alert"],[role="dialog"],
 return [alerts, reply, quotaText, null];
 """
 
+    WAIT_STALL_REFRESH_SECONDS = 90.0
+
     def wait_for_card(self, marker, before, timeout):
         """Chờ video MỚI nằm sau prompt có mã tác vụ này. Trên Playwright dùng Event-Driven Push (MutationObserver + Network) 0ms."""
         until = time.monotonic() + timeout
         new_card = None
         seen_url = None
         last_reply, reply_since, answered = None, time.monotonic(), 0
+        last_refresh = time.monotonic()
         is_pw = self._is_playwright_driver()
         has_net_tracker = is_pw and hasattr(self.driver, "new_page_media_urls")
         before_list = list(before)
+
+        def _maybe_refresh_stalled():
+            nonlocal last_refresh, reply_since
+            now = time.monotonic()
+            stall_limit = max(5.0, float(self.WAIT_STALL_REFRESH_SECONDS))
+            if now - reply_since < stall_limit or now - last_refresh < stall_limit:
+                return False
+            if not hasattr(self.driver, "refresh"):
+                return False
+            try:
+                cur_url = str(getattr(self.driver, "current_url", "") or "")
+            except Exception:
+                cur_url = ""
+            if "/c/" not in cur_url and "/chat/" not in cur_url:
+                return False
+            try:
+                if self.named("button", {"Dừng", "Stop"}):
+                    return False
+            except Exception:
+                pass
+            last_refresh = now
+            reply_since = now
+            self.phase("Muse phản hồi chậm; tự tải lại trang để kiểm tra video")
+            try:
+                if hasattr(self.driver, "mark_page_media_baseline"):
+                    self.driver.mark_page_media_baseline()
+                self.driver.refresh()
+            except Exception:
+                return False
+            return True
+
         while time.monotonic() < until:
             try:  # báo địa chỉ cuộc trò chuyện (đổi sau khi gửi) để Chrome có tắt ngang vẫn mở lại lấy được video
                 url = self.driver.current_url
@@ -2047,6 +2081,8 @@ return [alerts, reply, quotaText, null];
                             answered += 1
                             self.phase(f"Muse hỏi lại — tool đã tự trả lời đồng ý (lần {answered}), Muse tạo tiếp")
                             last_reply, reply_since = None, time.monotonic()
+                    else:
+                        _maybe_refresh_stalled()
                     # Event-Driven Push: thức dậy ngay (<16ms) khi DOM biến đổi hoặc gói tin .mp4 vừa về trình duyệt.
                     self._wait_push(1.0)
                     continue
@@ -2082,6 +2118,8 @@ return [alerts, reply, quotaText, null];
                     answered += 1
                     self.phase(f"Muse hỏi lại — tool đã tự trả lời đồng ý (lần {answered}), Muse tạo tiếp")
                     last_reply, reply_since = None, time.monotonic()
+            else:
+                _maybe_refresh_stalled()
             time.sleep(0.5)
         if not new_card:
             self.write_video_debug()
@@ -2532,7 +2570,82 @@ return null;
             self._wait_push(0.06)
         return None
 
+    DOWNLOAD_RETRY_WAIT = 10.0
+    DOWNLOAD_MAX_CYCLES = 12
+
+    def _reload_and_relocate_card(self, marker, fallback_card, timeout_s=10.0):
+        self.phase("Đang tải lại trang Muse để thử tải lại video")
+        if hasattr(self.driver, "clear_page_media_urls"):
+            try:
+                self.driver.clear_page_media_urls()
+            except Exception:
+                pass
+        if hasattr(self.driver, "mark_page_media_baseline"):
+            try:
+                self.driver.mark_page_media_baseline()
+            except Exception:
+                pass
+        if hasattr(self.driver, "refresh"):
+            try:
+                self.driver.refresh()
+            except Exception:
+                pass
+        relocate_wait = max(0.05, float(timeout_s))
+        if marker and hasattr(self, "find_in_history"):
+            try:
+                self.find_in_history(marker, timeout=relocate_wait)
+            except Exception:
+                pass
+        deadline = time.monotonic() + relocate_wait
+        while time.monotonic() < deadline:
+            if marker:
+                for candidate in self.video_cards():
+                    try:
+                        if self.driver.execute_script(self.JS_IN_SEGMENT, candidate, marker):
+                            return candidate
+                    except Exception:
+                        continue
+            else:
+                cards = self.video_cards()
+                if cards:
+                    return cards[-1]
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            time.sleep(min(0.25, rem))
+        return self.relocate_card(marker, fallback_card) if marker else fallback_card
+
     def download_card(self, new_card, files_before, automatic=True, marker=None):
+        if not automatic:
+            return self._download_card_once(new_card, files_before, automatic=False, marker=marker, wait_timeout=1200.0)
+        max_cycles = max(1, int(self.DOWNLOAD_MAX_CYCLES))
+        retry_wait = max(0.0, float(self.DOWNLOAD_RETRY_WAIT))
+        card = new_card
+        for cycle in range(1, max_cycles + 1):
+            cycle_start = time.monotonic()
+            try:
+                return self._download_card_once(
+                    card,
+                    files_before,
+                    automatic=True,
+                    marker=marker,
+                    wait_timeout=max(0.05, retry_wait),
+                )
+            except MuseFailure as error:
+                if not error.pending or cycle >= max_cycles:
+                    raise
+                remaining = max(0.0, retry_wait - (time.monotonic() - cycle_start))
+                self.phase(
+                    f"Chưa tải xong video; tải lại trang và thử tải lại sau {int(round(retry_wait))}s "
+                    f"(lần {cycle}/{max_cycles})"
+                )
+                if remaining > 0:
+                    time.sleep(remaining)
+                card = self._reload_and_relocate_card(
+                    marker, card, timeout_s=min(15.0, max(0.05, retry_wait))
+                )
+
+    def _download_card_once(self, new_card, files_before, automatic=True, marker=None, wait_timeout=10.0):
         from selenium.webdriver.common.keys import Keys
 
         from .playwright_driver import action_chains
@@ -2745,7 +2858,7 @@ return null;
                     if marker:
                         new_card = self.relocate_card(marker, new_card)
             if self.router and not is_pw and automatic and menu_error is None:
-                started = time.monotonic() + 30
+                started = time.monotonic() + min(30.0, max(0.5, float(wait_timeout)))
                 while time.monotonic() < started and not any(p not in click_files_before for p in self.downloads.iterdir()):
                     time.sleep(0.2)
         if menu_error is not None:
@@ -2766,16 +2879,18 @@ return null;
         if automatic:
             self.phase("Đã bấm Lưu; đang tải MP4 về thư mục đã chọn")
         stable, previous = 0, None
+        last_partial_size = -1
         wait_started = time.monotonic()
         tried_post_click_direct = False
-        until = time.monotonic() + (600 if automatic else 1200)
+        stall_wait = max(0.05, float(wait_timeout))
+        until = wait_started + stall_wait
         while time.monotonic() < until:
             if has_pw_event_dl:
-                pw_file = self.driver.wait_for_page_download(timeout_s=0.25)
+                pw_file = self.driver.wait_for_page_download(timeout_s=min(0.25, stall_wait))
                 if pw_file is not None and pw_file.is_file() and pw_file.suffix.lower() == ".mp4" and valid_mp4(pw_file):
                     return pw_file
                 # Nếu cú bấm Lưu vừa kích hoạt API trả về link MP4 mới trên mạng mà chưa tạo sự kiện download trình duyệt:
-                if automatic and not tried_post_click_direct and (time.monotonic() - wait_started) >= 2.0:
+                if automatic and not tried_post_click_direct and (time.monotonic() - wait_started) >= min(2.0, stall_wait * 0.5):
                     tried_post_click_direct = True
                     post_direct = self._run_smart_direct_download(
                         video_src=video_src,
@@ -2788,9 +2903,31 @@ return null;
                     )
                     if post_direct is not None:
                         return post_direct
+                try:
+                    partials = [
+                        p.stat().st_size
+                        for p in self.downloads.iterdir()
+                        if p not in click_files_before and p.is_file() and p.suffix.lower() in (".crdownload", ".tmp", ".part")
+                    ]
+                    if partials:
+                        cur_size = sum(partials)
+                        if cur_size != last_partial_size:
+                            last_partial_size = cur_size
+                            until = max(until, time.monotonic() + stall_wait)
+                except OSError:
+                    pass
                 continue
             new_files = [p for p in self.downloads.iterdir() if p not in click_files_before and p.is_file()]
-            partial = any(p.suffix.lower() in (".crdownload", ".tmp", ".part") for p in new_files)
+            partial_files = [p for p in new_files if p.suffix.lower() in (".crdownload", ".tmp", ".part")]
+            partial = bool(partial_files)
+            if partial:
+                try:
+                    cur_size = sum(p.stat().st_size for p in partial_files)
+                    if cur_size != last_partial_size:
+                        last_partial_size = cur_size
+                        until = max(until, time.monotonic() + stall_wait)
+                except OSError:
+                    pass
             videos = [p for p in new_files if matching_download(p)]
             if not partial and videos:
                 video = min(videos, key=lambda p: (p.stat().st_mtime, len(p.name)))
@@ -2799,7 +2936,7 @@ return null;
                 previous = signature
                 if stable >= 1 and valid_mp4(video):
                     return video
-            elif automatic and not tried_post_click_direct and (time.monotonic() - wait_started) >= 2.5 and not new_files:
+            elif automatic and not tried_post_click_direct and (time.monotonic() - wait_started) >= min(2.5, stall_wait * 0.5) and not new_files:
                 tried_post_click_direct = True
                 post_direct = self._run_smart_direct_download(
                     video_src=video_src,
@@ -2812,6 +2949,6 @@ return null;
                 )
                 if post_direct is not None:
                     return post_direct
-            time.sleep(0.15)
+            time.sleep(min(0.15, stall_wait * 0.25))
         raise MuseFailure("Đã bấm Lưu nhưng file MP4 chưa tải hoàn tất. Bấm ⇩ Lấy video để thử lại; không gửi lại prompt.",
                           pending=True)
