@@ -1,4 +1,4 @@
-﻿; Inno Setup: tạo HanaMedia-Setup-<phiên bản>.exe từ dist\HanaMedia.
+; Inno Setup: tạo HanaMedia-Setup-<phiên bản>.exe từ dist\HanaMedia.
 ; Cài vào %LOCALAPPDATA%\Programs\HanaMedia (không cần quyền quản trị).
 ; Dữ liệu (tài khoản, hàng đợi, Chrome đã đăng nhập) nằm riêng ở %LOCALAPPDATA%\HanaMedia\data:
 ; cài bản mới đè lên hoặc gỡ cài đặt đều KHÔNG xóa dữ liệu này.
@@ -21,6 +21,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
 UninstallDisplayName=Reelix
 UninstallDisplayIcon={app}\HanaMedia.exe

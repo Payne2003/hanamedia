@@ -148,13 +148,16 @@ class Updater:
             version = tag.lstrip("v")
             name = f"HanaMedia-Setup-{version}.exe"
             digest = self.release_digest(base, tag, name)
-            if not digest and via_curl:
+            if not digest and (via_curl or os.name == "nt"):
                 digest = self.curl_digest(base, tag, name)
             asset = {"name": name, "browser_download_url": f"{base}/download/{tag}/{name}", "size": 0,
                      "digest": digest}
             self.asset = asset if ASSET.match(name) else None
             available = bool(self.asset) and newer(tag)
-            self.set(latest=version or None, available=available, notes="", size=0, checked_at=self.clock(), error="")
+            cur_phase = self.status().get("phase")
+            next_phase = cur_phase if cur_phase in ("downloading", "installing") else "idle"
+            self.set(latest=version or None, available=available, notes="", size=0,
+                     checked_at=self.clock(), error="", phase=next_phase)
             self.log(f"Kiểm tra: bản mới nhất {tag}, {'có' if available else 'không có'} bản mới"
                      f"{'' if asset['digest'] else ' (không lấy được mã SHA-256)'}.")
         except urllib.error.HTTPError as error:
@@ -301,6 +304,14 @@ class Updater:
         name, size = str(asset["name"]), int(asset.get("size") or 0)
         digest = str(asset.get("digest") or "")
         expected = digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else ""
+        if not re.fullmatch(r"[0-9a-f]{64}", expected) and self.repo:
+            base = f"https://github.com/{self.repo}/releases"
+            tag = f"v{self.status().get('latest') or ''}"
+            if len(tag) > 1:
+                digest = self.release_digest(base, tag, name) or (self.curl_digest(base, tag, name) if os.name == "nt" else "")
+                if digest:
+                    asset["digest"] = digest
+                    expected = digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else ""
         if not re.fullmatch(r"[0-9a-f]{64}", expected):
             raise ValueError("Bản phát hành thiếu mã kiểm tra SHA-256 hợp lệ. Đã dừng cập nhật để đảm bảo an toàn.")
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -319,15 +330,25 @@ class Updater:
             if wait:
                 self.sleep(wait)
         else:
+            had_part = part.exists() and part.stat().st_size > 0
             try:
                 self.set(progress=0)
                 self.log("Tải bằng curl.exe của Windows.")
-                self.curl(asset["browser_download_url"], part, timeout=1800, resume=part.exists())
+                self.curl(asset["browser_download_url"], part, timeout=1800, resume=had_part)
             except (OSError, subprocess.SubprocessError) as error:
-                self.log(f"curl.exe cũng không tải được: {str(error)[:300]}")
-                part.unlink(missing_ok=True)
-                raise ValueError("Không tải được bộ cài từ GitHub (đã thử lại nhiều cách). Nếu đang bật VPN "
-                                 "(1.1.1.1…), tắt VPN rồi bấm Cập nhật lại.") from None
+                if had_part:
+                    self.log(f"curl resume lỗi ({str(error)[:120]}), thử tải lại từ đầu.")
+                    part.unlink(missing_ok=True)
+                    try:
+                        self.curl(asset["browser_download_url"], part, timeout=1800, resume=False)
+                        error = None
+                    except (OSError, subprocess.SubprocessError) as retry_err:
+                        error = retry_err
+                if error is not None:
+                    self.log(f"curl.exe cũng không tải được: {str(error)[:300]}")
+                    part.unlink(missing_ok=True)
+                    raise ValueError("Không tải được bộ cài từ GitHub (đã thử lại nhiều cách). Nếu đang bật VPN "
+                                     "(1.1.1.1…), tắt VPN rồi bấm Cập nhật lại.") from None
         done = part.stat().st_size if part.exists() else 0
         if size and done != size:
             part.unlink(missing_ok=True)
@@ -382,11 +403,11 @@ class Updater:
             self.launcher(installer)
             self.log("Đã chạy bộ cài; tắt app để bộ cài chép đè.")
             if self.exit_app:
-                self.sleep(1.5)  # để giao diện kịp hiện "Đang cài…"
+                self.sleep(0.2)  # tắt nhanh trước khi bộ cài chạm vào thư mục _internal
                 self.exit_app()
-        except (OSError, ValueError) as error:
+        except Exception as error:  # noqa: BLE001
             self.log(f"Cập nhật lỗi: {type(error).__name__}: {str(error)[:300]}")
-            message = str(error)[:300] or "Không cập nhật được."
+            message = str(error)[:300] or f"Lỗi {type(error).__name__} khi cập nhật."
             if getattr(error, "errno", None) == 28 or "No space left" in message:
                 try:
                     free = shutil.disk_usage(self.dir).free / 1024 ** 3

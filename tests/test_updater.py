@@ -246,3 +246,75 @@ class FallbackTests(UpdaterTests):
         self.files[f"https://api.github.com/repos/{REPO}/releases/latest"] = b'{"tag_name":"v1.1.70"}'
         status = self.make().check()
         self.assertEqual((status["latest"], status["available"]), ("1.1.70", True))
+
+    def test_check_clears_stale_error_phase_and_banner_never_shows_blank_error(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from hanaqt.app import MainWindow
+        from hanaqt.api import ApiClient
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        self.publish(tag="v1.1.80")
+        u = self.make()
+        u.set(phase="error", error="Lần cập nhật trước lỗi")
+        status = u.check()
+        self.assertEqual(status["phase"], "idle")
+        self.assertEqual(status["error"], "")
+        self.assertTrue(status["available"])
+
+        app = QApplication.instance() or QApplication([])
+        assert app is not None
+        win = MainWindow(ApiClient("http://127.0.0.1:8765"))
+        try:
+            win._render_update({
+                "app_version": "1.1.70",
+                "update": {"supported": True, "available": True, "latest": "1.1.80", "phase": "error", "error": ""},
+            })
+            txt = win.update_banner.label.text()
+            self.assertNotIn("Cập nhật lỗi:", txt)
+            self.assertIn("Có bản mới 1.1.80", txt)
+        finally:
+            win.timer.stop()
+            win.feature_timer.stop()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                win.close()
+            win.deleteLater()
+
+    def test_curl_resume_failure_retries_cleanly_without_resume(self):
+        self.publish()
+        u = self.make()
+        u.check()
+        url = u.asset["browser_download_url"]
+        calls = []
+
+        def flaky_opener(request_url, timeout=20, headers=None):
+            if request_url != url:
+                return self.opener(request_url, timeout)
+            raise urllib.error.URLError(ConnectionResetError("drop"))
+
+        def curl_with_resume_error(target_url, target, timeout=60, resume=False):
+            calls.append(resume)
+            if resume:
+                raise OSError("curl mã 33: HTTP server doesn't seem to support byte ranges")
+            Path(target).write_bytes(BODY)
+            return target_url
+
+        u.opener = flaky_opener
+        u.curl = curl_with_resume_error
+        # Simulate pre-existing partial chunk before curl fallback
+        part = self.root / "updates" / (u.asset["name"] + ".part")
+        part.parent.mkdir(parents=True, exist_ok=True)
+
+        def drop_then_fail(request_url, timeout=20, headers=None):
+            if not headers:
+                r = Response(BODY[:1000], url)
+                r.headers = {"Content-Length": str(len(BODY))}
+                return r
+            raise urllib.error.URLError(ConnectionResetError("drop2"))
+
+        u.opener = drop_then_fail
+        installer = u.download()
+        self.assertEqual(installer.read_bytes(), BODY)
+        self.assertEqual(calls, [True, False])
+
