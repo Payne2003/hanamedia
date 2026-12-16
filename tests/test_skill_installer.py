@@ -172,6 +172,67 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("OpenJS.NodeJS.LTS", agent_cli.INSTALL["node"]["nt"])
         self.assertIn("Git.Git", agent_cli.INSTALL["git"]["nt"])
 
+    def test_pinned_keep_mine_survives_source_disabled_and_non_pinned_backs_up(self):
+        registry = Registry(lambda: self.home)
+        live = self.home / "workflows" / "thu" / "skills" / "writer"
+        live.mkdir(parents=True)
+        (live / "SKILL.md").write_text(skill_text("writer", "v1"), encoding="utf-8")
+        registry.scan()
+        self.flows.sync("thu")
+
+        claude = self.home / ".claude" / "skills" / "writer"
+        agents = self.home / ".agents" / "skills" / "writer"
+        state_path = self.home / "skillcenter" / "sync.json"
+        backups_root = self.home / "skillcenter" / "backups"
+
+        # Người dùng sửa bản Claude Code và chọn keep_mine (ghim)
+        (claude / "SKILL.md").write_text(skill_text("writer", "BẢN SỬA TAY QUAN TRỌNG"), encoding="utf-8")
+        (live / "SKILL.md").write_text(skill_text("writer", "v2"), encoding="utf-8")
+        self.flows.sync("thu")
+        installer.resolve(state_path, backups_root, str(claude), "keep_mine")
+
+        # Chuyển nguồn sang Disabled rồi đồng bộ lại: bản ghim PHẢI còn nguyên, bản không ghim sao lưu trước khi gỡ!
+        registry.set_live_state("thu/writer", "Disabled", "admin")
+        report = installer.sync_skills([live], self.flows.sync_targets(), state_path, backups_root, workflow="thu")
+        claude_row = next(r for r in report if r["target"] == "claude")
+        agents_row = next(r for r in report if r["target"] == "codex")
+        self.assertEqual(claude_row["status"], "pinned")
+        self.assertTrue((claude / "SKILL.md").is_file())
+        self.assertIn("BẢN SỬA TAY QUAN TRỌNG", (claude / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual(agents_row["status"], "removed")
+        self.assertFalse(agents.exists())
+        self.assertTrue(Path(agents_row["backup"]).is_dir())
+        self.assertIn("v2", (Path(agents_row["backup"]) / "SKILL.md").read_text(encoding="utf-8"))
+
+    def test_copy_containment_and_rollback_preserves_target(self):
+        src = self.base / "src_rb" / "writer"
+        src.mkdir(parents=True)
+        (src / "SKILL.md").write_text(skill_text("writer", "new"), encoding="utf-8")
+        managed_root = self.base / "managed"
+        outside = self.base / "outside" / "writer"
+        with self.assertRaises(installer.InstallError):
+            installer._copy(src, outside, allowed_base=managed_root)
+
+        dst = managed_root / "writer"
+        dst.mkdir(parents=True)
+        (dst / "SKILL.md").write_text(skill_text("writer", "existing"), encoding="utf-8")
+        real_move = installer.shutil.move
+        calls = {"n": 0}
+
+        def fail_second_move(a, b):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("disk full")
+            return real_move(a, b)
+
+        with (
+            mock.patch("runner.skillcenter.installer.shutil.move", side_effect=fail_second_move),
+            self.assertRaises(OSError),
+        ):
+            installer._copy(src, dst, allowed_base=managed_root)
+        # Bản cũ được khôi phục nguyên vẹn sau khi move hỏng!
+        self.assertIn("existing", (dst / "SKILL.md").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
