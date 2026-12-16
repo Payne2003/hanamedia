@@ -71,6 +71,26 @@ class PathTests(unittest.TestCase):
         finally:
             lock.close()
 
+    def test_installed_linux_app_uses_xdg_data_home_and_skips_win_drives(self):
+        with patch.object(sys, "frozen", True, create=True), patch.object(sys, "platform", "linux"), \
+                patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root / "xdg")}, clear=False):
+            os.environ.pop("HANAMEDIA_DATA", None)
+            self.assertEqual(paths.data_root(), self.root / "xdg" / "HanaMedia" / "data")
+            self.assertFalse(any(str(c).startswith(("D:", "C:", "E:")) for c in paths.old_data_candidates()))
+
+    def test_corrupt_sqlite_is_rejected_and_does_not_poison_target(self):
+        bad = self.root / "bad_old" / "data"
+        bad.mkdir(parents=True)
+        (bad / "studio.sqlite3").write_bytes(b"not a valid sqlite file")
+        new = self.root / "clean_target"
+        self.assertIsNone(paths.import_old_data(new, [bad]))
+        self.assertFalse(paths.has_data(new))
+        # Valid fallback after corrupt candidate still succeeds
+        good = self.old_data()
+        self.assertEqual(paths.import_old_data(new, [bad, good]), good.resolve())
+        self.assertTrue(paths.has_data(new))
+        self.assertFalse((new / "runner.lock").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

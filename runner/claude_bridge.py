@@ -91,7 +91,24 @@ def write_cuts(target, cuts):
     return len(values)
 
 
-def send(folder, video, cuts=None, duration=None, pack=False, stop=None, status=lambda text: None, keep=None, precomputed=None):
+def plan_input_names(videos):
+    """Sinh danh sách <ten-ngan> không trùng nhau cho một đợt nhiều video (tránh 'Đảo.mp4' ghi đè 'Dao.mp4')."""
+    used = set()
+    planned = []
+    for video in videos:
+        base = short_name(Path(str(video)).name)
+        candidate = base
+        index = 2
+        while candidate in used:
+            suffix = f"-{index}"
+            candidate = f"{base[:max(1, 80 - len(suffix))]}{suffix}"
+            index += 1
+        used.add(candidate)
+        planned.append(candidate)
+    return planned
+
+
+def send(folder, video, cuts=None, duration=None, pack=False, stop=None, status=lambda text: None, keep=None, precomputed=None, name=None):
     """Chép video vào input/ (tên chuẩn của workflow). cuts: danh sách giây đổi cảnh (None = để Claude tự dò).
     pack=True (cần cuts + duration): làm thêm input/<ten>_pack/ (tờ ảnh, shots, motion) cho Claude / Codex dùng luôn."""
     source = Path(video)
@@ -100,33 +117,63 @@ def send(folder, video, cuts=None, duration=None, pack=False, stop=None, status=
     if source.suffix.lower() not in VIDEO_TYPES:
         raise BridgeError("Workflow nhận video " + ", ".join(VIDEO_TYPES) + ".")
     root = ensure(folder)
-    name = short_name(source.name)
-    target = root / "input" / f"{name}{source.suffix.lower()}"
-    archive_inputs(root, keep=(set(keep) | {name}) if keep else name, source=source)  # keep: các video khác của cùng đợt gửi
+    if name:
+        resolved_name = short_name(name)
+    else:
+        base = short_name(source.name)
+        resolved_name = base
+        if keep is not None:
+            try:
+                source_resolved = source.resolve()
+            except OSError:
+                source_resolved = None
+            idx = 2
+            while True:
+                existing_videos = [
+                    p for p in (root / "input").glob(f"{resolved_name}.*")
+                    if p.suffix.lower() in VIDEO_TYPES
+                ]
+                conflict = False
+                for existing in existing_videos:
+                    try:
+                        if source_resolved is None or existing.resolve() != source_resolved:
+                            conflict = True
+                            break
+                    except OSError:
+                        conflict = True
+                        break
+                if not conflict:
+                    break
+                suffix = f"-{idx}"
+                resolved_name = f"{base[:max(1, 80 - len(suffix))]}{suffix}"
+                idx += 1
+    target = root / "input" / f"{resolved_name}{source.suffix.lower()}"
+    effective_keep = (set(keep) | {resolved_name}) if keep is not None else resolved_name
+    archive_inputs(root, keep=effective_keep, source=source)  # keep: các video khác của cùng đợt gửi
     try:
         same = target.exists() and target.resolve() == source.resolve()
     except OSError:
         same = False
     if not same:
-        for old in root.glob(f"input/{name}.*"):  # bản cũ cùng tên (đuôi khác) → bỏ để workflow không chạy trùng
+        for old in root.glob(f"input/{resolved_name}.*"):  # bản cũ cùng tên (đuôi khác) → bỏ để workflow không chạy trùng
             if old.suffix.lower() in VIDEO_TYPES and old != target:
                 old.unlink(missing_ok=True)
         temporary = target.with_name(target.name + ".copying")
         shutil.copyfile(source, temporary)
         temporary.replace(target)
-    cuts_file = root / "input" / f"{name}_cuts.txt"
+    cuts_file = root / "input" / f"{resolved_name}_cuts.txt"
     count = None
     if cuts is not None:
         count = write_cuts(cuts_file, cuts)
     else:
         cuts_file.unlink(missing_ok=True)
     packed = None
-    pack_dir = root / "input" / f"{name}_pack"
+    pack_dir = root / "input" / f"{resolved_name}_pack"
     if pack and cuts is not None and duration:
         packed = build_pack(target, pack_dir, cuts, float(duration), stop, status, precomputed=precomputed)
     elif pack_dir.exists():
         shutil.rmtree(pack_dir, ignore_errors=True)
-    return {"name": name, "video": str(target), "cuts": count, "folder": str(root), "pack": packed}
+    return {"name": resolved_name, "video": str(target), "cuts": count, "folder": str(root), "pack": packed}
 
 
 def input_group(path):

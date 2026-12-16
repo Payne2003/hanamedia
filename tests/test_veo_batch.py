@@ -181,3 +181,29 @@ class VeoAPITests(VeoBatchTests):
         with patch('runner.veo_api.request', return_value=data):
             veo_api.download('test-key', result, self.root / 'out.mp4')
         self.assertEqual((self.root / 'out.mp4').read_bytes(), data)
+
+    def test_enqueue_prompts_list_preserves_newlines_and_deduplicates_batch(self):
+        with self.assertRaises(ValueError):
+            self.queue.enqueue(prompts=['One'], expected_count=2)
+        first = self.queue.enqueue(
+            prompts=['Line A1\nLine A2', 'Line B1'],
+            expected_count=2,
+            model='Veo 3.1 - Fast',
+            aspect='16:9',
+            provider='chrome',
+            batch='veo-batch-001',
+        )
+        self.assertEqual(first['added'], 2)
+        dup = self.queue.enqueue(
+            prompts=['Line A1\nLine A2', 'Line B1'],
+            expected_count=2,
+            model='Veo 3.1 - Fast',
+            aspect='16:9',
+            provider='chrome',
+            batch='veo-batch-001',
+        )
+        self.assertTrue(dup.get('duplicate'))
+        self.assertEqual(dup['added'], 0)
+        jobs = self.jobs()
+        self.assertIn('Line A1\nLine A2', jobs)
+        self.assertIn('Line B1', jobs)

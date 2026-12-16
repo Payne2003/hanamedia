@@ -205,6 +205,29 @@ class ClaudeBridgeTests(unittest.TestCase):
         self.assertEqual(set(board["c"]["stages"].values()), {"done"})
         self.assertEqual(board["c"]["percent"], 100)
 
+    def test_multi_import_colliding_names_do_not_overwrite(self):
+        src = self.root / "src"
+        src.mkdir(parents=True)
+        v1 = src / "Đảo.mp4"
+        v2 = src / "Dao.mp4"
+        v1.write_bytes(b"video-one")
+        v2.write_bytes(b"video-two")
+        planned = bridge.plan_input_names([v1, v2])
+        self.assertEqual(planned, ["dao", "dao-2"])
+        keep = set(planned)
+        r1 = bridge.send(self.root, v1, [1.0], keep=keep, name=planned[0])
+        r2 = bridge.send(self.root, v2, [2.0], keep=keep, name=planned[1])
+        self.assertEqual(Path(r1["video"]).read_bytes(), b"video-one")
+        self.assertEqual(Path(r2["video"]).read_bytes(), b"video-two")
+        self.assertTrue((self.root / "input" / "dao_cuts.txt").is_file())
+        self.assertTrue((self.root / "input" / "dao-2_cuts.txt").is_file())
+        # Sequential keep calls without explicit name also auto-avoid collision on disk
+        v3 = src / "Dạo.mp4"
+        v3.write_bytes(b"video-three")
+        r3 = bridge.send(self.root, v3, [3.0], keep=keep)
+        self.assertEqual(r3["name"], "dao-3")
+        self.assertEqual(Path(r3["video"]).read_bytes(), b"video-three")
+
 
 if __name__ == "__main__":
     unittest.main()

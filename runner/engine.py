@@ -1,12 +1,16 @@
-import queue
-import time
-import shutil
+import logging
 import os
-import threading
-from pathlib import Path
+import queue
+import re
+import shutil
 import subprocess
+import threading
+import time
+from pathlib import Path
 from .flow import FlowImageSession, chrome_profile_arguments, default_chrome_profile
 from .gemini_web import chrome_executable
+
+_LOG = logging.getLogger(__name__)
 
 from .flow import FLOW_URL  # noqa: E402  (flow.google.com)
 FLOW_LOGIN = object()  # yêu cầu đặc biệt trong hàng đợi Flow: mở Chrome thường để đăng nhập
@@ -298,19 +302,50 @@ class Engine:
 
     def stitch_batch(self, batch, manual=False):
         """Ghép các cảnh đã xong của một lượt theo thứ tự cảnh (ưu tiên bản đã nâng độ phân giải)."""
-        scenes = [s for s in self.store.batch_scenes(batch) if s["status"] == "done" and s["output"]]
-        sources = [Path(s["upscaled_output"] or s["output"]) for s in scenes]
-        sources = [path for path in sources if path.is_file()]
-        if len(sources) < 2:
+        all_scenes = self.store.batch_scenes(batch)
+        target_scenes = [s for s in all_scenes if s.get("status") == "done"] if manual else all_scenes
+        if len(target_scenes) < 2:
             self.store.set_stitch(batch, "error", error="Cần ít nhất 2 cảnh đã xong (còn file trên máy) để ghép.")
             return
-        first = scenes[0]
+        sources, missing = [], []
+        for idx, scene in enumerate(target_scenes):
+            raw_ord = scene.get("ordinal")
+            ordinal = (int(raw_ord) + 1) if raw_ord is not None else (idx + 1)
+            chosen = None
+            if scene.get("status") == "done":
+                for cand in (scene.get("upscaled_output"), scene.get("output")):
+                    if cand and Path(cand).is_file():
+                        chosen = Path(cand)
+                        break
+            if chosen is None:
+                missing.append(ordinal)
+            else:
+                sources.append(chosen)
+        if missing:
+            listed = ", ".join(str(n) for n in missing[:10])
+            suffix = "…" if len(missing) > 10 else ""
+            self.store.set_stitch(
+                batch,
+                "error",
+                error=f"Thiếu {len(missing)} cảnh chưa xong hoặc mất file trên máy (cảnh {listed}{suffix}). Không ghép thiếu cảnh.",
+            )
+            return
+        first = target_scenes[0]
         size = target_size(first["aspect"], first["resolution"]) if first["resolution"] else None
         parent = sources[0].parent  # thư mục dự án / thư mục lưu; video cũ nằm trong huy-<id> thì ghép ra thư mục cha
         root = parent.parent if parent.name.startswith("huy-") else parent
         project = str(first.get("folder") or "").strip()
-        destination = root / (f"{project} - Video ghép ({len(sources)} cảnh).mp4" if project and root.name == project
-                              else f"Video ghép {time.strftime('%Y-%m-%d %H%M')} ({len(sources)} cảnh).mp4")
+        stem = (f"{project} - Video ghép ({len(sources)} cảnh)" if project and root.name == project
+                else f"Video ghép {time.strftime('%Y-%m-%d %H%M')} ({len(sources)} cảnh)")
+        destination = root / f"{stem}.mp4"
+        if destination.exists():
+            batch_tag = re.sub(r"[^A-Za-z0-9_-]", "", str(batch or ""))[:6] or "2"
+            candidate = root / f"{stem} [{batch_tag}].mp4"
+            counter = 2
+            while candidate.exists():
+                candidate = root / f"{stem} [{batch_tag}-{counter}].mp4"
+                counter += 1
+            destination = candidate
         try:
             self.store.set_stitch(batch, "running")
             self.post_status = f"Đang ghép {len(sources)} cảnh thành một video"
@@ -1338,8 +1373,8 @@ class Engine:
         try:
             from .ai_api import KeyVault
             KeyVault(self.data).save_account_proxy(account_id, None)
-        except Exception:
-            pass
+        except Exception as error:
+            _LOG.warning("Không xóa được proxy của tài khoản %s khỏi KeyVault: %s", account_id, error)
         profile = self.data / "profiles" / account_id
         if profile.resolve().parent == (self.data / "profiles").resolve():  # chỉ xóa đúng thư mục hồ sơ của tài khoản
             shutil.rmtree(profile, ignore_errors=True)

@@ -44,14 +44,28 @@ class VeoBatch:
                 db.execute("ALTER TABLE veo_jobs ADD COLUMN provider TEXT NOT NULL DEFAULT 'chrome'")
             if "operation" not in columns:
                 db.execute("ALTER TABLE veo_jobs ADD COLUMN operation TEXT NOT NULL DEFAULT ''")
+            if "batch" not in columns:
+                db.execute("ALTER TABLE veo_jobs ADD COLUMN batch TEXT NOT NULL DEFAULT ''")
             db.execute("UPDATE veo_jobs SET status='waiting', detail='' WHERE status='preparing'")
             db.execute("""UPDATE veo_jobs SET status='uncertain', detail='Kiểm tra dự án Flow: ' || detail
                           WHERE status='submitted' AND (provider='chrome' OR operation='')""")
             db.execute("UPDATE veo_jobs SET detail='Đã lưu mã tác vụ API. Bấm Chạy để tiếp tục.' WHERE status='submitted' AND provider='api' AND operation<>''")
 
-    def enqueue(self, text, model, aspect, provider="chrome"):
-        prompts = [line.strip() for line in text.splitlines() if line.strip()] if isinstance(text, str) else []
-        if not 1 <= len(prompts) <= 200 or any(len(prompt) > 20000 for prompt in prompts):
+    def enqueue(self, text=None, model="Veo 3.1 - Fast", aspect="16:9", provider="chrome", *, prompts=None, expected_count=None, batch=None):
+        if prompts is not None:
+            if not isinstance(prompts, (list, tuple)):
+                raise ValueError("Danh sách prompt Veo không hợp lệ.")
+            clean_prompts = [str(p).strip() for p in prompts if str(p).strip()]
+        else:
+            clean_prompts = [line.strip() for line in text.splitlines() if line.strip()] if isinstance(text, str) else []
+        if expected_count is not None:
+            try:
+                expected = int(expected_count)
+            except (TypeError, ValueError):
+                raise ValueError("Số lượng prompt Veo không hợp lệ.") from None
+            if len(clean_prompts) != expected:
+                raise ValueError(f"Số lượng prompt Veo ({len(clean_prompts)}) không khớp dự kiến ({expected}).")
+        if not 1 <= len(clean_prompts) <= 200 or any(len(prompt) > 20000 for prompt in clean_prompts):
             raise ValueError("Nhập 1–200 prompt, mỗi dòng tối đa 20.000 ký tự.")
         if model not in ("Veo 3.1 - Fast", "Veo 3.1 - Quality", "Veo 3.1 - Lite") or aspect not in ("16:9", "9:16"):
             raise ValueError("Mô hình hoặc tỉ lệ khung hình không hợp lệ.")
@@ -59,10 +73,15 @@ class VeoBatch:
             raise ValueError("Phương thức Veo không hợp lệ.")
         if provider == "api" and model not in veo_api.MODELS:
             raise ValueError("API hỗ trợ Veo 3.1 Fast và Quality.")
+        batch_id = str(batch or "").strip()
         with self.store.connect() as db:
-            db.executemany("INSERT INTO veo_jobs (id,prompt,model,aspect,provider) VALUES (?,?,?,?,?)",
-                           [(uuid.uuid4().hex, prompt, model, aspect, provider) for prompt in prompts])
-        return {"added": len(prompts)}
+            if batch_id and db.execute("SELECT 1 FROM veo_jobs WHERE batch=? LIMIT 1", (batch_id,)).fetchone():
+                return {"added": 0, "duplicate": True}
+            db.executemany(
+                "INSERT INTO veo_jobs (id,prompt,model,aspect,provider,batch) VALUES (?,?,?,?,?,?)",
+                [(uuid.uuid4().hex, prompt, model, aspect, provider, batch_id) for prompt in clean_prompts],
+            )
+        return {"added": len(clean_prompts)}
 
     def status(self):
         with self.store.connect() as db:

@@ -184,7 +184,7 @@ class AppServer(ThreadingHTTPServer):
         import uuid
         self.notices = (self.notices + [dict(data, id=uuid.uuid4().hex[:10], kind=kind, at=time.time(), seen=False)])[-20:]
 
-    def prepare_video(self, video, auto=False, slug="wildlife", keep=None, progress=None):
+    def prepare_video(self, video, auto=False, slug="wildlife", keep=None, progress=None, target_name=None):
         """Chép video vào input/ của thư mục HanaMedia (dọn dự án cũ), kèm điểm cắt + gói ảnh tool đo."""
         from runner import claude_bridge as bridge
         store = self.store
@@ -212,6 +212,7 @@ class AppServer(ThreadingHTTPServer):
             status=status_cb,
             keep=keep,
             precomputed=precomputed,
+            name=target_name,
         )
         pack = sent.get("pack") or {}
         # báo người dùng: đã cắt cảnh xong → vào Claude / Codex phân tích (tự động thì cửa sổ đang được mở)
@@ -234,6 +235,7 @@ class AppServer(ThreadingHTTPServer):
                 raise ValueError(f"Không thấy file video: {p.name}")
             if p.suffix.lower() not in bridge.VIDEO_TYPES:
                 raise ValueError("Workflow nhận video " + ", ".join(bridge.VIDEO_TYPES) + ".")
+        planned_names = bridge.plan_input_names(videos) if multi else [bridge.short_name(Path(v).name) for v in videos]
         with self.prepare_lock:
             if self.prepare_state.get("active"):
                 raise ValueError(f"Đang cắt cảnh video \"{self.prepare_state.get('video')}\". Đợi xong lượt này rồi gửi tiếp.")
@@ -242,7 +244,7 @@ class AppServer(ThreadingHTTPServer):
             self.prepare_state = {
                 "active": True,
                 "seq": seq,
-                "name": bridge.short_name(first_name),
+                "name": planned_names[0],
                 "video": first_name,
                 "phase": "Đang chuẩn bị…",
                 "done": 0,
@@ -255,7 +257,7 @@ class AppServer(ThreadingHTTPServer):
             }
 
         def _worker():
-            keep = {bridge.short_name(Path(v).name) for v in videos} if multi else None
+            keep = set(planned_names) if multi else None
             sent_items, failed_items = [], []
             last_sent = None
             err_msg = ""
@@ -264,9 +266,10 @@ class AppServer(ThreadingHTTPServer):
                     self.workflows.folder("universal")
                 for idx, vid in enumerate(videos):
                     vname = Path(vid).name
+                    target_name = planned_names[idx]
                     with self.prepare_lock:
                         self.prepare_state["video"] = vname
-                        self.prepare_state["name"] = bridge.short_name(vname)
+                        self.prepare_state["name"] = target_name
                         self.prepare_state["done"] = idx
 
                     def _on_phase(msg, cur_vid=vname):
@@ -275,7 +278,7 @@ class AppServer(ThreadingHTTPServer):
                             self.prepare_state["video"] = cur_vid
 
                     try:
-                        res = self.prepare_video(vid, slug=slug, keep=keep, progress=_on_phase)
+                        res = self.prepare_video(vid, slug=slug, keep=keep, progress=_on_phase, target_name=target_name)
                         sent_items.append(res["name"])
                         last_sent = res
                     except (ValueError, OSError) as exc:
@@ -1935,11 +1938,12 @@ class Handler(BaseHTTPRequestHandler):
                 prep = self.server.start_prepare_background(videos, slug="universal", multi=True)
                 return self.reply(dict(status(), accepted=True, prepare=prep))
             self.server.workflows.folder("universal")
-            keep = {bridge.short_name(Path(v).name) for v in videos}
+            planned_names = bridge.plan_input_names(videos)
+            keep = set(planned_names)
             sent, failed = [], []
-            for video in videos:
+            for idx, video in enumerate(videos):
                 try:
-                    sent.append(self.server.prepare_video(video, slug="universal", keep=keep))
+                    sent.append(self.server.prepare_video(video, slug="universal", keep=keep, target_name=planned_names[idx]))
                 except (ValueError, OSError) as error:
                     failed.append(f"{Path(video).name}: {error}")
             return self.reply(dict(status(), sent=None, sent_many={"items": [x["name"] for x in sent], "failed": failed}))
@@ -2319,7 +2323,17 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     self.server.folder_lock.release()
             elif path == "/api/veo/enqueue":
-                return self.reply(self.server.veo.enqueue(body.get("text"), body.get("model"), body.get("aspect"), body.get("provider", "chrome")))
+                return self.reply(
+                    self.server.veo.enqueue(
+                        body.get("text"),
+                        body.get("model"),
+                        body.get("aspect"),
+                        body.get("provider", "chrome"),
+                        prompts=body.get("prompts"),
+                        expected_count=body.get("expected_count"),
+                        batch=body.get("batch"),
+                    )
+                )
             elif path == "/api/veo/start":
                 from runner.veo_batch import flow_home_url
                 provider = body.get("provider", "chrome")

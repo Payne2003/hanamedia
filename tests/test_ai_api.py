@@ -61,3 +61,27 @@ class APITests(unittest.TestCase):
         self.assertIn('data:image/png;base64,',self.calls[0][2]['input'][0]['content'][1]['image_url'])
         self.assertIn('inlineData',self.calls[1][2]['contents'][0]['parts'][1])
         self.assertEqual(self.calls[2][2]['messages'][0]['content'][0]['source']['media_type'],'image/png')
+
+    def test_concurrent_keyvault_instances_share_lock(self):
+        import threading
+        errors = []
+        v1 = KeyVault(self.temp.name)
+        v2 = KeyVault(self.temp.name)
+        self.assertIs(v1.lock, v2.lock)
+
+        def worker(idx):
+            try:
+                vault = KeyVault(self.temp.name)
+                for step in range(8):
+                    vault.save_account_proxy(f"acc_{idx}", {"endpoint": f"127.0.0.1:{8000 + step}"})
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        proxies = KeyVault(self.temp.name).account_proxies()
+        self.assertEqual(len(proxies), 6)

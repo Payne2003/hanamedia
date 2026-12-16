@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 import re
+import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -26,14 +27,18 @@ class APIError(ValueError):
 
 
 def private_write(path, data):
-    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-    temporary=path.with_suffix(path.suffix+'.tmp')
-    fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temporary = Path(tmp_name)
     try:
-        with os.fdopen(fd,'wb') as stream:stream.write(data)
-        os.chmod(temporary,0o600)
-        os.replace(temporary,path)
-    finally:temporary.unlink(missing_ok=True)
+        os.chmod(temporary, 0o600)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def dpapi(data, decrypt=False):
@@ -49,10 +54,24 @@ def dpapi(data, decrypt=False):
     finally:ctypes.windll.kernel32.LocalFree(target.data)
 
 
+_VAULT_LOCKS_GUARD = threading.Lock()
+_VAULT_LOCKS = {}
+
+
+def _vault_lock(path):
+    key = str(Path(path).resolve())
+    with _VAULT_LOCKS_GUARD:
+        lock = _VAULT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _VAULT_LOCKS[key] = lock
+        return lock
+
+
 class KeyVault:
     def __init__(self, data_dir):
         self.folder=Path(data_dir)/'api-private';self.path=self.folder/'credentials.enc'
-        self.lock=threading.RLock()
+        self.lock=_vault_lock(self.path)
 
     def crypt(self, data, decrypt=False):
         if os.name=='nt':return dpapi(data,decrypt)
@@ -210,10 +229,11 @@ class APIClients:
     @staticmethod
     def _post(url,headers,payload):
         request=urllib.request.Request(url,data=json.dumps(payload).encode(),headers={**headers,'Content-Type':'application/json'},method='POST')
+        setattr(request, '_hana_allow_proxy_fallback', False)
         try:
             # The default HTTPS handler verifies TLS and inherits proxy/CA settings. Redirects are rejected.
             from .net import urlopen
-            with urlopen(request,120,handlers=(NoRedirect(),)) as response:
+            with urlopen(request,120,handlers=(NoRedirect(),),allow_proxy_fallback=False) as response:
                 body=response.read(4_000_001)
             if len(body)>4_000_000:raise APIError('Phản hồi API quá lớn.')
             return json.loads(body)

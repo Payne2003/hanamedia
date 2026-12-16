@@ -199,6 +199,38 @@ class PostProcessingTests(unittest.TestCase):
         self.engine.stitch_batch(batch)
         self.assertEqual(self.store.snapshot()["batches"][0]["stitch_status"], "error")
 
+    def test_stitch_fails_if_any_scene_missing_instead_of_dropping(self):
+        batch = uuid.uuid4().hex
+        self.store.enqueue(["1", "2", "3"], 1, batch, options={"stitch": True})
+        self.finish_all([self.small, self.small, self.small])
+        jobs = sorted(self.store.snapshot()["jobs"], key=lambda j: j["ordinal"])
+        Path(jobs[1]["output"]).unlink()
+        self.engine.stitch_batch(batch)
+        snap = self.store.snapshot()["batches"][0]
+        self.assertEqual(snap["stitch_status"], "error")
+        self.assertIn("2", snap["stitch_error"])
+
+    def test_stitch_does_not_overwrite_previous_batch_output(self):
+        proj = self.root / "MyProject"
+        proj.mkdir(parents=True)
+        out1_src = proj / "s1.mp4"
+        out2_src = proj / "s2.mp4"
+        shutil.copyfile(self.small, out1_src)
+        shutil.copyfile(self.small, out2_src)
+        b1, b2 = uuid.uuid4().hex, uuid.uuid4().hex
+        self.store.enqueue(["1", "2"], 1, b1, options={"stitch": True, "folder": "MyProject"})
+        self.finish_all([out1_src, out2_src])
+        self.engine.stitch_batch(b1)
+        self.store.enqueue(["3", "4"], 1, b2, options={"stitch": True, "folder": "MyProject"})
+        self.finish_all([out1_src, out2_src])
+        self.engine.stitch_batch(b2)
+        batches = {b["batch"]: b for b in self.store.snapshot()["batches"]}
+        self.assertEqual(batches[b1]["stitch_status"], "done")
+        self.assertEqual(batches[b2]["stitch_status"], "done")
+        self.assertNotEqual(batches[b1]["stitch_output"], batches[b2]["stitch_output"])
+        self.assertTrue(Path(batches[b1]["stitch_output"]).is_file())
+        self.assertTrue(Path(batches[b2]["stitch_output"]).is_file())
+
 
 class StudioHTTPTests(unittest.TestCase):
     def setUp(self):
