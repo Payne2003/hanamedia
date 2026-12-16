@@ -569,12 +569,17 @@ class MainWindow(QMainWindow):
         u = state.get("update") or {}
         busy = u.get("phase") in ("downloading", "installing")
         phase = u.get("phase")
+        err_msg = str(u.get("error") or "").strip()
         if phase == "downloading":
             text = f"⟳ Đang tải bản {u.get('latest')}… {u.get('progress') or 0}%"
         elif phase == "installing":
             text = f"⟳ Đang cài bản {u.get('latest')}. App sẽ tự tắt rồi mở lại sau khoảng 1 phút."
+        elif phase == "error" and err_msg:
+            text = f"⚠ Cập nhật lỗi: {err_msg}"
         elif phase == "error":
-            text = f"⚠ Cập nhật lỗi: {u.get('error')}"
+            text = (f"✨ Có bản mới {u.get('latest')} (đang dùng {state.get('app_version')}). "
+                    "Cập nhật ngay trên app, dữ liệu và bản quyền giữ nguyên.") if u.get("available") else (
+                "⚠ Lần cập nhật trước chưa hoàn tất. Bấm Cập nhật ngay để thử lại.")
         else:
             text = (f"✨ Có bản mới {u.get('latest')} (đang dùng {state.get('app_version')}). "
                     "Cập nhật ngay trên app, dữ liệu và bản quyền giữ nguyên.")
