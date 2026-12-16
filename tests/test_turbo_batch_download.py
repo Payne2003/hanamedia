@@ -748,7 +748,11 @@ class DownloadRetryAndReloadTests(unittest.TestCase):
             dl_dir = root / "dl"
             sample = _synthesize_mp4(root / "sample.mp4")
 
-            b = MuseBrowser(root / "profile", dl_dir, True)
+            b = MuseBrowser.__new__(MuseBrowser)
+            b.downloads = dl_dir
+            dl_dir.mkdir(parents=True, exist_ok=True)
+            b.phase = lambda _msg: None
+            b.headless = True
             b.DOWNLOAD_RETRY_WAIT = 0.02
             b.DOWNLOAD_MAX_CYCLES = 5
 

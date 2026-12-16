@@ -286,7 +286,7 @@ class Registry:
         source = self.live_folder(skill_id)
         if not source.is_dir():
             return None
-        target = self.base / "versions" / workflow / name / f"{version}-{int(time.time() * 1000)}"
+        target = self.base / "versions" / workflow / name / f"{version}-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
         shutil.copytree(source, target, ignore=IGNORE)
         with self.lock, self.connect() as db:
             db.execute("INSERT INTO versions(skill_id,version,sha,path,note,by,created) VALUES(?,?,?,?,?,?,?)",
