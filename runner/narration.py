@@ -187,9 +187,15 @@ def results(home, jobs=()):
 def to_voice(voice, path, profile_id, settings=None, start=False, auto=False):
     """Tạo dự án trong AI Voice: mỗi đoạn thoại một dòng (đúng thứ tự). start=False: để nháp cho người dùng sửa rồi bấm
     Tạo giọng nói; start=True: đọc luôn (chế độ tự động)."""
-    from .voice import SILENCE
+    from .voice import MAX_PROJECT_VOICES, SILENCE
     settings = settings or {}
     data = parse(path)
+    if not data["lines"]:
+        raise NarrationError("Bài thoại không có dòng nào để đưa sang AI Voice.")
+    if len(data["lines"]) > MAX_PROJECT_VOICES:
+        raise NarrationError(
+            f"Bài thoại có {len(data['lines'])} dòng, vượt giới hạn {MAX_PROJECT_VOICES} dòng mỗi dự án AI Voice."
+        )
     text = "\n".join(line["text"] for line in data["lines"])
     made = voice.create_batch(profile_id, text, f"Thoại · {data['name']}"[:80], settings.get("format") or "mp3",
                               settings.get("speed") or 1.0, SILENCE if settings.get("gap") is None else settings["gap"],
@@ -218,6 +224,8 @@ def clip_seconds(path):
 def mux(home, voice, path, keep_original=True, original_volume=0.35):
     """Ghép giọng đã tạo vào video: mỗi đoạn bắt đầu đúng mốc start (đoạn trước đọc lố thì đoạn sau lùi lại, không
     chồng tiếng). Tiếng gốc của video (nhạc, tiếng động) được giữ và hạ nhỏ. Xuất output/<ten>/<ten>_thoai.mp4."""
+    import tempfile
+    import uuid
     data = parse(path)
     group = link(path).get("group")
     rows = sorted((j for j in voice.jobs() if group and j.get("group") == group), key=lambda j: j.get("index", 0))
@@ -234,9 +242,9 @@ def mux(home, voice, path, keep_original=True, original_volume=0.35):
         raise NarrationError("Không thấy video gốc trong thư mục input/.")
     info = video.probe(source)
     out_dir = Path(path).parent
-    temp = out_dir / ".thoai-mux"
-    shutil.rmtree(temp, ignore_errors=True)
-    temp.mkdir(parents=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    temp = Path(tempfile.mkdtemp(dir=out_dir, prefix=".thoai-mux-"))
+    partial = out_dir / f"{out_dir.name}.{uuid.uuid4().hex[:8]}_thoai.part.mp4"
     rate = 24000
     try:
         entries, cursor, late = [], 0.0, []
@@ -288,7 +296,6 @@ def mux(home, voice, path, keep_original=True, original_volume=0.35):
         if done.returncode != 0 or not track.is_file():
             raise NarrationError("Không ghép được các đoạn giọng.")
         target = out_dir / f"{out_dir.name}_thoai.mp4"
-        partial = out_dir / f"{out_dir.name}_thoai.part.mp4"
         if keep_original and info.get("audio"):
             volume = max(0.0, min(1.0, float(original_volume)))
             mix = f"[0:a]volume={volume:.2f}[bg];[1:a]apad[nar];[bg][nar]amix=inputs=2:duration=first:normalize=0[a]"
@@ -298,12 +305,12 @@ def mux(home, voice, path, keep_original=True, original_volume=0.35):
                           "-map", "0:v:0", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
                           "-t", f"{info['duration']:.3f}", "-movflags", "+faststart", str(partial)], 3600)
         if done.returncode != 0 or not partial.is_file():
-            partial.unlink(missing_ok=True)
             raise NarrationError("ffmpeg không ghép được giọng vào video.")
         partial.replace(target)
         over = round(cursor - info["duration"], 1)
         return {"output": str(target), "late": late, "over": over if over > 0.3 else 0, "fitted": fitted}
     finally:
+        partial.unlink(missing_ok=True)
         shutil.rmtree(temp, ignore_errors=True)
 
 

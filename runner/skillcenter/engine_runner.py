@@ -104,9 +104,10 @@ class EngineRunner:
         with self.lock:
             self.tasks[task_id] = {"process": process, "info": info}
         # nhật ký dễ đọc cho cả 3 engine (Claude / Codex / Gemini CLI → chữ tiếng Việt, không hiện dòng lệnh)
-        threading.Thread(target=pump_stream, args=(process.stdout, log, line_parser_for(engine)),
-                         daemon=True).start()
-        threading.Thread(target=self._finish, args=(folder, info, process, log, on_finish), daemon=True).start()
+        reader = threading.Thread(target=pump_stream, args=(process.stdout, log, line_parser_for(engine)),
+                                  daemon=True)
+        reader.start()
+        threading.Thread(target=self._finish, args=(folder, info, process, log, on_finish, reader), daemon=True).start()
         return dict(info)
 
     def _chat(self, folder, info, exe):
@@ -124,15 +125,27 @@ class EngineRunner:
         self._write(folder, info)
         return dict(info)
 
-    def _finish(self, folder, info, process, log, on_finish):
-        process.wait()
-        if process.stdout is not None:
-            time.sleep(.3)
+    def _finish(self, folder, info, process, log, on_finish, reader=None):
         try:
-            log.write(f"\n\n# Kết thúc (mã {process.returncode}) · {time.strftime('%H:%M:%S')}\n")
-            log.close()
-        except OSError:
-            pass
+            process.wait()
+            if reader is not None:
+                reader.join(timeout=5)
+            elif process.stdout is not None:
+                time.sleep(.3)
+            try:
+                log.write(f"\n\n# Kết thúc (mã {process.returncode}) · {time.strftime('%H:%M:%S')}\n")
+            except OSError:
+                pass
+        finally:
+            if process.stdout is not None:
+                try:
+                    process.stdout.close()
+                except OSError:
+                    pass
+            try:
+                log.close()
+            except OSError:
+                pass
         info.update(finished=time.time(), code=process.returncode,
                     state="Completed" if process.returncode == 0 else "Failed")
         if on_finish:

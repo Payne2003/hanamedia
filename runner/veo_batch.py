@@ -300,8 +300,22 @@ class VeoBatch:
                         with self.store.connect() as db:
                             db.execute("UPDATE veo_jobs SET operation=?, detail=? WHERE id=?", (operation, 'Google API đang tạo video', job_id))
                     deadline = time.monotonic() + 1800
+                    transient_polls = 0
+                    result = {}
                     while not self.engine.closing and not self.paused.is_set() and time.monotonic() < deadline:
-                        result = veo_api.poll(key, operation)
+                        try:
+                            result = veo_api.poll(key, operation)
+                            transient_polls = 0
+                        except Exception as poll_err:
+                            code = getattr(poll_err, 'code', 0)
+                            if code in (429, 500, 502, 503, 504) and transient_polls < 5:
+                                transient_polls += 1
+                                delay = getattr(poll_err, 'retry_after', None) or min(16.0, 2.0 ** transient_polls)
+                                self.engine.flow_status = f'Google API tạm bận (HTTP {code}), thử kiểm tra lại sau {int(delay)}s…'
+                                if self.paused.wait(delay):
+                                    break
+                                continue
+                            raise
                         if result.get('done'):
                             break
                         if self.paused.wait(2.5):

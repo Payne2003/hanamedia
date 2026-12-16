@@ -889,8 +889,10 @@ class StudioPage(Page):
         if not path:
             return
         try:
+            if Path(path).stat().st_size > 2_000_000:
+                return self.toast("Tệp vượt quá giới hạn 2 MB. Hãy chia nhỏ tệp trước khi nhập.", True)
             with open(path, encoding="utf-8-sig") as f:
-                text = f.read(2_000_000)
+                text = f.read()
         except (OSError, UnicodeDecodeError) as error:
             return self.toast(f"Không đọc được tệp: {error}", True)
         current = self.prompts.toPlainText().rstrip()

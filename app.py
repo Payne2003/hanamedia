@@ -2,7 +2,10 @@
 import argparse
 import hmac
 import json
+import logging
 import os
+
+_LOG = logging.getLogger(__name__)
 from pathlib import Path
 import re
 import secrets
@@ -143,33 +146,46 @@ class AppServer(ThreadingHTTPServer):
         from runner.workflows import Workflows
         try:
             Workflows(lambda: home).refresh_all(stop_event=stop_event)
-        except Exception:  # noqa: BLE001 — không để lỗi đồng bộ kỹ năng làm hỏng lúc mở app
-            pass
+        except Exception as exc:  # noqa: BLE001 — không để lỗi đồng bộ kỹ năng làm hỏng lúc mở app
+            _LOG.warning("Không đồng bộ được kỹ năng workflow nền: %s", exc)
 
     def review_loop(self):
         """Agent Phân tích xin xem kỹ cảnh khó (review_request.json trong input/<ten>_pack/): trích ảnh liên tiếp từ video gốc
         và ghi review_status.json ngay (vài giây một lần), người dùng không phải cắt ảnh hay sao chép kết quả."""
         from runner import scene_review
+        failures = 0
         while not self._stop.wait(3):
             try:
                 scene_review.scan(self.workflows.home)
-            except Exception:
+                failures = 0
+            except Exception as exc:
+                failures += 1
+                _LOG.warning("Lỗi quét cảnh khó (%d): %s", failures, exc)
+                if failures == 3:
+                    self.notify("background_error", area="review_loop", detail=str(exc)[:180])
                 continue  # không để luồng nền chết
 
     def narration_auto_loop(self):
         """Thoại phim tự động: bài thoại mới → AI Voice đọc ngay → đọc xong → ghép vào video (chạy nền, 15 giây một lần)."""
         from runner import narration
+        failures = 0
         while not self._stop.wait(15):
             try:
                 auto = self.narration_auto_settings()
                 if not auto.get("enabled") or not auto.get("profile"):
+                    failures = 0
                     continue
                 context = self.license.issuer_context()
                 if not ((context and context["mode"] == "root") or self.license.allows("narration")):
                     continue
                 settings = dict(auto.get("settings") or {}, profile=auto["profile"])
                 narration.auto_step(self.workflows.home, self.voice, settings, float(auto.get("since") or 0))
-            except Exception:
+                failures = 0
+            except Exception as exc:
+                failures += 1
+                _LOG.warning("Lỗi thoại phim tự động (%d): %s", failures, exc)
+                if failures == 3:
+                    self.notify("background_error", area="narration_auto", detail=str(exc)[:180])
                 continue  # không để luồng nền chết
 
     def flow_profile(self):
@@ -445,8 +461,8 @@ class AppServer(ThreadingHTTPServer):
             try:
                 if self.license.needs_check():
                     self.license.check_revocations()
-            except Exception:  # không để luồng kiểm tra chết vì lỗi lạ (ví dụ CSDL đang bận)
-                pass
+            except Exception as exc:  # không để luồng kiểm tra chết vì lỗi lạ (ví dụ CSDL đang bận)
+                _LOG.warning("Kiểm tra thu hồi giấy phép thất bại: %s", exc)
             try:  # nhịp tim (đã mã hóa) cho bảng theo dõi máy khách online của Super Admin
                 from runner import beacon
                 if time.time() - last_beat >= beacon.INTERVAL:
@@ -457,13 +473,13 @@ class AppServer(ThreadingHTTPServer):
                         status = self.license.status()
                         beacon.send(licensing.http_request, target,
                                     beacon.heartbeat(payload, licensing.machine_code(), APP_VERSION, totals, status["state"]))
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.warning("Gửi nhịp tim thất bại: %s", exc)
             try:
                 if self.updater.status()["supported"] and self.updater.due():
                     self.updater.check()
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.warning("Kiểm tra cập nhật nền thất bại: %s", exc)
             self._stop.wait(60)
 
     def log_report(self, lines=300):

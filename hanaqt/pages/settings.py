@@ -98,7 +98,7 @@ class SettingsPage(Page):
         self.folder = QLineEdit()
         self.folder.setReadOnly(True)
         bl.addWidget(field("Thư mục lưu video", self.folder))
-        bl.addWidget(row(button("Chọn thư mục", icon="folder", slot=lambda: self.post("/api/folder", {})),
+        bl.addWidget(row(button("Chọn thư mục", icon="folder", slot=lambda: self.post("/api/folder", {}, timeout=320)),
                          button("Mở thư mục", icon="chevron-right", slot=lambda: self.post("/api/open-folder", {}, refresh=False))))
         self.kv_ram = kv_row("RAM máy")
         self.kv_threads = kv_row("Số luồng khuyến nghị")

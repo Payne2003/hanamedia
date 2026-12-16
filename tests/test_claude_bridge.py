@@ -228,6 +228,58 @@ class ClaudeBridgeTests(unittest.TestCase):
         self.assertEqual(r3["name"], "dao-3")
         self.assertEqual(Path(r3["video"]).read_bytes(), b"video-three")
 
+    def test_parse_rejects_invalid_utf8_instead_of_silently_replacing(self):
+        out = self.root / "output" / "badutf"
+        out.mkdir(parents=True)
+        bad_json = out / "hanamedia_badutf.json"
+        bad_json.write_bytes(b'{"scenes": [{"prompt": "\xff\xfe bad"}]}')
+        with self.assertRaises(bridge.BridgeError):
+            bridge.parse(bad_json)
+
+    def test_reverse_engineer_frame_differences_enforces_deadline(self):
+        import subprocess
+        from unittest.mock import patch
+        from runner import reverse_engineer
+
+        class HangingStream:
+            def __init__(self, delay=2.0):
+                self.delay = delay
+                self.closed = False
+
+            def read(self, _n=0):
+                if not self.closed:
+                    import time
+                    time.sleep(self.delay)
+                return b""
+
+            def __iter__(self):
+                return iter([])
+
+            def close(self):
+                self.closed = True
+
+        class HangingProcess:
+            def __init__(self):
+                self.stdout = HangingStream()
+                self.stderr = HangingStream()
+                self.returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = -9
+                self.stdout.close()
+                self.stderr.close()
+
+            def wait(self, timeout=None):
+                return self.returncode if self.returncode is not None else -9
+
+        with patch("runner.reverse_engineer.video.ffmpeg", return_value="ffmpeg"), \
+                patch("runner.reverse_engineer.subprocess.Popen", return_value=HangingProcess()):
+            with self.assertRaises(RuntimeError):
+                reverse_engineer._frame_differences(Path("dummy.mp4"), None, 0.2, ["-fps_mode", "passthrough"])
+
 
 if __name__ == "__main__":
     unittest.main()

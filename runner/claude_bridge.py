@@ -573,9 +573,17 @@ def build_pack(source, target, cuts, duration, stop=None, status=lambda text: No
     for sheet, first in enumerate(range(0, total, SHEET_SCENES)):
         group = shots[first:first + SHEET_SCENES]
         name = f"s{sheet + 1:02d}.jpg"
-        video.run([video.ffmpeg(), "-v", "error", "-y", "-start_number", str(first * 3), "-i", str(frames / "%05d.jpg"),
-                   "-frames:v", "1", "-vf", f"tile=6x{(len(group) + 1) // 2}:padding=4:color=black", "-q:v", "4",
-                   str(target / "sheets" / name)], 120)
+        sheet_out = target / "sheets" / name
+        sheet_res = video.run(
+            [
+                video.ffmpeg(), "-v", "error", "-y", "-start_number", str(first * 3), "-i", str(frames / "%05d.jpg"),
+                "-frames:v", "1", "-vf", f"tile=6x{(len(group) + 1) // 2}:padding=4:color=black", "-q:v", "4",
+                str(sheet_out),
+            ],
+            120,
+        )
+        if sheet_res.returncode != 0 or not sheet_out.is_file() or sheet_out.stat().st_size == 0:
+            raise BridgeError(f"FFmpeg không tạo được tờ ảnh {name}.")
         for offset, (start, end) in enumerate(group):
             row, half = divmod(offset, 2)
             index.append(f"{first + offset + 1}\t{name}\thàng {row + 1}\t{'cột 1–3 (trái)' if half == 0 else 'cột 4–6 (phải)'}"
@@ -891,7 +899,10 @@ def parse(path):
     path = Path(path)
     if path.stat().st_size > MAX_JSON:
         raise BridgeError("File kết quả quá lớn.")
-    raw = path.read_text(encoding="utf-8-sig", errors="replace")
+    try:
+        raw = path.read_text(encoding="utf-8-sig", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise BridgeError(f"{path.name} không phải tệp UTF-8 hợp lệ ({exc.reason}).") from None
     scenes = []
     info = {}
     pack_aspect = _pack_aspect(path)
