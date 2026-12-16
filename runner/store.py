@@ -182,6 +182,13 @@ class Store:
         self.image_dir = Path(self.path).parent / "input-images"
         # Ảnh của Thư viện Video & Ảnh: data/media/<uploaded|generated|imported>/images/<token>.<đuôi>
         self.media_dirs = [Path(self.path).parent / "media" / source / "images" for source in MEDIA_SOURCES]
+        if Path(self.path).is_file():
+            from .db_schema import check_not_newer
+            ro = sqlite3.connect(f"file:{Path(self.path).resolve()}?mode=ro", uri=True, timeout=15)
+            try:
+                check_not_newer(ro, "studio", 6)
+            finally:
+                ro.close()
         with self.connect() as db:
             db.executescript("""
             PRAGMA journal_mode=WAL;

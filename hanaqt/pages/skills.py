@@ -2080,8 +2080,13 @@ class SkillsPage(Page):
             return self.toast("Không tìm thấy trang Studio.", True)
         options = dict(studio.video_options())
         cost = float(studio.cost.value() or 1)
+        pending_batches = getattr(self, "_pending_review_batches", None)
+        if pending_batches is None:
+            pending_batches = {}
+            self._pending_review_batches = pending_batches
 
         def work():
+            import hashlib
             import uuid
             if not already_approved:
                 self.c("review-approve", {"file": file})
@@ -2099,8 +2104,14 @@ class SkillsPage(Page):
             valid_accounts = {a.get("id") for a in (state.get("accounts") or []) if a.get("id")}
             if opts.get("account_id") and valid_accounts and opts["account_id"] not in valid_accounts:
                 opts["account_id"] = None
-            batch = str(uuid.uuid4())
-            for start in range(0, len(prompts), 200):
+            sig = hashlib.sha256("\n".join(str(p) for p in prompts).encode("utf-8")).hexdigest()
+            resume = pending_batches.get(file)
+            if not resume or resume.get("sig") != sig:
+                resume = {"batch": str(uuid.uuid4()), "next_start": 0, "sig": sig}
+                pending_batches[file] = resume
+            batch = resume["batch"]
+            first_start = min(max(0, int(resume.get("next_start") or 0)), len(prompts))
+            for start in range(first_start, len(prompts), 200):
                 group = prompts[start:start + 200]
                 group_images = [
                     list(prompt_images[start + i])
@@ -2127,7 +2138,10 @@ class SkillsPage(Page):
                             "options": opts,
                         })
                     else:
+                        resume["next_start"] = start
                         raise
+                resume["next_start"] = start + len(group)
+            pending_batches.pop(file, None)
             self.api.post("/api/claude/mark", {"signature": r.get("signature"), "folder_key": r.get("folder_key")})
             return {"count": len(prompts), "name": r.get("name")}
 

@@ -376,13 +376,12 @@ class ImageStudioTab(QWidget):
         if not prompt:
             self.window.toast("Nhập prompt hình ảnh trước khi tạo.", error=True)
             return
-        # Delegate to existing real Reference Studio character/image creation endpoint (non-blocking)
         self.page.call(
-            lambda: self.api.post("/api/references/character/generate", {
+            lambda: self.api.post("/api/image-studio/generate", {
                 "name": prompt[:48],
                 "prompt": prompt,
                 "engine": self.provider_cb.currentData() or "muse",
-                "ratio": self.ratio_cb.currentText(),
+                "aspect_ratio": self.ratio_cb.currentText(),
             }),
             lambda _: (self.window.toast("Đã gửi tác vụ tạo hình ảnh vào hàng đợi."), self.refresh_gallery()),
         )
@@ -393,15 +392,19 @@ class ImageStudioTab(QWidget):
             self.window.toast("Nhập prompt hoặc chọn ảnh trước khi gửi sang Tạo video AI.", error=True)
             return
         ref_tok = str((self._current_item or {}).get("token") or "")
+        engine = self.provider_cb.currentData() or "muse"
         self.page.call(
             lambda: self.api.post("/api/image-studio/send-to-video", {
                 "prompt": prompt,
                 "reference_token": ref_tok,
                 "aspect_ratio": self.ratio_cb.currentText(),
-                "engine": self.provider_cb.currentData() or "muse",
+                "engine": engine,
             }),
-            lambda _: (
-                self.window.toast("Đã gửi ảnh tham chiếu & prompt sang Tạo video AI."),
+            lambda res: (
+                self.window.toast(
+                    "Đã gửi prompt sang hàng đợi Veo 3." if (res or {}).get("engine") == "veo"
+                    else "Đã gửi ảnh tham chiếu & prompt sang Tạo video AI."
+                ),
                 self.window.show_page("studio"),
             ),
         )

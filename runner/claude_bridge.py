@@ -29,9 +29,11 @@ def default_folder():
     return Path.home() / "HanaMedia"
 
 
-def short_name(filename):
+def short_name(filename, strip_ext=True):
     """<ten-ngan> theo đúng quy ước của workflow: tên file bỏ đuôi, viết thường, không dấu, khoảng trắng → '-'."""
-    stem = Path(str(filename)).stem.replace("đ", "d").replace("Đ", "D")
+    raw = str(filename)
+    stem = Path(raw).stem if strip_ext else raw
+    stem = stem.replace("đ", "d").replace("Đ", "D")
     stem = unicodedata.normalize("NFKD", stem).encode("ascii", "ignore").decode("ascii").lower()
     stem = re.sub(r"\s+", "-", stem.strip())
     stem = re.sub(r"[^a-z0-9._-]", "", stem).strip(".-_")
@@ -118,15 +120,17 @@ def send(folder, video, cuts=None, duration=None, pack=False, stop=None, status=
         raise BridgeError("Workflow nhận video " + ", ".join(VIDEO_TYPES) + ".")
     root = ensure(folder)
     if name:
-        resolved_name = short_name(name)
+        raw_name = str(name)
+        base = short_name(raw_name, strip_ext=Path(raw_name).suffix.lower() in VIDEO_TYPES)
     else:
         base = short_name(source.name)
-        resolved_name = base
-        if keep is not None:
-            try:
-                source_resolved = source.resolve()
-            except OSError:
-                source_resolved = None
+    resolved_name = base
+    if keep is not None or name:
+        try:
+            source_resolved = source.resolve()
+        except OSError:
+            source_resolved = None
+        if keep is not None or name:
             idx = 2
             while True:
                 existing_videos = [

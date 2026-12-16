@@ -53,20 +53,35 @@ Filename: "{app}\HanaMedia.exe"; Description: "Mở Reelix"; Flags: nowait posti
 Filename: "{app}\HanaMedia.exe"; Flags: nowait; Check: ShouldRelaunch
 
 [Code]
+function EscapedAppPrefixPS: String;
+var
+  AppDir: String;
+begin
+  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}')) + '\';
+  StringChangeEx(AppDir, '''', '''''', True);
+  Result := AppDir;
+end;
+
 function IsHanaMediaRunning: Boolean;
 var
   ResultCode: Integer;
+  PsCmd: String;
 begin
   ResultCode := 1;
-  Result := Exec(ExpandConstant('{cmd}'),
-    '/C tasklist /NH /FI "IMAGENAME eq HanaMedia.exe" 2>NUL | find /I "HanaMedia.exe" >NUL',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+  PsCmd := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' +
+    '$p=''' + EscapedAppPrefixPS + ''';' +
+    '$hit=Get-CimInstance Win32_Process -Filter ''Name=''''HanaMedia.exe'''''' -ErrorAction SilentlyContinue | ' +
+    'Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase) };' +
+    'if ($hit) { exit 0 } else { exit 1 }"';
+  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Tries: Integer;
   ResultCode: Integer;
+  KillCmd: String;
 begin
   Result := '';
   if WizardSilent then
@@ -79,9 +94,14 @@ begin
     end;
     if IsHanaMediaRunning then
     begin
-      Log('HanaMedia.exe still running after silent update grace wait; running taskkill /F /T.');
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM HanaMedia.exe',
-        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      Log('HanaMedia.exe in target install folder still running after grace wait; stopping matching PIDs.');
+      KillCmd := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' +
+        '$p=''' + EscapedAppPrefixPS + ''';' +
+        'Get-CimInstance Win32_Process -Filter ''Name=''''HanaMedia.exe'''''' -ErrorAction SilentlyContinue | ' +
+        'Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase) } | ' +
+        'ForEach-Object { & taskkill.exe /F /T /PID $_.ProcessId | Out-Null }"';
+      Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+        KillCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       Sleep(500);
     end;
   end;

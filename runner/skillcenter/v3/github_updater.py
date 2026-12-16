@@ -375,7 +375,10 @@ class GitHubSkillUpdater:
         if sec_findings:
             raise SkillV3Error("Security scan rejected proposal: " + "; ".join(sec_findings))
 
+        from .schema import content_digest
+
         current = self.registry.resolve(skill_id, level=3)
+        base_digest = content_digest(current)
         old_eval = self.registry.run_tests(skill_id)["results"][0]
         new_rules = list(dict.fromkeys(list(current.get("validation_rules") or []) + cleaned_rules))
         new_instructions = current["instructions"].rstrip() + "\n\n## Verified Open-Source Refinements\n" + "\n".join(
@@ -399,6 +402,8 @@ class GitHubSkillUpdater:
             "id": pid,
             "proposal_id": pid,
             "skill_id": skill_id,
+            "base_version": current.get("version", ""),
+            "base_digest": base_digest,
             "source_repo": source_repo,
             "commit_sha": sha,
             "license": src["license"],
@@ -420,13 +425,23 @@ class GitHubSkillUpdater:
         return proposal
 
     def approve_proposal(self, proposal_id: str, actor: str = "super_admin") -> dict[str, Any]:
-        """Approve & release a pending proposal after verifying it does not regress skill quality."""
+        """Approve & release a pending proposal after verifying it does not regress skill quality or overwrite newer edits."""
+        from .schema import content_digest
+
         proposals = self.list_proposals()
         target = next((p for p in proposals if p.get("id") == proposal_id or p.get("proposal_id") == proposal_id), None)
         if not target:
             raise SkillV3Error(f"Proposal '{proposal_id}' not found.")
         if target.get("status") != "pending_approval":
             raise SkillV3Error(f"Proposal '{proposal_id}' is already {target.get('status')}.")
+        expected_digest = target.get("base_digest")
+        if expected_digest:
+            current_live = self.registry.resolve(target["skill_id"], level=3)
+            if content_digest(current_live) != expected_digest:
+                raise SkillV3Error(
+                    f"Skill '{target['skill_id']}' đã thay đổi từ sau khi tạo đề xuất '{proposal_id}'. "
+                    "Vui lòng tạo lại đề xuất trên phiên bản mới để tránh ghi đè."
+                )
         upgraded = self.registry.upgrade_skill(
             target["skill_id"],
             target["proposed_fields"],

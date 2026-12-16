@@ -46,6 +46,12 @@ class VeoBatch:
                 db.execute("ALTER TABLE veo_jobs ADD COLUMN operation TEXT NOT NULL DEFAULT ''")
             if "batch" not in columns:
                 db.execute("ALTER TABLE veo_jobs ADD COLUMN batch TEXT NOT NULL DEFAULT ''")
+            if "ordinal" not in columns:
+                db.execute("ALTER TABLE veo_jobs ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0")
+            db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_veo_jobs_batch_ordinal "
+                "ON veo_jobs(batch, ordinal) WHERE batch <> ''"
+            )
             db.execute("UPDATE veo_jobs SET status='waiting', detail='' WHERE status='preparing'")
             db.execute("""UPDATE veo_jobs SET status='uncertain', detail='Kiểm tra dự án Flow: ' || detail
                           WHERE status='submitted' AND (provider='chrome' OR operation='')""")
@@ -74,13 +80,18 @@ class VeoBatch:
         if provider == "api" and model not in veo_api.MODELS:
             raise ValueError("API hỗ trợ Veo 3.1 Fast và Quality.")
         batch_id = str(batch or "").strip()
+        import sqlite3
         with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             if batch_id and db.execute("SELECT 1 FROM veo_jobs WHERE batch=? LIMIT 1", (batch_id,)).fetchone():
                 return {"added": 0, "duplicate": True}
-            db.executemany(
-                "INSERT INTO veo_jobs (id,prompt,model,aspect,provider,batch) VALUES (?,?,?,?,?,?)",
-                [(uuid.uuid4().hex, prompt, model, aspect, provider, batch_id) for prompt in clean_prompts],
-            )
+            try:
+                db.executemany(
+                    "INSERT INTO veo_jobs (id,prompt,model,aspect,provider,batch,ordinal) VALUES (?,?,?,?,?,?,?)",
+                    [(uuid.uuid4().hex, prompt, model, aspect, provider, batch_id, idx) for idx, prompt in enumerate(clean_prompts)],
+                )
+            except sqlite3.IntegrityError:
+                return {"added": 0, "duplicate": True}
         return {"added": len(clean_prompts)}
 
     def status(self):
@@ -98,7 +109,11 @@ class VeoBatch:
             if provider == "api" and (not self.key_vault or not self.key_vault.credential("gemini")[0]):
                 raise ValueError("Hãy lưu Google API key trong Cài đặt Veo 3.")
             with self.store.connect() as db:
-                if not db.execute("SELECT 1 FROM veo_jobs WHERE provider=? AND (status='waiting' OR (status='submitted' AND operation<>'')) LIMIT 1", (provider,)).fetchone():
+                if not db.execute(
+                    "SELECT 1 FROM veo_jobs WHERE provider=? AND "
+                    "(status='waiting' OR (status IN ('submitted','download_failed') AND operation<>'')) LIMIT 1",
+                    (provider,),
+                ).fetchone():
                     raise ValueError("Hàng đợi Veo chưa có prompt chờ.")
             self.paused.clear()
             self.running = True
@@ -120,15 +135,19 @@ class VeoBatch:
 
     def delete(self, job):
         with self.store.connect() as db:
-            if not db.execute("DELETE FROM veo_jobs WHERE id=? AND status IN ('waiting','error','uncertain')",
+            if not db.execute("DELETE FROM veo_jobs WHERE id=? AND status IN ('waiting','error','uncertain','download_failed')",
                               (job,)).rowcount:
                 raise ValueError("Chỉ có thể xóa tác vụ chờ, lỗi hoặc chưa rõ kết quả.")
 
     def retry(self, job):
         with self.store.connect() as db:
-            if not db.execute("UPDATE veo_jobs SET status='waiting', detail='', operation='' WHERE id=? AND status='error'",
-                              (job,)).rowcount:
+            row = db.execute("SELECT status, provider, operation FROM veo_jobs WHERE id=?", (job,)).fetchone()
+            if not row or row["status"] not in ("error", "download_failed"):
                 raise ValueError("Chỉ có thể thử lại tác vụ đã báo lỗi.")
+            if row["status"] == "download_failed" and row["provider"] == "api" and row["operation"]:
+                db.execute("UPDATE veo_jobs SET status='submitted', detail='Đã giữ mã tác vụ API để tải lại video.' WHERE id=?", (job,))
+            else:
+                db.execute("UPDATE veo_jobs SET status='waiting', detail='', operation='' WHERE id=?", (job,))
 
     def claim(self):
         with self.store.connect() as db:
@@ -329,7 +348,13 @@ class VeoBatch:
                     if result.get('error'):
                         self.update(job_id, 'error', 'Google API báo tạo video thất bại.')
                         continue
-                    veo_api.download(key, result, self.output / (job_id + '.mp4'))
+                    try:
+                        veo_api.download(key, result, self.output / (job_id + '.mp4'))
+                    except Exception as dl_err:
+                        dl_detail = f"Đã tạo video nhưng tải về lỗi (giữ mã {operation}): {str(dl_err)[:320]}"
+                        self.update(job_id, 'download_failed', dl_detail)
+                        self.engine.flow_status = dl_detail
+                        continue
                     self.update(job_id, 'done')
                     self.engine.flow_status = 'Đã tải video Veo từ Google API'
                 except Exception as error:

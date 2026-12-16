@@ -503,10 +503,28 @@ class Workflows:
                     try:
                         from .skillcenter import manifest as mf
                         registry.snapshot(f"{slug}/{name}", mf.read(target, slug)[0]["version"], "Chụp trước khi nhập đè", "import")
-                    except Exception:
-                        pass
-                    shutil.rmtree(target)
-                shutil.copytree(skill, target, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc", "node_modules"))
+                    except Exception as error:
+                        raise WorkflowError(f"Không sao lưu được kỹ năng «{name}» trước khi nhập đè: {error}") from error
+                staged = target.parent / f".staging_{name}_{os.getpid()}"
+                backup_old = target.parent / f".backup_{name}_{os.getpid()}"
+                shutil.rmtree(staged, ignore_errors=True)
+                shutil.rmtree(backup_old, ignore_errors=True)
+                shutil.copytree(skill, staged, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc", "node_modules"))
+                try:
+                    if target.exists():
+                        os.replace(target, backup_old)
+                    os.replace(staged, target)
+                except Exception:
+                    if backup_old.exists() and not target.exists():
+                        try:
+                            os.replace(backup_old, target)
+                        except OSError:
+                            pass
+                    shutil.rmtree(staged, ignore_errors=True)
+                    raise
+                else:
+                    if backup_old.exists():
+                        shutil.rmtree(backup_old, ignore_errors=True)
                 names.append(name)
         finally:
             if temp:

@@ -27,7 +27,7 @@
 - **Hệ điều hành:** Windows 10 / Windows 11 (64-bit), macOS 12+, hoặc Linux (phát triển/CI).
 - **Python:** 3.11 hoặc 3.12 (khuyến nghị 3.12).
 - **Trình duyệt:** Google Chrome bản mới nhất (dùng cho tự động hóa Muse / Google Flow).
-- **Biến môi trường tùy chọn:** xem file mẫu `.env.example` (không chứa khóa thật).
+- **Biến môi trường tùy chọn:** xem file mẫu `.env.example` (chép thành `.env` cạnh `desktop.py` / `HanaMedia.exe`; app tự nạp khi khởi động và vẫn ưu tiên biến môi trường hệ thống nếu đã đặt sẵn).
 
 ### Trên Windows (từ mã nguồn)
 
