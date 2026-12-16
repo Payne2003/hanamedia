@@ -449,10 +449,17 @@ const vis = e => {
   return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden';
 };
 const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
+const hasOtherMenuItem = low => /trả lời|chia sẻ|chuyển tiếp|xóa|xoá|báo cáo|reply|share|forward|delete|remove|report/.test(low);
+const isExactSaveLabel = s => {
+  const low = clean(s).toLowerCase();
+  if (!low || /bỏ lưu|đã lưu|lưu nháp|unsave|saved|save draft/.test(low)) return false;
+  return /^(lưu|save|lưu video|save video|lưu ảnh|save image|tải xuống|tải về|tải video|download|download video|download mp4)$/.test(low);
+};
 const isSaveLabel = s => {
   const low = clean(s).toLowerCase();
   if (!low || /bỏ lưu|đã lưu|lưu nháp|unsave|saved|save draft/.test(low)) return false;
-  if (/^(lưu|save|lưu video|save video|lưu ảnh|save image|tải xuống|tải về|tải video|download|download video|download mp4)$/.test(low)) return true;
+  if (isExactSaveLabel(low)) return true;
+  if (hasOtherMenuItem(low)) return false;
   return /tải xuống|tải về|tải video|lưu video|save video|download/.test(low);
 };
 for (const e of document.querySelectorAll("[role='menuitem'],[role='menuitemradio'],[role='option']")) {
@@ -463,25 +470,45 @@ for (const e of document.querySelectorAll("[role='menuitem'],[role='menuitemradi
 }
 const inPopup = e => {
   if (e.closest('form,aside,nav')) return false;
-  if (e.closest("[role='menu'],[role='dialog'],[role='listbox'],[data-radix-popper-content-wrapper]")) return true;
+  if (e.closest("[role='menu'],[role='dialog'],[role='listbox'],[data-radix-popper-content-wrapper],[data-floating-ui-portal]")) return true;
   let p = e;
-  for (let i = 0; i < 8 && p && p !== document.body; i++) {
+  for (let i = 0; i < 14 && p && p !== document.body; i++) {
     const st = getComputedStyle(p);
-    if ((st.position === 'fixed' || st.position === 'absolute') && (/\b(trả lời|reply)\b/i.test(p.innerText || '') || parseInt(st.zIndex || '0', 10) >= 5)) {
-      return true;
+    if (st.position === 'fixed' || st.position === 'absolute') {
+      const r = p.getBoundingClientRect();
+      const zi = parseInt(st.zIndex || '0', 10) || 0;
+      const ptxt = clean(p.innerText || p.textContent || '').toLowerCase();
+      const looksMenu = /trả lời|chia sẻ|reply|share/.test(ptxt) && r.width <= 460 && r.height <= 560;
+      if (looksMenu || (zi >= 5 && r.width <= 460 && r.height <= 560)) {
+        return true;
+      }
     }
     p = p.parentElement;
   }
   return false;
 };
-for (const e of document.querySelectorAll("button,a,[role='button'],[tabindex='0'],[tabindex='-1'],li,div")) {
+const popupCandidates = [];
+for (const e of document.querySelectorAll("button,a,[role='button'],[tabindex='0'],[tabindex='-1'],li,div,span")) {
   if (!vis(e) || !inPopup(e)) continue;
   const aria = e.getAttribute('aria-label') || '';
   const txt = clean(e.innerText || e.textContent || '');
-  if (txt.length > 32 && !aria) continue;
+  if (txt.length > 36 && !aria) continue;
   if (isSaveLabel(aria) || isSaveLabel(txt)) {
-    return e.closest("button,a,[role='button'],[role='menuitem']") || e;
+    const target = e.closest("button,a,[role='button'],[role='menuitem'],[tabindex='0'],li") || e;
+    const targetTxt = clean(target.innerText || target.textContent || '').toLowerCase();
+    if (vis(target) && !hasOtherMenuItem(targetTxt)) {
+      const r = target.getBoundingClientRect();
+      popupCandidates.push({
+        el: target,
+        exact: isExactSaveLabel(aria) || isExactSaveLabel(txt) || isExactSaveLabel(targetTxt) ? 1 : 0,
+        area: r.width * r.height,
+      });
+    }
   }
+}
+if (popupCandidates.length) {
+  popupCandidates.sort((a, b) => (b.exact - a.exact) || (a.area - b.area));
+  return popupCandidates[0].el;
 }
 return null;
 """
@@ -506,7 +533,7 @@ return [...document.querySelectorAll("[role='alert'],[role='status']")]
         return self.driver.find_elements("css selector", selector)
 
     def download_item(self):
-        """Mục tải/lưu trong menu ··· của Muse (giao diện mới dùng "Lưu" / "Save", bản cũ dùng "Tải xuống" / "Download")."""
+        """Mục tải/lưu trong menu chuột phải hoặc menu ··· của Muse ("Tải xuống" / "Lưu" / "Download" / "Save")."""
         if self._is_playwright_driver():
             try:
                 found = self.driver.execute_script(self.JS_DOWNLOAD_ITEM)
@@ -519,7 +546,8 @@ return [...document.querySelectorAll("[role='alert'],[role='status']")]
                 acc = (e.accessible_name or "").strip().lower()
                 txt = (e.text or "").strip().lower()
                 combined = f"{acc} {txt}".strip()
-                if not e.is_displayed() or re.search(r"bỏ lưu|đã lưu|lưu nháp|unsave|saved", combined):
+                if (not e.is_displayed()
+                        or re.search(r"bỏ lưu|đã lưu|lưu nháp|unsave|saved|trả lời|chia sẻ|reply|share", combined)):
                     continue
                 if (acc in ("lưu", "save") or txt in ("lưu", "save")
                         or re.search(r"tải xuống|tải về|tải video|lưu video|save video|download", combined)):
@@ -1839,9 +1867,39 @@ const cardKey = c => {
     const s = v.currentSrc || v.getAttribute('src') || v.src || (v.querySelector('source[src]') && v.querySelector('source[src]').getAttribute('src')) || '';
     if (s) return s;
   }
+  const fkeys = /^(download_url|browser_native_hd_url|playable_url_quality_hd|hd_src_no_ratelimit|hd_src|video_delivery_url|original_url|playable_url|browser_native_sd_url|sd_src|video_url|progressive_url)$/i;
+  let cur = c;
+  for (let d = 0; d < 6 && cur; d++) {
+    try {
+      for (const rk of Object.keys(cur)) {
+        if (!rk.startsWith('__reactProps$') && !rk.startsWith('__reactFiber$')) continue;
+        const stack = [cur[rk]];
+        const seen = new Set();
+        let steps = 0;
+        while (stack.length && steps < 80) {
+          const obj = stack.pop();
+          steps += 1;
+          if (!obj || typeof obj !== 'object' || seen.has(obj)) continue;
+          seen.add(obj);
+          for (const fk of Object.keys(obj)) {
+            const val = obj[fk];
+            if (typeof val === 'string' && /^https?:\/\//i.test(val) && !/\/(sticker|emoji|avatar|onboarding)\b/i.test(val)
+                && (fkeys.test(fk) || /\.(mp4|webm|m3u8)($|[?#])/i.test(val))) {
+              return val;
+            }
+            if (val && typeof val === 'object' && steps < 60
+                && (fk === 'videoData' || fk === 'video' || fk === 'attachment' || fk === 'media' || fk === 'memoizedProps' || fk === 'children' || Array.isArray(val))) {
+              stack.push(val);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    cur = cur.parentElement;
+  }
   for (const b of btns) {
     const lbl = (b.getAttribute('aria-label') || '').trim();
-    if (lbl && !/^(phát|play|tạm dừng|pause|tắt tiếng|bật tiếng|mute|unmute|toàn màn hình|fullscreen|trả lời|reply|chia sẻ|share|lưu|save|tùy chọn|tuỳ chọn|xem thêm|more)/i.test(lbl)) return lbl;
+    if (lbl && !/^(phát|play|tạm dừng|pause|tắt tiếng|bật tiếng|mute|unmute|toàn màn hình|fullscreen|trả lời|reply|chia sẻ|share|lưu|save|tải xuống|download|tùy chọn|tuỳ chọn|xem thêm|more)/i.test(lbl)) return lbl;
   }
   return '';
 };
@@ -1889,15 +1947,16 @@ const cards = (() => {
 })();
 const hasNetMedia = Boolean(arguments[2]);
 let found = null;
-for (const c of cards) {
+for (let idx = 0; idx < cards.length; idx++) {
+  const c = cards[idx];
   try {
     let k = cardKey(c);
     if (!k && hasNetMedia) {
       const hasVideoTag = (c.tagName || '').toLowerCase() === 'video' || Boolean(c.querySelector && c.querySelector('video'));
-      const loading = Boolean(c.querySelector && c.querySelector('[role="progressbar"],[aria-busy="true"],progress'));
-      if (hasVideoTag && !loading) {
+      const rect = c.getBoundingClientRect ? c.getBoundingClientRect() : {width: 0, height: 0};
+      if (hasVideoTag && rect.width >= 40 && rect.height >= 40) {
         const turn = c.closest && c.closest('[data-message-turn-id]');
-        k = (turn && turn.getAttribute('data-message-turn-id')) || c.id || '__net_mp4_ready__';
+        k = (turn && turn.getAttribute('data-message-turn-id')) || c.id || ('__net_mp4_ready_' + idx);
       }
     }
     if (k && !beforeSet.has(k) && inSegment(c)) { found = c; break; }
@@ -2366,6 +2425,7 @@ return null;
                 "video_src": video_src or "",
                 "intercepted_urls": intercepted,
                 "blob_readable": blob_readable,
+                "post_baseline": bool(getattr(self.driver, "has_page_media_baseline", lambda: False)()),
             }
         )
         if not cands:
@@ -2401,14 +2461,79 @@ return null;
             return res.path
         return None
 
+    def _find_download_via_right_click(self, card, timeout_s=0.9):
+        """Chuột phải trực tiếp lên `<video>` để mở menu ngữ cảnh (`Trả lời / Chia sẻ / Tải xuống`) và tìm nút tải."""
+        from .playwright_driver import action_chains
+
+        try:
+            target = (
+                self.driver.execute_script(
+                    "const c = arguments[0]; if (!c) return null; return (c.tagName || '').toLowerCase() === 'video' ? c : (c.querySelector('video') || c);",
+                    card,
+                )
+                or card
+            )
+        except Exception:
+            target = card
+
+        def _lookup():
+            return (
+                self.named("[role='menuitem'],[role='menuitemradio'],[role='option']", DOWNLOAD_LABELS)
+                or self.download_item()
+            )
+
+        try:
+            if hasattr(target, "right_click"):
+                target.right_click()
+            else:
+                action_chains(self.driver).context_click(target).perform()
+        except Exception:
+            pass
+
+        deadline = time.monotonic() + max(0.2, float(timeout_s))
+        while time.monotonic() < deadline:
+            found = _lookup()
+            if found is not None:
+                return found
+            self._wait_push(0.06)
+
+        try:
+            self.driver.execute_script(
+                """
+                const el = arguments[0];
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                const cx = r.x + Math.max(4, r.width / 2);
+                const cy = r.y + Math.max(4, r.height / 2);
+                el.dispatchEvent(new MouseEvent('contextmenu', {
+                  bubbles: true, cancelable: true, view: window,
+                  button: 2, buttons: 2, clientX: cx, clientY: cy, screenX: cx, screenY: cy
+                }));
+                return true;
+                """,
+                target,
+            )
+        except Exception:
+            return None
+
+        deadline2 = time.monotonic() + 0.45
+        while time.monotonic() < deadline2:
+            found = _lookup()
+            if found is not None:
+                return found
+            self._wait_push(0.06)
+        return None
+
     def download_card(self, new_card, files_before, automatic=True, marker=None):
+        from selenium.webdriver.common.keys import Keys
+
         from .playwright_driver import action_chains
 
         t_detected = time.monotonic()
         self.phase(
             "Đã phát hiện video; đang bắt link tải tốc độ cao"
             if automatic
-            else "Video sẵn sàng; bấm ba chấm cạnh video → Lưu trên Muse"
+            else "Video sẵn sàng; chuột phải vào video → Tải xuống hoặc bấm ··· → Lưu trên Muse"
         )
         key = self.card_key(new_card)
         expected = re.search(r"([^\s/?#]+\.mp4)$", key)
@@ -2479,7 +2604,9 @@ return null;
             if direct_fast is not None:
                 return direct_fast
 
-        # TẦNG 2 — DỰ PHÒNG GIAO DIỆN (··· → Lưu) KHI VIDEO DÙNG MSE CHƯA LỘ LINK TRỰC TIẾP:
+        # TẦNG 2 — DỰ PHÒNG GIAO DIỆN:
+        # 2A: Chuột phải trực tiếp lên khung <video> → chọn "Tải xuống" / "Lưu"
+        # 2B: Di chuột mở dải nút ··· → chọn "Lưu" / "Tải xuống"
         if is_pw and automatic:
             self.set_download_directory(self.downloads)
 
@@ -2501,7 +2628,27 @@ return null;
                 ):
                     break
                 try:
-                    # Di chuột thật vào khung video để kích hoạt CSS :hover và React dải nút [☺] [📤] [···].
+                    # 2A — Chuột phải trực tiếp vào video để mở menu Trả lời / Chia sẻ / Tải xuống.
+                    download = self._find_download_via_right_click(new_card, timeout_s=0.9)
+                    if download is not None:
+                        self.phase("Đã chuột phải vào video → bấm Tải xuống")
+                        click_files_before = set(self.downloads.iterdir())
+                        if is_pw and hasattr(self.driver, "clear_page_downloads"):
+                            self.driver.clear_page_downloads()
+                        try:
+                            download.click()
+                        except Exception:
+                            self.driver.execute_script("arguments[0].click();", download)
+                        menu_error = None
+                        break
+
+                    # Đóng popup ngữ cảnh (nếu mở nhầm menu không có nút tải) trước khi thử ···.
+                    try:
+                        action_chains(self.driver).send_keys(Keys.ESCAPE).perform()
+                    except Exception:
+                        pass
+
+                    # 2B — Di chuột thật vào khung video để kích hoạt CSS :hover và React dải nút [☺] [📤] [···].
                     try:
                         action_chains(self.driver).move_to_element(new_card).perform()
                     except Exception:
@@ -2544,8 +2691,11 @@ return null;
                             if retry_direct is not None:
                                 return retry_direct
                         self.write_video_debug()
-                        raise MuseFailure("Đã có video nhưng không tìm thấy nút ··· để lưu. Bấm ··· cạnh video → Lưu trên Muse, "
-                                          "hoặc bấm ⇩ Lấy video. Đã lưu data/logs/muse-video-debug.html để sửa tool.", pending=True)
+                        raise MuseFailure(
+                            "Đã có video nhưng chưa mở được menu Tải xuống (chuột phải hoặc ···). "
+                            "Chuột phải vào video → Tải xuống trên Muse, hoặc bấm ⇩ Lấy video. Đã lưu data/logs/muse-video-debug.html để sửa tool.",
+                            pending=True,
+                        )
                     try:
                         menu.click()
                     except Exception:

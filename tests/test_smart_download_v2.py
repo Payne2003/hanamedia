@@ -708,7 +708,14 @@ class LiveMuseLexicalAutoSendAndZeroClickDownloadTests(unittest.TestCase):
                 if path_only in ("/", "/chat") or path_only.startswith("/t/"):
                     swallow_enter = "swallow_enter=1" in self.path
                     blob_only = "blob_only=1" in self.path
-                    html = cls._build_muse_page_html(swallow_enter=swallow_enter, blob_only=blob_only)
+                    context_only = "context_only=1" in self.path
+                    unloaded_spinner = "unloaded_spinner=1" in self.path
+                    html = cls._build_muse_page_html(
+                        swallow_enter=swallow_enter,
+                        blob_only=blob_only,
+                        context_only=context_only,
+                        unloaded_spinner=unloaded_spinner,
+                    )
                     body = html.encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -752,7 +759,14 @@ class LiveMuseLexicalAutoSendAndZeroClickDownloadTests(unittest.TestCase):
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
 
     @classmethod
-    def _build_muse_page_html(cls, *, swallow_enter: bool, blob_only: bool) -> str:
+    def _build_muse_page_html(
+        cls,
+        *,
+        swallow_enter: bool,
+        blob_only: bool,
+        context_only: bool = False,
+        unloaded_spinner: bool = False,
+    ) -> str:
         return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Muse</title></head>
 <body>
@@ -768,6 +782,8 @@ class LiveMuseLexicalAutoSendAndZeroClickDownloadTests(unittest.TestCase):
   <script>
     const SWALLOW_ENTER = {'true' if swallow_enter else 'false'};
     const BLOB_ONLY = {'true' if blob_only else 'false'};
+    const CONTEXT_ONLY = {'true' if context_only else 'false'};
+    const UNLOADED_SPINNER = {'true' if unloaded_spinner else 'false'};
     const comp = document.getElementById('composer');
     const lexP = document.getElementById('lex_p');
     const log = document.getElementById('log');
@@ -801,7 +817,7 @@ class LiveMuseLexicalAutoSendAndZeroClickDownloadTests(unittest.TestCase):
         const replyRow = document.createElement('div');
         replyRow.className = 'assistant-row';
         const playerBox = document.createElement('div');
-        if (!BLOB_ONLY) {{
+        if (!BLOB_ONLY && !CONTEXT_ONLY) {{
           playerBox.__reactProps$hana = {{
             videoData: {{ browser_native_hd_url: mp4Url }}
           }};
@@ -815,7 +831,12 @@ class LiveMuseLexicalAutoSendAndZeroClickDownloadTests(unittest.TestCase):
         const vid = document.createElement('video');
         vid.style.width = '360px';
         vid.style.height = '202px';
-        if (BLOB_ONLY) {{
+        if (UNLOADED_SPINNER) {{
+          const spin = document.createElement('div');
+          spin.setAttribute('role', 'progressbar');
+          spin.textContent = 'Đang tải video...';
+          playerBox.appendChild(spin);
+        }} else if (BLOB_ONLY) {{
           const resp = await fetch(mp4Url);
           const blob = await resp.blob();
           vid.src = URL.createObjectURL(blob);
@@ -824,6 +845,48 @@ class LiveMuseLexicalAutoSendAndZeroClickDownloadTests(unittest.TestCase):
         }}
         playerBox.appendChild(vid);
 
+        // Chuột phải trực tiếp lên khung video (giống UI Muse mới: Trả lời / Chia sẻ / Tải xuống)
+        playerBox.addEventListener('contextmenu', (ev) => {{
+          ev.preventDefault();
+          document.querySelectorAll('.muse-ctx-menu').forEach(n => n.remove());
+          const menu = document.createElement('div');
+          menu.className = 'muse-ctx-menu';
+          menu.style.position = 'fixed';
+          menu.style.left = Math.max(20, ev.clientX) + 'px';
+          menu.style.top = Math.max(20, ev.clientY) + 'px';
+          menu.style.zIndex = '9999';
+          menu.style.width = '180px';
+          menu.style.background = '#242526';
+          menu.style.color = '#fff';
+
+          const reactStrip = document.createElement('div');
+          reactStrip.textContent = '👍 ❤️ 😂 😮 😢 🙏 +';
+          menu.appendChild(reactStrip);
+
+          const itemsBox = document.createElement('div');
+          const mkRow = (label, onClick) => {{
+            const row = document.createElement('div');
+            row.setAttribute('tabindex', '0');
+            row.style.height = '32px';
+            row.style.cursor = 'pointer';
+            row.textContent = label;
+            row.onclick = onClick;
+            return row;
+          }};
+          itemsBox.appendChild(mkRow('Trả lời', () => menu.remove()));
+          itemsBox.appendChild(mkRow('Chia sẻ', () => menu.remove()));
+          itemsBox.appendChild(mkRow('Tải xuống', () => {{
+            const a = document.createElement('a');
+            a.href = mp4Url + '?dl=1';
+            a.download = cardId + '.mp4';
+            document.body.appendChild(a);
+            a.click();
+            menu.remove();
+          }}));
+          menu.appendChild(itemsBox);
+          document.body.appendChild(menu);
+        }});
+
         // Deeply nested (11 levels) toolbar with [☺] [···] and Comet popover mounted INSIDE [role="log"]
         let wrap = playerBox;
         for (let d = 0; d < 10; d++) {{
@@ -831,36 +894,38 @@ class LiveMuseLexicalAutoSendAndZeroClickDownloadTests(unittest.TestCase):
           outer.appendChild(wrap);
           wrap = outer;
         }}
-        const bar = document.createElement('div');
-        const reactBtn = document.createElement('div');
-        reactBtn.setAttribute('role', 'button');
-        reactBtn.setAttribute('aria-label', 'Bày tỏ cảm xúc');
-        reactBtn.textContent = '☺';
-        const moreBtn = document.createElement('div');
-        moreBtn.setAttribute('role', 'button');
-        moreBtn.innerHTML = '<svg aria-label="Xem thêm" width="18" height="18"></svg>';
-        moreBtn.onclick = () => {{
-          const pop = document.createElement('div');
-          pop.id = 'comet_pop_' + seq;
-          const saveItem = document.createElement('div');
-          saveItem.setAttribute('role', 'menuitem');
-          saveItem.textContent = 'Lưu';
-          saveItem.style.padding = '8px 16px';
-          saveItem.onclick = () => {{
-            const a = document.createElement('a');
-            a.href = mp4Url + '?dl=1';
-            a.download = cardId + '.mp4';
-            document.body.appendChild(a);
-            a.click();
-            pop.remove();
-          }};
-          pop.appendChild(saveItem);
-          log.appendChild(pop);
-        }};
-        bar.appendChild(reactBtn);
-        bar.appendChild(moreBtn);
         replyRow.appendChild(wrap);
-        replyRow.appendChild(bar);
+        if (!CONTEXT_ONLY) {{
+          const bar = document.createElement('div');
+          const reactBtn = document.createElement('div');
+          reactBtn.setAttribute('role', 'button');
+          reactBtn.setAttribute('aria-label', 'Bày tỏ cảm xúc');
+          reactBtn.textContent = '☺';
+          const moreBtn = document.createElement('div');
+          moreBtn.setAttribute('role', 'button');
+          moreBtn.innerHTML = '<svg aria-label="Xem thêm" width="18" height="18"></svg>';
+          moreBtn.onclick = () => {{
+            const pop = document.createElement('div');
+            pop.id = 'comet_pop_' + seq;
+            const saveItem = document.createElement('div');
+            saveItem.setAttribute('role', 'menuitem');
+            saveItem.textContent = 'Lưu';
+            saveItem.style.padding = '8px 16px';
+            saveItem.onclick = () => {{
+              const a = document.createElement('a');
+              a.href = mp4Url + '?dl=1';
+              a.download = cardId + '.mp4';
+              document.body.appendChild(a);
+              a.click();
+              pop.remove();
+            }};
+            pop.appendChild(saveItem);
+            log.appendChild(pop);
+          }};
+          bar.appendChild(reactBtn);
+          bar.appendChild(moreBtn);
+          replyRow.appendChild(bar);
+        }}
         log.appendChild(replyRow);
       }}, 150);
       return true;
@@ -962,6 +1027,109 @@ class LiveMuseLexicalAutoSendAndZeroClickDownloadTests(unittest.TestCase):
             for p in results_3tab.values():
                 self.assertTrue(p.is_file())
                 self.assertTrue(probe_and_verify_video(p, require_ffprobe=True)["ok"])
+        finally:
+            browser.close()
+
+    def test_right_click_video_context_menu_and_unregistered_blob_download(self) -> None:
+        from unittest import mock
+
+        from runner.smart_download import MuseMediaAdapter
+
+        profile = self.tmp / "pw_profile_ctx"
+        dl_dir = self.tmp / "dl_ctx"
+        dl_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Verify MuseMediaAdapter still collects blob: candidates even when blob_readable=False
+        cands = MuseMediaAdapter().collect_candidates(
+            {
+                "page_url": "https://muse.ai/",
+                "video_src": "blob:https://muse.ai/bc9ec227-9dca-4414-8657-1cb043d966db",
+                "blob_readable": False,
+                "total_cards": 1,
+            }
+        )
+        self.assertTrue(any(c.url.startswith("blob:https://muse.ai/") and c.media_format == "blob" for c in cands))
+
+        browser = MuseBrowser(profile=profile, downloads=dl_dir, headless=True)
+        try:
+            self.assertTrue(Engine.attach_router(browser))
+
+            # 2. Unregistered blob: URL (clear __hanaBlobRegistry) -> Tier 1 fetch_blob_to_file() still extracts MP4!
+            browser.driver.get(f"{self.base_url}/chat?blob_only=1")
+            browser.driver.execute_script("if (window.__hanaBlobRegistry) window.__hanaBlobRegistry.clear();")
+            out_unreg = browser.generate(
+                "Canh blob khong nam trong registry. Aspect ratio 16:9, duration 5 seconds.",
+                "job_unreg_blob",
+                lambda: None,
+                automatic=True,
+                timeout=15,
+            )
+            self.assertTrue(Path(out_unreg).is_file(), out_unreg)
+            self.assertTrue(probe_and_verify_video(out_unreg, require_ffprobe=True)["ok"])
+
+            # 3. Context-only page (NO '···' button; Tier 1 disabled via patch so Tier 2A right-click -> 'Tải xuống' runs):
+            with mock.patch.object(MuseBrowser, "_run_smart_direct_download", return_value=None):
+                browser.driver.get(f"{self.base_url}/chat?context_only=1")
+                out_ctx_1 = browser.generate(
+                    "Chuot phai tren video de tai ve (1 tab). Aspect ratio 16:9, duration 6 seconds.",
+                    "job_ctx_single",
+                    lambda: None,
+                    automatic=True,
+                    timeout=20,
+                )
+                self.assertTrue(Path(out_ctx_1).is_file(), out_ctx_1)
+                self.assertTrue(probe_and_verify_video(out_ctx_1, require_ffprobe=True)["ok"])
+
+                # 4. 3 concurrent tabs using right-click '<video>' -> 'Tải xuống' without '···' button
+                ctx_3tab_out = self.tmp / "dl_ctx_3tab"
+                ctx_3tab_out.mkdir(parents=True, exist_ok=True)
+                res_3: dict[int, Path] = {}
+                err_3: list[str] = []
+
+                def _ctx_worker(idx: int) -> None:
+                    browser.router.acquire()
+                    try:
+                        tab = copy.copy(browser)
+                        tab.phase = lambda _m: None
+                        tab.set_download_directory(ctx_3tab_out)
+                        tab.driver.get(f"{self.base_url}/t/ctx_{idx}?context_only=1")
+                        p = tab.generate(
+                            f"Chuot phai 3 tab song song #{idx + 1}: Voi chay qua thao nguyen. Aspect ratio 16:9, duration 8 seconds.",
+                            f"job_ctx_3tab_{idx}",
+                            lambda: None,
+                            automatic=True,
+                            timeout=30,
+                        )
+                        res_3[idx] = Path(p)
+                    except Exception as exc:  # noqa: BLE001
+                        err_3.append(f"slot {idx}: {exc}")
+                    finally:
+                        browser.router.release()
+
+                threads = [threading.Thread(target=_ctx_worker, args=(i,)) for i in range(3)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=50)
+
+                self.assertEqual(err_3, [], f"3-tab right-click download failed: {err_3}")
+                self.assertEqual(set(res_3.keys()), {0, 1, 2})
+                self.assertEqual(len({p.resolve() for p in res_3.values()}), 3)
+                for p in res_3.values():
+                    self.assertTrue(p.is_file())
+                    self.assertTrue(probe_and_verify_video(p, require_ffprobe=True)["ok"])
+
+            # 5. Unloaded <video> (src="" + spinning [role="progressbar"]) whose React Fiber holds CDN URL -> downloads immediately without waiting for browser playback buffer!
+            browser.driver.get(f"{self.base_url}/chat?unloaded_spinner=1")
+            out_unloaded = browser.generate(
+                "Video chua kip load trong trinh duyet van tai ngay. Aspect ratio 16:9, duration 5 seconds.",
+                "job_unloaded_spinner",
+                lambda: None,
+                automatic=True,
+                timeout=15,
+            )
+            self.assertTrue(Path(out_unloaded).is_file(), out_unloaded)
+            self.assertTrue(probe_and_verify_video(out_unloaded, require_ffprobe=True)["ok"])
         finally:
             browser.close()
 

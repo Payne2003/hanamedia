@@ -544,12 +544,12 @@ class MuseMediaAdapter(MediaProviderAdapter):
             for u in intercepted:
                 if expected_stem in str(u).lower():
                     _push(u, "network_cdp", 180)
-        if total_cards <= 1:
+        if total_cards <= 1 or bool(context.get("post_baseline")):
             for idx, u in enumerate(intercepted[:4]):
-                _push(u, "network_cdp", 155 - idx * 4)
+                _push(u, "network_cdp", 162 - idx * 4)
 
-        if video_src.lower().startswith("blob:") and context.get("blob_readable", True):
-            _push(video_src, "blob", 110)
+        if video_src.lower().startswith("blob:"):
+            _push(video_src, "blob", 115 if context.get("blob_readable") else 95)
 
         out.sort(key=lambda c: c.quality_score, reverse=True)
         return out

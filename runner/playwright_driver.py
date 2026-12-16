@@ -127,7 +127,7 @@ _JS_DOM_PUSH_OBSERVER = r"""
         try {
           if (obj instanceof Blob && (obj.size >= 1024 || String(obj.type || '').includes('video'))) {
             window.__hanaBlobRegistry.set(u, obj);
-            if (window.__hanaBlobRegistry.size > 16) {
+            if (window.__hanaBlobRegistry.size > 64) {
               const firstKey = window.__hanaBlobRegistry.keys().next().value;
               if (firstKey) window.__hanaBlobRegistry.delete(firstKey);
             }
@@ -486,6 +486,22 @@ class PlaywrightElement:
         except Exception as exc:  # noqa: BLE001
             raise _wrap_playwright_error(exc) from None
 
+    def right_click(self) -> None:
+        async def _coro() -> None:
+            try:
+                await self._handle.scroll_into_view_if_needed(timeout=4000)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                await self._handle.click(button="right", timeout=10_000)
+            except Exception:  # noqa: BLE001
+                await self._handle.click(button="right", force=True, timeout=6_000)
+
+        try:
+            self._driver._loop.run(_coro(), timeout_s=20.0)
+        except Exception as exc:  # noqa: BLE001
+            raise _wrap_playwright_error(exc) from None
+
     def clear(self) -> None:
         async def _coro() -> None:
             is_ce = await self._handle.evaluate("e => Boolean(e.isContentEditable)")
@@ -597,6 +613,10 @@ class PlaywrightActionChains:
         self._ops.append(("click", on_element))
         return self
 
+    def context_click(self, on_element: PlaywrightElement | None = None) -> PlaywrightActionChains:
+        self._ops.append(("context_click", on_element))
+        return self
+
     def perform(self) -> None:
         ops = list(self._ops)
         self._ops.clear()
@@ -618,6 +638,18 @@ class PlaywrightActionChains:
                         await arg._handle.click(timeout=8000)
                     else:
                         await page.mouse.click(10, 10)
+                elif kind == "context_click":
+                    if isinstance(arg, PlaywrightElement):
+                        try:
+                            await arg._handle.scroll_into_view_if_needed(timeout=3000)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        try:
+                            await arg._handle.click(button="right", timeout=8000)
+                        except Exception:  # noqa: BLE001
+                            await arg._handle.click(button="right", force=True, timeout=5000)
+                    else:
+                        await page.mouse.click(10, 10, button="right")
                 elif kind == "key_down":
                     key = _MODIFIER_KEYS.get(str(arg)) or _SPECIAL_KEYS.get(str(arg)) or str(arg)
                     await page.keyboard.down(key)
@@ -1389,35 +1421,45 @@ class PlaywrightChromeDriver:
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = dest_path.with_name(f"{dest_path.name}.part")
 
+        _BLOB_READ_JS = r"""async (u) => {
+          try {
+            let blob = (window.__hanaBlobRegistry && window.__hanaBlobRegistry.get(u)) || null;
+            if (!blob) {
+              const r = await fetch(u);
+              if (!r.ok) return '';
+              blob = await r.blob();
+            }
+            if (!blob || blob.size < 1024 || blob.size > 160 * 1024 * 1024) return '';
+            return await new Promise((resolve) => {
+              const fr = new FileReader();
+              fr.onloadend = () => {
+                const s = String(fr.result || '');
+                const comma = s.indexOf(',');
+                resolve(comma >= 0 ? s.slice(comma + 1) : '');
+              };
+              fr.onerror = () => resolve('');
+              fr.readAsDataURL(blob);
+            });
+          } catch (_) {
+            return '';
+          }
+        }"""
+
         async def _coro() -> bool:
             try:
-                b64_data = await active_page.evaluate(
-                    r"""async (u) => {
-                      try {
-                        let blob = (window.__hanaBlobRegistry && window.__hanaBlobRegistry.get(u)) || null;
-                        if (!blob) {
-                          const r = await fetch(u);
-                          if (!r.ok) return '';
-                          blob = await r.blob();
-                        }
-                        if (!blob || blob.size < 1024 || blob.size > 160 * 1024 * 1024) return '';
-                        return await new Promise((resolve) => {
-                          const fr = new FileReader();
-                          fr.onloadend = () => {
-                            const s = String(fr.result || '');
-                            const comma = s.indexOf(',');
-                            resolve(comma >= 0 ? s.slice(comma + 1) : '');
-                          };
-                          fr.onerror = () => resolve('');
-                          fr.readAsDataURL(blob);
-                        });
-                      } catch (_) {
-                        return '';
-                      }
-                    }""",
-                    clean_blob,
-                )
-                if isinstance(b64_data, str) and len(b64_data) >= 1360:
+                frames = list(getattr(active_page, "frames", None) or [])
+                if not frames:
+                    frames = [active_page]
+                b64_data = ""
+                for frame in frames:
+                    try:
+                        cand_b64 = await frame.evaluate(_BLOB_READ_JS, clean_blob)
+                    except Exception:  # noqa: BLE001
+                        cand_b64 = ""
+                    if isinstance(cand_b64, str) and len(cand_b64) >= 1360:
+                        b64_data = cand_b64
+                        break
+                if b64_data:
                     raw_bytes = base64.b64decode(b64_data)
                     if len(raw_bytes) >= 1024:
                         tmp_path.write_bytes(raw_bytes)
@@ -1468,6 +1510,15 @@ class PlaywrightChromeDriver:
             return
         with self._lock:
             self._page_media_baseline[pid] = self._media_seq
+
+    def has_page_media_baseline(self) -> bool:
+        """Return True when the active tab has a post-prompt media watermark set."""
+        try:
+            pid = id(self._active_page())
+        except Exception:  # noqa: BLE001
+            return False
+        with self._lock:
+            return pid in self._page_media_baseline
 
     def new_page_media_urls(self) -> list[str]:
         """Return safe MP4 URLs intercepted via network responses on the active tab since `mark_page_media_baseline()` (newest/HD first)."""
