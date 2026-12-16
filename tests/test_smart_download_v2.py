@@ -1133,6 +1133,87 @@ class LiveMuseLexicalAutoSendAndZeroClickDownloadTests(unittest.TestCase):
         finally:
             browser.close()
 
+    def test_manual_download_respects_chrome_preferences_directory(self) -> None:
+        from runner.playwright_driver import _read_chrome_prefs_download_dir
+
+        profile = self.tmp / "pw_profile_chrome_pref"
+        default_dir = profile / "Default"
+        default_dir.mkdir(parents=True, exist_ok=True)
+        chrome_user_dl = self.tmp / "user_chrome_downloads"
+        chrome_user_dl.mkdir(parents=True, exist_ok=True)
+        login_dl = self.tmp / "login-downloads" / "acc_manual"
+        login_dl.mkdir(parents=True, exist_ok=True)
+        job_dl = self.tmp / "downloads" / "job_manual_restore"
+        job_dl.mkdir(parents=True, exist_ok=True)
+
+        (default_dir / "Preferences").write_text(
+            json.dumps({"download": {"default_directory": str(chrome_user_dl)}}),
+            encoding="utf-8",
+        )
+        self.assertEqual(_read_chrome_prefs_download_dir(profile), chrome_user_dl.resolve())
+
+        browser = MuseBrowser(profile=profile, downloads=login_dl, headless=True)
+        try:
+            # 1. Manual click on <a download> in login/review mode (no active job override) -> saves to chrome_user_dl!
+            browser.driver.get(f"{self.base_url}/chat")
+            browser.driver.clear_page_downloads()
+            browser.driver.execute_script(
+                f"""
+                const a = document.createElement('a');
+                a.href = '{self.base_url}/cdn/manual_pref_clip.mp4?dl=1';
+                a.download = 'manual_pref_clip.mp4';
+                document.body.appendChild(a);
+                a.click();
+                """
+            )
+            dl_path = None
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline and dl_path is None:
+                dl_path = browser.driver.wait_for_page_download(timeout_s=0.2)
+            self.assertIsNotNone(dl_path)
+            self.assertEqual(Path(dl_path).parent.resolve(), chrome_user_dl.resolve())
+            self.assertEqual(list(login_dl.iterdir()), [])
+
+            # 2. Automated job overrides per-tab folder to job_dl -> download goes to job_dl
+            browser.set_download_directory(job_dl)
+            browser.driver.clear_page_downloads()
+            browser.driver.execute_script(
+                f"""
+                const a = document.createElement('a');
+                a.href = '{self.base_url}/cdn/job_override_clip.mp4?dl=1';
+                a.download = 'job_override_clip.mp4';
+                document.body.appendChild(a);
+                a.click();
+                """
+            )
+            dl_job = None
+            deadline2 = time.monotonic() + 8.0
+            while time.monotonic() < deadline2 and dl_job is None:
+                dl_job = browser.driver.wait_for_page_download(timeout_s=0.2)
+            self.assertIsNotNone(dl_job)
+            self.assertEqual(Path(dl_job).parent.resolve(), job_dl.resolve())
+
+            # 3. After clear_download_directory() (release_tab / review mode) -> manual click goes back to chrome_user_dl!
+            browser.clear_download_directory()
+            browser.driver.clear_page_downloads()
+            browser.driver.execute_script(
+                f"""
+                const a = document.createElement('a');
+                a.href = '{self.base_url}/cdn/manual_after_release.mp4?dl=1';
+                a.download = 'manual_after_release.mp4';
+                document.body.appendChild(a);
+                a.click();
+                """
+            )
+            dl_after = None
+            deadline3 = time.monotonic() + 8.0
+            while time.monotonic() < deadline3 and dl_after is None:
+                dl_after = browser.driver.wait_for_page_download(timeout_s=0.2)
+            self.assertIsNotNone(dl_after)
+            self.assertEqual(Path(dl_after).parent.resolve(), chrome_user_dl.resolve())
+        finally:
+            browser.close()
+
 
 class StudioUiCleanupTests(unittest.TestCase):
     def test_removed_hybrid_banner_and_tab_count_controls_from_studio_and_image_pages(self) -> None:

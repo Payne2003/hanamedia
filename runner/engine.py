@@ -623,6 +623,11 @@ class Engine:
 
     def release_tab(self, browser):
         """Tác vụ xong: trả tab cho tác vụ sau (Chrome vẫn mở)."""
+        if browser is not None and hasattr(browser, "clear_download_directory"):
+            try:
+                browser.clear_download_directory()
+            except Exception:
+                pass
         if browser is not None and getattr(browser, "owns_tab", False):
             browser.owns_tab = False
             try:
@@ -1260,6 +1265,11 @@ class Engine:
             # Giữ chỗ tài khoản TRƯỚC khi đụng vào Chrome: không bao giờ đóng hay dùng chung Chrome của tác vụ đang chạy.
             existing = self.browsers.get(account_id)
             if review and existing and not getattr(existing, "headless", False) and self.alive(existing):
+                if hasattr(existing, "clear_download_directory"):
+                    try:
+                        existing.clear_download_directory()
+                    except Exception:
+                        pass
                 self.store.reserve_login(account_id, "reviewing", "Đang mở phiên Muse hiện tại để kiểm tra.")
                 stop = threading.Event()
                 self.review_stops[account_id] = stop
