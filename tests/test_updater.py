@@ -318,3 +318,23 @@ class FallbackTests(UpdaterTests):
         self.assertEqual(installer.read_bytes(), BODY)
         self.assertEqual(calls, [True, False])
 
+    def test_curl_digest_creates_missing_dir_and_parses_tag_url(self):
+        from runner.updater import _tag_from_url
+
+        tag, name = "v1.1.60", "HanaMedia-Setup-1.1.60.exe"
+        expected_sha = hashlib.sha256(BODY).hexdigest()
+        updates_dir = self.root / "updates"
+        self.assertFalse(updates_dir.exists())
+
+        def curl(url, target, timeout=60, resume=False):
+            target_path = Path(target)
+            if not target_path.parent.is_dir():
+                raise OSError(f"missing parent dir: {target_path.parent}")
+            target_path.write_text(f"{expected_sha}  {name}\n", encoding="ascii")
+            return url
+
+        u = self.make(curl=curl)
+        self.assertEqual(u.curl_digest(BASE, tag, name), f"sha256:{expected_sha}")
+        self.assertTrue(updates_dir.is_dir())
+        self.assertEqual(_tag_from_url(f"{BASE}/tag/{tag}/?from=latest#notes"), tag)
+        self.assertEqual(_tag_from_url("https://github.com/Payne2003/hanamedia/releases"), "")

@@ -18,12 +18,19 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .paths import frozen
 from .version import APP_VERSION, UPDATE_REPO
 
 CHECK_INTERVAL = 6 * 3600
 ASSET = re.compile(r"^HanaMedia-Setup-[0-9][0-9.]*\.exe$")
+
+
+def _tag_from_url(url):
+    path = urlsplit(url or "").path.rstrip("/")
+    match = re.search(r"/releases/tag/(v?[0-9][0-9.]*)$", path)
+    return match.group(1) if match else ""
 
 
 def parse_version(text):
@@ -200,12 +207,13 @@ class Updater:
             final = self.curl(f"{base}/latest", page, timeout=40)
         finally:
             page.unlink(missing_ok=True)
-        match = re.search(r"/releases/tag/(v?[0-9][0-9.]*)$", final or "")
-        if not match:
+        tag = _tag_from_url(final)
+        if not tag:
             raise ValueError("curl không thấy bản phát hành")
-        return match.group(1)
+        return tag
 
     def curl_digest(self, base, tag, name):
+        self.dir.mkdir(parents=True, exist_ok=True)
         target = self.dir / (name + ".sha256.txt")
         try:
             self.curl(f"{base}/download/{tag}/{name}.sha256", target, timeout=40)
@@ -221,9 +229,9 @@ class Updater:
         errors = []
         try:
             with self.opener(f"{base}/latest") as response:
-                match = re.search(r"/releases/tag/(v?[0-9][0-9.]*)$", response.geturl() or "")
-            if match:
-                return match.group(1)
+                tag = _tag_from_url(response.geturl())
+            if tag:
+                return tag
             errors.append("trang Releases không chỉ tới bản nào")
         except (OSError, ValueError) as error:
             errors.append(f"github.com: {str(error)[:80]}")
