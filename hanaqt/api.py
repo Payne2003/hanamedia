@@ -146,3 +146,71 @@ def run_async(fn, on_done=None, on_error=None, pool=None):
     task.signals.failed.connect(lambda *_: _live.discard(task.signals))
     (pool or QThreadPool.globalInstance()).start(task)
     return task
+
+
+class EventStreamClient(QObject):
+    """Thuê bao luồng SSE `/api/events` ở luồng nền để cập nhật Qt tức thì thay cho polling dày."""
+
+    eventReceived = Signal(str, dict)
+    connectedChanged = Signal(bool)
+
+    def __init__(self, api: ApiClient, parent=None):
+        super().__init__(parent)
+        self.api = api
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="qt-sse-events", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _run(self):
+        backoff = 1.0
+        while not self._stop.is_set():
+            try:
+                req = urllib.request.Request(
+                    self.api.origin + "/api/events",
+                    headers={"Accept": "text/event-stream", "Origin": self.api.origin},
+                )
+                with self.api._opener.open(req, timeout=30) as resp:
+                    backoff = 1.0
+                    try:
+                        self.connectedChanged.emit(True)
+                    except RuntimeError:
+                        return
+                    ev_name = "state"
+                    for raw_line in resp:
+                        if self._stop.is_set():
+                            return
+                        line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+                        if not line:
+                            ev_name = "state"
+                            continue
+                        if line.startswith(":"):
+                            continue
+                        if line.startswith("event:"):
+                            ev_name = line[6:].strip() or "state"
+                        elif line.startswith("data:"):
+                            try:
+                                payload = json.loads(line[5:].strip() or "{}")
+                            except ValueError:
+                                payload = {}
+                            try:
+                                self.eventReceived.emit(ev_name, payload if isinstance(payload, dict) else {})
+                            except RuntimeError:
+                                return
+            except Exception:
+                try:
+                    self.connectedChanged.emit(False)
+                except RuntimeError:
+                    return
+                if self._stop.wait(backoff):
+                    return
+                backoff = min(10.0, backoff * 1.5)
+

@@ -544,7 +544,7 @@ class MuseMediaAdapter(MediaProviderAdapter):
             for u in intercepted:
                 if expected_stem in str(u).lower():
                     _push(u, "network_cdp", 180)
-        if total_cards <= 1 or bool(context.get("post_baseline")):
+        if total_cards <= 1:
             for idx, u in enumerate(intercepted[:4]):
                 _push(u, "network_cdp", 162 - idx * 4)
 
@@ -789,12 +789,21 @@ class SmartMediaDownloadEngine:
                 keepalive_expiry=45.0,
             )
             ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-            self._client = httpx.AsyncClient(
-                limits=limits,
-                verify=ssl_ctx,
-                follow_redirects=False,
-                timeout=httpx.Timeout(connect=10.0, read=45.0, write=30.0, pool=15.0),
-            )
+            try:
+                self._client = httpx.AsyncClient(
+                    http2=True,
+                    limits=limits,
+                    verify=ssl_ctx,
+                    follow_redirects=False,
+                    timeout=httpx.Timeout(connect=10.0, read=45.0, write=30.0, pool=15.0),
+                )
+            except ImportError:
+                self._client = httpx.AsyncClient(
+                    limits=limits,
+                    verify=ssl_ctx,
+                    follow_redirects=False,
+                    timeout=httpx.Timeout(connect=10.0, read=45.0, write=30.0, pool=15.0),
+                )
         for _ in range(self._max_concurrent_tasks):
             self._workers.append(loop.create_task(self._queue_worker()))
         self._ready.set()

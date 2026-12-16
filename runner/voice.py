@@ -137,6 +137,62 @@ def audio_seconds(path):
     return round(int(match.group(1)) * 3600 + int(match.group(2)) * 60 + float(match.group(3)), 1) if match else 0
 
 
+def _valid_audio_file(path) -> bool:
+    """Kiểm tra file âm thanh hợp lệ (từ chối file hỏng/toàn byte 0 dù kích thước >= 256)."""
+    import wave
+
+    p = Path(path)
+    try:
+        if not p.is_file():
+            return False
+        size = p.stat().st_size
+        if size < 256:
+            return False
+        with p.open("rb") as fh:
+            head = fh.read(8192)
+    except OSError:
+        return False
+
+    suf = p.suffix.lower()
+    if suf == ".wav":
+        if len(head) < 44 or head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+            return False
+        try:
+            with wave.open(str(p), "rb") as wf:
+                return wf.getnchannels() > 0 and wf.getframerate() > 0 and wf.getnframes() > 0
+        except (wave.Error, OSError, EOFError):
+            return False
+
+    if suf == ".mp3":
+        offset = 0
+        if head.startswith(b"ID3") and len(head) >= 10:
+            tag_size = (
+                ((head[6] & 0x7F) << 21)
+                | ((head[7] & 0x7F) << 14)
+                | ((head[8] & 0x7F) << 7)
+                | (head[9] & 0x7F)
+            )
+            offset = 10 + tag_size
+            if offset >= size - 4:
+                return False
+        scan = head[offset:] if offset < len(head) else b""
+        if not scan:
+            try:
+                with p.open("rb") as fh:
+                    fh.seek(offset)
+                    scan = fh.read(4096)
+            except OSError:
+                return False
+        # Require an actual MPEG audio frame sync header (11 bits set, valid layer != 00, valid bitrate != 1111)
+        for i in range(max(0, len(scan) - 3)):
+            if scan[i] == 0xFF and (scan[i + 1] & 0xE0) == 0xE0 and (scan[i + 1] & 0x06) != 0 and (scan[i + 2] & 0xF0) != 0xF0:
+                return True
+        return False
+
+    return any(b != 0 for b in head[:64])
+
+
+
 LOUDNESS = -16.0  # LUFS: mức YouTube / TikTok chuẩn hoá
 REF_MIN, REF_MAX = 8.0, 12.0  # đoạn giọng mẫu tốt nhất cho F5-TTS
 # F5-TTS bắt chước cả "màu âm" của giọng mẫu: mẫu bị lọc ồn mạnh / cắt tần cao thì giọng tạo ra bị tối, mất độ sáng (đo trên
@@ -158,7 +214,15 @@ BUILTIN_PRESETS = [
 
 
 def speech_spans(path, noise_db=-35, min_silence=0.35):
-    """Các khoảng có tiếng nói [(đầu, cuối)] và tổng thời lượng, dò bằng silencedetect của ffmpeg."""
+    """Các khoảng có tiếng nói [(đầu, cuối)] và tổng thời lượng (ưu tiên Silero/Adaptive VAD, dự phòng FFmpeg)."""
+    if getattr(video.run, "__module__", "runner.video_tools") == "runner.video_tools" and Path(path).is_file():
+        try:
+            from .silero_vad import analyze_speech_vad
+            vad = analyze_speech_vad(path)
+            if vad.get("duration", 0) > 0:
+                return list(vad["spans"]), float(vad["duration"])
+        except Exception:
+            pass
     text = video.run([video.ffmpeg(), "-hide_banner", "-i", str(path), "-af",
                       f"silencedetect=n={noise_db}dB:d={min_silence}", "-f", "null", "-"], 300).stderr or ""
     match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
@@ -177,8 +241,15 @@ def speech_spans(path, noise_db=-35, min_silence=0.35):
 
 
 def has_background_noise(path, floor_db=NOISE_FLOOR_DB):
-    """True nếu mẫu có ồn nền: giọng thu sạch (phòng thu, ElevenLabs…) luôn có chỗ lặng gần như câm (< floor_db);
-    ồn nền liên tục thì không có khoảng lặng nào xuống tới mức đó. Không dò được thì coi là có ồn (giữ cách cũ)."""
+    """True nếu mẫu có ồn nền (ưu tiên VAD phân tích tỉ lệ tín hiệu/nhiễu, dự phòng FFmpeg silencedetect)."""
+    if getattr(video.run, "__module__", "runner.video_tools") == "runner.video_tools" and Path(path).is_file():
+        try:
+            from .silero_vad import analyze_speech_vad
+            vad = analyze_speech_vad(path)
+            if vad.get("duration", 0) > 0:
+                return bool(vad.get("noisy"))
+        except Exception:
+            pass
     try:
         text = video.run([video.ffmpeg(), "-hide_banner", "-t", "600", "-i", str(path), "-af",
                           f"silencedetect=n={floor_db}dB:d=0.2", "-f", "null", "-"], 300).stderr or ""
@@ -499,8 +570,14 @@ class EngineWorker:
         self.start()
         request_id = uuid.uuid4().hex
         payload = dict(payload, id=request_id)
-        self.proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
-        self.proc.stdin.flush()
+        try:
+            if not self.proc or not self.proc.stdin or self.proc.stdin.closed:
+                raise BrokenPipeError("worker stdin closed")
+            self.proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError) as error:
+            self.stop()
+            raise VoiceError(f"Mất kết nối AI Engine ({type(error).__name__}).") from error
         deadline = time.time() + timeout
         with self.cond:
             while request_id not in self.responses:
@@ -789,6 +866,9 @@ class VoiceStudio:
         for slot in self.slots:
             slot.stop()
 
+    def stop(self):
+        self.stop_worker()
+
     def acquire(self, timeout):
         """Lấy một worker rảnh trong số `parallel()` worker (worker chưa nạp thì nạp khi dùng tới)."""
         deadline = time.time() + timeout
@@ -857,8 +937,8 @@ class VoiceStudio:
         try:
             msg = self.request({"ref_audio": str(ref_audio), "ref_text": ref_text, "text": text, "out": str(stage_path),
                                 "speed": speed, "nfe": int(nfe or self.config()["nfe"]), "seed": seed}, timeout)
-            if not msg.get("ok") or not stage_path.is_file() or stage_path.stat().st_size < 256:
-                raise VoiceError(msg.get("error") or "Không tạo được âm thanh cho đoạn này.")
+            if not msg.get("ok") or not _valid_audio_file(stage_path):
+                raise VoiceError(msg.get("error") or "Không tạo được âm thanh hợp lệ cho đoạn này.")
             os.replace(stage_path, out_path)
         finally:
             stage_path.unlink(missing_ok=True)
@@ -1029,32 +1109,58 @@ class VoiceStudio:
         lines = [line.strip() for line in raw_str.splitlines() if line.strip()]
         if not lines:
             raise VoiceError("Nhập văn bản: mỗi dòng sẽ thành một file âm thanh.")
-        self.profile(profile_id)
-        existing = [j for j in self.jobs() if group and j.get("group") == group]
-        if group and not existing:
-            raise VoiceError("Không tìm thấy dự án.")
-        if len(existing) + len(lines) > MAX_PROJECT_VOICES:
-            room = max(0, MAX_PROJECT_VOICES - len(existing))
-            raise VoiceError(f"Một dự án tối đa {MAX_PROJECT_VOICES} voice"
-                             + (f" (dự án này đã có {len(existing)}, chỉ thêm được {room} dòng nữa)" if existing else
-                                f" (văn bản có {len(lines)} dòng)")
-                             + ". Chia văn bản thành nhiều dự án.")
-        group = group or uuid.uuid4().hex[:12]
-        project = existing[0].get("group_title") if existing else (re.sub(r"\s+", " ", str(title or "")).strip()[:80] or "Dự án mới")
-        first = max((j.get("index", 0) for j in existing), default=0)
-        created = []
-        for offset, line in enumerate(lines, 1):
-            name = re.sub(r"\s+", " ", PAUSE.sub(" ", line)).strip()[:40] or f"Dòng {first + offset}"
-            try:
-                created.append(self.create_job(profile_id, line, name, fmt, speed, "sentence", gap, nfe,
-                                               extra={"group": group, "group_title": project, "index": first + offset,
-                                                      "created": time.time() + offset * 1e-3, **(extra or {}),
-                                                      **({} if start else {"status": "draft"})}))
-            except VoiceError as err:
-                self._voice_log(f"Bỏ qua dòng {first + offset} khi tạo dự án {group}: {err}")
-                continue
-        if not created:
-            raise VoiceError("Không tạo được dòng hợp lệ nào trong văn bản.")
+        profile = self.profile(profile_id)
+        with self.lock:
+            existing = [j for j in self.jobs() if group and j.get("group") == group]
+            if group and not existing:
+                raise VoiceError("Không tìm thấy dự án.")
+            if len(existing) + len(lines) > MAX_PROJECT_VOICES:
+                room = max(0, MAX_PROJECT_VOICES - len(existing))
+                raise VoiceError(f"Một dự án tối đa {MAX_PROJECT_VOICES} voice"
+                                 + (f" (dự án này đã có {len(existing)}, chỉ thêm được {room} dòng nữa)" if existing else
+                                    f" (văn bản có {len(lines)} dòng)")
+                                 + ". Chia văn bản thành nhiều dự án.")
+            group = group or uuid.uuid4().hex[:12]
+            project = existing[0].get("group_title") if existing else (re.sub(r"\s+", " ", str(title or "")).strip()[:80] or "Dự án mới")
+            first = max((j.get("index", 0) for j in existing), default=0)
+            created = []
+            for offset, line in enumerate(lines, 1):
+                name = re.sub(r"\s+", " ", PAUSE.sub(" ", line)).strip()[:40] or f"Dòng {first + offset}"
+                try:
+                    created.append(self.create_job(profile_id, line, name, fmt, speed, "sentence", gap, nfe,
+                                                   extra={"group": group, "group_title": project, "index": first + offset,
+                                                          "created": time.time() + offset * 1e-3, **(extra or {}),
+                                                          **({} if start else {"status": "draft"})}))
+                except VoiceError as err:
+                    self._voice_log(f"Lưu dòng lỗi {first + offset} khi tạo dự án {group}: {err}")
+                    err_id = uuid.uuid4().hex[:12]
+                    (self.jobs_dir / err_id).mkdir(parents=True, exist_ok=True)
+                    err_job = {
+                        "id": err_id,
+                        "title": name,
+                        "profile": profile_id,
+                        "profile_name": profile["name"],
+                        "format": "wav" if fmt == "wav" else "mp3",
+                        "speed": max(.6, min(1.6, float(speed or 1.0))),
+                        "split": "sentence",
+                        "gap": max(0.0, min(3.0, float(gap if gap is not None else SILENCE))),
+                        "nfe": max(8, min(64, int(nfe or self.config()["nfe"]))),
+                        "seed": random.randint(1, 2 ** 31 - 1),
+                        "raw_text": line,
+                        "status": "error",
+                        "note": "",
+                        "error": str(err),
+                        "output": "",
+                        "seconds": 0,
+                        "group": group,
+                        "group_title": project,
+                        "index": first + offset,
+                        "created": time.time() + offset * 1e-3,
+                        "updated": time.time(),
+                        "chunks": [],
+                    }
+                    self.save_job(err_job)
+                    created.append(self.public(err_job))
         self.wake.set()
         return {"group": group, "title": project, "jobs": created}
 
@@ -1069,11 +1175,13 @@ class VoiceStudio:
             if job["status"] == "done":
                 out_name = str(job.get("output") or "")
                 out_path = folder / out_name
-                if out_name and out_path.is_file() and out_path.stat().st_size >= 256:
-                    continue  # đã hoàn thành và file còn nguyên vẹn -> giữ nguyên (resume)
-                # File output bị mất/rỗng: xếp chạy lại sạch sẽ
+                if out_name and _valid_audio_file(out_path):
+                    continue  # đã hoàn thành và file hợp lệ -> giữ nguyên (resume)
+                # File output bị mất/rỗng/hỏng: xếp chạy lại sạch sẽ
                 job["status"] = "error"
             if job["status"] in ("draft", "error"):
+                if not (job.get("chunks") or []):
+                    continue
                 fields = {"status": "waiting", "error": "", "note": ""}
                 new_profile = job.get("profile")
                 new_speed = job.get("speed")
@@ -1147,9 +1255,6 @@ class VoiceStudio:
             raise VoiceError("Không tìm thấy dự án.")
         if any(j.get("status") in ("waiting", "running") for j in all_jobs):
             raise VoiceError("Dự án vẫn còn dòng đang chờ hoặc đang chạy; đợi hoàn thành trước khi xuất.")
-        done_jobs = [j for j in all_jobs if j.get("status") == "done" and j.get("output")]
-        if not done_jobs:
-            raise VoiceError("Dự án chưa có file nào xong.")
         root_dir = Path(target_root)
         root_dir.mkdir(parents=True, exist_ok=True)
         base_slug = voice_slug(all_jobs[0].get("group_title") or "du-an", fallback="du-an")
@@ -1170,7 +1275,7 @@ class VoiceStudio:
             filename = None
             src_name = str(job.get("output") or "")
             src_file = self.jobs_dir / job["id"] / src_name if src_name else None
-            if status == "done" and src_file is not None and src_file.is_file() and src_file.stat().st_size >= 256:
+            if status == "done" and src_file is not None and _valid_audio_file(src_file):
                 cand_name = line_filename(job)
                 stem, ext = Path(cand_name).stem, Path(cand_name).suffix
                 n = 2
@@ -1185,7 +1290,7 @@ class VoiceStudio:
                 "text": raw_text,
                 "filename": filename,
                 "duration": round(float(job.get("seconds") or 0), 2),
-                "status": status if filename else ("error" if status == "done" else status),
+                "status": status if filename else ("error" if status in ("done", "error") else status),
             }
             if job.get("error"):
                 entry["error"] = str(job["error"])
@@ -1356,8 +1461,7 @@ class VoiceStudio:
                     index for index, chunk in enumerate(cur_job["chunks"])
                     if not (
                         chunk.get("done")
-                        and (folder / f"chunk_{index:04d}.wav").is_file()
-                        and (folder / f"chunk_{index:04d}.wav").stat().st_size >= 256
+                        and _valid_audio_file(folder / f"chunk_{index:04d}.wav")
                     )
                 ]
                 total = len(cur_job["chunks"])
@@ -1370,8 +1474,8 @@ class VoiceStudio:
                     try:
                         self.synth(ref, profile.get("ref_text", ""), cur_job["chunks"][index]["text"], out, cur_job["speed"],
                                    nfe=cur_job.get("nfe"), seed=cur_job.get("seed"))
-                        if not out.is_file() or out.stat().st_size < 256:
-                            raise VoiceError("File âm thanh đoạn tạo ra bị rỗng.")
+                        if not _valid_audio_file(out):
+                            raise VoiceError("File âm thanh đoạn tạo ra bị rỗng hoặc hỏng.")
                     except VoiceError as error:
                         failed.append((index, error))
                         return
@@ -1430,6 +1534,12 @@ class VoiceStudio:
         folder = self.jobs_dir / job_id
         cache = {}
 
+        def _ffmpeg_run(cmd, timeout_s):
+            try:
+                return video.run(cmd, timeout_s)
+            except (subprocess.SubprocessError, OSError) as err:
+                raise VoiceError(f"FFmpeg lỗi tạm thời ({type(err).__name__}): {err}") from err
+
         def concat_line(path):
             escaped = Path(path).name.replace("'", "'\\''")
             return f"file '{escaped}'"
@@ -1438,8 +1548,10 @@ class VoiceStudio:
             key = f"{round(seconds, 2):.2f}"
             if key not in cache:
                 path = folder / f"silence_{key.replace('.', '_')}.wav"
-                video.run([video.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"anullsrc=r={SAMPLE_RATE}:cl=mono",
-                           "-t", key, "-c:a", "pcm_s16le", str(path)], 60)
+                res = _ffmpeg_run([video.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"anullsrc=r={SAMPLE_RATE}:cl=mono",
+                                   "-t", key, "-c:a", "pcm_s16le", str(path)], 60)
+                if res.returncode != 0 or not _valid_audio_file(path):
+                    raise VoiceError("Tạo khoảng lặng FFmpeg thất bại.")
                 cache[key] = path
             return cache[key]
         lines = []
@@ -1450,16 +1562,16 @@ class VoiceStudio:
             # ghi WAV kiểu khác (float, header mở rộng) làm bộ ghép đọc sai sau đoạn đầu.
             source = folder / f"chunk_{index:04d}.wav"
             norm = folder / f"norm_{index:04d}.wav"
-            result = video.run([video.ffmpeg(), "-v", "error", "-y", "-i", str(source), "-af", f"aresample={SAMPLE_RATE}",
-                                "-ac", "1", "-c:a", "pcm_s16le", str(norm)], 300)
+            result = _ffmpeg_run([video.ffmpeg(), "-v", "error", "-y", "-i", str(source), "-af", f"aresample={SAMPLE_RATE}",
+                                  "-ac", "1", "-c:a", "pcm_s16le", str(norm)], 300)
             if result.returncode != 0 or not norm.is_file() or norm.stat().st_size < 64:
                 raise VoiceError(f"Đoạn {index + 1}: file âm thanh hỏng ({(result.stderr or '').strip()[-200:]}).")
             if peak_db(norm) < -45:
                 quiet.append(index + 1)
             else:  # cắt lặng đầu / cuối đoạn; hỏng hoặc cắt hết thì giữ nguyên đoạn gốc
                 trimmed = folder / f"trim_{index:04d}.wav"
-                cut = video.run([video.ffmpeg(), "-v", "error", "-y", "-i", str(norm), "-af", TRIM_FILTER, "-ar", str(SAMPLE_RATE),
-                                 "-ac", "1", "-c:a", "pcm_s16le", str(trimmed)], 300)
+                cut = _ffmpeg_run([video.ffmpeg(), "-v", "error", "-y", "-i", str(norm), "-af", TRIM_FILTER, "-ar", str(SAMPLE_RATE),
+                                   "-ac", "1", "-c:a", "pcm_s16le", str(trimmed)], 300)
                 if cut.returncode == 0 and trimmed.is_file() and audio_seconds(trimmed) >= 0.2:
                     norm = trimmed
             lines.append(concat_line(norm))
@@ -1473,8 +1585,8 @@ class VoiceStudio:
         name = line_filename(job) if job.get("group") else f"{safe}.{job['format']}"
         codec = ["-c:a", "libmp3lame", "-b:a", "192k"] if job["format"] == "mp3" else ["-c:a", "pcm_s16le"]
         voice_only = folder / "_voice.wav"
-        result = video.run([video.ffmpeg(), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-ar",
-                            str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le", str(voice_only)], 1800)
+        result = _ffmpeg_run([video.ffmpeg(), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-ar",
+                              str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le", str(voice_only)], 1800)
         if result.returncode != 0 or not voice_only.is_file():
             raise VoiceError("Ghép âm thanh lỗi: " + (result.stderr or "")[-300:])
         premix = voice_only
@@ -1484,15 +1596,15 @@ class VoiceStudio:
             volume = max(0.0, min(1.0, float(job.get("music_volume", 0.12))))
             premix = folder / "_mix.wav"
             fade = max(0.0, length - 2.0)
-            result = video.run([video.ffmpeg(), "-v", "error", "-y", "-i", str(voice_only), "-stream_loop", "-1", "-i", music,
-                                "-filter_complex", f"[1:a]aresample={SAMPLE_RATE},aformat=channel_layouts=mono,volume={volume},"
-                                f"afade=t=out:st={fade:.2f}:d=2[m];[0:a][m]amix=inputs=2:duration=first:normalize=0[a]",
-                                "-map", "[a]", "-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", str(premix)], 1800)
+            result = _ffmpeg_run([video.ffmpeg(), "-v", "error", "-y", "-i", str(voice_only), "-stream_loop", "-1", "-i", music,
+                                  "-filter_complex", f"[1:a]aresample={SAMPLE_RATE},aformat=channel_layouts=mono,volume={volume},"
+                                  f"afade=t=out:st={fade:.2f}:d=2[m];[0:a][m]amix=inputs=2:duration=first:normalize=0[a]",
+                                  "-map", "[a]", "-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", str(premix)], 1800)
             if result.returncode != 0 or not premix.is_file():
                 raise VoiceError("Trộn nhạc nền lỗi: " + (result.stderr or "")[-300:])
         chain = loudness_filter(premix) if job.get("normalize", True) else "anull"
-        result = video.run([video.ffmpeg(), "-v", "error", "-y", "-i", str(premix), "-af", chain, "-ar", str(SAMPLE_RATE),
-                            "-ac", "1", *codec, str(folder / name)], 1800)
+        result = _ffmpeg_run([video.ffmpeg(), "-v", "error", "-y", "-i", str(premix), "-af", chain, "-ar", str(SAMPLE_RATE),
+                              "-ac", "1", *codec, str(folder / name)], 1800)
         for temp in (voice_only, folder / "_mix.wav"):
             temp.unlink(missing_ok=True)
         if result.returncode != 0 or not (folder / name).is_file():

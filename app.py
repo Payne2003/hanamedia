@@ -218,6 +218,11 @@ class AppServer(ThreadingHTTPServer):
             except Exception:
                 cuts = None  # không đo được: để Claude / Codex tự dò điểm cắt
         # Gói đo sẵn (tờ ảnh, shots, motion): Codex trên máy khách không cần Python / opencv.
+        try:
+            from runner.mcp_server import write_workspace_mcp_config
+            write_workspace_mcp_config(folder, self.data_dir)
+        except Exception:
+            pass
         status_cb("Đang chép video & tạo gói khung hình…")
         sent = bridge.send(
             folder,
@@ -440,11 +445,31 @@ class AppServer(ThreadingHTTPServer):
         self.sounds = SoundLibrary(store, Path(store.path).parent / "production" / "sounds")
         from runner.veo_batch import VeoBatch
         self.veo = VeoBatch(store, engine, self.license, self.data_dir, self.key_vault)
+        from runner.mcp_server import HanaMediaMCPTools
+        from runner.semantic_memory import SemanticMemoryStore
+        self._event_cond = threading.Condition()
+        self._event_seq = 0
+        self._last_event = {"topic": "init", "seq": 0}
+        self.memory = SemanticMemoryStore(store)
+        self.mcp_tools = HanaMediaMCPTools(store, self.workflows.home)
+
+    def publish_event(self, topic="state", detail=None):
+        cond = getattr(self, "_event_cond", None)
+        if cond is None:
+            return
+        with cond:
+            self._event_seq = getattr(self, "_event_seq", 0) + 1
+            self._last_event = {"topic": str(topic or "state"), "seq": self._event_seq, "detail": detail or {}}
+            cond.notify_all()
 
     def server_close(self):
         stop = getattr(self, "_stop", None)
         if stop is not None:
             stop.set()
+        cond = getattr(self, "_event_cond", None)
+        if cond is not None:
+            with cond:
+                cond.notify_all()
         t = getattr(self, "_skill_refresh_thread", None)
         if t is not None and t.is_alive():
             t.join(timeout=3.0)
@@ -504,6 +529,9 @@ class AppServer(ThreadingHTTPServer):
 
     def jobs_running(self):
         if hasattr(self, "veo") and self.veo.running:
+            return True
+        voice = getattr(self, "voice", None)
+        if voice is not None and (getattr(voice, "active", None) or getattr(voice, "current", None)):
             return True
         with self.store.connect() as db:
             return db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0] > 0
@@ -581,6 +609,13 @@ class Handler(BaseHTTPRequestHandler):
         self.headers_out(code, "application/json; charset=utf-8", len(body))
         self.end_headers()
         self.wfile.write(body)
+        if code < 400 and getattr(self, "command", "") in ("POST", "PATCH", "DELETE"):
+            pub = getattr(getattr(self, "server", None), "publish_event", None)
+            if callable(pub):
+                req_path = urlsplit(getattr(self, "path", "") or "").path
+                if not req_path.startswith("/api/memory/search"):
+                    topic = req_path.split("/")[2] if len(req_path.split("/")) > 2 else "state"
+                    pub(topic or "state", {"path": req_path})
 
     def send_poster(self, source):
         from runner.video_tools import poster
@@ -1023,6 +1058,45 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"selectors": self.server.automation.selectors.health_report(prov)})
         if path == "/api/automation/diagnostics":
             return self.reply(self.server.automation.diagnostics.summary(limit=80))
+        if path == "/api/mcp/tools":
+            return self.reply({"tools": self.server.mcp_tools.tool_definitions()})
+        if path == "/api/memory/search":
+            qs = parse_qs(urlsplit(self.path).query)
+            q = str((qs.get("q") or [""])[0])
+            scope = str((qs.get("scope") or [""])[0])
+            limit = int((qs.get("limit") or ["8"])[0] or 8)
+            return self.reply({"results": self.server.memory.search(q, scope=scope, limit=limit), "stats": self.server.memory.stats()})
+        if path == "/api/events":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            cond = getattr(self.server, "_event_cond", None)
+            last_seq = getattr(self.server, "_event_seq", 0)
+            try:
+                self.wfile.write(f"event: connected\ndata: {json.dumps({'seq': last_seq})}\n\n".encode("utf-8"))
+                self.wfile.flush()
+                while not self.server._stop.is_set():
+                    if cond is None:
+                        break
+                    with cond:
+                        if getattr(self.server, "_event_seq", 0) == last_seq:
+                            cond.wait(timeout=15.0)
+                        cur_seq = getattr(self.server, "_event_seq", 0)
+                        payload = dict(getattr(self.server, "_last_event", {"topic": "state", "seq": cur_seq}))
+                    if self.server._stop.is_set():
+                        break
+                    if cur_seq != last_seq:
+                        last_seq = cur_seq
+                        ev_topic = payload.get("topic") or "state"
+                        self.wfile.write(f"event: {ev_topic}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8"))
+                    else:
+                        self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
+            return
         if path.startswith("/api/references/") and not self.can("reference_studio"):
             return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
@@ -1286,27 +1360,83 @@ class Handler(BaseHTTPRequestHandler):
                     target_language=str(body.get("language") or "en"),
                     character_context=str(body.get("character_context") or ""),
                 ))
+            if action == "generate":
+                from runner.schemas import ImageGeneratePayload, parse_payload
+
+                norm_body = dict(body)
+                if not norm_body.get("aspect_ratio") and norm_body.get("ratio"):
+                    norm_body["aspect_ratio"] = norm_body["ratio"]
+                parsed = parse_payload(ImageGeneratePayload, norm_body)
+                prompt = parsed.prompt
+                ratio = parsed.aspect_ratio
+                raw_prov = (parsed.provider or parsed.engine or "google_flow").strip().lower()
+                if raw_prov in ("api", "google_veo_api", "google_api", "gemini"):
+                    prov_id = "google_veo_api"
+                    auto_engine = "official_api"
+                elif raw_prov in ("veo", "flow", "google_flow"):
+                    prov_id = "google_flow"
+                    auto_engine = "auto"
+                else:
+                    prov_id = "muse"
+                    auto_engine = "auto"
+                refs = list(parsed.references)
+                ref_token = parsed.reference_token
+                if ref_token and not refs:
+                    info = self.server.store.image_file(ref_token)
+                    refs = [str(info[0])] if info else [ref_token]
+                res = self.server.automation.enqueue_job(
+                    prompt=prompt,
+                    kind="image",
+                    provider=prov_id,
+                    model=parsed.model,
+                    engine=auto_engine,
+                    references=refs,
+                    settings={"aspect_ratio": ratio},
+                )
+                if not res.get("ok"):
+                    return self.reply({"ok": False, "error": res.get("error") or "Không đưa được tác vụ tạo ảnh vào hàng đợi."}, 400)
+                self.server.publish_event("automation", {"action": "enqueue_image", "job_id": res.get("job_id")})
+                return self.reply(dict(res, provider=prov_id, aspect_ratio=ratio))
             if action == "send-to-video":
-                prompt = str(body.get("prompt") or "").strip()
-                if not prompt:
-                    raise ValueError("Cần nhập prompt video trước khi gửi sang Tạo video AI.")
-                ref_token = str(body.get("reference_token") or "").strip()
-                ratio = str(body.get("aspect_ratio") or "16:9")
-                eng = str(body.get("engine") or "muse").strip().lower()
-                if eng not in ("muse", "veo"):
-                    eng = "muse"
-                dur = int(body.get("duration") or (8 if eng == "veo" else 6))
+                from runner.schemas import SendToVideoPayload, parse_payload
+
+                norm_body = dict(body)
+                if not norm_body.get("aspect_ratio") and norm_body.get("ratio"):
+                    norm_body["aspect_ratio"] = norm_body["ratio"]
+                parsed = parse_payload(SendToVideoPayload, norm_body)
+                prompt = parsed.prompt
+                ref_token = parsed.reference_token
+                ratio = parsed.aspect_ratio
+                eng = parsed.engine
                 import uuid as _uuid
                 batch_id = "img-" + _uuid.uuid4().hex[:20]
+                if eng == "veo":
+                    veo_aspect = "9:16" if ratio == "9:16" else "16:9"
+                    veo_provider = "api" if str(parsed.provider or "").strip().lower() == "api" else "chrome"
+                    raw_veo_model = parsed.model
+                    veo_model = raw_veo_model if raw_veo_model in ("Veo 3.1 - Fast", "Veo 3.1 - Quality", "Veo 3.1 - Lite") else "Veo 3.1 - Fast"
+                    veo_res = self.server.veo.enqueue(
+                        prompt,
+                        veo_model,
+                        veo_aspect,
+                        veo_provider,
+                        prompts=[prompt],
+                        expected_count=1,
+                        batch=batch_id,
+                    )
+                    self.server.publish_event("veo", {"action": "enqueue", "batch": batch_id})
+                    return self.reply({"ok": True, "engine": "veo", "batch": batch_id, "aspect_ratio": veo_aspect, **veo_res})
+                dur = parsed.duration
                 added = self.server.store.enqueue(
                     [prompt],
                     1,
                     batch_id,
                     images=[[ref_token]] if ref_token else [[]],
                     mode="image" if ref_token else "text",
-                    options={"ratio": ratio, "duration": dur, "engine": eng},
+                    options={"aspect": ratio, "duration": dur},
                 )
-                return self.reply({"ok": True, "engine": eng, "jobs": added})
+                self.server.publish_event("jobs", {"action": "enqueue", "batch": batch_id})
+                return self.reply({"ok": True, "engine": "muse", "aspect_ratio": ratio, "jobs": added})
             return self.reply({"error": f"Không có thao tác image-studio: {action}"}, 404)
         except (ValueError, OSError, RuntimeError) as error:
             return self.reply({"error": str(error)[:800]}, 400)
@@ -2464,6 +2594,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.image_studio_action(path[len("/api/image-studio/"):], body)
             elif path.startswith("/api/automation/"):
                 return self.automation_action(path[len("/api/automation/"):], body)
+            elif path == "/api/memory/sync":
+                return self.reply({"ok": True, **self.server.memory.sync_from_store(), "stats": self.server.memory.stats()})
+            elif path == "/api/memory/upsert":
+                from runner.schemas import MemoryUpsertPayload, parse_payload
+
+                p = parse_payload(MemoryUpsertPayload, body)
+                saved = self.server.memory.upsert(p.scope, p.key, p.title, p.content, tags=p.tags)
+                return self.reply({"ok": True, **saved})
+            elif path == "/api/memory/search":
+                from runner.schemas import MemorySearchPayload, parse_payload
+
+                p = parse_payload(MemorySearchPayload, body)
+                return self.reply({"results": self.server.memory.search(p.query, scope=p.scope, limit=p.limit), "stats": self.server.memory.stats()})
+            elif path == "/api/mcp/call":
+                res = self.server.mcp_tools.call_tool(str(body.get("name") or ""), body.get("arguments") or {})
+                return self.reply({"ok": True, "result": res})
             elif path == "/api/open-folder":
                 folder = store.setting("output_folder")
                 if not folder or not Path(folder).is_dir():
@@ -2486,6 +2632,9 @@ PORT_TRIES = 20  # số cổng liên tiếp thử khi cổng mặc định bận
 
 def start_runner(port=8765):
     """Mở dữ liệu, bộ chạy và máy chủ giao diện. Trả về (server, engine, instance) hoặc nêu RuntimeError có lời nhắn."""
+    from runner.paths import load_dotenv
+
+    load_dotenv()
     DATA.mkdir(parents=True, exist_ok=True)
     try:
         instance = InstanceLock(DATA / "runner.lock")
