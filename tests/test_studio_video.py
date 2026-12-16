@@ -12,7 +12,7 @@ from pathlib import Path
 from app import AppServer
 from runner import video_tools
 from runner.engine import Engine
-from runner.muse import INDEPENDENT, compose_request
+from runner.muse import compose_request
 from runner.simple_prompt import english
 from runner.store import Store, video_options
 

@@ -242,7 +242,6 @@ class MuseBusyTests(unittest.TestCase):
 
 class LostVideoTests(unittest.TestCase):
     def test_done_jobs_whose_video_was_deleted_from_temp_can_be_fetched_again(self):
-        import sqlite3
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder) / "t.db")
             store.add_account("a@tuan89.site", "", 100)

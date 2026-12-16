@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 import uuid
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 from app import AppServer

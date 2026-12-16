@@ -181,12 +181,10 @@ class Registry:
     @contextmanager
     def connect(self):
         """Kết nối có giao dịch, luôn đóng sau khi dùng (with self.connect() as db)."""
-        db = self._open()
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+        from ..db_schema import sqlite_transaction
+
+        with sqlite_transaction(self._open) as db:
+            yield db
 
     def audit(self, actor, action, target, detail=""):
         with self.lock, self.connect() as db:

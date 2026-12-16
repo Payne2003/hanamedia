@@ -173,7 +173,7 @@ class KeyVault:
         url=url.strip().rstrip('/')
         if any(ord(c)<32 or ord(c)==127 for c in url):raise APIError('Địa chỉ máy chủ không được chứa ký tự điều khiển.')
         try:
-            parsed=urlsplit(url);port=parsed.port
+            parsed=urlsplit(url);_=parsed.port
         except ValueError:raise APIError('Địa chỉ máy chủ không hợp lệ.') from None
         if url and (not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or
                     not (parsed.scheme=='https' or parsed.scheme=='http' and parsed.hostname in ('127.0.0.1','localhost'))):

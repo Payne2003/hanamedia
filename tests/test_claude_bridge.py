@@ -237,7 +237,6 @@ class ClaudeBridgeTests(unittest.TestCase):
             bridge.parse(bad_json)
 
     def test_reverse_engineer_frame_differences_enforces_deadline(self):
-        import subprocess
         from unittest.mock import patch
         from runner import reverse_engineer
 

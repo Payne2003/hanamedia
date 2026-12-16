@@ -1,6 +1,5 @@
 """Skill Installer + đồng bộ có bảo vệ + kiểm tra môi trường (giả lập, không cài / không gọi engine thật)."""
 import json
-import os
 import stat
 import tempfile
 import unittest

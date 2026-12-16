@@ -10,12 +10,10 @@
 """
 import json
 import os
-import queue
 import random
 import re
 import shutil
 import subprocess
-import sys
 import threading
 import time
 import unicodedata

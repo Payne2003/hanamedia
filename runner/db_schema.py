@@ -4,7 +4,19 @@ Applies formal version tracking (`schema_versions` table) to HanaMedia SQLite da
 (`studio.sqlite3`, `registry.sqlite3`, `workflow.sqlite3`) without dropping or resetting
 existing user tables.
 """
+from contextlib import contextmanager
 import time
+
+
+@contextmanager
+def sqlite_transaction(opener):
+    """Mở kết nối SQLite qua opener(), bọc trong transaction và luôn đóng ở finally."""
+    db = opener()
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
 
 
 def ensure_version(db, component, target_version, note=""):

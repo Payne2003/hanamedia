@@ -10,7 +10,7 @@ from urllib.parse import quote
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QPlainTextEdit, QProgressBar, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget)
+                               QLineEdit, QPlainTextEdit, QProgressBar, QSlider, QVBoxLayout, QWidget)
 
 from runner.paths import DISPLAY_NAME
 from ..api import run_async

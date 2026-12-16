@@ -135,7 +135,6 @@ class BatchAndFallbackTests(unittest.TestCase):
             def choose_model(self, name): return name
             def ask(self, text, *a, **k):
                 sent.append(text)
-                count = text.count("\n") and len([l for l in text.split("\n") if l[:1].isdigit() and ". " in l[:5]])
                 return "\n".join(f"{n}. {GOOD}" for n in range(1, 11)) + f"\n{content.END_EN}"
 
         lines = [f"Cảnh {n}: hổ chạy" for n in range(1, 24)]

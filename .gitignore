@@ -9,3 +9,6 @@ dist/
 runner/support_key.py
 .ruff_cache/
 .pytest_cache/
+.env
+.env.*
+!.env.example

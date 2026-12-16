@@ -130,7 +130,7 @@ class FakeDriver:
             self.calls.append("upload")
             self.chips = len(args[0])
             return {"ok": True}
-        name, a = args[0], args[1]
+        name = args[0]
         self.calls.append(name)
         res = {"state": {"login": False, "captcha": False, "quota": False, "onProject": True},
                "applySettings": {"ok": True, "summary": "Video crop_9_16 x1", "cost": "20 tín dụng"},

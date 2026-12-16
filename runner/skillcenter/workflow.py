@@ -67,12 +67,10 @@ class WorkflowBoard:
     @contextmanager
     def connect(self):
         """Kết nối có giao dịch, luôn đóng sau khi dùng (with self.connect() as db)."""
-        db = self._open()
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+        from ..db_schema import sqlite_transaction
+
+        with sqlite_transaction(self._open) as db:
+            yield db
 
     # ---- tạo ----
     def create_plan(self, project, workflow, order, assignment, scene_ids=(), actor="system"):
