@@ -79,6 +79,27 @@ class NetTests(unittest.TestCase):
         self.assertEqual(len(caught.exception.attempts), 2)
         self.assertIn("bỏ proxy", caught.exception.attempts[1])
 
+    def test_non_idempotent_request_never_falls_back_from_proxy_to_direct(self):
+        calls = []
+
+        def behaviour(proxies, context):
+            raise TimeoutError("proxy timed out after POST sent")
+
+        req = urllib.request.Request("https://api.openai.com/v1/responses", data=b"{}", method="POST")
+        with patch.object(net.urllib.request, "build_opener", lambda *h: FakeOpener(calls, behaviour, h)), \
+                patch.object(net, "system_proxies", lambda: {"https": "http://proxy:8080"}):
+            with self.assertRaises(net.NetworkError) as caught:
+                net.urlopen(req, allow_proxy_fallback=False)
+        self.assertEqual([c[0] for c in calls], [{"https": "http://proxy:8080"}])
+        self.assertEqual(len(caught.exception.attempts), 1)
+
+        calls.clear()
+        with patch.object(net.urllib.request, "build_opener", lambda *h: FakeOpener(calls, behaviour, h)), \
+                patch.object(net, "system_proxies", lambda: {"https": "http://proxy:8080"}):
+            with self.assertRaises(net.NetworkError):
+                net.urlopen_retry(req, retries=2, idempotent=False, sleep=lambda _s: None)
+        self.assertEqual([c[0] for c in calls], [{"https": "http://proxy:8080"}])
+
 
 if __name__ == "__main__":
     unittest.main()

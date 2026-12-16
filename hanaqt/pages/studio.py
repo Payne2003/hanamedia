@@ -885,12 +885,15 @@ class StudioPage(Page):
             self.post("/api/folder", {}, timeout=320)
 
     def import_file(self):
+        from pathlib import Path
         path, _ = QFileDialog.getOpenFileName(self, "Nhập prompt từ tệp", "", "Văn bản (*.txt *.md *.csv);;Tất cả (*)")
         if not path:
             return
         try:
+            if Path(path).stat().st_size > 2_000_000:
+                return self.toast("Tệp vượt quá giới hạn 2 MB. Hãy chia nhỏ tệp trước khi nhập.", True)
             with open(path, encoding="utf-8-sig") as f:
-                text = f.read(2_000_000)
+                text = f.read()
         except (OSError, UnicodeDecodeError) as error:
             return self.toast(f"Không đọc được tệp: {error}", True)
         current = self.prompts.toPlainText().rstrip()
@@ -1002,14 +1005,32 @@ class StudioPage(Page):
             method = self.veo.get("method") or "chrome"
             veo_aspect = self.veo_aspect.currentData() or "16:9"
             enriched_veo = [ensure_prompt_video_spec(p, aspect=veo_aspect, duration=8) for p in prompts]
-            body = {"text": "\n".join(enriched_veo), "model": self.veo_model.currentData(), "aspect": veo_aspect,
-                    "provider": method}
+            veo_sig = repr([enriched_veo, self.veo_model.currentData(), veo_aspect, method])
+            if not getattr(self, "_veo_pending_batch", None) or self._veo_pending_batch.get("signature") != veo_sig:
+                self._veo_pending_batch = {"signature": veo_sig, "id": str(uuid.uuid4()), "enqueued": False}
+            veo_batch = self._veo_pending_batch
+            body = {
+                "prompts": enriched_veo,
+                "expected_count": len(enriched_veo),
+                "model": self.veo_model.currentData(),
+                "aspect": veo_aspect,
+                "provider": method,
+                "batch": veo_batch["id"],
+            }
 
             def work():
-                self.api.post("/api/veo/enqueue", body)
+                if not veo_batch.get("enqueued"):
+                    self.api.post("/api/veo/enqueue", body)
+                    veo_batch["enqueued"] = True
                 if run:
                     self.api.post("/api/veo/start", {"provider": method})
-            return self._submit(work, lambda _r: (self.prompts.clear(), self.load_veo()))
+                return veo_batch
+
+            def veo_done(_res):
+                self._veo_pending_batch = None
+                self.prompts.clear()
+                self.load_veo()
+            return self._submit(work, veo_done)
         if not prompts:
             # Prompt đưa từ Không gian Agent / Content Studio / nơi khác đã nằm sẵn trong hàng đợi, ô nhập thì trống:
             # "Chạy ngay" phải bật bộ chạy cho các prompt đang chờ đó (trước đây chỉ báo "nhập prompt" và không chạy).
@@ -1042,19 +1063,23 @@ class StudioPage(Page):
         signature = repr([prompts, cost, mode, images, options])
         # Cùng nội dung → cùng mã batch: backend bỏ qua lần gửi trùng (không tạo job hai lần).
         if not self.pending_batch or self.pending_batch.get("signature") != signature:
-            self.pending_batch = {"signature": signature, "id": str(uuid.uuid4())}
+            self.pending_batch = {"signature": signature, "id": str(uuid.uuid4()), "enqueued": False}
         prefs.set_json("huy-runner-pending", self.pending_batch)
-        body = {"prompts": prompts, "cost": cost, "mode": mode, "batch": self.pending_batch["id"],
+        batch_ref = self.pending_batch
+        body = {"prompts": prompts, "cost": cost, "mode": mode, "batch": batch_ref["id"],
                 "images": images, "sources": ["" for _ in prompts], "scene_ids": [None for _ in prompts],
                 "options": options}
         start = self.start_body()
 
         def work():
-            self.api.post("/api/jobs", body)
-            self.pending_batch = None
-            prefs.remove("huy-runner-pending")
+            if not batch_ref.get("enqueued"):
+                self.api.post("/api/jobs", body)
+                batch_ref["enqueued"] = True
+                prefs.set_json("huy-runner-pending", batch_ref)
             if run:
                 self.api.post("/api/start", start)
+            self.pending_batch = None
+            prefs.remove("huy-runner-pending")
             return len(prompts)
 
         def done(n):

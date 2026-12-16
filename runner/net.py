@@ -109,15 +109,16 @@ def _wait(seconds, cancel=None, sleep=time.sleep):
         sleep(seconds)
 
 
-def urlopen(request, timeout=20, handlers=(), proxies=None, cancel=None):
+def urlopen(request, timeout=20, handlers=(), proxies=None, cancel=None, allow_proxy_fallback=True):
     """handlers: handler urllib thêm vào (vd. chặn chuyển hướng); các lần thử lại vẫn giữ chúng.
     Lỗi HTTP (404, 403…) trả về ngay — máy chủ đã trả lời, đổi đường mạng không giúp gì."""
     if cancel is not None and cancel.is_set():
         raise NetworkCancelled()
     stream_pos = _record_stream_pos(request)
     proxies = system_proxies() if proxies is None else proxies
+    can_fallback = bool(allow_proxy_fallback) and getattr(request, "_hana_allow_proxy_fallback", True)
     routes = [("proxy hệ thống" if proxies else "trực tiếp", proxies)]
-    if proxies:
+    if proxies and can_fallback:
         routes.append(("trực tiếp, bỏ proxy", {}))
     attempts = []
     first_try = True
@@ -155,6 +156,8 @@ def urlopen_retry(request, timeout=20, handlers=(), proxies=None, *,
     429/503 (server từ chối rõ ràng trước khi xử lý), KHÔNG tự gửi lại khi timeout / connection reset sau khi đã gửi.
     """
     stream_pos = _record_stream_pos(request)
+    if not idempotent and isinstance(request, urllib.request.Request):
+        setattr(request, "_hana_allow_proxy_fallback", False)
     max_attempts = max(1, int(retries) + 1)
     for attempt in range(max_attempts):
         if cancel is not None and cancel.is_set():

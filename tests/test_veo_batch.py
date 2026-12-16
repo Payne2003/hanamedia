@@ -181,3 +181,46 @@ class VeoAPITests(VeoBatchTests):
         with patch('runner.veo_api.request', return_value=data):
             veo_api.download('test-key', result, self.root / 'out.mp4')
         self.assertEqual((self.root / 'out.mp4').read_bytes(), data)
+
+    def test_enqueue_prompts_list_preserves_newlines_and_deduplicates_batch(self):
+        with self.assertRaises(ValueError):
+            self.queue.enqueue(prompts=['One'], expected_count=2)
+        first = self.queue.enqueue(
+            prompts=['Line A1\nLine A2', 'Line B1'],
+            expected_count=2,
+            model='Veo 3.1 - Fast',
+            aspect='16:9',
+            provider='chrome',
+            batch='veo-batch-001',
+        )
+        self.assertEqual(first['added'], 2)
+        dup = self.queue.enqueue(
+            prompts=['Line A1\nLine A2', 'Line B1'],
+            expected_count=2,
+            model='Veo 3.1 - Fast',
+            aspect='16:9',
+            provider='chrome',
+            batch='veo-batch-001',
+        )
+        self.assertTrue(dup.get('duplicate'))
+        self.assertEqual(dup['added'], 0)
+        jobs = self.jobs()
+        self.assertIn('Line A1\nLine A2', jobs)
+        self.assertIn('Line B1', jobs)
+
+    def test_api_poll_retries_429_respecting_retry_after_without_resubmitting(self):
+        from runner import veo_api
+        self.queue.enqueue('Retry poll scene', 'Veo 3.1 - Fast', '16:9', 'api')
+        operation = 'models/veo-3.1-fast-generate-preview/operations/poll429'
+        polls = [
+            veo_api.VeoAPIError('rate limited', code=429, retry_after=0.05),
+            veo_api.VeoAPIError('busy', code=503, retry_after=0.05),
+            {'done': True},
+        ]
+        with patch('runner.veo_batch.veo_api.start', return_value=operation) as start, \
+                patch('runner.veo_batch.veo_api.poll', side_effect=polls) as poll, \
+                patch('runner.veo_batch.veo_api.download', side_effect=lambda key, result, path: write_video(path)):
+            self.queue.run_api()
+            start.assert_called_once()
+            self.assertEqual(poll.call_count, 3)
+        self.assertEqual(self.jobs()['Retry poll scene']['status'], 'done')

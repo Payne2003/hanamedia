@@ -836,22 +836,35 @@ class Workflows:
                 process.stdin.close()
             except OSError:
                 pass
+            reader = threading.Thread(target=pump_stream, args=(process.stdout, log, line_parser_for(engine)),
+                                      daemon=True)
             self.runs[slug] = {"process": process, "log": log_path, "engine": engine, "mode": mode,
                                "started": time.time(), "handle": log, "label": clean(label, 200)}
-            threading.Thread(target=pump_stream, args=(process.stdout, log, line_parser_for(engine)),
-                             daemon=True).start()
-            threading.Thread(target=self._finish, args=(slug, process, log, mode, after), daemon=True).start()
+            reader.start()
+            threading.Thread(target=self._finish, args=(slug, process, log, mode, after, reader), daemon=True).start()
         return self.status(slug)
 
-    def _finish(self, slug, process, log, mode, after=None):
-        process.wait()
-        if process.stdout is not None:
-            time.sleep(.3)  # để luồng đọc stream-json ghi nốt dòng cuối
+    def _finish(self, slug, process, log, mode, after=None, reader=None):
         try:
-            log.write(f"\n\n# Kết thúc (mã {process.returncode}) · {time.strftime('%H:%M:%S')}\n")
-            log.close()
-        except OSError:
-            pass
+            process.wait()
+            if reader is not None:
+                reader.join(timeout=5)
+            elif process.stdout is not None:
+                time.sleep(.3)  # để luồng đọc stream-json ghi nốt dòng cuối
+            try:
+                log.write(f"\n\n# Kết thúc (mã {process.returncode}) · {time.strftime('%H:%M:%S')}\n")
+            except OSError:
+                pass
+        finally:
+            if process.stdout is not None:
+                try:
+                    process.stdout.close()
+                except OSError:
+                    pass
+            try:
+                log.close()
+            except OSError:
+                pass
         try:
             self.sync(slug)  # AI vừa sửa kỹ năng gốc → chép lại cho Claude Code / Codex / zip
         except (OSError, WorkflowError):

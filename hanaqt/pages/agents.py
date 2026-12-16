@@ -10,13 +10,13 @@ import uuid
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLineEdit,
-                               QPlainTextEdit, QProgressBar, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLineEdit,
+                               QPlainTextEdit, QProgressBar, QSpinBox, QVBoxLayout)
 
 from ..api import run_async
 from ..base import Page, scroll_page
 from ..settings_store import prefs
-from ..widgets import Pill, Segmented, Stepper, button, card, confirm, label, note, page_header, row, section
+from ..widgets import Pill, Segmented, Stepper, button, card, label, note, page_header, row, section
 
 DEFAULT_COMMAND = "Chạy hanamedia-wildlife-workflow"
 NR_SLUG = "thoai-phim"

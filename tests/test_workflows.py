@@ -333,6 +333,31 @@ class PromptOnlyWorkflowTests(unittest.TestCase):
         muse_msg = compose_request(jobs[0]["prompt"])
         self.assertIn("Aspect ratio 9:16, duration 8 seconds.", muse_msg)
 
+    def test_finish_joins_reader_and_closes_stdout_cleanly(self):
+        import io
+        import tempfile
+        import threading
+        from runner.workflows import pump_stream
+        with tempfile.TemporaryDirectory() as tmp:
+            wf = Workflows(lambda: tmp)
+            log_path = Path(tmp) / "run.log"
+            log = open(log_path, "w", encoding="utf-8")
+
+            class FakeProc:
+                returncode = 0
+                stdout = io.StringIO("line1\n")
+
+                def wait(self):
+                    return 0
+
+            proc = FakeProc()
+            reader = threading.Thread(target=pump_stream, args=(proc.stdout, log))
+            reader.start()
+            wf._finish("wildlife", proc, log, "run", reader=reader)
+            self.assertFalse(reader.is_alive())
+            self.assertTrue(proc.stdout.closed)
+            self.assertTrue(log.closed)
+
 
 if __name__ == "__main__":
     unittest.main()

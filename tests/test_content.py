@@ -945,7 +945,6 @@ class ChallengeTests(unittest.TestCase):
         self.assertEqual(sends, [])  # chưa dán/gửi gì khi ô xác minh còn hiện
 
     def test_message_blocked_by_captcha_is_resent_once_after_verification(self):
-        from runner import gemini_web
         sends, clock = [], [0.0]
         states = ([{"count": 0}, {"count": 0}]  # wait_ready x2 + đếm trước khi gửi
                   + [{"count": 0}] + [{"count": 0, "challenge": True}] * 3  # gửi xong thì bị chặn bởi CAPTCHA

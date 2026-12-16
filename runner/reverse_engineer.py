@@ -31,6 +31,9 @@ def frame_differences(path, stop=None, timeout=1800):
 
 
 def _frame_differences(path, stop, timeout, sync):
+    import threading
+    import time
+
     width, height = SAMPLE
     size = width * height * 3
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -41,7 +44,6 @@ def _frame_differences(path, stop, timeout, sync):
                                 f"scale={width}:{height}:flags=area,showinfo", *sync, "-f", "rawvideo",
                                 "-pix_fmt", "rgb24", "-"],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, creationflags=flags)
-    import threading
     pts_line = re.compile(r"pts_time:\s*(-?[\d.]+)")
     found = []
 
@@ -50,28 +52,68 @@ def _frame_differences(path, stop, timeout, sync):
             match = pts_line.search(raw.decode("utf-8", "replace"))
             if match:
                 found.append(float(match.group(1)))
+
     reader = threading.Thread(target=read_log, daemon=True)
     reader.start()
+    deadline = time.monotonic() + max(1.0, float(timeout or 1800))
+    done_event = threading.Event()
+    timed_out = threading.Event()
+
+    def _watchdog():
+        while not done_event.wait(0.25):
+            if (stop is not None and stop.is_set()) or time.monotonic() > deadline:
+                if stop is None or not stop.is_set():
+                    timed_out.set()
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                return
+
+    watchdog = threading.Thread(target=_watchdog, daemon=True)
+    watchdog.start()
     previous, scores = None, []
     try:
         while True:
             if stop is not None and stop.is_set():
                 from .production_media import Stopped
                 raise Stopped("Đã dừng tìm điểm cắt theo yêu cầu.")
+            if timed_out.is_set() or time.monotonic() > deadline:
+                raise RuntimeError("Quá thời gian phân tích khung hình FFmpeg.")
             chunk = process.stdout.read(size)
+            if stop is not None and stop.is_set():
+                from .production_media import Stopped
+                raise Stopped("Đã dừng tìm điểm cắt theo yêu cầu.")
+            if timed_out.is_set():
+                raise RuntimeError("Quá thời gian phân tích khung hình FFmpeg.")
             if len(chunk) < size:
                 break
             if previous is not None:
                 scores.append(sum(abs(a - b) for a, b in zip(chunk, previous)) / (size * 255))
             previous = chunk
-        process.wait(timeout)
+        process.wait(max(0.1, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Quá thời gian phân tích khung hình FFmpeg.") from None
     finally:
+        done_event.set()
         if process.poll() is None:
-            process.kill()
-            process.wait()
-        process.stdout.close()
-    reader.join(5)
-    process.stderr.close()
+            try:
+                process.kill()
+                process.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if process.stdout is not None:
+            try:
+                process.stdout.close()
+            except OSError:
+                pass
+        reader.join(5)
+        if process.stderr is not None:
+            try:
+                process.stderr.close()
+            except OSError:
+                pass
+        watchdog.join(1)
     return scores, [t for t in found if t >= 0]
 
 
@@ -153,6 +195,7 @@ def contact_sheets(path, windows, folder, stop=None, status=lambda text: None, c
     """Ảnh khung hình cho Gemini: mỗi hàng một cảnh, mỗi ô một góc máy (khung giữa của góc đó), ô đen = không có góc.
     Gộp thành tối đa `max_sheets` ảnh (Gemini web nhận giới hạn số tệp mỗi tin nhắn). Trả về danh sách ảnh JPG."""
     import math
+    import shutil
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     if not windows:
@@ -165,37 +208,50 @@ def contact_sheets(path, windows, folder, stop=None, status=lambda text: None, c
     width, height = tile or TILE
     fit = f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
     black = folder / "black.jpg"
-    video.run([video.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=black:s={width}x{height}",
-               "-frames:v", "1", str(black)], 30)
+    res_black = video.run([video.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=black:s={width}x{height}",
+                           "-frames:v", "1", str(black)], 30)
+    if res_black.returncode != 0 or not black.is_file():
+        raise RuntimeError("FFmpeg không tạo được ô đen mẫu.")
     sheets = []
-    for first in range(0, len(windows), rows):
-        group = windows[first:first + rows]
-        cols = min(columns, max(len(w["angles"]) for w in group))
-        tiles = folder / f"tiles-{len(sheets) + 1}"
-        tiles.mkdir(exist_ok=True)
-        index = 0
-        for number, window in enumerate(group, first + 1):
-            angles = window["angles"]
-            if len(angles) > cols:  # nhiều góc hơn số ô: lấy đều
-                angles = [angles[round(i * (len(angles) - 1) / (cols - 1))] for i in range(cols)] if cols > 1 else angles[:1]
-            status(f"Đang trích khung hình cảnh {number}/{len(windows)} bằng FFmpeg…")
-            for column in range(cols):
-                if stop is not None and stop.is_set():
-                    raise RuntimeError("Đã dừng.")
-                index += 1
-                target = tiles / f"{index:04d}.jpg"
-                if column < len(angles):
-                    a, b = angles[column]
-                    moment = window["start"] + (a + b) / 2
-                    video.run([video.ffmpeg(), "-v", "error", "-y", "-ss", f"{moment:.2f}", "-i", str(path), "-frames:v", "1",
-                               "-vf", fit, "-q:v", "4", str(target)], 60)
-                if not target.is_file():
-                    target.write_bytes(black.read_bytes())
-        sheet = folder / f"khung-hinh-{len(sheets) + 1}.jpg"
-        video.run([video.ffmpeg(), "-v", "error", "-y", "-framerate", "1", "-start_number", "1", "-i", str(tiles / "%04d.jpg"),
-                   "-vf", f"tile={cols}x{len(group)}", "-frames:v", "1", "-q:v", "3", str(sheet)], 120)
-        if sheet.is_file():
+    temp_dirs = []
+    try:
+        for first in range(0, len(windows), rows):
+            group = windows[first:first + rows]
+            cols = min(columns, max(len(w["angles"]) for w in group))
+            tiles = folder / f"tiles-{len(sheets) + 1}"
+            tiles.mkdir(exist_ok=True)
+            temp_dirs.append(tiles)
+            index = 0
+            for number, window in enumerate(group, first + 1):
+                angles = window["angles"]
+                if len(angles) > cols:  # nhiều góc hơn số ô: lấy đều
+                    angles = [angles[round(i * (len(angles) - 1) / (cols - 1))] for i in range(cols)] if cols > 1 else angles[:1]
+                status(f"Đang trích khung hình cảnh {number}/{len(windows)} bằng FFmpeg…")
+                for column in range(cols):
+                    if stop is not None and stop.is_set():
+                        raise RuntimeError("Đã dừng.")
+                    index += 1
+                    target = tiles / f"{index:04d}.jpg"
+                    if column < len(angles):
+                        a, b = angles[column]
+                        moment = window["start"] + (a + b) / 2
+                        video.run([video.ffmpeg(), "-v", "error", "-y", "-ss", f"{moment:.2f}", "-i", str(path), "-frames:v", "1",
+                                   "-vf", fit, "-q:v", "4", str(target)], 60)
+                    if not target.is_file():
+                        target.write_bytes(black.read_bytes())
+            sheet = folder / f"khung-hinh-{len(sheets) + 1}.jpg"
+            sheet_res = video.run(
+                [video.ffmpeg(), "-v", "error", "-y", "-framerate", "1", "-start_number", "1", "-i", str(tiles / "%04d.jpg"),
+                 "-vf", f"tile={cols}x{len(group)}", "-frames:v", "1", "-q:v", "3", str(sheet)],
+                120,
+            )
+            if sheet_res.returncode != 0 or not sheet.is_file() or sheet.stat().st_size == 0:
+                raise RuntimeError(f"FFmpeg không tạo được tờ ảnh {sheet.name}.")
             sheets.append(sheet)
+    finally:
+        for d in temp_dirs:
+            shutil.rmtree(d, ignore_errors=True)
+        black.unlink(missing_ok=True)
     return sheets
 
 

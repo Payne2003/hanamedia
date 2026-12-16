@@ -10,7 +10,7 @@ from urllib.parse import quote
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QPlainTextEdit, QProgressBar, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget)
+                               QLineEdit, QPlainTextEdit, QProgressBar, QSlider, QVBoxLayout, QWidget)
 
 from runner.paths import DISPLAY_NAME
 from ..api import run_async
@@ -25,7 +25,7 @@ try:  # phát âm thanh ngay trong app; máy thiếu QtMultimedia thì mở bằ
 except Exception:  # noqa: BLE001
     QMediaPlayer = None
 
-VA_DEFAULT = {"speed": 1, "nfe": 32, "gap": .28, "format": "mp3", "split": "sentence", "voice": "", "music_id": "",
+VA_DEFAULT = {"speed": 1, "nfe": 32, "gap": .28, "format": "mp3", "split": "line", "voice": "", "music_id": "",
               "music_volume": .12, "normalize": True}
 VA_STATUS = {"draft": "Sẵn sàng", "waiting": "Chờ", "running": "Đang tạo", "done": "Xong", "error": "Lỗi"}
 VA_KIND = {"draft": "muted", "waiting": "warn", "running": "accent", "done": "ok", "error": "danger"}
@@ -38,7 +38,7 @@ def fmt_sec(s):
 
 
 def srt_to_text(t):
-    blocks = re.split(r"\n\n+", t.replace("\r", ""))
+    blocks = re.split(r"\n\n+", "\n".join(t.splitlines()))
     out = []
     for b in blocks:
         text = " ".join(ln for ln in b.split("\n") if not re.fullmatch(r"\d+", ln.strip()) and "-->" not in ln).strip()
@@ -48,8 +48,11 @@ def srt_to_text(t):
 
 
 def read_text_file(path):
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        t = fh.read()
+    try:
+        with open(path, encoding="utf-8-sig", errors="strict") as fh:
+            t = fh.read()
+    except UnicodeDecodeError as err:
+        raise ValueError(f"Tệp '{os.path.basename(path)}' không đúng bảng mã UTF-8 (vui lòng lưu lại dưới dạng UTF-8): {err}") from err
     return srt_to_text(t) if path.lower().endswith(".srt") else t
 
 
@@ -589,7 +592,8 @@ class VoicePage(Page):
             self.project_title.setText((rows[0].get("group_title") if rows else None) or "Dự án")
             self.progress.setText(f"Hoàn thành: {done} / {len(rows)}")
             self.project_bar.setValue(round(100 * done / len(rows)) if rows else 0)
-            self.export_btn.setEnabled(bool(done))
+            busy_rows = any(j.get("status") in ("waiting", "running") for j in rows)
+            self.export_btn.setEnabled(bool(done) and not busy_rows)
             self.project_count.setText(f"{sum(int(j.get('chars') or 0) for j in rows):,} ký tự · {len(rows)}/500 voice".replace(",", "."))
             if not (fw and isinstance(fw, (QLineEdit, QPlainTextEdit)) and fw.hasFocus() and self.stack.widget(1).isAncestorOf(fw)):
                 self._paint("rows", self.rows_box, (rows, self.editing), lambda: [self._job_row(j) for j in rows])
@@ -662,7 +666,7 @@ class VoicePage(Page):
         box, bl = self._tile()
         jid = j.get("id")
         if self.editing == jid:
-            name, text = QLineEdit(j.get("title") or ""), QPlainTextEdit(j.get("text") or "")
+            name, text = QLineEdit(j.get("title") or ""), QPlainTextEdit(j.get("full_text") or j.get("text") or "")
             text.setFixedHeight(80)
             bl.addWidget(row(label(f"#{j.get('index')}", "sceneNo", wrap=False), name, stretch_end=False))
             bl.addWidget(text)
@@ -765,7 +769,11 @@ class VoicePage(Page):
         path, _ = QFileDialog.getOpenFileName(self, "Tải tệp văn bản", "", "Văn bản (*.txt *.srt)")
         if not path:
             return
-        self.text.setPlainText(read_text_file(path))
+        try:
+            content = read_text_file(path)
+        except ValueError as err:
+            return self.toast(str(err), True)
+        self.text.setPlainText(content)
         if not self.title_edit.text():
             self.title_edit.setText(re.sub(r"\.(txt|srt)$", "", os.path.basename(path), flags=re.I))
         if path.lower().endswith(".srt"):
@@ -821,7 +829,11 @@ class VoicePage(Page):
     def project_upload(self):
         path, _ = QFileDialog.getOpenFileName(self, "Tải tệp văn bản", "", "Văn bản (*.txt *.srt)")
         if path:
-            self._post("/api/voice/batch", dict(self.settings(), text=read_text_file(path), group=self.group), lambda _r: self.load(),
+            try:
+                content = read_text_file(path)
+            except ValueError as err:
+                return self.toast(str(err), True)
+            self._post("/api/voice/batch", dict(self.settings(), text=content, group=self.group), lambda _r: self.load(),
                        lambda r: f"Đã thêm {len(r.get('jobs') or [])} dòng.")
 
     def set_editing(self, jid):

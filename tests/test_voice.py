@@ -52,7 +52,10 @@ class VoiceTests(unittest.TestCase):
     def test_split_text_keeps_sentences_under_limit(self):
         text = "Câu một ngắn. " * 30 + "Một câu rất dài, " * 40 + "kết thúc.\nDòng mới!"
         chunks = split_text(text, 220)
-        self.assertTrue(all(len(c) <= 221 for c in chunks))
+        self.assertTrue(all(len(c) <= 220 for c in chunks))
+        long_word_chunks = split_text("a" * 450, 220)
+        self.assertTrue(all(len(c) <= 220 for c in long_word_chunks))
+        self.assertEqual("".join(long_word_chunks), "a" * 450)
         self.assertEqual(" ".join(chunks).replace(" ", ""), text.replace("\n", "").replace(" ", ""))
         self.assertEqual(split_text("   "), [])
 
@@ -250,8 +253,10 @@ class BatchProjectTests(unittest.TestCase):
             path = studio.export_group(project["group"])
             with zipfile.ZipFile(path) as z:
                 names = sorted(z.namelist())
-            self.assertEqual(len(names), 3)
-            self.assertTrue(names[0].startswith("001_Dòng thứ nhất") and names[2].startswith("003_Dòng ba đã sửa"))
+            self.assertEqual(names, ["001_dong-thu-nhat.wav", "002_dong-thu-hai-tiep.wav", "003_dong-ba-da-sua.wav"])
+            saved_dir = studio.save_group(project["group"], Path(temp) / "exports_dir")
+            manifest = json.loads((saved_dir / "voice_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual([m["filename"] for m in manifest], names)
 
 
 class AudioPolishTests(unittest.TestCase):
@@ -572,3 +577,117 @@ class ProjectLimitTests(unittest.TestCase):
                 self.studio.save_job(data)
         self.assertEqual(self.studio.delete_old(7), (1, 2))
         self.assertEqual({j["group_title"] for j in self.studio.jobs()}, {"Mới xong", "Cũ chưa xong"})
+
+
+class VoicePerLineAndScaleTests(unittest.TestCase):
+    """Kiểm chứng toàn bộ Voice theo dòng: 001_<slug>.mp3, voice_manifest.json, retry 3 lần, resume, UTF-8 BOM, 3/10/100/500 dòng."""
+
+    def setUp(self):
+        try:
+            video.ffmpeg()
+        except Exception:
+            self.skipTest("không có ffmpeg")
+        self.temp = tempfile.TemporaryDirectory()
+        self.base = Path(self.temp.name)
+        self.studio = FakeStudio(self.base)
+        self.studio.retry_delays = (0.01, 0.01, 0.01)
+        sample = self.base / "s.wav"
+        tone(sample, 4)
+        self.profile = self.studio.add_profile(sample.read_bytes(), "s.wav", "P", "mẫu", consent=True)["id"]
+        self.profile2 = self.studio.add_profile(sample.read_bytes(), "s.wav", "P2", "mẫu hai", consent=True)["id"]
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_3_lines_mp3_manifest_retries_skip_and_resume(self):
+        class FlakyStudio(FakeStudio):
+            attempts = {}
+
+            def synth(self, ref_audio, ref_text, text, out, speed=1.0, timeout=900, nfe=None, seed=None):
+                key = text
+                FlakyStudio.attempts[key] = FlakyStudio.attempts.get(key, 0) + 1
+                if "THỬ LẠI" in text and FlakyStudio.attempts[key] == 1:
+                    raise VoiceError("Lỗi tạm thời")
+                if "HỎNG HẲN" in text:
+                    raise VoiceError("Lỗi vĩnh viễn")
+                tone(out, 0.4)
+
+        studio = FlakyStudio(self.base / "flaky")
+        studio.retry_delays = (0.01, 0.01, 0.01)
+        sample = self.base / "s.wav"
+        prof = studio.add_profile(sample.read_bytes(), "s.wav", "P", "mẫu", consent=True)["id"]
+        text = "Đàn chim bay qua rừng.\rDòng THỬ LẠI thành công.\rDòng HỎNG HẲN bỏ qua."
+        proj = studio.create_batch(prof, text, "Rừng xanh", fmt="mp3", start=True)
+        self.assertEqual(len(proj["jobs"]), 3)
+        for j in proj["jobs"]:
+            studio.process(j["id"])
+
+        jobs = sorted((j for j in studio.jobs() if j["group"] == proj["group"]), key=lambda x: x["index"])
+        self.assertEqual([j["status"] for j in jobs], ["done", "done", "error"])
+        self.assertEqual(jobs[0]["output"], "001_dan-chim-bay-qua-rung.mp3")
+        self.assertEqual(jobs[1]["output"], "002_dong-thu-lai-thanh-cong.mp3")
+        self.assertEqual(FlakyStudio.attempts["Dòng HỎNG HẲN bỏ qua."], 4)  # 1 lần đầu + 3 lần retry
+
+        # Sửa dòng lỗi thành nội dung hợp lệ và chạy lại (resume): bỏ qua 2 dòng đã xong, chỉ chạy dòng 3!
+        before_d1 = FlakyStudio.attempts["Đàn chim bay qua rừng."]
+        studio.edit(jobs[2]["id"], "Dòng suối chảy mát.", "Dòng suối chảy mát.")
+        started = studio.start_group(proj["group"], {"profile": prof, "speed": 1.0, "format": "mp3", "nfe": 32})
+        self.assertEqual(started, 1)
+        for j in studio.jobs():
+            if j["group"] == proj["group"] and j["status"] == "waiting":
+                studio.process(j["id"])
+        self.assertEqual(FlakyStudio.attempts["Đàn chim bay qua rừng."], before_d1)
+
+        saved_dir = studio.save_group(proj["group"], self.base / "saved_3")
+        manifest = json.loads((saved_dir / "voice_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(manifest), 3)
+        self.assertEqual(
+            [m["filename"] for m in manifest],
+            ["001_dan-chim-bay-qua-rung.mp3", "002_dong-thu-lai-thanh-cong.mp3", "003_dong-suoi-chay-mat.mp3"],
+        )
+        self.assertTrue(all((saved_dir / m["filename"]).is_file() and m["duration"] > 0 for m in manifest))
+
+    def test_change_voice_invalidates_stale_chunks_and_reserved_names_safe(self):
+        long_line = "Câu mở đầu khá dài " + "a" * 450 + " [ngắt 1.2s] Câu kết thúc rất quan trọng."
+        proj = self.studio.create_batch(self.profile, f"CON\n{long_line}", "Test tên")
+        j0, j1 = proj["jobs"][0], proj["jobs"][1]
+        self.assertEqual(self.studio.public(self.studio.load_job(j1["id"]))["full_text"], long_line)
+        self.studio.update_job(j0["id"], status="error", chunks=[{"text": "CON", "done": True, "pause": None}])
+        self.studio.start_group(proj["group"], {"profile": self.profile2, "speed": 1.2, "nfe": 24, "format": "mp3"})
+        reloaded = self.studio.load_job(j0["id"])
+        self.assertFalse(reloaded["chunks"][0]["done"])
+        self.studio.process(j0["id"])
+        done_j0 = self.studio.load_job(j0["id"])
+        self.assertTrue(done_j0["output"].startswith("001_con-line"))
+
+    def test_10_100_and_500_lines_batch_manifest_and_strict_utf8(self):
+        from hanaqt.pages.voice import VA_DEFAULT, read_text_file
+
+        self.assertEqual(VA_DEFAULT["split"], "line")
+        bad = self.base / "bad_utf8.txt"
+        bad.write_bytes(b"\xff\xfe\xfdHello")
+        with self.assertRaises(ValueError):
+            read_text_file(str(bad))
+        bom = self.base / "bom_utf8.txt"
+        bom.write_bytes("\ufeffXin chào Việt Nam".encode("utf-8"))
+        self.assertEqual(read_text_file(str(bom)), "Xin chào Việt Nam")
+
+        for count in (10, 100, 500):
+            sub_dir = self.base / f"scale_{count}"
+            st = FakeStudio(sub_dir)
+            sample = self.base / "s.wav"
+            prof = st.add_profile(sample.read_bytes(), "s.wav", "P", "mẫu", consent=True)["id"]
+            text = "\n".join(f"Câu thứ {i} trong kịch bản kiểm thử." for i in range(1, count + 1))
+            batch = st.create_batch(prof, text, f"Quy mô {count}")
+            self.assertEqual(len(batch["jobs"]), count)
+            self.assertEqual(batch["jobs"][0]["index"], 1)
+            self.assertEqual(batch["jobs"][-1]["index"], count)
+            if count == 10:
+                self.assertEqual(st.start_group(batch["group"], {"format": "mp3"}), 10)
+                for j in st.jobs():
+                    if j["group"] == batch["group"]:
+                        st.process(j["id"])
+                out_dir = st.save_group(batch["group"], self.base / "out_10")
+                mf = json.loads((out_dir / "voice_manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(len(mf), 10)
+                self.assertTrue(mf[9]["filename"].startswith("010_"))

@@ -3,7 +3,6 @@
 No private endpoints, shared Chrome profile, OTP logs or stealth flags.
 Each driver is created/used/closed by exactly one worker thread.
 """
-import os
 import re
 import struct
 import sys

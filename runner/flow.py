@@ -135,7 +135,6 @@ class FlowImageSession:
 
     def prompt(self, text, timeout=120):
         """Điền prompt ảnh vào Flow. Đang ở màn hình danh sách dự án thì tự bấm "Dự án mới" rồi mới điền."""
-        from selenium.webdriver.common.keys import Keys
 
         deadline = time.monotonic() + timeout
         clicks, last_click = 0, 0.0

@@ -51,6 +51,8 @@ def http(method, url, key, payload=None, timeout=600):
     if payload is not None:
         data, headers["Content-Type"] = json.dumps(payload).encode(), "application/json"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    if str(method or "").upper() not in ("GET", "HEAD", "OPTIONS", "DELETE"):
+        setattr(request, "_hana_allow_proxy_fallback", False)
     try:
         with opener()(request, timeout, handlers=(NoRedirect(),)) as response:
             body = response.read(8_000_001)

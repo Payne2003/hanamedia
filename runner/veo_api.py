@@ -15,32 +15,71 @@ MODELS = {'Veo 3.1 - Fast': 'veo-3.1-fast-generate-preview',
 OPERATION = re.compile(r'models/[a-zA-Z0-9._-]+/operations/[a-zA-Z0-9._-]+')
 
 
+class VeoAPIError(ValueError):
+    def __init__(self, message, code=0, retry_after=None):
+        super().__init__(message)
+        self.code = code
+        self.retry_after = retry_after
+
+
+def _parse_retry_after(error):
+    raw = str(getattr(error, "headers", {}).get("Retry-After", "") or "").strip() if getattr(error, "headers", None) else ""
+    try:
+        return min(30.0, max(0.5, float(raw))) if raw else None
+    except ValueError:
+        return None
+
+
 def request(method, url, key, payload=None):
+    from .net import TRANSIENT_ERRORS, urlopen, urlopen_retry
+
     parsed = urlsplit(url)
     if parsed.scheme != 'https' or parsed.hostname != 'generativelanguage.googleapis.com' or parsed.username or parsed.port:
-        raise ValueError('Địa chỉ API video không hợp lệ.')
+        raise VeoAPIError('Địa chỉ API video không hợp lệ.')
     data = None if payload is None else json.dumps(payload).encode('utf-8')
     headers = {'x-goog-api-key': key}
     if data is not None:
         headers['Content-Type'] = 'application/json'
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    is_get = str(method or '').upper() == 'GET'
     try:
-        with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as response:
+        if is_get:
+            resp_ctx = urlopen_retry(
+                req,
+                timeout=60,
+                handlers=(NoRedirect(),),
+                retries=3,
+                retry_statuses=(429, 500, 502, 503, 504),
+                base_delay=1.0,
+                max_delay=15.0,
+                idempotent=True,
+            )
+        else:
+            setattr(req, '_hana_allow_proxy_fallback', False)
+            resp_ctx = urlopen(req, timeout=60, handlers=(NoRedirect(),), allow_proxy_fallback=False)
+        with resp_ctx as response:
             return response.read(201_000_000)
     except urllib.error.HTTPError as error:
-        if method == 'GET' and error.code in (301, 302, 303, 307, 308):
+        if is_get and error.code in (301, 302, 303, 307, 308):
             target = urljoin(url, error.headers.get('Location', ''))
             destination = urlsplit(target)
             if destination.scheme == 'https' and destination.hostname == 'storage.googleapis.com' and not destination.username and not destination.port:
                 try:
-                    with urllib.request.build_opener(NoRedirect()).open(target, timeout=60) as response:
+                    dl_req = urllib.request.Request(target, method='GET')
+                    with urlopen_retry(dl_req, timeout=60, handlers=(NoRedirect(),), retries=2, idempotent=True) as response:
                         return response.read(201_000_000)
                 except Exception:
-                    raise ValueError('Không tải được video từ kho lưu trữ Google.') from None
-            raise ValueError('Địa chỉ tải video của Google không hợp lệ.') from None
-        raise ValueError('Google API trả lỗi HTTP %s. Kiểm tra quyền sử dụng Veo và hạn mức API.' % error.code) from None
+                    raise VeoAPIError('Không tải được video từ kho lưu trữ Google.', error.code) from None
+            raise VeoAPIError('Địa chỉ tải video của Google không hợp lệ.', error.code) from None
+        raise VeoAPIError(
+            f'Google API trả lỗi HTTP {error.code}. Kiểm tra quyền sử dụng Veo và hạn mức API.',
+            error.code,
+            _parse_retry_after(error),
+        ) from None
+    except TRANSIENT_ERRORS:
+        raise VeoAPIError('Không kết nối được Google API. Kiểm tra mạng và thử tiếp.') from None
     except Exception:
-        raise ValueError('Không kết nối được Google API. Kiểm tra mạng và thử tiếp.') from None
+        raise VeoAPIError('Không kết nối được Google API. Kiểm tra mạng và thử tiếp.') from None
 
 
 def start(key, model, aspect, prompt):

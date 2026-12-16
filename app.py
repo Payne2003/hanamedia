@@ -2,7 +2,10 @@
 import argparse
 import hmac
 import json
+import logging
 import os
+
+_LOG = logging.getLogger(__name__)
 from pathlib import Path
 import re
 import secrets
@@ -13,7 +16,7 @@ import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from runner import authz, content
 from runner.gemini_web import GeminiWebRunner
@@ -143,33 +146,46 @@ class AppServer(ThreadingHTTPServer):
         from runner.workflows import Workflows
         try:
             Workflows(lambda: home).refresh_all(stop_event=stop_event)
-        except Exception:  # noqa: BLE001 — không để lỗi đồng bộ kỹ năng làm hỏng lúc mở app
-            pass
+        except Exception as exc:  # noqa: BLE001 — không để lỗi đồng bộ kỹ năng làm hỏng lúc mở app
+            _LOG.warning("Không đồng bộ được kỹ năng workflow nền: %s", exc)
 
     def review_loop(self):
         """Agent Phân tích xin xem kỹ cảnh khó (review_request.json trong input/<ten>_pack/): trích ảnh liên tiếp từ video gốc
         và ghi review_status.json ngay (vài giây một lần), người dùng không phải cắt ảnh hay sao chép kết quả."""
         from runner import scene_review
+        failures = 0
         while not self._stop.wait(3):
             try:
                 scene_review.scan(self.workflows.home)
-            except Exception:
+                failures = 0
+            except Exception as exc:
+                failures += 1
+                _LOG.warning("Lỗi quét cảnh khó (%d): %s", failures, exc)
+                if failures == 3:
+                    self.notify("background_error", area="review_loop", detail=str(exc)[:180])
                 continue  # không để luồng nền chết
 
     def narration_auto_loop(self):
         """Thoại phim tự động: bài thoại mới → AI Voice đọc ngay → đọc xong → ghép vào video (chạy nền, 15 giây một lần)."""
         from runner import narration
+        failures = 0
         while not self._stop.wait(15):
             try:
                 auto = self.narration_auto_settings()
                 if not auto.get("enabled") or not auto.get("profile"):
+                    failures = 0
                     continue
                 context = self.license.issuer_context()
                 if not ((context and context["mode"] == "root") or self.license.allows("narration")):
                     continue
                 settings = dict(auto.get("settings") or {}, profile=auto["profile"])
                 narration.auto_step(self.workflows.home, self.voice, settings, float(auto.get("since") or 0))
-            except Exception:
+                failures = 0
+            except Exception as exc:
+                failures += 1
+                _LOG.warning("Lỗi thoại phim tự động (%d): %s", failures, exc)
+                if failures == 3:
+                    self.notify("background_error", area="narration_auto", detail=str(exc)[:180])
                 continue  # không để luồng nền chết
 
     def flow_profile(self):
@@ -184,7 +200,7 @@ class AppServer(ThreadingHTTPServer):
         import uuid
         self.notices = (self.notices + [dict(data, id=uuid.uuid4().hex[:10], kind=kind, at=time.time(), seen=False)])[-20:]
 
-    def prepare_video(self, video, auto=False, slug="wildlife", keep=None, progress=None):
+    def prepare_video(self, video, auto=False, slug="wildlife", keep=None, progress=None, target_name=None):
         """Chép video vào input/ của thư mục HanaMedia (dọn dự án cũ), kèm điểm cắt + gói ảnh tool đo."""
         from runner import claude_bridge as bridge
         store = self.store
@@ -212,6 +228,7 @@ class AppServer(ThreadingHTTPServer):
             status=status_cb,
             keep=keep,
             precomputed=precomputed,
+            name=target_name,
         )
         pack = sent.get("pack") or {}
         # báo người dùng: đã cắt cảnh xong → vào Claude / Codex phân tích (tự động thì cửa sổ đang được mở)
@@ -234,6 +251,7 @@ class AppServer(ThreadingHTTPServer):
                 raise ValueError(f"Không thấy file video: {p.name}")
             if p.suffix.lower() not in bridge.VIDEO_TYPES:
                 raise ValueError("Workflow nhận video " + ", ".join(bridge.VIDEO_TYPES) + ".")
+        planned_names = bridge.plan_input_names(videos) if multi else [bridge.short_name(Path(v).name) for v in videos]
         with self.prepare_lock:
             if self.prepare_state.get("active"):
                 raise ValueError(f"Đang cắt cảnh video \"{self.prepare_state.get('video')}\". Đợi xong lượt này rồi gửi tiếp.")
@@ -242,7 +260,7 @@ class AppServer(ThreadingHTTPServer):
             self.prepare_state = {
                 "active": True,
                 "seq": seq,
-                "name": bridge.short_name(first_name),
+                "name": planned_names[0],
                 "video": first_name,
                 "phase": "Đang chuẩn bị…",
                 "done": 0,
@@ -255,7 +273,7 @@ class AppServer(ThreadingHTTPServer):
             }
 
         def _worker():
-            keep = {bridge.short_name(Path(v).name) for v in videos} if multi else None
+            keep = set(planned_names) if multi else None
             sent_items, failed_items = [], []
             last_sent = None
             err_msg = ""
@@ -264,9 +282,10 @@ class AppServer(ThreadingHTTPServer):
                     self.workflows.folder("universal")
                 for idx, vid in enumerate(videos):
                     vname = Path(vid).name
+                    target_name = planned_names[idx]
                     with self.prepare_lock:
                         self.prepare_state["video"] = vname
-                        self.prepare_state["name"] = bridge.short_name(vname)
+                        self.prepare_state["name"] = target_name
                         self.prepare_state["done"] = idx
 
                     def _on_phase(msg, cur_vid=vname):
@@ -275,7 +294,7 @@ class AppServer(ThreadingHTTPServer):
                             self.prepare_state["video"] = cur_vid
 
                     try:
-                        res = self.prepare_video(vid, slug=slug, keep=keep, progress=_on_phase)
+                        res = self.prepare_video(vid, slug=slug, keep=keep, progress=_on_phase, target_name=target_name)
                         sent_items.append(res["name"])
                         last_sent = res
                     except (ValueError, OSError) as exc:
@@ -442,8 +461,8 @@ class AppServer(ThreadingHTTPServer):
             try:
                 if self.license.needs_check():
                     self.license.check_revocations()
-            except Exception:  # không để luồng kiểm tra chết vì lỗi lạ (ví dụ CSDL đang bận)
-                pass
+            except Exception as exc:  # không để luồng kiểm tra chết vì lỗi lạ (ví dụ CSDL đang bận)
+                _LOG.warning("Kiểm tra thu hồi giấy phép thất bại: %s", exc)
             try:  # nhịp tim (đã mã hóa) cho bảng theo dõi máy khách online của Super Admin
                 from runner import beacon
                 if time.time() - last_beat >= beacon.INTERVAL:
@@ -454,13 +473,13 @@ class AppServer(ThreadingHTTPServer):
                         status = self.license.status()
                         beacon.send(licensing.http_request, target,
                                     beacon.heartbeat(payload, licensing.machine_code(), APP_VERSION, totals, status["state"]))
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.warning("Gửi nhịp tim thất bại: %s", exc)
             try:
                 if self.updater.status()["supported"] and self.updater.due():
                     self.updater.check()
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.warning("Kiểm tra cập nhật nền thất bại: %s", exc)
             self._stop.wait(60)
 
     def log_report(self, lines=300):
@@ -1610,8 +1629,24 @@ class Handler(BaseHTTPRequestHandler):
         voice = self.server.voice
         try:
             if path == "/api/voice/status":
-                return self.reply({"status": voice.status(), "profiles": voice.profiles(),
-                                   "jobs": [voice.public(j) for j in voice.jobs()[:100]]})
+                all_jobs = voice.jobs()
+                open_groups = []
+                for j in all_jobs:
+                    g = j.get("group")
+                    if g and g not in open_groups:
+                        open_groups.append(g)
+                    if len(open_groups) >= 20:
+                        break
+                kept = []
+                standalone_count = 0
+                open_set = set(open_groups)
+                for j in all_jobs:
+                    if j.get("group") in open_set:
+                        kept.append(voice.public(j))
+                    elif not j.get("group") and standalone_count < 100:
+                        kept.append(voice.public(j))
+                        standalone_count += 1
+                return self.reply({"status": voice.status(), "profiles": voice.profiles(), "jobs": kept})
             if path == "/api/voice/install":
                 return self.reply({"status": voice.install()})
             if path == "/api/voice/config":
@@ -1625,6 +1660,13 @@ class Handler(BaseHTTPRequestHandler):
                 voice.delete_profile(str(body.get("id")))
                 return self.reply({"ok": True})
             if path == "/api/voice/create":
+                if body.get("split") == "line":
+                    return self.reply({"ok": True, **voice.create_batch(
+                        str(body.get("profile")), body.get("text"), body.get("title"), body.get("format"),
+                        body.get("speed") or 1.0, body.get("gap"), body.get("nfe"),
+                        str(body.get("group") or "") or None, body.get("start") is not False,
+                        extra=audio_extra(body),
+                    )})
                 return self.reply({"job": voice.create_job(str(body.get("profile")), body.get("text"), body.get("title"),
                                                           body.get("format"), body.get("speed") or 1.0, body.get("split"),
                                                           body.get("gap"), body.get("nfe"), extra=audio_extra(body))})
@@ -1646,8 +1688,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/voice/edit":
                 return self.reply({"job": voice.edit(str(body.get("id")), body.get("text"), body.get("name"))})
             if path == "/api/voice/normalize":
-                from runner.voice import normalize_vi
-                return self.reply({"text": normalize_vi(str(body.get("text") or "")[:200_000])})
+                from runner.voice import MAX_TEXT, normalize_vi
+                raw_text = str(body.get("text") or "")
+                if len(raw_text) > MAX_TEXT:
+                    raise VoiceError(f"Văn bản dài quá {MAX_TEXT:,} ký tự ({len(raw_text):,}). Hãy chia nhỏ trước khi chuẩn hóa.".replace(",", "."))
+                return self.reply({"text": normalize_vi(raw_text)})
             if path == "/api/voice/retry":
                 return self.reply({"job": voice.retry(str(body.get("id")), bool(body.get("again")))})
             if path == "/api/voice/cancel":
@@ -1661,11 +1706,12 @@ class Handler(BaseHTTPRequestHandler):
                 projects, voices = voice.delete_old(int(body.get("days") or 0) if body.get("days") is not None else 7)
                 return self.reply({"ok": True, "projects": projects, "voices": voices})
             if path == "/api/voice/save":
-                # Lưu file vào Downloads/HanaMedia Voice rồi mở thư mục, chọn sẵn file (cửa sổ app không tải link được).
+                # Lưu dự án ra thư mục Downloads/HanaMedia Voice/<dự-án>/ (gồm 001_<slug>.mp3 + voice_manifest.json).
                 if body.get("group"):
-                    source = voice.export_group(str(body.get("group")))
-                else:
-                    source = voice.output_file(str(body.get("id")))
+                    target = voice.save_group(str(body.get("group")), downloads_folder() / "HanaMedia Voice")
+                    open_folder(target)
+                    return self.reply({"ok": True, "path": str(target)})
+                source = voice.output_file(str(body.get("id")))
                 target_dir = downloads_folder() / "HanaMedia Voice"
                 target_dir.mkdir(parents=True, exist_ok=True)
                 target, n = target_dir / source.name, 2
@@ -1908,11 +1954,12 @@ class Handler(BaseHTTPRequestHandler):
                 prep = self.server.start_prepare_background(videos, slug="universal", multi=True)
                 return self.reply(dict(status(), accepted=True, prepare=prep))
             self.server.workflows.folder("universal")
-            keep = {bridge.short_name(Path(v).name) for v in videos}
+            planned_names = bridge.plan_input_names(videos)
+            keep = set(planned_names)
             sent, failed = [], []
-            for video in videos:
+            for idx, video in enumerate(videos):
                 try:
-                    sent.append(self.server.prepare_video(video, slug="universal", keep=keep))
+                    sent.append(self.server.prepare_video(video, slug="universal", keep=keep, target_name=planned_names[idx]))
                 except (ValueError, OSError) as error:
                     failed.append(f"{Path(video).name}: {error}")
             return self.reply(dict(status(), sent=None, sent_many={"items": [x["name"] for x in sent], "failed": failed}))
@@ -2292,7 +2339,17 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     self.server.folder_lock.release()
             elif path == "/api/veo/enqueue":
-                return self.reply(self.server.veo.enqueue(body.get("text"), body.get("model"), body.get("aspect"), body.get("provider", "chrome")))
+                return self.reply(
+                    self.server.veo.enqueue(
+                        body.get("text"),
+                        body.get("model"),
+                        body.get("aspect"),
+                        body.get("provider", "chrome"),
+                        prompts=body.get("prompts"),
+                        expected_count=body.get("expected_count"),
+                        batch=body.get("batch"),
+                    )
+                )
             elif path == "/api/veo/start":
                 from runner.veo_batch import flow_home_url
                 provider = body.get("provider", "chrome")

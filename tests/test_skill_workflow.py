@@ -1,6 +1,5 @@
 """Workflow Builder (máy trạng thái + quy tắc thử lại), phân công agent, phân quyền, học từ lỗi.
 Engine dùng trong test là tests/fake_skill_engine.py (GIẢ LẬP, không phải Claude Code / Codex thật)."""
-import json
 import os
 import stat
 import sys

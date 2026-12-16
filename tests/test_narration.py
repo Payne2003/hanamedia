@@ -163,6 +163,20 @@ class NarrationTests(unittest.TestCase):
         item = narration.results(self.home, studio.jobs())[0]
         self.assertTrue(item["auto"] and item["muxed"])
 
+    def test_to_voice_validates_line_count_bounds(self):
+        studio = FakeStudio(self.base / "data")
+        sample = self.base / "s.wav"
+        tone(sample, 2)
+        profile = studio.add_profile(sample.read_bytes(), "s.wav", "P", "lời", consent=True)
+        empty_file = self.home / "output" / "empty" / "thoai_empty.json"
+        empty_file.parent.mkdir(parents=True, exist_ok=True)
+        empty_file.write_text('{"lines": []}', encoding="utf-8")
+        with self.assertRaises(narration.NarrationError):
+            narration.to_voice(studio, empty_file, profile["id"])
+        huge = self.write("huge", [{"start": float(i), "end": float(i + 0.8), "text": f"Dòng {i}"} for i in range(501)])
+        with self.assertRaises(narration.NarrationError):
+            narration.to_voice(studio, huge, profile["id"])
+
 
 if __name__ == "__main__":
     unittest.main()

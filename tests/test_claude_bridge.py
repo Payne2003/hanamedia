@@ -205,6 +205,80 @@ class ClaudeBridgeTests(unittest.TestCase):
         self.assertEqual(set(board["c"]["stages"].values()), {"done"})
         self.assertEqual(board["c"]["percent"], 100)
 
+    def test_multi_import_colliding_names_do_not_overwrite(self):
+        src = self.root / "src"
+        src.mkdir(parents=True)
+        v1 = src / "Đảo.mp4"
+        v2 = src / "Dao.mp4"
+        v1.write_bytes(b"video-one")
+        v2.write_bytes(b"video-two")
+        planned = bridge.plan_input_names([v1, v2])
+        self.assertEqual(planned, ["dao", "dao-2"])
+        keep = set(planned)
+        r1 = bridge.send(self.root, v1, [1.0], keep=keep, name=planned[0])
+        r2 = bridge.send(self.root, v2, [2.0], keep=keep, name=planned[1])
+        self.assertEqual(Path(r1["video"]).read_bytes(), b"video-one")
+        self.assertEqual(Path(r2["video"]).read_bytes(), b"video-two")
+        self.assertTrue((self.root / "input" / "dao_cuts.txt").is_file())
+        self.assertTrue((self.root / "input" / "dao-2_cuts.txt").is_file())
+        # Sequential keep calls without explicit name also auto-avoid collision on disk
+        v3 = src / "Dạo.mp4"
+        v3.write_bytes(b"video-three")
+        r3 = bridge.send(self.root, v3, [3.0], keep=keep)
+        self.assertEqual(r3["name"], "dao-3")
+        self.assertEqual(Path(r3["video"]).read_bytes(), b"video-three")
+
+    def test_parse_rejects_invalid_utf8_instead_of_silently_replacing(self):
+        out = self.root / "output" / "badutf"
+        out.mkdir(parents=True)
+        bad_json = out / "hanamedia_badutf.json"
+        bad_json.write_bytes(b'{"scenes": [{"prompt": "\xff\xfe bad"}]}')
+        with self.assertRaises(bridge.BridgeError):
+            bridge.parse(bad_json)
+
+    def test_reverse_engineer_frame_differences_enforces_deadline(self):
+        from unittest.mock import patch
+        from runner import reverse_engineer
+
+        class HangingStream:
+            def __init__(self, delay=2.0):
+                self.delay = delay
+                self.closed = False
+
+            def read(self, _n=0):
+                if not self.closed:
+                    import time
+                    time.sleep(self.delay)
+                return b""
+
+            def __iter__(self):
+                return iter([])
+
+            def close(self):
+                self.closed = True
+
+        class HangingProcess:
+            def __init__(self):
+                self.stdout = HangingStream()
+                self.stderr = HangingStream()
+                self.returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = -9
+                self.stdout.close()
+                self.stderr.close()
+
+            def wait(self, timeout=None):
+                return self.returncode if self.returncode is not None else -9
+
+        with patch("runner.reverse_engineer.video.ffmpeg", return_value="ffmpeg"), \
+                patch("runner.reverse_engineer.subprocess.Popen", return_value=HangingProcess()):
+            with self.assertRaises(RuntimeError):
+                reverse_engineer._frame_differences(Path("dummy.mp4"), None, 0.2, ["-fps_mode", "passthrough"])
+
 
 if __name__ == "__main__":
     unittest.main()

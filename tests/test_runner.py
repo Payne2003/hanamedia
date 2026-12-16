@@ -565,7 +565,8 @@ class StoreTests(unittest.TestCase):
             engine.shutdown()
 
     def test_prompts_are_assigned_after_reopen_even_before_run(self):
-        first, second = self.account(), self.account("acc2")
+        self.account()
+        self.account("acc2")
         self.jobs(4)
         engine = Engine(self.store, self.root / "engine-data")  # mở lại app: bộ chạy chưa bật
         engine.auto_plan = True
@@ -600,7 +601,8 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.snapshot()["assign_hint"], "")
 
     def test_region_blocked_account_never_gets_prompts_again(self):
-        blocked, good = self.account(), self.account("good")
+        blocked = self.account()
+        self.account("good")
         self.store.set_account(blocked["id"], "ready")
         self.jobs(3)
         engine = Engine(self.store, self.root / "engine-data")

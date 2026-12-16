@@ -2,7 +2,29 @@
 
 Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chuẩn [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — Sửa lỗi phát video, giao diện AI Video Editor theo mẫu, thu gọn thanh chức năng & nâng cấp Chat AI (chọn model + đính kèm tệp)
+## [Unreleased] — Kiểm toán & Nâng cấp toàn diện (P0, AI Voice, P1, P2, P3)
+
+### Fixed & Hardened
+- **P0 — Bảo toàn kỹ năng đã ghim & sao lưu an toàn (`runner/skillcenter/installer.py`)**:
+  - Kiểm tra cờ `pinned` trước trạng thái `disabled` khi đồng bộ kỹ năng, ngăn xóa nhầm kỹ năng giữ bản riêng (`keep_mine`).
+  - Khóa đồng thời (`_sync_lock`), xác thực đường dẫn đích thuộc thư mục quản lý, staging tệp tạm duy nhất, sao lưu trước khi ghi đè/xóa và rollback khi lỗi.
+- **AI Voice mỗi dòng một tệp MP3 & khả năng mở rộng (`runner/voice.py`, `app.py`, `hanaqt/pages/voice.py`)**:
+  - Xuất đúng một MP3 mỗi dòng (`001_<slug>.mp3`) kèm `voice_manifest.json` khi lưu dự án; tự động thử lại tối đa 3 lần trước khi bỏ qua dòng lỗi và resume thông minh (bỏ qua dòng `done` có tệp hợp lệ, tự chạy lại khi đổi giọng/tốc độ/NFE/định dạng).
+  - Kiểm chứng tải cao 3, 10, 100 và 500 dòng (`/api/voice/status`, `utf-8-sig`, giới hạn `/api/voice/normalize`).
+- **P1 — Toàn vẹn dữ liệu & API (`runner/{claude_bridge,engine,video_tools,veo_batch,net,ai_api,gemini_api,openai_api,paths}.py`, `app.py`, `hanaqt/pages/studio.py`)**:
+  - Chống trùng tên khi nhập nhiều video cùng slug chuẩn hóa (`Đảo.mp4` / `Dao.mp4` → `dao` / `dao-2`).
+  - Kiểm tra đủ cảnh trước khi ghép (`stitch_batch` không tự ý bỏ qua cảnh mất tệp khi ghép tự động, không ghi đè video ghép cũ).
+  - Truyền danh sách `prompts` có cấu trúc + `expected_count` + `batch` chống gửi trùng cho Veo và hàng đợi Studio khi `/api/start` lỗi sau `/api/jobs`.
+  - Tắt fallback proxy → kết nối trực tiếp (`allow_proxy_fallback=False`) cho mọi `POST` AI trả phí chưa rõ kết quả timeout; dùng `mkstemp` + khóa chia sẻ theo đường dẫn trong `KeyVault`.
+  - Bảo vệ quá trình chuyển dữ liệu cũ `import_old_data`: khóa đích, chép qua thư mục staging, kiểm tra `PRAGMA integrity_check` SQLite trước khi chốt, tách đúng thư mục dữ liệu Linux XDG vs Windows.
+- **P2 — Độ ổn định, FFmpeg & Tài nguyên (`runner/{reverse_engineer,claude_bridge,veo_api,veo_batch,narration,workflows,skillcenter/engine_runner}.py`, `hanaqt/pages/{studio,settings}.py`, `app.py`)**:
+  - Ép tổng thời hạn FFmpeg kèm watchdog cho `_frame_differences`, kiểm tra mã thoát + kích thước tờ ảnh trước khi xóa khung tạm.
+  - Thử lại hữu hạn (`Retry-After`) cho `GET` poll Veo API trên HTTP 429/5xx mà không mất `operation` ID hay làm dừng hàng đợi.
+  - Thư mục `.thoai-mux-*` & `.part.mp4` riêng biệt cho `narration.mux`, kiểm tra giới hạn 1–500 dòng, đọc `utf-8-sig` nghiêm ngặt trong `claude_bridge.parse`, từ chối tệp prompt >2 MB thay vì cắt ngầm, đồng bộ timeout hộp chọn thư mục (`320s`) và đóng pipe/thread trước `log.close()` (xóa `ResourceWarning`).
+- **P3 — Dọn mã, dùng chung & Tài liệu (`runner/db_schema.py`, `.gitignore`, `.env.example`, `README.md`, `CHANGELOG.md`)**:
+  - Xử lý toàn bộ 25 cảnh báo Ruff `F401`/`F841`, gom helper `sqlite_transaction`, bổ sung `.env.example` và cập nhật tài liệu kiến trúc khớp codebase hiện hành.
+
+## [Previous Unreleased] — Sửa lỗi phát video, giao diện AI Video Editor theo mẫu, thu gọn thanh chức năng & nâng cấp Chat AI (chọn model + đính kèm tệp)
 
 ### Fixed & Improved
 - **Sửa triệt để lỗi bật cửa sổ trắng `ffmpeg.exe` & nâng cấp phát video mượt (`runner/editor/{media_library,exporter,commands}.py`, `hanaqt/pages/{editor,editor_widgets}.py`)**:
