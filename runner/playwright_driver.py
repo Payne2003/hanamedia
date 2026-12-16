@@ -13,6 +13,7 @@ import base64
 import concurrent.futures
 import inspect
 import ipaddress
+import json
 import os
 import re
 import sys
@@ -25,6 +26,29 @@ from urllib.parse import urlsplit
 from .automation.playwright_engine import ensure_playwright_driver, is_playwright_available
 from .chrome_profile import free_profile
 from .gemini_web import chrome_executable
+
+
+def _read_chrome_prefs_download_dir(user_data_dir: str | Path | None) -> Path | None:
+    """Read the user-selected download folder from Chrome's `Preferences` (`chrome://settings/downloads`)."""
+    if not user_data_dir:
+        return None
+    root = Path(user_data_dir).expanduser().resolve()
+    for sub in ("Default", "Profile 1"):
+        prefs_file = root / sub / "Preferences"
+        if not prefs_file.is_file():
+            continue
+        try:
+            data = json.loads(prefs_file.read_text(encoding="utf-8", errors="ignore"))
+            raw = str((((data or {}).get("download") or {}).get("default_directory")) or "").strip()
+            if not raw:
+                continue
+            p = Path(raw).expanduser()
+            if p.parent.name == "login-downloads":
+                continue
+            return p.resolve()
+        except Exception:  # noqa: BLE001
+            continue
+    return None
 
 # Selenium WebDriver PUA key codepoints -> Playwright key names
 _MODIFIER_KEYS: dict[str, str] = {
@@ -739,6 +763,7 @@ class PlaywrightChromeDriver:
         self._user_data_dir.mkdir(parents=True, exist_ok=True)
         self._download_dir = Path(download_dir).expanduser().resolve() if download_dir else (self._user_data_dir / "downloads")
         self._download_dir.mkdir(parents=True, exist_ok=True)
+        self._base_download_dir = self._download_dir
         self._headless = bool(headless)
         self._proxy = str(proxy or "").strip()
         self._extra_args = list(extra_args or [])
@@ -1014,7 +1039,17 @@ class PlaywrightChromeDriver:
                             target_dir = self._page_download_dirs.get(owner_pid)
             except Exception:  # noqa: BLE001
                 pass
-        target_dir = target_dir or fallback_dir or self._download_dir
+        if target_dir is None:
+            chrome_pref_dir = _read_chrome_prefs_download_dir(self._user_data_dir)
+            if chrome_pref_dir is not None:
+                target_dir = chrome_pref_dir
+        if target_dir is None:
+            cand_fb = fallback_dir or self._download_dir
+            if cand_fb.parent.name == "login-downloads":
+                os_dl = Path.home() / "Downloads"
+                target_dir = os_dl if os_dl.exists() else cand_fb
+            else:
+                target_dir = cand_fb
         target_dir.mkdir(parents=True, exist_ok=True)
         suggested = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(download.suggested_filename or "download.bin")).strip() or "download.bin"
         with self._lock:
@@ -1547,6 +1582,18 @@ class PlaywrightChromeDriver:
             self._page_completed_downloads[pid] = []
             ev = self._page_download_events.setdefault(pid, threading.Event())
             ev.clear()
+
+    def clear_page_download_directory(self) -> None:
+        """Release any automated job's per-tab download override so manual Chrome clicks use Chrome's Downloads folder."""
+        try:
+            pid = id(self._active_page())
+        except Exception:  # noqa: BLE001
+            pid = 0
+        with self._lock:
+            if pid:
+                self._page_download_dirs.pop(pid, None)
+            if not self._page_download_dirs:
+                self._download_dir = self._base_download_dir
 
     def wait_for_page_download(self, timeout_s: float = 0.15) -> Path | None:
         """Wait for a completed Playwright download on the calling thread's active tab and pop its Path."""

@@ -367,14 +367,18 @@ class MuseBrowser:
                                  "HeuristicMemorySaver,BatterySaverModeAvailable")
             if headless:
                 options.add_argument("--headless=new")
-            options.add_experimental_option("prefs", {
+            prefs = {
                 "intl.accept_languages": "vi-VN,vi,en",
                 "translate": {"enabled": False},  # không để Google Dịch đổi chữ trong thư OTP
                 "performance_tuning": {"high_efficiency_mode": {"state": 0}, "battery_saver_mode": {"state": 0}},
-                "download.default_directory": str(self.downloads),
-                "download.prompt_for_download": False,
-                "download.directory_upgrade": True,
-            })
+            }
+            if self.downloads.parent.name != "login-downloads":
+                prefs.update({
+                    "download.default_directory": str(self.downloads),
+                    "download.prompt_for_download": False,
+                    "download.directory_upgrade": True,
+                })
+            options.add_experimental_option("prefs", prefs)
             return options
 
         try:
@@ -408,6 +412,11 @@ class MuseBrowser:
             "downloadPath": str(downloads),
         })
         self.downloads = downloads
+
+    def clear_download_directory(self):
+        """Khôi phục hành vi tải thủ công về thư mục Tải xuống của Chrome khi kết thúc tác vụ tự động."""
+        if hasattr(self.driver, "clear_page_download_directory"):
+            self.driver.clear_page_download_directory()
 
     JS_NAMED_ELEMENT = r"""
 const sel = arguments[0], want = new Set(arguments[1] || []);
