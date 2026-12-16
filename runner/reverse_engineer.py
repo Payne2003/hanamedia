@@ -75,12 +75,25 @@ def _frame_differences(path, stop, timeout, sync):
     return scores, [t for t in found if t >= 0]
 
 
-def quick_shots(path, stop=None):
-    """Đo điểm cắt nhanh (không giải mã kiểm tra toàn bộ như verify_source): dùng cho Gemini viết kịch bản đủ cảnh."""
+def quick_shots_with_metrics(path, stop=None):
+    """Đo điểm cắt + tái sử dụng scores/times từ một lượt giải mã FFmpeg duy nhất (không giải mã lại video 3 lần)."""
     info = video.probe(path)
     text = video.run([video.ffmpeg(), "-hide_banner", "-i", str(path)], 60).stderr
     match = re.search(r"(\d+(?:\.\d+)?) fps", text)
-    return detect_shots(path, info["duration"], float(match.group(1)) if match else 0.0, stop), info["duration"]
+    fps = float(match.group(1)) if match else 0.0
+    scores, times = frame_differences(path, stop)
+    duration = float(info.get("duration") or 0.0)
+    if duration <= 0.0 and times:
+        step = (1.0 / fps) if fps else 0.04
+        duration = float(times[-1]) + step
+    shots = detect_shots_from_metrics(scores, times, duration, fps)
+    return shots, duration, scores, times
+
+
+def quick_shots(path, stop=None):
+    """Đo điểm cắt nhanh (không giải mã kiểm tra toàn bộ như verify_source): dùng cho Gemini viết kịch bản đủ cảnh."""
+    shots, duration, _scores, _times = quick_shots_with_metrics(path, stop)
+    return shots, duration
 
 
 MOTION_SEGMENT = 10.0  # giây: chia đoạn video thành từng khúc để đo độ chuyển động
@@ -186,10 +199,8 @@ def contact_sheets(path, windows, folder, stop=None, status=lambda text: None, c
     return sheets
 
 
-def detect_shots(path, duration, fps, stop=None):
-    """GIAI ĐOẠN 3: ứng viên điểm cắt = khung hình sai khác mạnh so với cả tuyệt đối lẫn xung quanh.
-    Trả về danh sách shot liên tục phủ toàn bộ thời lượng, kèm điểm số và mức tin cậy của điểm cắt đầu shot."""
-    scores, times = frame_differences(path, stop)
+def detect_shots_from_metrics(scores, times, duration, fps=0.0):
+    """Tính danh sách shot liên tục từ (scores, times) đã đo sẵn."""
     if not times or len(times) < len(scores) + 1:
         step = 1 / fps if fps else 1 / 25
         times = [i * step for i in range(len(scores) + 1)]
@@ -217,6 +228,13 @@ def detect_shots(path, duration, fps, stop=None):
         shots.append(dict(id=f"{number:03d}", start=round(start, 3), end=round(end, 3), duration=round(end - start, 3),
                           cut_score=round(score, 4) if score is not None else None, cut_confidence=confidence))
     return shots
+
+
+def detect_shots(path, duration, fps, stop=None):
+    """GIAI ĐOẠN 3: ứng viên điểm cắt = khung hình sai khác mạnh so với cả tuyệt đối lẫn xung quanh.
+    Trả về danh sách shot liên tục phủ toàn bộ thời lượng, kèm điểm số và mức tin cậy của điểm cắt đầu shot."""
+    scores, times = frame_differences(path, stop)
+    return detect_shots_from_metrics(scores, times, duration, fps)
 
 
 def scene_frames(path, window, folder, stop=None, limit=3):

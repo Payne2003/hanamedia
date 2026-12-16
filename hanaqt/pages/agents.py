@@ -272,6 +272,9 @@ class AgentsPage(Page):
         # Bản web chạy pollClaude mọi lúc (kể cả khi đang ở trang khác) để tự đưa kết quả vào Studio.
         self.claude_timer = QTimer(self, interval=6000, timeout=self.poll_claude)
         self.claude_timer.start()
+        self._prep_wait_seq = None
+        self._prep_finish = None
+        self._prep_timer = QTimer(self, interval=900, timeout=lambda: self.poll_claude(force=True))
         QTimer.singleShot(1500, self.poll_claude)
 
     # ------------------------------------------------------------------ dựng giao diện
@@ -323,21 +326,21 @@ class AgentsPage(Page):
         w = self.current_wf()
         return (self.wf["owner"] and w and w.get("command")) or DEFAULT_COMMAND
 
-    def claude_call(self, path, body=None, done=None, fail=None):
+    def claude_call(self, path, body=None, done=None, fail=None, timeout=None):
         def ok(r):
             self.claude = r
             self.render_claude()
             if done:
                 done(r)
-        return self._async(lambda: self.api.post(path, body or {}), ok, fail)
+        return self._async(lambda: self.api.post(path, body or {}, timeout=timeout), ok, fail)
 
     def blocked(self, r):
         c = self.claude or {}
         return r.get("script_review") == "Reviewing" or (
             bool(c.get("review_required")) and r.get("script_review") != "Approved" and str(r.get("file") or "").lower().endswith(".json"))
 
-    def poll_claude(self):
-        if self.claude_busy or not self.api.ready or getattr(self, "_polling_claude", False):
+    def poll_claude(self, force=False):
+        if (self.claude_busy and not force) or not self.api.ready or getattr(self, "_polling_claude", False):
             return
         self._polling_claude = True
 
@@ -346,6 +349,7 @@ class AgentsPage(Page):
             self.claude = r
             self.render_claude()
             self.show_notice(r.get("notices") or [])
+            self._check_prepare_done(r)
             if r.get("auto"):
                 now = time.time()
                 for item in r.get("results") or []:
@@ -356,6 +360,44 @@ class AgentsPage(Page):
         def fail(_e):
             self._polling_claude = False
         self._async(lambda: self.api.post("/api/claude/status", {}), ok, fail)
+
+    def _check_prepare_done(self, r):
+        prep = (r or {}).get("prepare") or {}
+        active = bool(prep.get("active"))
+        seq = int(prep.get("seq") or 0)
+        if not hasattr(self, "_prep_timer"):
+            return
+        if active:
+            if not self._prep_timer.isActive():
+                self._prep_timer.start()
+            return
+        if self._prep_timer.isActive():
+            self._prep_timer.stop()
+        if getattr(self, "_prep_wait_seq", None) is not None and seq >= self._prep_wait_seq:
+            self._prep_wait_seq = None
+            cb = getattr(self, "_prep_finish", None)
+            self._prep_finish = None
+            if callable(cb):
+                cb()
+            err = str(prep.get("error") or "").strip()
+            if err:
+                self.toast(f"Cắt cảnh lỗi: {err}", True)
+            elif prep.get("multi"):
+                items = prep.get("items") or []
+                failed = prep.get("failed") or []
+                self.toast(
+                    f"Đã chép {len(items)} video vào input/. Mở từng đoạn chat Claude / Codex và dán lệnh của từng dự án "
+                    f"(nút “Chép lệnh”)." + (f" Bỏ qua {len(failed)} video lỗi: {failed[0]}" if failed else ""),
+                    bool(failed) and not items,
+                )
+            elif prep.get("sent"):
+                s = prep["sent"]
+                self.toast(
+                    f"Đã gửi \"{s.get('name')}\" vào thư mục input"
+                    + (f" (kèm {s['cuts']} điểm cắt)" if s.get("cuts") is not None else "")
+                    + (f" · {s['pack'].get('sheets')} tờ ảnh" if s.get("pack") else "")
+                    + f". Mở Claude desktop hoặc Codex và gõ: {DEFAULT_COMMAND}"
+                )
 
     def render_claude(self):
         c = self.claude
@@ -372,10 +414,14 @@ class AgentsPage(Page):
         results, pending = c.get("results") or [], c.get("pending") or []
         self.claude_summary.setText(f"Workflow Claude / Codex · {len(results)} kết quả"
                                     + (f" · {len(pending)} video đang chờ Claude/Codex" if pending else ""))
-        # hàng đợi tự chạy
+        # hàng đợi tự chạy + tiến độ cắt cảnh nền
         q = c.get("queue") or {"queue": [], "history": []}
+        prep = c.get("prepare") or {}
         engines = c.get("engines") or {}
         items = []
+        if prep.get("active"):
+            count_txt = f" ({int(prep.get('done') or 0) + 1}/{prep.get('total')})" if (prep.get("total") or 0) > 1 else ""
+            items.append((label(f"✂️ Đang cắt cảnh {prep.get('video') or ''}{count_txt} · {prep.get('phase') or 'Đang xử lý FFmpeg…'}"),))
         if engines and not any(engines.get(k) for k in ("claude", "codex", "gemini")) and c.get("autorun") is not False:
             items.append((label("Máy này chưa có Claude Code, Codex hay Gemini CLI nên chưa tự chạy được — bấm Kiểm tra máy để cài / đăng nhập. "
                                 "Video gửi đi vẫn được chép vào input/.", "error"),))
@@ -460,14 +506,30 @@ class AgentsPage(Page):
         """Gửi video cho workflow đang chọn (hoặc workflow chỉ định, ví dụ thoai-phim từ trang Thoại phim)."""
         if self.claude_busy:
             return
+        owner = self.wf["owner"]
+        slug = workflow if isinstance(workflow, str) and workflow else (self.wf["slug"] if owner else "wildlife")
+        multi = bool(owner and slug == "universal")
+        start_dir = str((self.claude or {}).get("folder") or "")
+        vid_filter = "Video (*.mp4 *.mov *.mkv *.webm *.m4v *.avi);;Tất cả (*.*)"
+        if multi:
+            paths, _ = QFileDialog.getOpenFileNames(
+                self, "Chọn các video kịch bản (giữ Ctrl / Shift để chọn nhiều)", start_dir, vid_filter
+            )
+            paths = [p for p in paths if str(p).strip()]
+            if not paths:
+                return
+            body = {"workflow": slug, "multi": True, "paths": paths[:100], "background": True}
+        else:
+            path, _ = QFileDialog.getOpenFileName(self, "Chọn video gốc", start_dir, vid_filter)
+            if not path or not str(path).strip():
+                return
+            body = {"workflow": slug, "multi": False, "path": str(path).strip(), "background": True}
+
         self.claude_busy = True
         btn = btn or self.send_btn
         old_text = btn.text()
         btn.setEnabled(False)
-        btn.setText("  Đang chép video…")
-        owner = self.wf["owner"]
-        slug = workflow if isinstance(workflow, str) and workflow else (self.wf["slug"] if owner else "wildlife")
-        body = {"workflow": slug, "multi": bool(owner and slug == "universal")}
+        btn.setText("  Đang cắt cảnh…")
 
         def finish():
             self.claude_busy = False
@@ -475,6 +537,14 @@ class AgentsPage(Page):
             btn.setText(old_text)
 
         def ok(r):
+            if r.get("accepted"):
+                prep = r.get("prepare") or {}
+                self._prep_wait_seq = int(prep.get("seq") or 0)
+                self._prep_finish = finish
+                if not self._prep_timer.isActive():
+                    self._prep_timer.start()
+                self.toast(f"Đã nhận \"{prep.get('video') or 'video'}\" — đang phân tích & cắt cảnh FFmpeg ở nền…")
+                return
             finish()
             if r.get("sent_many"):
                 q = r["sent_many"]
@@ -500,7 +570,7 @@ class AgentsPage(Page):
         def fail(e):
             finish()
             self.toast(e, True)
-        self.claude_call("/api/claude/send", body, ok, fail)
+        self.claude_call("/api/claude/send", body, ok, fail, timeout=60)
 
     def change_folder(self):
         def fail(_e):
@@ -509,7 +579,7 @@ class AgentsPage(Page):
             if ok and path.strip():
                 self.claude_call("/api/claude/folder", {"action": "path", "path": path.strip()})
         self.claude_call("/api/claude/folder", {"action": "pick"},
-                         lambda _r: self.toast("Đã đổi thư mục chung. Nhớ mở đúng thư mục này trong Claude desktop / Codex."), fail)
+                         lambda _r: self.toast("Đã đổi thư mục chung. Nhớ mở đúng thư mục này trong Claude desktop / Codex."), fail, timeout=320)
 
     def claude_import(self, path, sig, auto=False, again=False):
         """Đưa kết quả workflow vào hàng đợi Studio (chỉ xếp hàng, không bấm Chạy)."""

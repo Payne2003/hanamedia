@@ -6,6 +6,7 @@ Video thử: mỗi cảnh một màu nền; một vạch trắng chạy ngang v�
 import json
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -382,6 +383,37 @@ class SendToWriterFlowTests(unittest.TestCase):
         self.assertEqual([r["review_pending"] for r in listed["results"] if r["name"] == name], [0])
         _, board = self.post("/api/claude/board", {})
         self.assertEqual([b for b in board["board"] if b["name"] == name][0]["stages"]["analyst"], "done")
+
+    def test_background_send_completes_without_timeout_and_api_client_respects_timeout(self):
+        from hanaqt.api import ApiClient
+        clip = self.root / "Báo đốm.mp4"
+        make_video(clip, [30, 18, 30])
+
+        t0 = time.monotonic()
+        status, data = self.post("/api/claude/send", {"path": str(clip), "background": True})
+        elapsed = time.monotonic() - t0
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data.get("accepted"))
+        self.assertLess(elapsed, 2.0, "background=True must return immediately instead of blocking HTTP")
+
+        done_status = self.wait(
+            lambda: (lambda r: r if not r.get("prepare", {}).get("active") and r.get("notices") else None)(
+                self.post("/api/claude/status", {})[1]
+            ),
+            seconds=25,
+        )
+        prep = done_status["prepare"]
+        self.assertEqual(prep["error"], "")
+        self.assertTrue(prep["sent"]["pack"]["scenes"] >= 3)
+        name = prep["sent"]["name"]
+        self.assertTrue((self.home / "input" / f"{name}_pack" / "shots.txt").is_file())
+        self.assertTrue((self.home / "input" / f"{name}_pack" / "sheets" / "s01.jpg").is_file())
+        self.assertEqual(done_status["notices"][-1]["kind"], "cut_done")
+
+        client = ApiClient(self.server.origin, timeout=60)
+        self.assertEqual(client.timeout, 60)
+        st = client.state()
+        self.assertTrue(client.ready and "key" in st)
 
 
 if __name__ == "__main__":

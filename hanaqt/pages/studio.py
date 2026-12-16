@@ -882,7 +882,7 @@ class StudioPage(Page):
             self.post("/api/open-folder", refresh=False)
         else:
             self.toast("Chọn thư mục trong cửa sổ vừa mở.")
-            self.post("/api/folder", {})
+            self.post("/api/folder", {}, timeout=320)
 
     def import_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "Nhập prompt từ tệp", "", "Văn bản (*.txt *.md *.csv);;Tất cả (*)")

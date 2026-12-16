@@ -23,7 +23,7 @@ class ApiClient:
     Khóa phiên chỉ nằm trong bộ nhớ (lấy từ GET /api/state), không ghi ra QSettings hay log.
     """
 
-    def __init__(self, origin, timeout=30):
+    def __init__(self, origin, timeout=60):
         self.origin = origin.rstrip("/")
         self.timeout = timeout
         self._key = ""
@@ -40,7 +40,7 @@ class ApiClient:
     def netloc(self):
         return urlsplit(self.origin).netloc
 
-    def _send(self, method, path, body=None, raw=None, headers=None):
+    def _send(self, method, path, body=None, raw=None, headers=None, timeout=None):
         data = None
         hdrs = {"Accept": "application/json"}
         if method != "GET":
@@ -56,8 +56,9 @@ class ApiClient:
                 hdrs["Content-Type"] = "application/json"
         hdrs.update(headers or {})
         request = urllib.request.Request(self.origin + path, data=data, method=method, headers=hdrs)
+        req_timeout = self.timeout if timeout is None else timeout
         try:
-            with self._opener.open(request, timeout=self.timeout) as response:
+            with self._opener.open(request, timeout=req_timeout) as response:
                 payload = response.read()
                 kind = response.headers.get_content_type()
                 return 200, (json.loads(payload or b"{}") if kind == "application/json" else payload)
@@ -71,14 +72,14 @@ class ApiClient:
         except (urllib.error.URLError, OSError) as error:
             raise ApiError(f"Không kết nối được bộ chạy: {error}") from error
 
-    def get(self, path):
-        status, data = self._send("GET", path)
+    def get(self, path, timeout=None):
+        status, data = self._send("GET", path, timeout=timeout)
         if status != 200:
             raise ApiError((data or {}).get("error") or f"Lỗi {status}", status, data)
         return data
 
-    def get_bytes(self, path):
-        status, data = self._send("GET", path)
+    def get_bytes(self, path, timeout=None):
+        status, data = self._send("GET", path, timeout=timeout)
         if status != 200:
             raise ApiError((data or {}).get("error") if isinstance(data, dict) else f"Lỗi {status}", status)
         return data if isinstance(data, bytes) else json.dumps(data).encode()
@@ -89,12 +90,12 @@ class ApiClient:
             self._key = data.get("key", "")
         return data
 
-    def call(self, method, path, body=None, raw=None, headers=None, retry=True):
-        status, data = self._send(method, path, body, raw, headers)
+    def call(self, method, path, body=None, raw=None, headers=None, retry=True, timeout=None):
+        status, data = self._send(method, path, body, raw, headers, timeout=timeout)
         if status == 403 and retry and STALE_KEY in str((data or {}).get("error", "")):
             # Khóa phiên cũ: yêu cầu chưa được thực hiện nên lấy khóa mới và gửi lại đúng một lần (như web/app.js).
             self.state()
-            return self.call(method, path, body, raw, headers, retry=False)
+            return self.call(method, path, body, raw, headers, retry=False, timeout=timeout)
         if status != 200:
             raise ApiError((data or {}).get("error") or "Yêu cầu thất bại.", status, data)
         return data

@@ -47,8 +47,8 @@ class Page(QWidget):
 
         return run_async(fn, finished, failed)
 
-    def post(self, path, body=None, done=None, ok_message=None, refresh=True):
-        return self.call(lambda: self.api.post(path, body or {}), done, ok_message, refresh)
+    def post(self, path, body=None, done=None, ok_message=None, refresh=True, timeout=None):
+        return self.call(lambda: self.api.post(path, body or {}, timeout=timeout), done, ok_message, refresh)
 
 
 def scroll(inner):
