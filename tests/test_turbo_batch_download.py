@@ -736,5 +736,59 @@ class TurboPlaywrightBrowserDownloadTests(unittest.TestCase):
             httpd.server_close()
 
 
+class DownloadRetryAndReloadTests(unittest.TestCase):
+    def test_defaults_use_10s_retry_and_reload_until_downloaded(self):
+        from runner.muse import MuseFailure
+
+        self.assertEqual(MuseBrowser.DOWNLOAD_RETRY_WAIT, 10.0)
+        self.assertEqual(Engine.chase_wait, 10)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dl_dir = root / "dl"
+            sample = _synthesize_mp4(root / "sample.mp4")
+
+            b = MuseBrowser(root / "profile", dl_dir, True)
+            b.DOWNLOAD_RETRY_WAIT = 0.02
+            b.DOWNLOAD_MAX_CYCLES = 5
+
+            events: list[str] = []
+            card1, card2, card3 = object(), object(), object()
+
+            class ReloadDriver:
+                engine_id = "playwright"
+
+                def refresh(self):
+                    events.append("refresh")
+
+                def clear_page_media_urls(self):
+                    events.append("clear_media")
+
+                def mark_page_media_baseline(self):
+                    events.append("mark_baseline")
+
+                def execute_script(self, script, *args):
+                    return True
+
+            b.driver = ReloadDriver()
+            b.video_cards = lambda: [card1] if events.count("refresh") == 0 else ([card2] if events.count("refresh") == 1 else [card3])
+
+            attempts: list[object] = []
+
+            def fake_once(card, files_before, automatic=True, marker=None, wait_timeout=10.0):
+                attempts.append(card)
+                if len(attempts) < 3:
+                    raise MuseFailure("Chưa tải xong video.", pending=True)
+                out = dl_dir / "done.mp4"
+                out.write_bytes(sample.read_bytes())
+                return out
+
+            b._download_card_once = fake_once
+            result = b.download_card(card1, set(), automatic=True, marker="scene 1")
+            self.assertEqual(result.name, "done.mp4")
+            self.assertEqual(attempts, [card1, card2, card3])
+            self.assertEqual(events.count("refresh"), 2)  # reloaded twice on failures, stopped immediately when done
+
+
 if __name__ == "__main__":
     unittest.main()

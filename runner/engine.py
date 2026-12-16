@@ -1186,12 +1186,12 @@ class Engine:
         finally:
             self.release_tab(browser)
 
-    CHASE_ATTEMPTS = 10  # ~25 phút tự kiểm tra thêm sau khi hết thời gian chờ
-    chase_wait = 60
+    CHASE_ATTEMPTS = 18  # tự tải lại mỗi 10s cho tới khi xong mới dừng
+    chase_wait = 10
 
     def chase_video(self, job, browser, error, url=None, first_now=False):
         """Prompt ĐÃ GỬI mà chưa tải được video (Muse chậm, khung video bị vẽ lại, nút tải chưa hiện): giữ tài khoản,
-        tự mở lại đúng cuộc trò chuyện và kiểm tra lại nhiều lần cho tới khi tải được. KHÔNG gửi lại prompt.
+        tự mở lại đúng cuộc trò chuyện và kiểm tra lại mỗi 10s cho tới khi tải được. KHÔNG gửi lại prompt.
         Chỉ khi vẫn không được mới báo lỗi (khi đó còn nút ⇩ Lấy video)."""
         url = url or browser.driver.current_url
         self.store.set_source(job["id"], url)
@@ -1199,8 +1199,8 @@ class Engine:
         for attempt in range(1, self.CHASE_ATTEMPTS + 1):
             if self.closing:
                 break
-            self.store.phase(job["id"], f"Muse chưa trả video; tự kiểm tra lại lần {attempt}/{self.CHASE_ATTEMPTS} "
-                                        "(không gửi lại prompt)")
+            self.store.phase(job["id"], f"Chưa tải xong video; tự kiểm tra & tải lại sau {int(self.chase_wait)}s "
+                                        f"(lần {attempt}/{self.CHASE_ATTEMPTS}, không gửi lại prompt)")
             if not (first_now and attempt == 1):
                 time.sleep(self.chase_wait)
             try:
