@@ -961,7 +961,9 @@ class Handler(BaseHTTPRequestHandler):
             update = self.server.updater.status()
             data["update"] = {k: update.get(k) for k in ("supported", "available", "latest", "phase", "progress", "error")}
             from runner.release_notes import whats_new_payload
+            from runner.niche_guides import niche_guide_payload
             data["whats_new"] = whats_new_payload(self.server.store, APP_VERSION)
+            data["niche_guide"] = niche_guide_payload(self.server.store)
             data["theme"] = self.server.store.setting("theme", "dark")
             data["video_review"] = self.server.store.video_review.settings()
             data["support"] = self.server.store.support_bar()
@@ -2495,6 +2497,12 @@ class Handler(BaseHTTPRequestHandler):
                 from runner.release_notes import mark_whats_new_seen
                 rid = mark_whats_new_seen(store, str(body.get("id") or ""))
                 return self.reply({"ok": True, "id": rid})
+            elif path == "/api/settings/niche-guide":
+                from runner.niche_guides import save_niche_guide_pref
+                show_arg = body.get("show_on_startup") if "show_on_startup" in body else None
+                last_arg = str(body.get("last_niche") or "") if "last_niche" in body else None
+                info = save_niche_guide_pref(store, show_on_startup=show_arg, last_niche=last_arg)
+                return self.reply({"ok": True, **info})
             elif path == "/api/start":
                 engine.start(body["parallel"], body["headless"], body.get("automatic", True))
             elif path == "/api/pause":

@@ -12,16 +12,28 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-17-v2-bulk-proxy-daily-limits"
+LATEST_RELEASE_ID = "2026-12-17-v2-multi-niche-guide-popup"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
     "headline": "Có gì mới trong bản cập nhật 2.0",
     "summary": (
-        "Bản cập nhật mới bổ sung Proxy hàng loạt & Tự xoay Pool, Tự kiểm tra giới hạn Muse mỗi ngày khi mở app, "
-        "cùng các nâng cấp tốc độ xử lý video và AI Agent."
+        "Bản cập nhật mới bổ sung Popup hướng dẫn làm video chuẩn theo đa ngách (tự hiện mỗi khi mở app), "
+        "Proxy hàng loạt & Tự xoay Pool, và Tự kiểm tra giới hạn Muse mỗi ngày khi mở app."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "Popup Hướng dẫn làm video chuẩn theo đa ngách (hiện mỗi khi mở tool)",
+            "summary": "Tổng hợp trọn bộ quy trình chuẩn cho Ngách Động Vật (ĐV), Tài liệu / Lịch sử (16:9), Shorts / Reels (9:16) và Khung đa ngách — kèm nút sao chép nhanh câu lệnh NotebookLM, bảng thông số Studio chuẩn và nút nhảy thẳng tới từng mục.",
+            "steps": [
+                "Mỗi lần mở tool, popup hướng dẫn đa ngách sẽ tự động hiện lên để cả team làm đúng chuẩn ngay từ đầu.",
+                "Chọn tab ngách muốn chạy (ví dụ «Ngách Động Vật (ĐV)») → bấm «Sao chép mẫu» câu lệnh NotebookLM hoặc bấm nút mở nhanh AI Skill Center / Viết kịch bản / Tạo video AI.",
+                "Có thể mở lại bất cứ lúc nào bằng nút «Hướng dẫn đa ngách» ở thanh trên cùng hoặc bật/tắt tự hiện khi mở app ngay ở chân popup / Cài đặt.",
+            ],
+            "action_page": "studio",
+            "action_label": "Mở Tạo video AI",
+        },
         {
             "badge": "Mới",
             "title": "Nhập Proxy hàng loạt, kiểm tra sống/chết & Tự xoay Proxy Pool",

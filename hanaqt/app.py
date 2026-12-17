@@ -184,6 +184,8 @@ class MainWindow(QMainWindow):
         self._last_note = None
         self._whats_new_shown_id = ""
         self._whats_new_dialog = None
+        self._startup_guide_shown = False
+        self._niche_guide_dialog = None
         self.setWindowTitle(title)
         if icon:
             self.setWindowIcon(QIcon(icon))
@@ -433,6 +435,10 @@ class MainWindow(QMainWindow):
         for w in (crumb, arrow, self.crumb_now):
             lay.addWidget(w)
         lay.addStretch(1)
+        self.guide_button = button("Hướng dẫn đa ngách", icon="list",
+                                   slot=lambda: self.open_niche_guide(force=True))
+        self.guide_button.setToolTip("Mở hướng dẫn làm video chuẩn theo đa ngách (Ngách ĐV, Tài liệu, Shorts/Reels…)")
+        lay.addWidget(self.guide_button)
         self.system_pill = Pill("● Đang kết nối…", "muted")
         lay.addWidget(self.system_pill)
         self.lang_button = QToolButton()
@@ -569,17 +575,74 @@ class MainWindow(QMainWindow):
                 print("render", page.key, error, file=sys.stderr)
 
     def _maybe_show_whats_new(self, state):
-        wn = state.get("whats_new") or {}
-        rid = str(wn.get("id") or "")
-        if not wn.get("unseen") or not rid or rid == self._whats_new_shown_id:
-            return
         lic_state = (state.get("license") or {}).get("state")
         if lic_state in ("missing", "invalid", "wrong_device"):
             return
         if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or self.isHidden():
             return
+        ng = state.get("niche_guide") or {}
+        wn = state.get("whats_new") or {}
+        if not self._startup_guide_shown and ng.get("show_on_startup", True):
+            self._startup_guide_shown = True
+            QTimer.singleShot(350, lambda data=dict(ng), w=dict(wn): self.open_niche_guide(data, whats_new=w, force=False))
+            return
+        rid = str(wn.get("id") or "")
+        if not wn.get("unseen") or not rid or rid == self._whats_new_shown_id:
+            return
         self._whats_new_shown_id = rid
         QTimer.singleShot(450, lambda data=dict(wn): self.open_whats_new(data, force=False))
+
+    def open_niche_guide(self, guide_data=None, *, whats_new=None, force=False):
+        data = dict(guide_data) if isinstance(guide_data, dict) and guide_data else dict((self.state or {}).get("niche_guide") or {})
+        if not data or not data.get("niches"):
+            from runner.niche_guides import DEFAULT_NICHE_ID, NICHE_GUIDES
+            data = {"show_on_startup": True, "default_niche": DEFAULT_NICHE_ID, "niches": NICHE_GUIDES}
+        if not force and (os.environ.get("QT_QPA_PLATFORM") == "offscreen" or self.isHidden()):
+            return None
+        if self._niche_guide_dialog is not None:
+            try:
+                self._niche_guide_dialog.show()
+                self._niche_guide_dialog.raise_()
+                self._niche_guide_dialog.activateWindow()
+                return self._niche_guide_dialog
+            except RuntimeError:
+                self._niche_guide_dialog = None
+        from .guide_dialog import MultiNicheGuideDialog
+        wn = whats_new if isinstance(whats_new, dict) else dict((self.state or {}).get("whats_new") or {})
+        app_ver = str((self.state or {}).get("app_version") or "")
+        dlg = MultiNicheGuideDialog(
+            self,
+            data,
+            app_version=app_ver,
+            whats_new=wn,
+            on_navigate=self._whats_new_navigate,
+            on_pref_change=self._save_niche_guide_pref,
+            on_open_whats_new=lambda: self.open_whats_new(wn, force=True),
+            on_toast=self.toast,
+        )
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        dlg.destroyed.connect(lambda _=None: setattr(self, "_niche_guide_dialog", None))
+        self._niche_guide_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def _save_niche_guide_pref(self, *, show_on_startup=None, last_niche=None):
+        payload = {}
+        if show_on_startup is not None:
+            payload["show_on_startup"] = bool(show_on_startup)
+        if last_niche is not None:
+            payload["last_niche"] = str(last_niche)
+        if not payload:
+            return
+        if isinstance(self.state, dict) and isinstance(self.state.get("niche_guide"), dict):
+            if show_on_startup is not None:
+                self.state["niche_guide"]["show_on_startup"] = bool(show_on_startup)
+            if last_niche is not None:
+                self.state["niche_guide"]["default_niche"] = str(last_niche)
+        run_async(lambda: self.api.post("/api/settings/niche-guide", payload),
+                  lambda _r: None, lambda _e: None)
 
     def open_whats_new(self, notes=None, force=False):
         data = dict(notes) if isinstance(notes, dict) and notes else dict((self.state or {}).get("whats_new") or {})

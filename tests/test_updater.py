@@ -459,3 +459,133 @@ class WhatsNewTests(unittest.TestCase):
                 win.close()
             win.deleteLater()
 
+
+class MultiNicheGuideTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()).resolve()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_niche_guide_defaults_persistence_and_http_api(self):
+        import json
+        import threading
+        import urllib.request
+        from unittest.mock import patch
+
+        import app as backend
+        from runner import paths
+        from runner.niche_guides import DEFAULT_NICHE_ID, NICHE_GUIDES, niche_guide_payload, save_niche_guide_pref
+        from runner.store import Store
+
+        store = Store(self.root / "state.db")
+        payload = niche_guide_payload(store)
+        self.assertTrue(payload["show_on_startup"])
+        self.assertEqual(payload["default_niche"], DEFAULT_NICHE_ID)
+        self.assertGreaterEqual(len(payload["niches"]), 4)
+        dv = next(n for n in NICHE_GUIDES if n["id"] == "dong-vat")
+        self.assertIn("Ngách Động Vật", dv["tab_label"])
+        self.assertTrue(any("NotebookLM" in (s.get("copy_label") or "") for s in dv["sections"]))
+        self.assertTrue(any("Envato" in (s.get("title") or "") for s in dv["sections"]))
+        self.assertTrue(any("AI33" in (s.get("title") or "") for s in dv["sections"]))
+        # Must never contain leaked credentials from source screenshots
+        raw_dump = json.dumps(NICHE_GUIDES, ensure_ascii=False)
+        self.assertNotIn("85.195.81.167", raw_dump)
+        self.assertNotIn("toan59.site", raw_dump)
+
+        updated = save_niche_guide_pref(store, show_on_startup=False, last_niche="shorts-reels")
+        self.assertFalse(updated["show_on_startup"])
+        self.assertEqual(updated["default_niche"], "shorts-reels")
+
+        srv_dir = self.root / "srv"
+        with patch.object(backend, "DATA", srv_dir), patch.object(paths, "data_root", return_value=srv_dir):
+            server, engine, instance = backend.start_runner(0)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                def req(method, path, body=None):
+                    headers = {"Origin": server.origin, "X-Runner-Key": server.secret}
+                    data = None
+                    if body is not None:
+                        data = json.dumps(body).encode("utf-8")
+                        headers["Content-Type"] = "application/json"
+                    r = urllib.request.Request(server.origin + path, data=data, headers=headers, method=method)
+                    with urllib.request.urlopen(r, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                st = req("GET", "/api/state")
+                self.assertTrue(st["niche_guide"]["show_on_startup"])
+                self.assertEqual(st["niche_guide"]["default_niche"], "dong-vat")
+
+                res = req("POST", "/api/settings/niche-guide", {"show_on_startup": False, "last_niche": "tai-lieu"})
+                self.assertTrue(res["ok"])
+                self.assertFalse(res["show_on_startup"])
+                self.assertEqual(res["default_niche"], "tai-lieu")
+
+                st2 = req("GET", "/api/state")
+                self.assertFalse(st2["niche_guide"]["show_on_startup"])
+                self.assertEqual(st2["niche_guide"]["default_niche"], "tai-lieu")
+            finally:
+                server.shutdown()
+                backend.stop_runner(server, engine, instance, wait=5)
+
+    def test_multi_niche_guide_dialog_switches_tabs_copies_and_navigates(self):
+        import os
+        from unittest.mock import patch
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from hanaqt.api import ApiClient
+        from hanaqt.app import MainWindow
+        from hanaqt.guide_dialog import MultiNicheGuideDialog
+        from runner.niche_guides import DEFAULT_NICHE_ID, NICHE_GUIDES
+        from runner.release_notes import CURRENT_RELEASE
+
+        app = QApplication.instance() or QApplication([])
+        assert app is not None
+        win = MainWindow(ApiClient("http://127.0.0.1:8765"))
+        try:
+            navigated = []
+            prefs_saved = []
+            toasts = []
+            wn_opened = []
+            dlg = MultiNicheGuideDialog(
+                win,
+                {"show_on_startup": True, "default_niche": DEFAULT_NICHE_ID, "niches": NICHE_GUIDES},
+                app_version="2.0.519",
+                whats_new=dict(CURRENT_RELEASE, unseen=True),
+                on_navigate=navigated.append,
+                on_pref_change=lambda **kw: prefs_saved.append(kw),
+                on_open_whats_new=lambda: wn_opened.append(True),
+                on_toast=toasts.append,
+            )
+            self.assertIsNotNone(dlg.whats_new_banner)
+            self.assertTrue(dlg.show_startup_cb.isChecked())
+            self.assertGreaterEqual(len(dlg.section_cards), 5)
+
+            dlg.select_niche("shorts-reels")
+            self.assertEqual(dlg.current_niche_id, "shorts-reels")
+            self.assertTrue(any(p.get("last_niche") == "shorts-reels" for p in prefs_saved))
+
+            dlg._copy_snippet("sample prompt", "NotebookLM")
+            self.assertTrue(toasts)
+
+            dlg._open_whats_new()
+            self.assertEqual(wn_opened, [True])
+
+            dlg._jump("studio")
+            self.assertEqual(navigated, ["studio"])
+            dlg.close()
+
+            # MainWindow quick open button
+            opened = win.open_niche_guide(force=True)
+            self.assertIsNotNone(opened)
+            opened.close()
+        finally:
+            win.timer.stop()
+            win.feature_timer.stop()
+            if hasattr(win, "events"):
+                win.events.stop()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                win.close()
+            win.deleteLater()
+
+
