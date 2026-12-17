@@ -18,7 +18,8 @@ from ..widgets import (Pill, StatCard, Switch, button, colors, confirm, field, f
 
 STATES = {"new": "Chưa kiểm tra", "authenticating": "Đang đăng nhập", "ready": "Sẵn sàng", "busy": "Đang chạy",
           "attention": "Cần kiểm tra", "limited": "Hết hạn mức", "reviewing": "Đang mở kiểm tra", "checking": "Đang kiểm tra phiên"}
-HEALTH = {"LIVE": "LIVE · phiên OK", "CHECKING": "Đang kiểm tra", "LOGIN_REQUIRED": "Cần đăng nhập", "EXPIRED": "Phiên hết hạn",
+HEALTH = {"LIVE": "LIVE · phiên OK", "QUOTA_LIMITED": "Hết giới hạn hôm nay", "CHECKING": "Đang kiểm tra",
+          "LOGIN_REQUIRED": "Cần đăng nhập", "EXPIRED": "Phiên hết hạn",
           "BUSY": "Đang bận", "NETWORK_ERROR": "Lỗi mạng", "RATE_LIMITED": "Bị giới hạn (429)", "UNKNOWN": "Chưa rõ"}
 CHAT = [("auto", "Tự động"), ("main", "Đoạn chat chính"), ("side", "Đoạn chat phụ")]
 LOCKED = ("busy", "authenticating", "reviewing")
@@ -60,7 +61,16 @@ def status_of(a):
         return "Đang tắt", "muted"
     text = STATES.get(a.get("state"), a.get("state") or "")
     if a.get("state") == "limited" and a.get("limited_until"):
-        text += " · đặt lại " + time.strftime("%d/%m", time.localtime(float(a["limited_until"])))
+        until = float(a["limited_until"])
+        rem = until - time.time()
+        if 0 < rem <= 48 * 3600:
+            hrs = int(rem // 3600)
+            mins = int((rem % 3600) // 60)
+            text += f" · còn {hrs}g {mins}p" if hrs else f" · còn {max(1, mins)}p"
+        elif rem > 0:
+            text += " · đặt lại " + time.strftime("%d/%m", time.localtime(until))
+        else:
+            text = "Hạn mức sắp mở lại"
     if a.get("state") == "new" and h == "LIVE":
         return "Sẵn sàng", "ok"
     return text, STATE_KIND.get(a.get("state"), "muted")
@@ -91,8 +101,9 @@ class AccountDialog(QDialog):
         lay.addWidget(label(f"Phiên: {HEALTH.get(h, h)} · {ago(a.get('last_checked'))}", "small"))
         if a.get("last_error") or a.get("detail"):
             lay.addWidget(label(str(a.get("last_error") or a.get("detail")), "small"))
-        lay.addWidget(label(f"Việc: chờ {int(a.get('jobs_assigned') or 0)} · đang chạy {int(a.get('jobs_running') or 0)} · "
-                            f"xong {int(a.get('jobs_completed') or 0)} · lỗi {int(a.get('jobs_failed') or 0)}", "small"))
+        lay.addWidget(label(f"Việc: hôm nay {int(a.get('jobs_today') or 0)} · chờ {int(a.get('jobs_assigned') or 0)} · "
+                            f"đang chạy {int(a.get('jobs_running') or 0)} · xong {int(a.get('jobs_completed') or 0)} · "
+                            f"lỗi {int(a.get('jobs_failed') or 0)}", "small"))
         locked = a.get("state") in LOCKED
         self.enabled = Switch(checked=bool(a.get("enabled")))
         self.budget = QDoubleSpinBox()
@@ -331,6 +342,7 @@ class AccountsPage(Page):
         self.search.textChanged.connect(lambda _t: (setattr(self, "_sig", None), self.render()))
         self.search.setFixedWidth(160)
         lay.addWidget(row(self.search, button("Kiểm tra tất cả", icon="refresh", slot=self.check_all),
+                          button("Kiểm tra giới hạn", icon="shield", slot=self.check_limits),
                           button("Huấn luyện Muse", primary=True, icon="sparkles", slot=self.open_training), None, stretch_end=False))
 
         self.table = table(["EMAIL", "TRẠNG THÁI", "PROXY", "CREDIT DỰ KIẾN", "CHẾ ĐỘ CHAT", "TAB", "THAO TÁC"], stretch_col=0)
@@ -416,8 +428,8 @@ class AccountsPage(Page):
         self._shown_accounts = shown
         sig = repr([(a.get("id"), a.get("state"), a.get("health"), a.get("enabled"), a.get("budget"), a.get("chat_mode"),
                      a.get("threads"), a.get("proxy_mode"), a.get("proxy_profile_id"), a.get("proxy_endpoint"), a.get("proxy_label"),
-                     a.get("last_checked"), a.get("jobs_assigned"), a.get("jobs_completed"), a.get("jobs_failed"),
-                     a.get("video_blocked"), a.get("detail"), a.get("last_error")) for a in shown])
+                     a.get("last_checked"), a.get("jobs_assigned"), a.get("jobs_completed"), a.get("jobs_today"), a.get("jobs_failed"),
+                     a.get("limited_until"), a.get("video_blocked"), a.get("detail"), a.get("last_error")) for a in shown])
         if sig == self._sig:
             return
         self._sig = sig
@@ -428,7 +440,9 @@ class AccountsPage(Page):
             status, kind = status_of(a)
             pill = Pill("● " + status, kind)
             h = health(a)
-            pill.setToolTip(" · ".join(x for x in (HEALTH.get(h, h), ago(a.get("last_checked")), str(a.get("detail") or "")) if x))
+            today_n = int(a.get("jobs_today") or 0)
+            today_hint = f"Hôm nay: {today_n} video" if today_n else ""
+            pill.setToolTip(" · ".join(x for x in (HEALTH.get(h, h), today_hint, ago(a.get("last_checked")), str(a.get("detail") or "")) if x))
             needs_login = h in ("LOGIN_REQUIRED", "EXPIRED") or a.get("state") in ("new", "attention")
             needs_check = h in ("UNKNOWN", "NETWORK_ERROR")
             free = a.get("state") not in LOCKED + ("checking",)
@@ -512,6 +526,12 @@ class AccountsPage(Page):
     def check_all(self):
         self.post("/api/accounts/check-all", {}, ok_message=lambda r: (
             f"Đã xếp hàng kiểm tra {r.get('queued')} tài khoản" + (f", bỏ qua {len(r['busy'])} tài khoản đang chạy" if r.get("busy") else "") + "."))
+
+    def check_limits(self):
+        self.post("/api/accounts/check-limits", {}, ok_message=lambda r: (
+            (f"Đã mở lại {r.get('released')} tài khoản hết giới hạn · " if r.get("released") else "")
+            + f"Đang kiểm tra giới hạn ngày cho {r.get('queued', 0)} tài khoản"
+            + (f" (bỏ qua {len(r['busy'])} đang bận)" if r.get("busy") else "") + "."))
 
     def unblock(self, a):
         if confirm(self, "Bỏ chặn tài khoản này? Chỉ bỏ chặn khi chắc chắn tài khoản đã tạo được video trên Muse, "

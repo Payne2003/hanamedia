@@ -553,9 +553,10 @@ class Engine:
                 self.changed.clear()
                 continue
             if not pair and not self.enabled and self.auto_plan and time.monotonic() - planned > 3:
-                # Bộ chạy chưa bật (vừa mở lại app): vẫn chia prompt đang chờ cho các tài khoản để thấy ngay ai chạy gì.
+                # Bộ chạy chưa bật (vừa mở lại app): tự mở lại nick đã hết thời gian giới hạn ngày & chia prompt chờ.
                 planned = time.monotonic()
                 try:
+                    self.store.release_limits()
                     self.store.plan_waiting()
                 except Exception:
                     pass  # CSDL bận: lần sau chia lại

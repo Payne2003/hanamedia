@@ -906,6 +906,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             data = self.server.store.snapshot()
             data["engine"] = self.server.engine.snapshot()
+            data["startup_limit_check"] = self.server.store.setting("startup_limit_check", True) is not False
             data["muse_proxy"] = self.server.store.setting("muse_proxy", "")
             data["muse_proxy_active"] = getattr(self.server.engine, "muse_proxy_endpoint", "")
             data["muse_proxy_auth"] = bool(self.server.key_vault.muse_proxy())
@@ -2279,6 +2280,10 @@ class Handler(BaseHTTPRequestHandler):
                 if "parallel" in body:
                     engine.health.set_parallel(body["parallel"])
                 return self.reply({"ok": True, **engine.health.check_all()})
+            elif path == "/api/accounts/check-limits":
+                if "parallel" in body:
+                    engine.health.set_parallel(body["parallel"])
+                return self.reply({"ok": True, **engine.health.check_daily_limits_on_startup(force=True)})
             elif path == "/api/accounts/update":
                 with engine.lock:
                     account_id = body["id"]
@@ -2433,6 +2438,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply({"error": str(error)}, 400)
             elif path == "/api/settings/gpu":
                 store.save_setting("gpu_encode", body.get("enabled") is True)
+            elif path == "/api/settings/startup-limit-check":
+                store.save_setting("startup_limit_check", body.get("enabled") is True)
             elif path == "/api/start":
                 engine.start(body["parallel"], body["headless"], body.get("automatic", True))
             elif path == "/api/pause":
@@ -2648,6 +2655,10 @@ def start_runner(port=8765):
             pass
         engine = Engine(store, DATA)
         engine.auto_plan = True  # mở lại app: tự chia prompt đang chờ cho các tài khoản ngay
+        try:  # mỗi khi mở app: tự mở lại các tài khoản đã hết hạn nghỉ 24h & kiểm tra nền giới hạn ngày
+            engine.health.check_daily_limits_on_startup()
+        except Exception:
+            pass
         server = None
         # Cổng 8765 bận (tool khác đang dùng): thử các cổng kế tiếp 8766… để địa chỉ vẫn cố định giữa các lần mở
         # (cài đặt lưu trong trình duyệt gắn với địa chỉ); hết thì mới dùng cổng trống bất kỳ.

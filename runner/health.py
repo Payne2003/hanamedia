@@ -14,7 +14,7 @@ import time
 
 from . import muse
 
-HEALTH_STATES = ("LIVE", "CHECKING", "LOGIN_REQUIRED", "EXPIRED", "BUSY", "NETWORK_ERROR", "RATE_LIMITED", "UNKNOWN")
+HEALTH_STATES = ("LIVE", "QUOTA_LIMITED", "CHECKING", "LOGIN_REQUIRED", "EXPIRED", "BUSY", "NETWORK_ERROR", "RATE_LIMITED", "UNKNOWN")
 
 
 def open_check_browser(profile, downloads, proxy=""):
@@ -34,6 +34,7 @@ class HealthMonitor:
         self.workers = []
         self.owned = set()  # Chrome ẩn do bộ kiểm tra tự mở: đóng khi tắt tool
         self.last_results = {}
+        self.last_startup_check = None
 
     def set_parallel(self, parallel):
         if type(parallel) is not int or not 1 <= parallel <= 2:
@@ -66,6 +67,33 @@ class HealthMonitor:
             raise ValueError("Chưa có tài khoản nào đang bật để kiểm tra.")
         return self.request(ids)
 
+    def check_daily_limits_on_startup(self, force=False):
+        """Kiểm tra giới hạn mỗi ngày mỗi khi mở app:
+        1) Giải phóng ngay mọi tài khoản đã quá hạn nghỉ 24h / mốc đặt lại.
+        2) Xếp hàng kiểm tra nền các tài khoản đã đăng nhập (có hồ sơ Chrome hoặc đã từng kiểm tra) để phát hiện
+           banner hết giới hạn ngày hoặc phiên hết hạn mà không chặn lúc mở app hay chen vào tác vụ đang chạy."""
+        if not force and self.store.setting("startup_limit_check", True) is False:
+            return {"enabled": False, "released": 0, "queued": 0, "busy": []}
+        released = self.store.release_limits() or []
+        accounts = self.store.snapshot().get("accounts") or []
+        data_dir = getattr(self.engine, "data", None)
+        ids = []
+        for acc in accounts:
+            if not acc.get("enabled"):
+                continue
+            has_profile = bool(data_dir is not None and (data_dir / "profiles" / acc["id"]).is_dir())
+            seen_before = (acc.get("state") in ("ready", "limited")) or float(acc.get("last_checked") or 0) > 0
+            if force or has_profile or seen_before:
+                ids.append(acc["id"])
+        res = self.request(ids) if ids else {"queued": 0, "busy": []}
+        summary = {"enabled": True, "at": time.time(), "released": len(released),
+                   "queued": res["queued"], "busy": res["busy"]}
+        with self.lock:
+            self.last_startup_check = summary
+        if released:
+            self.engine.changed.set()
+        return summary
+
     def ensure_workers(self):
         with self.lock:
             self.workers = [w for w in self.workers if w.is_alive()]
@@ -93,14 +121,15 @@ class HealthMonitor:
 
     def status(self):
         with self.lock:
-            return {"queued": len(self.pending), "checking": len(self.running), "parallel": self.parallel}
+            return {"queued": len(self.pending), "checking": len(self.running), "parallel": self.parallel,
+                    "startup_check": dict(self.last_startup_check) if self.last_startup_check else None}
 
     def check(self, account_id):
         """Kiểm tra một tài khoản. Trả về trạng thái sức khỏe đã ghi."""
         before = self.store.begin_check(account_id)
         if before is None:
             return "BUSY"
-        health, message, browser, owned = "UNKNOWN", "Không kiểm tra được phiên. Thử lại sau.", None, False
+        health, message, browser, owned, quota_until = "UNKNOWN", "Không kiểm tra được phiên. Thử lại sau.", None, False, 0.0
         try:
             with self.engine.lock:
                 browser = self.engine.browsers.get(account_id)
@@ -130,6 +159,8 @@ class HealthMonitor:
                         self.owned.add(browser)
             if browser is not None:
                 health, message = browser.check_session()
+                if health == "QUOTA_LIMITED":
+                    quota_until = float(getattr(browser, "_last_quota_until", 0.0) or 0.0)
                 if health == "LOGIN_REQUIRED" and before["health"] == "LIVE":
                     health, message = "EXPIRED", "Phiên Muse đã hết hạn. Bấm Đăng nhập để nhập OTP."
         except Exception:
@@ -141,7 +172,7 @@ class HealthMonitor:
                 browser.close()
             if health not in HEALTH_STATES or health in ("CHECKING", "BUSY"):
                 health = "UNKNOWN"
-            self.store.end_check(account_id, before["state"], health, message)
+            self.store.end_check(account_id, before["state"], health, message, limited_until=quota_until)
         return health
 
     def shutdown(self):
