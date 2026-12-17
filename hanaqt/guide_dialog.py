@@ -54,7 +54,7 @@ class MultiNicheGuideDialog(QDialog):
         root.addWidget(label("Hướng dẫn làm video chuẩn theo đa ngách", "pageTitle"))
         root.addWidget(label(
             "Chọn ngách bạn đang sản xuất để xem quy trình từng bước, câu lệnh mẫu NotebookLM (1 bấm sao chép), "
-            "cách cài Proxy, đăng nhập dàn acc Muse và bảng thông số tạo video chuẩn.",
+            "cách nhập Proxy hàng loạt xoay vòng Pool tại Tài khoản Muse, đăng nhập dàn acc và thông số tạo video chuẩn.",
             "muted",
         ))
 
