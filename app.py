@@ -921,6 +921,16 @@ class Handler(BaseHTTPRequestHandler):
                 _ep = (_acc.get("proxy_endpoint") or "").strip()
                 if _mode == "direct":
                     _acc.update(proxy_label="Trực tiếp", proxy_name="", proxy_auth=False, proxy_username="")
+                elif _mode == "pool":
+                    _pool_map = getattr(self.server.engine, "account_pool_proxy", None) or {}
+                    _active_pid = _pool_map.get(_acc["id"]) or ""
+                    _ap = _profiles.get(_active_pid) if _active_pid else None
+                    if _ap:
+                        _acc.update(proxy_label=f"Tự xoay · {_ap['name']}", proxy_name=_ap["name"],
+                                    proxy_endpoint=_ap["endpoint"], proxy_auth=bool(_ap.get("auth")),
+                                    proxy_username=_ap.get("username") or "")
+                    else:
+                        _acc.update(proxy_label="Tự xoay (Proxy Pool)", proxy_name="", proxy_auth=False, proxy_username="")
                 elif _mode == "profile":
                     _p = _profiles.get(_pid)
                     if _p:
@@ -2295,7 +2305,7 @@ class Handler(BaseHTTPRequestHandler):
                     if proxy_mode is not None:
                         proxy_mode = str(proxy_mode).strip() or "default"
                         current_acc = store.account(account_id)
-                        if proxy_mode in ("default", "direct"):
+                        if proxy_mode in ("default", "direct", "pool"):
                             proxy_profile_id, proxy_endpoint = "", ""
                             update_secret, new_secret = True, None
                         elif proxy_mode == "profile":
@@ -2423,6 +2433,45 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     if action == "save":
                         return self.reply({"ok": True, "id": profiles.save(body)})
+                    if action == "bulk-import":
+                        res = profiles.import_bulk(body.get("text", ""), prefix=body.get("prefix", "Proxy"))
+                        return self.reply({"ok": True, **res})
+                    if action == "check-all":
+                        return self.reply({"ok": True, **profiles.check_all()})
+                    if action == "delete-failed":
+                        return self.reply({"ok": True, **profiles.delete_failed()})
+                    if action == "assign-accounts":
+                        mode = str(body.get("mode") or "profile").strip()
+                        only_default = bool(body.get("only_default"))
+                        account_ids = body.get("account_ids")
+                        req_pids = body.get("profile_ids")
+                        if mode == "profile":
+                            pub_items = profiles.public().get("items") or []
+                            if req_pids:
+                                wanted = {str(p) for p in req_pids}
+                                pub_items = [i for i in pub_items if i["id"] in wanted]
+                            valid_items = [
+                                i for i in pub_items
+                                if i.get("status") != "expired"
+                                and (i.get("check") or {}).get("state") != "failed"
+                            ]
+                            # Ưu tiên proxy đã kiểm tra OK (độ trễ thấp) rồi tới chưa kiểm tra
+                            valid_items.sort(key=lambda i: (
+                                0 if (i.get("check") or {}).get("state") == "ok" else 1,
+                                float((i.get("check") or {}).get("ms") or 99999),
+                            ))
+                            pids = [i["id"] for i in valid_items]
+                        else:
+                            pids = []
+                        with engine.lock:
+                            res = store.assign_proxies_bulk(mode, profile_ids=pids, account_ids=account_ids,
+                                                            only_default=only_default)
+                            for aid in res["updated_ids"]:
+                                self.server.key_vault.save_account_proxy(aid, None)
+                        if hasattr(engine, "reset_account_browser"):
+                            for aid in res["updated_ids"]:
+                                engine.reset_account_browser(aid)
+                        return self.reply({"ok": True, **res})
                     if action == "delete":
                         profiles.delete(str(body.get("id") or ""))
                     elif action == "check":

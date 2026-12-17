@@ -92,6 +92,48 @@ class ProxyProfileTests(unittest.TestCase):
         self.assertEqual(again, pid)  # cùng entitlement: cập nhật, không thêm dòng
         self.assertEqual(self.profiles.public()["items"][0]["status"], "available")
 
+    def test_bulk_import_check_all_delete_failed_and_pool_pick(self):
+        self.assertEqual(parse_proxy("1.2.3.4:8080"), ("http://1.2.3.4:8080", "", ""))
+        res = self.profiles.import_bulk(
+            "# comment line\n"
+            "VN #1 | 10.0.0.1:8080:u1:secret1\n"
+            "10.0.0.2:8080\n"
+            "10.0.0.1:8080:u1:secret1\n"  # duplicate
+            "bad-proxy-line\n"
+            "socks5://10.0.0.3:1080\n",
+            prefix="Pool",
+        )
+        self.assertEqual(res["added_count"], 3)
+        self.assertEqual(res["duplicates"], 1)
+        self.assertEqual(res["error_count"], 1)
+        self.assertNotIn("secret1", json.dumps(self.profiles.public()))
+
+        # Fake checker: 10.0.0.1 OK (180ms), 10.0.0.2 failed, socks5 untested
+        def fake_chk(endpoint, user, pw):
+            if "10.0.0.1" in endpoint:
+                return {"ok": True, "ms": 180, "status": 204, "error": ""}
+            if "10.0.0.2" in endpoint:
+                return {"ok": False, "ms": None, "status": None, "error": "timeout"}
+            return {"ok": None, "ms": None, "status": None, "error": "untested"}
+
+        self.profiles.checker = fake_chk
+        chk_res = self.profiles.check_all(wait=True)
+        self.assertEqual(chk_res["queued"], 3)
+
+        # pick_pool_proxy prefers OK proxy first, then untested when OK is excluded/used
+        p1 = self.profiles.pick_pool_proxy()
+        self.assertEqual(p1["endpoint"], "http://10.0.0.1:8080")
+        p2 = self.profiles.pick_pool_proxy(prefer_unused_by=[p1["id"]])
+        self.assertEqual(p2["endpoint"], "http://10.0.0.1:8080")  # tier 0 (ok) still preferred over tier 1 (untested)
+        p3 = self.profiles.pick_pool_proxy(exclude_ids=[p1["id"]])
+        self.assertEqual(p3["endpoint"], "socks5://10.0.0.3:1080")
+
+        # delete_failed removes only failed 10.0.0.2
+        del_res = self.profiles.delete_failed()
+        self.assertEqual(del_res, {"deleted": 1, "skipped": 0})
+        remaining = {i["endpoint"] for i in self.profiles.public()["items"]}
+        self.assertEqual(remaining, {"http://10.0.0.1:8080", "socks5://10.0.0.3:1080"})
+
 
 class HttpCheckTests(unittest.TestCase):
     def test_socks_is_reported_untested_not_live(self):

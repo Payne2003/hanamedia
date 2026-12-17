@@ -157,7 +157,7 @@ ACCOUNT_COLUMNS = {
 }
 THREAD_CHOICES = (1, 2, 3, 4, 5)
 CHAT_MODES = ("auto", "main", "side")
-PROXY_MODES = ("default", "direct", "profile", "custom")
+PROXY_MODES = ("default", "direct", "profile", "custom", "pool")
 DEFAULT_BUDGET = 10000  # credit dự kiến mặc định của tài khoản mới
 
 
@@ -493,6 +493,50 @@ class Store:
                         next_mode, next_pid, next_ep, account_id))
         self.plan_waiting()
         return proxy_changed
+
+    def assign_proxies_bulk(self, mode, profile_ids=(), account_ids=None, only_default=False):
+        """Gán proxy hàng loạt cho các tài khoản Muse đang rảnh:
+        - mode='profile': chia đều 1-1 (round-robin) danh sách `profile_ids` cho các tài khoản.
+        - mode='pool': chuyển các tài khoản sang chế độ Tự xoay Pool.
+        - mode='default' | 'direct': gỡ proxy riêng, chuyển về Mặc định hoặc Trực tiếp.
+        Trả về {"updated_ids": [...], "updated": N, "skipped_busy": [...], "skipped_existing": M}."""
+        if mode not in ("profile", "pool", "default", "direct"):
+            raise ValueError("Chế độ gán proxy hàng loạt không hợp lệ.")
+        pids = [str(p).strip() for p in (profile_ids or ()) if str(p).strip()]
+        if mode == "profile" and not pids:
+            raise ValueError("Chưa có proxy hợp lệ nào trong danh sách để chia cho tài khoản.")
+        filter_ids = {str(a).strip() for a in account_ids if str(a).strip()} if account_ids else None
+        updated_ids = []
+        skipped_busy = []
+        skipped_existing = 0
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT id,email,state,proxy_mode,proxy_profile_id,proxy_endpoint FROM accounts ORDER BY rowid").fetchall()
+            idx = 0
+            for row in rows:
+                if filter_ids is not None and row["id"] not in filter_ids:
+                    continue
+                if row["state"] in LOCKED_STATES:
+                    skipped_busy.append(row["email"])
+                    continue
+                if only_default and (row["proxy_mode"] or "default") != "default":
+                    skipped_existing += 1
+                    continue
+                if mode == "profile":
+                    pid = pids[idx % len(pids)]
+                    idx += 1
+                    db.execute("UPDATE accounts SET proxy_mode='profile',proxy_profile_id=?,proxy_endpoint='' WHERE id=?",
+                               (pid, row["id"]))
+                else:
+                    db.execute("UPDATE accounts SET proxy_mode=?,proxy_profile_id='',proxy_endpoint='' WHERE id=?",
+                               (mode, row["id"]))
+                updated_ids.append(row["id"])
+        return {
+            "updated_ids": updated_ids,
+            "updated": len(updated_ids),
+            "skipped_busy": skipped_busy,
+            "skipped_existing": skipped_existing,
+        }
 
     def set_all_account_threads(self, threads):
         """Đặt đồng bộ số tab song song (1..5) cho các tài khoản Muse đang bật (áp dụng ngay từ khung Tạo video)."""

@@ -73,6 +73,8 @@ class Engine:
         self.browsers = {}
         self.account_locks = {}
         self.account_proxy_bridges = {}  # account_id -> ((endpoint, username, password), ProxyBridge)
+        self.account_pool_proxy = {}  # account_id -> profile_id hiện đang dùng khi proxy_mode == 'pool'
+        self.account_pool_failed = {}  # account_id -> set(profile_id vừa lỗi khi chạy)
         from .power import KeepAwake
         self.awake = KeepAwake()  # máy không tự ngủ khi đang tạo video (chỉ gọi từ luồng supervise)
         self.network_pause = 0.0  # mất mạng (đổi VPN, rớt Wi-Fi): tạm không giao tác vụ mới tới thời điểm này  # mở Chrome / đăng nhập / mở tab của một tài khoản: mỗi lúc một luồng
@@ -194,6 +196,34 @@ class Engine:
             if prof["revoked"] or prof["expired"]:
                 raise MuseFailure(f"Proxy «{prof['name']}» của tài khoản này đã hết hạn hoặc bị thu hồi. Gia hạn hoặc chọn proxy khác.")
             return self._chrome_proxy_for(account_id, prof["endpoint"], prof["username"], prof["password"])
+        if mode == "pool":
+            from .ai_api import KeyVault
+            from .proxy_profiles import ProxyProfiles
+            profiles = ProxyProfiles(self.store, KeyVault(self.data))
+            with self.lock:
+                current_pid = self.account_pool_proxy.get(account_id)
+                failed_pids = set(self.account_pool_failed.get(account_id) or ())
+                other_active = {pid for aid, pid in self.account_pool_proxy.items() if aid != account_id and pid}
+            prof = None
+            if current_pid and current_pid not in failed_pids:
+                cand = profiles.resolve_profile(current_pid)
+                if cand and not cand["revoked"] and not cand["expired"]:
+                    prof = cand
+            if prof is None:
+                prof = profiles.pick_pool_proxy(exclude_ids=failed_pids, prefer_unused_by=other_active)
+                if prof is None and failed_pids:
+                    # Đã thử hết vòng pool: xóa lịch sử lỗi cũ của tài khoản này và chọn lại proxy khả dụng nhất
+                    with self.lock:
+                        self.account_pool_failed.pop(account_id, None)
+                    prof = profiles.pick_pool_proxy(prefer_unused_by=other_active)
+            if prof is None:
+                self._close_account_proxy_bridge(account_id)
+                with self.lock:
+                    self.account_pool_proxy.pop(account_id, None)
+                raise MuseFailure("Proxy Pool chưa có proxy khả dụng. Mở Tài khoản → Proxy hàng loạt để nhập thêm proxy.")
+            with self.lock:
+                self.account_pool_proxy[account_id] = prof["id"]
+            return self._chrome_proxy_for(account_id, prof["endpoint"], prof["username"], prof["password"])
         if mode == "custom":
             endpoint = (account.get("proxy_endpoint") or "").strip()
             if not endpoint:
@@ -208,10 +238,36 @@ class Engine:
         self._close_account_proxy_bridge(account_id)
         return self.muse_proxy
 
-    def reset_account_browser(self, account_id):
+    def rotate_account_proxy(self, account_id, reason=""):
+        """Khi tài khoản ở chế độ 'pool' gặp lỗi mạng / proxy: đánh dấu proxy cũ lỗi, đóng riêng Chrome của tài khoản này
+        để lần mở tiếp theo tự chuyển sang proxy sống kế tiếp trong Pool (không ảnh hưởng các tài khoản khác)."""
+        try:
+            acc = self.store.account(account_id)
+        except ValueError:
+            return False
+        if (acc.get("proxy_mode") or "default").strip() != "pool":
+            return False
+        with self.lock:
+            old_pid = self.account_pool_proxy.pop(account_id, None)
+            if old_pid:
+                self.account_pool_failed.setdefault(account_id, set()).add(old_pid)
+        if old_pid:
+            try:
+                from .ai_api import KeyVault
+                from .proxy_profiles import ProxyProfiles
+                ProxyProfiles(self.store, KeyVault(self.data)).mark_runtime_failure(old_pid, reason)
+            except Exception:
+                pass
+        self.reset_account_browser(account_id, clear_pool_history=False)
+        return bool(old_pid)
+
+    def reset_account_browser(self, account_id, clear_pool_history=True):
         """Đóng Chrome đang giữ và cầu nối proxy cũ của tài khoản (khi đổi proxy) để lần mở sau dùng ngay proxy mới."""
         with self.lock:
             browser = self.browsers.pop(account_id, None)
+            self.account_pool_proxy.pop(account_id, None)
+            if clear_pool_history:
+                self.account_pool_failed.pop(account_id, None)
         if browser:
             try:
                 browser.close()
@@ -894,8 +950,13 @@ class Engine:
             account_state = error.state if known else "ready"
             if alive and not session_ready:
                 account_state = "attention"  # Chrome còn mở nhưng Muse đã đăng xuất: cần người dùng đăng nhập lại
-            # Mất mạng TRƯỚC khi gửi: không tính là một lần thử (không đốt hết lượt tự chạy lại), chờ mạng rồi chạy tiếp.
+            # Mất mạng TRƯỚC khi gửi: nếu tài khoản dùng Proxy Pool thì tự xoay sang proxy sống khác;
+            # không tính là một lần thử (không đốt hết lượt tự chạy lại).
             if not known and network_error(error):
+                if self.rotate_account_proxy(account["id"], str(error)[:160]):
+                    if self.store.requeue_unsent(job["id"], "Proxy lỗi mạng · đã tự xoay sang proxy khác trong Pool",
+                                                 "ready", count=False):
+                        return
                 self.network_pause = time.monotonic() + self.NETWORK_WAIT
                 if self.store.requeue_unsent(job["id"], "Mất kết nối mạng; tự chạy lại khi có mạng (prompt chưa gửi)",
                                              account_state, count=False):

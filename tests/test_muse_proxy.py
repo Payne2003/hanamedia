@@ -202,3 +202,67 @@ class PerAccountMuseProxyTests(unittest.TestCase):
                     server.shutdown()
                     backend.stop_runner(server, engine, instance, wait=5)
 
+    def test_bulk_proxy_http_assign_and_engine_pool_auto_rotation(self):
+        import json
+        import threading
+        import urllib.request
+        import app as backend
+        from runner import paths
+
+        with tempfile.TemporaryDirectory() as root:
+            srv_dir = Path(root) / 'srv'
+            with patch.object(backend, 'DATA', srv_dir), patch.object(paths, 'data_root', return_value=srv_dir):
+                server, engine, instance = backend.start_runner(0)
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    def req(method, path, body=None):
+                        headers = {'Origin': server.origin, 'X-Runner-Key': server.secret}
+                        data = None
+                        if body is not None:
+                            data = json.dumps(body).encode('utf-8')
+                            headers['Content-Type'] = 'application/json'
+                        r = urllib.request.Request(server.origin + path, data=data, headers=headers, method=method)
+                        with urllib.request.urlopen(r, timeout=5) as resp:
+                            return json.loads(resp.read().decode('utf-8'))
+
+                    req('POST', '/api/accounts', {'email': 'a1@example.com', 'mailbox': '', 'budget': 5000})
+                    req('POST', '/api/accounts', {'email': 'a2@example.com', 'mailbox': '', 'budget': 5000})
+                    imp = req('POST', '/api/proxies/bulk-import', {
+                        'text': '10.1.0.1:8080:u1:p1\n10.1.0.2:8080:u2:p2\n10.1.0.3:8080\n',
+                        'prefix': 'VN',
+                    })
+                    self.assertEqual(imp['added_count'], 3)
+
+                    # 1-1 assignment across 2 accounts
+                    asgn = req('POST', '/api/proxies/assign-accounts', {'mode': 'profile', 'only_default': True})
+                    self.assertEqual(asgn['updated'], 2)
+                    accs = req('GET', '/api/state')['accounts']
+                    self.assertEqual(accs[0]['proxy_mode'], 'profile')
+                    self.assertEqual(accs[1]['proxy_mode'], 'profile')
+                    self.assertNotEqual(accs[0]['proxy_profile_id'], accs[1]['proxy_profile_id'])
+
+                    # Switch both to Proxy Pool auto-rotation
+                    asgn_pool = req('POST', '/api/proxies/assign-accounts', {'mode': 'pool', 'only_default': False})
+                    self.assertEqual(asgn_pool['updated'], 2)
+                    a1_id, a2_id = accs[0]['id'], accs[1]['id']
+                    p1_first = engine.proxy_for_account(a1_id)
+                    p2_first = engine.proxy_for_account(a2_id)
+                    self.assertTrue(p1_first and p2_first)
+                    pid1 = engine.account_pool_proxy[a1_id]
+                    pid2 = engine.account_pool_proxy[a2_id]
+                    self.assertNotEqual(pid1, pid2)  # distinct proxies across concurrent accounts
+
+                    # Rotating a1 after a network failure switches a1 to a different proxy without touching a2
+                    self.assertTrue(engine.rotate_account_proxy(a1_id, 'timeout'))
+                    engine.proxy_for_account(a1_id)
+                    pid1_after = engine.account_pool_proxy[a1_id]
+                    self.assertNotEqual(pid1_after, pid1)
+                    self.assertEqual(engine.account_pool_proxy[a2_id], pid2)
+                    st_after = req('GET', '/api/state')
+                    lbl1 = next(a['proxy_label'] for a in st_after['accounts'] if a['id'] == a1_id)
+                    self.assertTrue(lbl1.startswith('Tự xoay ·'))
+                finally:
+                    server.shutdown()
+                    backend.stop_runner(server, engine, instance, wait=5)
+
+
