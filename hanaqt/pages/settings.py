@@ -168,8 +168,11 @@ class SettingsPage(Page):
         bl.addWidget(note("Dữ liệu, tài khoản và bản quyền vẫn được giữ nguyên khi cập nhật.", "ok", "shield"))
         self.update_check = button("Kiểm tra cập nhật", icon="refresh", slot=self.check_update)
         self.update_install = button("Cập nhật ngay", primary=True, icon="download", slot=self.window.install_update)
+        self.whats_new_btn = button("Có gì mới & Hướng dẫn", icon="sparkles",
+                                    slot=lambda: self.window.open_whats_new(force=True))
         bl.addWidget(self.update_check)
         bl.addWidget(self.update_install)
+        bl.addWidget(self.whats_new_btn)
         bl.addStretch(1)
         grid.addWidget(box, 2, 0)
 

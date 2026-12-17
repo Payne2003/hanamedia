@@ -960,6 +960,8 @@ class Handler(BaseHTTPRequestHandler):
                                                            "machine", "request_code")}
             update = self.server.updater.status()
             data["update"] = {k: update.get(k) for k in ("supported", "available", "latest", "phase", "progress", "error")}
+            from runner.release_notes import whats_new_payload
+            data["whats_new"] = whats_new_payload(self.server.store, APP_VERSION)
             data["theme"] = self.server.store.setting("theme", "dark")
             data["video_review"] = self.server.store.video_review.settings()
             data["support"] = self.server.store.support_bar()
@@ -2489,6 +2491,10 @@ class Handler(BaseHTTPRequestHandler):
                 store.save_setting("gpu_encode", body.get("enabled") is True)
             elif path == "/api/settings/startup-limit-check":
                 store.save_setting("startup_limit_check", body.get("enabled") is True)
+            elif path == "/api/whats-new/dismiss":
+                from runner.release_notes import mark_whats_new_seen
+                rid = mark_whats_new_seen(store, str(body.get("id") or ""))
+                return self.reply({"ok": True, "id": rid})
             elif path == "/api/start":
                 engine.start(body["parallel"], body["headless"], body.get("automatic", True))
             elif path == "/api/pause":
