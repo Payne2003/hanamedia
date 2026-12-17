@@ -1,6 +1,7 @@
 """Regression tests covering all 17 findings from the b237e62 QC audit."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -114,21 +115,22 @@ class MigrationAndPersistenceTests(unittest.TestCase):
                 imported = import_old_data(tgt)
             conn.close()
 
-            self.assertEqual(imported, src)
-            with sqlite3.connect(tgt / "studio.sqlite3") as check:
+            self.assertEqual(imported.resolve(), src.resolve())
+            with contextlib.closing(sqlite3.connect(tgt / "studio.sqlite3")) as check:
                 rows = [r[0] for r in check.execute("SELECT val FROM t ORDER BY id").fetchall()]
             self.assertEqual(rows, ["committed-before", "committed-in-wal"])
 
     def test_store_rejects_schema_v7_before_ddl_mutations(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "future.sqlite3"
-            with sqlite3.connect(db_path) as db:
+            with contextlib.closing(sqlite3.connect(db_path)) as db:
                 db.execute("CREATE TABLE schema_versions(component TEXT PRIMARY KEY, version INTEGER NOT NULL, updated REAL NOT NULL, note TEXT NOT NULL DEFAULT '')")
                 db.execute("INSERT INTO schema_versions(component, version, updated, note) VALUES('studio', 7, 1.0, 'future')")
                 db.execute("CREATE TABLE sentinel(x INTEGER)")
+                db.commit()
             with self.assertRaises(RuntimeError):
                 Store(db_path)
-            with sqlite3.connect(db_path) as db:
+            with contextlib.closing(sqlite3.connect(db_path)) as db:
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             self.assertEqual(tables, {"schema_versions", "sentinel"})
 
