@@ -32,7 +32,10 @@ def pyav_frame_differences(path, stop=None, timeout=1800):
         import av  # type: ignore
 
         width, height = SAMPLE
-        size = width * height * 3
+        row_bytes = width * 3
+        size = row_bytes * height
+        interp = getattr(getattr(getattr(av, "video", None), "reformatter", None), "Interpolation", None)
+        area_interp = getattr(interp, "AREA", None)
         deadline = _time.monotonic() + max(1.0, float(timeout or 1800))
         previous = None
         scores = []
@@ -54,8 +57,19 @@ def pyav_frame_differences(path, stop=None, timeout=1800):
                 t = float(frame.pts * tb)
                 if t < 0:
                     continue
-                small = frame.reformat(width=width, height=height, format="rgb24")
-                chunk = bytes(small.planes[0])[:size]
+                if area_interp is not None:
+                    small = frame.reformat(width=width, height=height, format="rgb24", interpolation=area_interp)
+                else:
+                    small = frame.reformat(width=width, height=height, format="rgb24")
+                plane = small.planes[0]
+                raw = bytes(plane)
+                stride = getattr(plane, "line_size", row_bytes) or row_bytes
+                if stride == row_bytes:
+                    chunk = raw[:size]
+                elif stride > row_bytes and len(raw) >= stride * (height - 1) + row_bytes:
+                    chunk = b"".join(raw[y * stride : y * stride + row_bytes] for y in range(height))
+                else:
+                    continue
                 if len(chunk) < size:
                     continue
                 if previous is not None:
