@@ -906,6 +906,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             data = self.server.store.snapshot()
             data["engine"] = self.server.engine.snapshot()
+            data["startup_limit_check"] = self.server.store.setting("startup_limit_check", True) is not False
             data["muse_proxy"] = self.server.store.setting("muse_proxy", "")
             data["muse_proxy_active"] = getattr(self.server.engine, "muse_proxy_endpoint", "")
             data["muse_proxy_auth"] = bool(self.server.key_vault.muse_proxy())
@@ -920,6 +921,16 @@ class Handler(BaseHTTPRequestHandler):
                 _ep = (_acc.get("proxy_endpoint") or "").strip()
                 if _mode == "direct":
                     _acc.update(proxy_label="Trực tiếp", proxy_name="", proxy_auth=False, proxy_username="")
+                elif _mode == "pool":
+                    _pool_map = getattr(self.server.engine, "account_pool_proxy", None) or {}
+                    _active_pid = _pool_map.get(_acc["id"]) or ""
+                    _ap = _profiles.get(_active_pid) if _active_pid else None
+                    if _ap:
+                        _acc.update(proxy_label=f"Tự xoay · {_ap['name']}", proxy_name=_ap["name"],
+                                    proxy_endpoint=_ap["endpoint"], proxy_auth=bool(_ap.get("auth")),
+                                    proxy_username=_ap.get("username") or "")
+                    else:
+                        _acc.update(proxy_label="Tự xoay (Proxy Pool)", proxy_name="", proxy_auth=False, proxy_username="")
                 elif _mode == "profile":
                     _p = _profiles.get(_pid)
                     if _p:
@@ -949,6 +960,8 @@ class Handler(BaseHTTPRequestHandler):
                                                            "machine", "request_code")}
             update = self.server.updater.status()
             data["update"] = {k: update.get(k) for k in ("supported", "available", "latest", "phase", "progress", "error")}
+            from runner.release_notes import whats_new_payload
+            data["whats_new"] = whats_new_payload(self.server.store, APP_VERSION)
             data["theme"] = self.server.store.setting("theme", "dark")
             data["video_review"] = self.server.store.video_review.settings()
             data["support"] = self.server.store.support_bar()
@@ -2279,6 +2292,10 @@ class Handler(BaseHTTPRequestHandler):
                 if "parallel" in body:
                     engine.health.set_parallel(body["parallel"])
                 return self.reply({"ok": True, **engine.health.check_all()})
+            elif path == "/api/accounts/check-limits":
+                if "parallel" in body:
+                    engine.health.set_parallel(body["parallel"])
+                return self.reply({"ok": True, **engine.health.check_daily_limits_on_startup(force=True)})
             elif path == "/api/accounts/update":
                 with engine.lock:
                     account_id = body["id"]
@@ -2290,7 +2307,7 @@ class Handler(BaseHTTPRequestHandler):
                     if proxy_mode is not None:
                         proxy_mode = str(proxy_mode).strip() or "default"
                         current_acc = store.account(account_id)
-                        if proxy_mode in ("default", "direct"):
+                        if proxy_mode in ("default", "direct", "pool"):
                             proxy_profile_id, proxy_endpoint = "", ""
                             update_secret, new_secret = True, None
                         elif proxy_mode == "profile":
@@ -2418,6 +2435,45 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     if action == "save":
                         return self.reply({"ok": True, "id": profiles.save(body)})
+                    if action == "bulk-import":
+                        res = profiles.import_bulk(body.get("text", ""), prefix=body.get("prefix", "Proxy"))
+                        return self.reply({"ok": True, **res})
+                    if action == "check-all":
+                        return self.reply({"ok": True, **profiles.check_all()})
+                    if action == "delete-failed":
+                        return self.reply({"ok": True, **profiles.delete_failed()})
+                    if action == "assign-accounts":
+                        mode = str(body.get("mode") or "profile").strip()
+                        only_default = bool(body.get("only_default"))
+                        account_ids = body.get("account_ids")
+                        req_pids = body.get("profile_ids")
+                        if mode == "profile":
+                            pub_items = profiles.public().get("items") or []
+                            if req_pids:
+                                wanted = {str(p) for p in req_pids}
+                                pub_items = [i for i in pub_items if i["id"] in wanted]
+                            valid_items = [
+                                i for i in pub_items
+                                if i.get("status") != "expired"
+                                and (i.get("check") or {}).get("state") != "failed"
+                            ]
+                            # Ưu tiên proxy đã kiểm tra OK (độ trễ thấp) rồi tới chưa kiểm tra
+                            valid_items.sort(key=lambda i: (
+                                0 if (i.get("check") or {}).get("state") == "ok" else 1,
+                                float((i.get("check") or {}).get("ms") or 99999),
+                            ))
+                            pids = [i["id"] for i in valid_items]
+                        else:
+                            pids = []
+                        with engine.lock:
+                            res = store.assign_proxies_bulk(mode, profile_ids=pids, account_ids=account_ids,
+                                                            only_default=only_default)
+                            for aid in res["updated_ids"]:
+                                self.server.key_vault.save_account_proxy(aid, None)
+                        if hasattr(engine, "reset_account_browser"):
+                            for aid in res["updated_ids"]:
+                                engine.reset_account_browser(aid)
+                        return self.reply({"ok": True, **res})
                     if action == "delete":
                         profiles.delete(str(body.get("id") or ""))
                     elif action == "check":
@@ -2433,6 +2489,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply({"error": str(error)}, 400)
             elif path == "/api/settings/gpu":
                 store.save_setting("gpu_encode", body.get("enabled") is True)
+            elif path == "/api/settings/startup-limit-check":
+                store.save_setting("startup_limit_check", body.get("enabled") is True)
+            elif path == "/api/whats-new/dismiss":
+                from runner.release_notes import mark_whats_new_seen
+                rid = mark_whats_new_seen(store, str(body.get("id") or ""))
+                return self.reply({"ok": True, "id": rid})
             elif path == "/api/start":
                 engine.start(body["parallel"], body["headless"], body.get("automatic", True))
             elif path == "/api/pause":
@@ -2648,6 +2710,10 @@ def start_runner(port=8765):
             pass
         engine = Engine(store, DATA)
         engine.auto_plan = True  # mở lại app: tự chia prompt đang chờ cho các tài khoản ngay
+        try:  # mỗi khi mở app: tự mở lại các tài khoản đã hết hạn nghỉ 24h & kiểm tra nền giới hạn ngày
+            engine.health.check_daily_limits_on_startup()
+        except Exception:
+            pass
         server = None
         # Cổng 8765 bận (tool khác đang dùng): thử các cổng kế tiếp 8766… để địa chỉ vẫn cố định giữa các lần mở
         # (cài đặt lưu trong trình duyệt gắn với địa chỉ); hết thì mới dùng cổng trống bất kỳ.

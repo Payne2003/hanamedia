@@ -356,3 +356,106 @@ class FallbackTests(UpdaterTests):
         self.assertIn("function PrepareToInstall", iss)
         self.assertIn("taskkill.exe", iss)
         self.assertIn("HanaMedia.exe", iss)
+
+
+class WhatsNewTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()).resolve()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_release_notes_store_and_http_dismiss(self):
+        import json
+        import threading
+        import urllib.request
+        from unittest.mock import patch
+
+        import app as backend
+        from runner import paths
+        from runner.release_notes import CURRENT_RELEASE, LATEST_RELEASE_ID, mark_whats_new_seen, whats_new_payload
+        from runner.store import Store
+
+        store = Store(self.root / "state.db")
+        first = whats_new_payload(store, "2.0.516")
+        self.assertEqual(first["id"], LATEST_RELEASE_ID)
+        self.assertEqual(first["version"], "2.0.516")
+        self.assertTrue(first["unseen"])
+        self.assertGreaterEqual(len(first["items"]), 2)
+        for item in first["items"]:
+            self.assertTrue(item.get("title"))
+            self.assertTrue(item.get("steps"))
+
+        mark_whats_new_seen(store, LATEST_RELEASE_ID)
+        second = whats_new_payload(store, "2.0.516")
+        self.assertFalse(second["unseen"])
+
+        srv_dir = self.root / "srv"
+        with patch.object(backend, "DATA", srv_dir), patch.object(paths, "data_root", return_value=srv_dir):
+            server, engine, instance = backend.start_runner(0)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                def req(method, path, body=None):
+                    headers = {"Origin": server.origin, "X-Runner-Key": server.secret}
+                    data = None
+                    if body is not None:
+                        data = json.dumps(body).encode("utf-8")
+                        headers["Content-Type"] = "application/json"
+                    r = urllib.request.Request(server.origin + path, data=data, headers=headers, method=method)
+                    with urllib.request.urlopen(r, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                state = req("GET", "/api/state")
+                self.assertTrue(state["whats_new"]["unseen"])
+                self.assertEqual(state["whats_new"]["id"], CURRENT_RELEASE["id"])
+
+                res = req("POST", "/api/whats-new/dismiss", {"id": CURRENT_RELEASE["id"]})
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["id"], CURRENT_RELEASE["id"])
+
+                state2 = req("GET", "/api/state")
+                self.assertFalse(state2["whats_new"]["unseen"])
+            finally:
+                server.shutdown()
+                backend.stop_runner(server, engine, instance, wait=5)
+
+    def test_whats_new_dialog_builds_and_navigates(self):
+        import os
+        from unittest.mock import patch
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from hanaqt.api import ApiClient
+        from hanaqt.app import MainWindow, WhatsNewDialog
+        from runner.release_notes import CURRENT_RELEASE
+
+        app = QApplication.instance() or QApplication([])
+        assert app is not None
+        win = MainWindow(ApiClient("http://127.0.0.1:8765"))
+        try:
+            navigated = []
+            dismissed = []
+            dlg = WhatsNewDialog(
+                win,
+                dict(CURRENT_RELEASE, version="2.0.516"),
+                on_navigate=navigated.append,
+                on_dismiss=dismissed.append,
+            )
+            self.assertEqual(len(dlg.item_cards), len(CURRENT_RELEASE["items"]))
+            dlg._jump("accounts")
+            self.assertEqual(navigated, ["accounts"])
+            self.assertEqual(dismissed, [CURRENT_RELEASE["id"]])
+            dlg.close()
+
+            # Button in Settings -> open_whats_new(force=True)
+            opened = win.open_whats_new(force=True)
+            self.assertIsNotNone(opened)
+            opened.close()
+        finally:
+            win.timer.stop()
+            win.feature_timer.stop()
+            if hasattr(win, "events"):
+                win.events.stop()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                win.close()
+            win.deleteLater()
+

@@ -18,7 +18,8 @@ from ..widgets import (Pill, StatCard, Switch, button, colors, confirm, field, f
 
 STATES = {"new": "Chưa kiểm tra", "authenticating": "Đang đăng nhập", "ready": "Sẵn sàng", "busy": "Đang chạy",
           "attention": "Cần kiểm tra", "limited": "Hết hạn mức", "reviewing": "Đang mở kiểm tra", "checking": "Đang kiểm tra phiên"}
-HEALTH = {"LIVE": "LIVE · phiên OK", "CHECKING": "Đang kiểm tra", "LOGIN_REQUIRED": "Cần đăng nhập", "EXPIRED": "Phiên hết hạn",
+HEALTH = {"LIVE": "LIVE · phiên OK", "QUOTA_LIMITED": "Hết giới hạn hôm nay", "CHECKING": "Đang kiểm tra",
+          "LOGIN_REQUIRED": "Cần đăng nhập", "EXPIRED": "Phiên hết hạn",
           "BUSY": "Đang bận", "NETWORK_ERROR": "Lỗi mạng", "RATE_LIMITED": "Bị giới hạn (429)", "UNKNOWN": "Chưa rõ"}
 CHAT = [("auto", "Tự động"), ("main", "Đoạn chat chính"), ("side", "Đoạn chat phụ")]
 LOCKED = ("busy", "authenticating", "reviewing")
@@ -60,7 +61,16 @@ def status_of(a):
         return "Đang tắt", "muted"
     text = STATES.get(a.get("state"), a.get("state") or "")
     if a.get("state") == "limited" and a.get("limited_until"):
-        text += " · đặt lại " + time.strftime("%d/%m", time.localtime(float(a["limited_until"])))
+        until = float(a["limited_until"])
+        rem = until - time.time()
+        if 0 < rem <= 48 * 3600:
+            hrs = int(rem // 3600)
+            mins = int((rem % 3600) // 60)
+            text += f" · còn {hrs}g {mins}p" if hrs else f" · còn {max(1, mins)}p"
+        elif rem > 0:
+            text += " · đặt lại " + time.strftime("%d/%m", time.localtime(until))
+        else:
+            text = "Hạn mức sắp mở lại"
     if a.get("state") == "new" and h == "LIVE":
         return "Sẵn sàng", "ok"
     return text, STATE_KIND.get(a.get("state"), "muted")
@@ -69,6 +79,7 @@ def status_of(a):
 PROXY_MODES_UI = [
     ("default", "Mặc định (dùng proxy chung của Muse / mạng máy)"),
     ("direct", "Trực tiếp (không dùng proxy)"),
+    ("pool", "Tự động xoay từ danh sách Proxy (Proxy Pool)"),
     ("profile", "Chọn từ Proxy của tôi / Proxy đã mua"),
     ("custom", "Nhập proxy riêng cho tài khoản này"),
 ]
@@ -91,8 +102,9 @@ class AccountDialog(QDialog):
         lay.addWidget(label(f"Phiên: {HEALTH.get(h, h)} · {ago(a.get('last_checked'))}", "small"))
         if a.get("last_error") or a.get("detail"):
             lay.addWidget(label(str(a.get("last_error") or a.get("detail")), "small"))
-        lay.addWidget(label(f"Việc: chờ {int(a.get('jobs_assigned') or 0)} · đang chạy {int(a.get('jobs_running') or 0)} · "
-                            f"xong {int(a.get('jobs_completed') or 0)} · lỗi {int(a.get('jobs_failed') or 0)}", "small"))
+        lay.addWidget(label(f"Việc: hôm nay {int(a.get('jobs_today') or 0)} · chờ {int(a.get('jobs_assigned') or 0)} · "
+                            f"đang chạy {int(a.get('jobs_running') or 0)} · xong {int(a.get('jobs_completed') or 0)} · "
+                            f"lỗi {int(a.get('jobs_failed') or 0)}", "small"))
         locked = a.get("state") in LOCKED
         self.enabled = Switch(checked=bool(a.get("enabled")))
         self.budget = QDoubleSpinBox()
@@ -304,6 +316,179 @@ class TrainingDialog(QDialog):
         super().done(result)
 
 
+class BulkProxyDialog(QDialog):
+    """Quản lý & nhập Proxy hàng loạt (Proxy Pool): dán nhiều dòng proxy, kiểm tra sống/chết song song,
+    xóa proxy chết và chia 1-1 hoặc bật Tự xoay Pool cho toàn bộ tài khoản Muse trong 1 cú bấm."""
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page = page
+        self.items = []
+        self.setWindowTitle("Proxy hàng loạt & Proxy Pool")
+        self.setMinimumSize(720, 620)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        lay.addWidget(label("Proxy hàng loạt & Tự xoay Pool", "h2", wrap=False))
+        lay.addWidget(note(
+            "Dán nhiều dòng proxy để nhập một lần (mỗi dòng 1 proxy: <b>IP:port:user:pass</b>, <b>IP:port</b>, "
+            "<b>http://host:port</b>, <b>socks5://host:port</b> hoặc <b>Tên | IP:port:user:pass</b>). "
+            "Mật khẩu được mã hóa trong KeyVault; không cài thêm extension vào Chrome.",
+            "accent", "shield",
+        ))
+
+        self.prefix = QLineEdit("Proxy")
+        self.prefix.setFixedWidth(160)
+        self.prefix.setPlaceholderText("Tiền tố tên (vd: VN, US)")
+        self.bulk_text = QPlainTextEdit()
+        self.bulk_text.setPlaceholderText("Ví dụ:\n45.10.20.30:8080:user1:pass1\n45.10.20.31:8080:user2:pass2\nVN #03 | 103.1.2.3:3128:u3:p3")
+        self.bulk_text.setFixedHeight(110)
+        lay.addWidget(row(label("Danh sách proxy cần nhập", "fieldLabel"), None,
+                          label("Nhãn tên:", "small"), self.prefix, stretch_end=False))
+        lay.addWidget(self.bulk_text)
+        lay.addWidget(row(
+            button("Nhập hàng loạt", primary=True, icon="plus", slot=self.import_bulk),
+            button("Kiểm tra sống/chết tất cả", icon="refresh", slot=self.check_all),
+            button("Xóa proxy chết", danger=True, icon="trash", slot=self.delete_failed),
+            None, stretch_end=False,
+        ))
+
+        self.summary = label("Đang tải danh sách proxy…", "small")
+        lay.addWidget(self.summary)
+        self.table = table(["TÊN", "ĐỊA CHỈ", "LOẠI", "TRẠNG THÁI", "THAO TÁC"], stretch_col=1)
+        self.table.setMinimumHeight(200)
+        self.table.verticalHeader().setDefaultSectionSize(42)
+        lay.addWidget(self.table, 1)
+
+        self.only_default = QCheckBox("Chỉ chia cho tài khoản đang để Mặc định (giữ nguyên nick đã gắn proxy riêng)")
+        self.only_default.setChecked(True)
+        lay.addWidget(self.only_default)
+        lay.addWidget(row(
+            button("Chia 1-1 cho tài khoản", primary=True, icon="users", slot=lambda: self.assign_bulk("profile")),
+            button("Đặt sang Tự xoay Pool", icon="sparkles", slot=lambda: self.assign_bulk("pool")),
+            button("Về Mặc định", icon="refresh", slot=lambda: self.assign_bulk("default")),
+            None, button("Đóng", slot=self.accept), stretch_end=False,
+        ))
+
+        self._poll = QTimer(self)
+        self._poll.setInterval(2000)
+        self._poll.timeout.connect(self.reload)
+        self._poll.start()
+        self.reload()
+
+    def closeEvent(self, event):
+        self._poll.stop()
+        super().closeEvent(event)
+
+    def reload(self):
+        if not getattr(self.page, "api", None) or not getattr(self.page.api, "ready", True):
+            return
+        run_async(lambda: self.page.api.get("/api/proxy/profiles"), self._render_list, lambda _e: None)
+
+    def _render_list(self, data):
+        items = self.items = (data or {}).get("items") or []
+        self.page.proxy_profiles = items
+        ok_n = sum(1 for i in items if (i.get("check") or {}).get("state") == "ok")
+        fail_n = sum(1 for i in items if (i.get("check") or {}).get("state") == "failed")
+        chk_n = sum(1 for i in items if (i.get("check") or {}).get("state") == "checking")
+        self.summary.setText(
+            f"Tổng {len(items)} proxy · Sống (OK): {ok_n} · Lỗi: {fail_n}"
+            + (f" · Đang kiểm tra: {chk_n}…" if chk_n else "")
+        )
+        rows = []
+        for item in items:
+            chk = item.get("check") or {}
+            st = chk.get("state") or ""
+            if item.get("status") == "expired":
+                pill = Pill("● Hết hạn", "danger")
+            elif st == "checking":
+                pill = Pill("● Đang kiểm…", "info")
+            elif st == "ok":
+                ms = chk.get("ms")
+                pill = Pill(f"● OK ({ms} ms)" if ms is not None else "● OK", "ok")
+            elif st == "failed":
+                pill = Pill("● Lỗi", "danger")
+            else:
+                pill = Pill("● Chưa kiểm", "muted")
+            if chk.get("error"):
+                pill.setToolTip(str(chk["error"]))
+            host = str(item.get("endpoint") or "").split("://", 1)[-1]
+            if item.get("username"):
+                host += f" ({item['username']})"
+            chk_btn = button("Kiểm", icon="refresh", slot=lambda _=False, pid=item["id"]: self.check_one(pid))
+            chk_btn.setProperty("small", True)
+            del_btn = button("Xóa", danger=True, icon="trash", slot=lambda _=False, pid=item["id"]: self.delete_one(pid))
+            del_btn.setProperty("small", True)
+            rows.append([item.get("name", ""), host, item.get("scheme", "HTTP"), _cell(pill),
+                         row(chk_btn, del_btn, stretch_end=False)])
+        fill(self.table, rows)
+
+    def import_bulk(self):
+        text = self.bulk_text.toPlainText().strip()
+        if not text:
+            return self.page.toast("Dán ít nhất 1 dòng proxy vào ô bên trên.", True)
+
+        def done(res):
+            self.bulk_text.clear()
+            self.reload()
+            self.page.window.refresh()
+            err_n = int((res or {}).get("error_count") or 0)
+            dup_n = int((res or {}).get("duplicates") or 0)
+            add_n = int((res or {}).get("added_count") or 0)
+            parts = [f"Đã thêm {add_n} proxy"]
+            if dup_n:
+                parts.append(f"bỏ qua {dup_n} trùng")
+            if err_n:
+                first_err = ((res or {}).get("errors") or [{}])[0]
+                parts.append(f"{err_n} dòng lỗi (dòng {first_err.get('line')}: {first_err.get('error', '')})")
+            self.page.toast(" · ".join(parts) + ".", err_n > 0 and add_n == 0)
+
+        self.page.post("/api/proxies/bulk-import", {"text": text, "prefix": self.prefix.text().strip() or "Proxy"},
+                       done=done, refresh=False)
+
+    def check_all(self):
+        self.page.post("/api/proxies/check-all", {}, done=lambda _r: self.reload(), refresh=False,
+                       ok_message=lambda r: f"Đang kiểm tra {r.get('queued', 0)} proxy trong nền…")
+
+    def check_one(self, pid):
+        self.page.post("/api/proxies/check", {"id": pid}, done=lambda _r: self.reload(), refresh=False)
+
+    def delete_one(self, pid):
+        self.page.post("/api/proxies/delete", {"id": pid}, done=lambda _r: self.reload(), refresh=False,
+                       ok_message="Đã xóa proxy.")
+
+    def delete_failed(self):
+        def done(r):
+            self.reload()
+            self.page.toast(
+                f"Đã xóa {r.get('deleted', 0)} proxy lỗi"
+                + (f" (giữ lại {r['skipped']} proxy đang gắn tài khoản)" if r.get("skipped") else "") + "."
+            )
+        self.page.post("/api/proxies/delete-failed", {}, done=done, refresh=False)
+
+    def assign_bulk(self, mode):
+        only_def = self.only_default.isChecked()
+        label_map = {
+            "profile": "chia 1-1 proxy từ danh sách",
+            "pool": "chuyển sang Tự xoay Proxy Pool",
+            "default": "đặt về Mặc định",
+        }
+        if not confirm(self, f"Áp dụng {label_map.get(mode, mode)} cho các tài khoản Muse đang rảnh?"):
+            return
+
+        def done(r):
+            self.reload()
+            self.page.window.refresh()
+            msg = f"Đã cập nhật {r.get('updated', 0)} tài khoản"
+            if r.get("skipped_busy"):
+                msg += f" · bỏ qua {len(r['skipped_busy'])} tài khoản đang chạy"
+            if r.get("skipped_existing"):
+                msg += f" · giữ nguyên {r['skipped_existing']} nick đã có proxy riêng"
+            self.page.toast(msg + ".")
+
+        self.page.post("/api/proxies/assign-accounts", {"mode": mode, "only_default": only_def}, done=done)
+
+
 class AccountsPage(Page):
     key = "accounts"
     title = "Tài khoản Muse"
@@ -331,6 +516,8 @@ class AccountsPage(Page):
         self.search.textChanged.connect(lambda _t: (setattr(self, "_sig", None), self.render()))
         self.search.setFixedWidth(160)
         lay.addWidget(row(self.search, button("Kiểm tra tất cả", icon="refresh", slot=self.check_all),
+                          button("Kiểm tra giới hạn", icon="shield", slot=self.check_limits),
+                          button("Proxy hàng loạt", icon="globe", slot=self.open_bulk_proxy),
                           button("Huấn luyện Muse", primary=True, icon="sparkles", slot=self.open_training), None, stretch_end=False))
 
         self.table = table(["EMAIL", "TRẠNG THÁI", "PROXY", "CREDIT DỰ KIẾN", "CHẾ ĐỘ CHAT", "TAB", "THAO TÁC"], stretch_col=0)
@@ -416,8 +603,8 @@ class AccountsPage(Page):
         self._shown_accounts = shown
         sig = repr([(a.get("id"), a.get("state"), a.get("health"), a.get("enabled"), a.get("budget"), a.get("chat_mode"),
                      a.get("threads"), a.get("proxy_mode"), a.get("proxy_profile_id"), a.get("proxy_endpoint"), a.get("proxy_label"),
-                     a.get("last_checked"), a.get("jobs_assigned"), a.get("jobs_completed"), a.get("jobs_failed"),
-                     a.get("video_blocked"), a.get("detail"), a.get("last_error")) for a in shown])
+                     a.get("last_checked"), a.get("jobs_assigned"), a.get("jobs_completed"), a.get("jobs_today"), a.get("jobs_failed"),
+                     a.get("limited_until"), a.get("video_blocked"), a.get("detail"), a.get("last_error")) for a in shown])
         if sig == self._sig:
             return
         self._sig = sig
@@ -428,7 +615,9 @@ class AccountsPage(Page):
             status, kind = status_of(a)
             pill = Pill("● " + status, kind)
             h = health(a)
-            pill.setToolTip(" · ".join(x for x in (HEALTH.get(h, h), ago(a.get("last_checked")), str(a.get("detail") or "")) if x))
+            today_n = int(a.get("jobs_today") or 0)
+            today_hint = f"Hôm nay: {today_n} video" if today_n else ""
+            pill.setToolTip(" · ".join(x for x in (HEALTH.get(h, h), today_hint, ago(a.get("last_checked")), str(a.get("detail") or "")) if x))
             needs_login = h in ("LOGIN_REQUIRED", "EXPIRED") or a.get("state") in ("new", "attention")
             needs_check = h in ("UNKNOWN", "NETWORK_ERROR")
             free = a.get("state") not in LOCKED + ("checking",)
@@ -509,9 +698,19 @@ class AccountsPage(Page):
     def open_training(self):
         TrainingDialog(self).exec()
 
+    def open_bulk_proxy(self):
+        BulkProxyDialog(self).exec()
+        self._load_proxy_profiles()
+
     def check_all(self):
         self.post("/api/accounts/check-all", {}, ok_message=lambda r: (
             f"Đã xếp hàng kiểm tra {r.get('queued')} tài khoản" + (f", bỏ qua {len(r['busy'])} tài khoản đang chạy" if r.get("busy") else "") + "."))
+
+    def check_limits(self):
+        self.post("/api/accounts/check-limits", {}, ok_message=lambda r: (
+            (f"Đã mở lại {r.get('released')} tài khoản hết giới hạn · " if r.get("released") else "")
+            + f"Đang kiểm tra giới hạn ngày cho {r.get('queued', 0)} tài khoản"
+            + (f" (bỏ qua {len(r['busy'])} đang bận)" if r.get("busy") else "") + "."))
 
     def unblock(self, a):
         if confirm(self, "Bỏ chặn tài khoản này? Chỉ bỏ chặn khi chắc chắn tài khoản đã tạo được video trên Muse, "

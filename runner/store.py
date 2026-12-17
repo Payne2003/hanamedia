@@ -157,7 +157,7 @@ ACCOUNT_COLUMNS = {
 }
 THREAD_CHOICES = (1, 2, 3, 4, 5)
 CHAT_MODES = ("auto", "main", "side")
-PROXY_MODES = ("default", "direct", "profile", "custom")
+PROXY_MODES = ("default", "direct", "profile", "custom", "pool")
 DEFAULT_BUDGET = 10000  # credit dự kiến mặc định của tài khoản mới
 
 
@@ -320,6 +320,7 @@ class Store:
         self.references.recover()
         self.training.recover()
         self.recover_lost_videos()
+        self.release_limits()
 
     def recover_lost_videos(self):
         """Bản 1.1.84–1.1.89: thư mục lưu ở ổ khác (D:) thì video không chuyển được và bị xóa cùng thư mục tạm. Tác vụ
@@ -413,26 +414,42 @@ class Store:
             db.execute("UPDATE accounts SET state='checking',health_before=health,health='CHECKING' WHERE id=?", (account_id,))
             return dict(row)
 
-    def end_check(self, account_id, previous, health, error=""):
-        """Ghi kết quả kiểm tra. Chỉ LIVE / LOGIN_REQUIRED / EXPIRED đổi state điều phối; lỗi mạng, 429 và lỗi chưa rõ
-        giữ nguyên state cũ (không đánh dấu tài khoản hỏng) và tăng bộ đếm lỗi để lịch kiểm tra giãn ra."""
+    def end_check(self, account_id, previous, health, error="", limited_until=0.0):
+        """Ghi kết quả kiểm tra. Chỉ LIVE / QUOTA_LIMITED / LOGIN_REQUIRED / EXPIRED đổi state điều phối; lỗi mạng, 429
+        và lỗi chưa rõ giữ nguyên state cũ (không đánh dấu tài khoản hỏng) và tăng bộ đếm lỗi để lịch kiểm tra giãn ra."""
         now = time.time()
+        replan_ids = None
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM accounts WHERE id=? AND state='checking'", (account_id,)).fetchone()
             if not row:
                 return
-            if health == "LIVE":
-                state, detail, failures = "ready", "Đã kiểm tra: phiên Muse còn đăng nhập", 0
+            existing_until = float(row["limited_until"] or 0.0)
+            next_until = existing_until
+            if health == "QUOTA_LIMITED":
+                next_until = float(limited_until) if limited_until and float(limited_until) > now else now + 24 * 3600
+                state = "limited"
+                detail = (error or "Tài khoản Muse hết hạn mức tạo video hôm nay.")[:300]
+                failures = 0
+                db.execute("UPDATE jobs SET assigned_account_id=NULL,assigned_manual=0 WHERE status='waiting' AND assigned_account_id=?",
+                           (account_id,))
+                replan_ids = []
+            elif health == "LIVE":
+                if previous == "limited" and existing_until > now:
+                    state, detail, failures = "limited", row["detail"], 0
+                else:
+                    state, detail, failures, next_until = "ready", "Đã kiểm tra: phiên Muse còn đăng nhập", 0, 0.0
+                    if previous not in ("ready", "busy"):
+                        replan_ids = [account_id]
             elif health in ("LOGIN_REQUIRED", "EXPIRED"):
                 state, detail, failures = "attention", error, 0
             else:
                 state, detail, failures = previous, row["detail"], row["check_failures"] + 1
             db.execute("""UPDATE accounts SET state=?,detail=?,health=?,last_checked=?,last_error=?,check_failures=?,
-                          health_before='' WHERE id=?""",
-                       (state, detail, health, now, "" if health == "LIVE" else error, failures, account_id))
-        if health == "LIVE" and previous not in ("ready", "busy"):
-            self.replan([account_id])
+                          limited_until=?,health_before='' WHERE id=?""",
+                       (state, detail, health, now, "" if health == "LIVE" else error, failures, next_until, account_id))
+        if replan_ids is not None:
+            self.replan(replan_ids)
 
     def replan(self, fresh):
         """Chia lại prompt đang chờ khi có tài khoản vừa sẵn sàng (CSDL bận thì lần nhận việc sau sẽ chia)."""
@@ -476,6 +493,50 @@ class Store:
                         next_mode, next_pid, next_ep, account_id))
         self.plan_waiting()
         return proxy_changed
+
+    def assign_proxies_bulk(self, mode, profile_ids=(), account_ids=None, only_default=False):
+        """Gán proxy hàng loạt cho các tài khoản Muse đang rảnh:
+        - mode='profile': chia đều 1-1 (round-robin) danh sách `profile_ids` cho các tài khoản.
+        - mode='pool': chuyển các tài khoản sang chế độ Tự xoay Pool.
+        - mode='default' | 'direct': gỡ proxy riêng, chuyển về Mặc định hoặc Trực tiếp.
+        Trả về {"updated_ids": [...], "updated": N, "skipped_busy": [...], "skipped_existing": M}."""
+        if mode not in ("profile", "pool", "default", "direct"):
+            raise ValueError("Chế độ gán proxy hàng loạt không hợp lệ.")
+        pids = [str(p).strip() for p in (profile_ids or ()) if str(p).strip()]
+        if mode == "profile" and not pids:
+            raise ValueError("Chưa có proxy hợp lệ nào trong danh sách để chia cho tài khoản.")
+        filter_ids = {str(a).strip() for a in account_ids if str(a).strip()} if account_ids else None
+        updated_ids = []
+        skipped_busy = []
+        skipped_existing = 0
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT id,email,state,proxy_mode,proxy_profile_id,proxy_endpoint FROM accounts ORDER BY rowid").fetchall()
+            idx = 0
+            for row in rows:
+                if filter_ids is not None and row["id"] not in filter_ids:
+                    continue
+                if row["state"] in LOCKED_STATES:
+                    skipped_busy.append(row["email"])
+                    continue
+                if only_default and (row["proxy_mode"] or "default") != "default":
+                    skipped_existing += 1
+                    continue
+                if mode == "profile":
+                    pid = pids[idx % len(pids)]
+                    idx += 1
+                    db.execute("UPDATE accounts SET proxy_mode='profile',proxy_profile_id=?,proxy_endpoint='' WHERE id=?",
+                               (pid, row["id"]))
+                else:
+                    db.execute("UPDATE accounts SET proxy_mode=?,proxy_profile_id='',proxy_endpoint='' WHERE id=?",
+                               (mode, row["id"]))
+                updated_ids.append(row["id"])
+        return {
+            "updated_ids": updated_ids,
+            "updated": len(updated_ids),
+            "skipped_busy": skipped_busy,
+            "skipped_existing": skipped_existing,
+        }
 
     def set_all_account_threads(self, threads):
         """Đặt đồng bộ số tab song song (1..5) cho các tài khoản Muse đang bật (áp dụng ngay từ khung Tạo video)."""
@@ -1341,15 +1402,19 @@ class Store:
         self.plan_waiting()
 
     def release_limits(self):
-        """Hạn mức đã đặt lại: cho tài khoản chạy tiếp."""
+        """Hạn mức đã đặt lại: cho tài khoản chạy tiếp. Trả về danh sách ID tài khoản vừa được mở lại."""
         with self.connect() as db:
             now = time.time()
             fresh = [row[0] for row in db.execute(
                 "SELECT id FROM accounts WHERE state='limited' AND limited_until>0 AND limited_until<=?", (now,))]
-            db.execute("""UPDATE accounts SET state='ready',detail='Hạn mức đã đặt lại; tài khoản chạy tiếp.',limited_until=0
-                          WHERE state='limited' AND limited_until>0 AND limited_until<=?""", (now,))
+            if fresh:
+                db.execute("""UPDATE accounts SET state='ready',detail='Hạn mức đã đặt lại; tài khoản chạy tiếp.',limited_until=0,
+                              health=CASE WHEN health='QUOTA_LIMITED' THEN 'LIVE' ELSE health END,
+                              last_error=CASE WHEN health='QUOTA_LIMITED' THEN '' ELSE last_error END
+                              WHERE state='limited' AND limited_until>0 AND limited_until<=?""", (now,))
         if fresh:
             self.plan_waiting(fresh)
+        return fresh
 
     def requeue_failed(self, job_id, note, refund=True, limit=None):
         """Muse không tạo được video (lỗi, hết hạn mức, quá lâu không trả video): đưa tác vụ về hàng đợi để chạy lại, có thể
@@ -1603,14 +1668,17 @@ class Store:
                           WHERE batch=?""", (status, output, error, batch))
 
     def snapshot(self):
+        import datetime
+        today_start = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         with self.connect() as db:
             accounts = [dict(r) for r in db.execute(
                 """SELECT a.id,a.email,a.enabled,a.budget,a.state,a.detail,a.health,a.last_checked,a.last_error,a.video_blocked,a.threads,a.chat_mode,a.limited_until,a.proxy_mode,a.proxy_profile_id,a.proxy_endpoint,
                    (SELECT count(*) FROM jobs j WHERE j.status='running' AND j.account_id=a.id) AS jobs_running,
                    (SELECT count(*) FROM jobs j WHERE j.status='waiting' AND j.assigned_account_id=a.id) AS jobs_assigned,
                    (SELECT count(*) FROM jobs j WHERE j.status='done' AND j.account_id=a.id) AS jobs_completed,
+                   (SELECT count(*) FROM jobs j WHERE j.status='done' AND j.account_id=a.id AND j.updated>=?) AS jobs_today,
                    (SELECT count(*) FROM jobs j WHERE j.status='error' AND j.account_id=a.id) AS jobs_failed
-                   FROM accounts a ORDER BY a.rowid""")]
+                   FROM accounts a ORDER BY a.rowid""", (today_start,))]
             jobs = []
             for row in db.execute("SELECT * FROM jobs ORDER BY created DESC,rowid DESC LIMIT 2000"):
                 job = dict(row)

@@ -1,9 +1,10 @@
 """Cửa sổ chính Qt: menu trái, các trang, banner bản quyền/cập nhật, toast, theme."""
+import os
 import sys
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QMainWindow, QMessageBox, QPushButton, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from runner.paths import DISPLAY_NAME
@@ -12,7 +13,7 @@ from . import icons, theme
 from .api import ApiClient, EventStreamClient, run_async
 from .i18n import i18n, tr
 from .settings_store import prefs
-from .widgets import Pill, Toast, button, set_icon, set_theme, themed
+from .widgets import Pill, Toast, button, card, label, row, set_icon, set_theme, themed
 
 NAV = [
     ("nav.group.production", ["home", "agents", "references", "studio", "narration", "voice"]),
@@ -89,6 +90,88 @@ def fit_to_screen(window, area=None):
                 area.y() + max(0, (area.height() - window.height() - 32) // 2))
 
 
+class WhatsNewDialog(QDialog):
+    """Popup «Có gì mới & Hướng dẫn» bật tự động lần đầu sau mỗi bản cập nhật và mở lại được từ Cài đặt."""
+
+    def __init__(self, parent, notes, on_navigate=None, on_dismiss=None):
+        super().__init__(parent)
+        self.notes = dict(notes or {})
+        self.release_id = str(self.notes.get("id") or "")
+        self._on_navigate = on_navigate
+        self._on_dismiss = on_dismiss
+        self._dismissed = False
+        self.setWindowTitle(f"{DISPLAY_NAME} — Có gì mới & Hướng dẫn")
+        self.setMinimumSize(640, 480)
+        self.resize(740, 610)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(12)
+
+        version = str(self.notes.get("version") or "").strip()
+        ver_pill = Pill(f"Phiên bản {version}" if version else "Bản cập nhật mới", "ok")
+        headline = str(self.notes.get("headline") or "Có gì mới trong bản cập nhật")
+        summary = str(self.notes.get("summary") or "")
+        root.addWidget(row(ver_pill, None, stretch_end=True))
+        root.addWidget(label(headline, "pageTitle"))
+        if summary:
+            root.addWidget(label(summary, "muted"))
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        container = QWidget()
+        cl = QVBoxLayout(container)
+        cl.setContentsMargins(0, 2, 6, 4)
+        cl.setSpacing(12)
+
+        self.item_cards = []
+        for item in self.notes.get("items") or []:
+            box, bl = card()
+            badge_text = str(item.get("badge") or "Mới")
+            badge_kind = "ok" if badge_text.lower() in ("mới", "new") else "info"
+            head = row(Pill(badge_text, badge_kind), label(str(item.get("title") or ""), "h2"), stretch_end=True)
+            bl.addWidget(head)
+            if item.get("summary"):
+                bl.addWidget(label(str(item["summary"]), "muted"))
+            steps = [str(s).strip() for s in (item.get("steps") or []) if str(s).strip()]
+            if steps:
+                bl.addWidget(label("Hướng dẫn nhanh:", "strong", wrap=False))
+                for idx, step_text in enumerate(steps, 1):
+                    step_lbl = label(f"{idx}. {step_text}")
+                    step_lbl.setContentsMargins(8, 0, 0, 0)
+                    bl.addWidget(step_lbl)
+            action_page = str(item.get("action_page") or "").strip()
+            action_label = str(item.get("action_label") or "").strip()
+            if action_page and action_label:
+                btn = button(action_label, icon="chevron-right", slot=lambda _=False, p=action_page: self._jump(p))
+                bl.addWidget(row(btn, None, stretch_end=True))
+            cl.addWidget(box)
+            self.item_cards.append(box)
+        cl.addStretch(1)
+        scroll.setWidget(container)
+        root.addWidget(scroll, 1)
+
+        hint = label("Bạn luôn có thể xem lại hướng dẫn này tại Cài đặt → Cập nhật ứng dụng.", "small")
+        ok_btn = button("Đã hiểu, bắt đầu dùng", primary=True, icon="check", slot=self.accept)
+        root.addWidget(row(hint, None, ok_btn, stretch_end=False))
+        self.finished.connect(self._mark_dismissed)
+
+    def _jump(self, page_key):
+        self._mark_dismissed()
+        if callable(self._on_navigate):
+            self._on_navigate(page_key)
+        self.accept()
+
+    def _mark_dismissed(self, *_args):
+        if self._dismissed:
+            return
+        self._dismissed = True
+        if callable(self._on_dismiss) and self.release_id:
+            self._on_dismiss(self.release_id)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, api, title=DISPLAY_NAME, icon=None):
         super().__init__()
@@ -99,6 +182,8 @@ class MainWindow(QMainWindow):
         self._refreshing = False
         self._gate_shown = False
         self._last_note = None
+        self._whats_new_shown_id = ""
+        self._whats_new_dialog = None
         self.setWindowTitle(title)
         if icon:
             self.setWindowIcon(QIcon(icon))
@@ -476,11 +561,70 @@ class MainWindow(QMainWindow):
         self.apply_theme(state.get("theme") or "dark")
         self._render_license(state.get("license") or {})
         self._render_update(state)
+        self._maybe_show_whats_new(state)
         for page in self.pages.values():
             try:
                 page.on_state(state)
             except Exception as error:  # một trang lỗi không được làm hỏng cả cửa sổ
                 print("render", page.key, error, file=sys.stderr)
+
+    def _maybe_show_whats_new(self, state):
+        wn = state.get("whats_new") or {}
+        rid = str(wn.get("id") or "")
+        if not wn.get("unseen") or not rid or rid == self._whats_new_shown_id:
+            return
+        lic_state = (state.get("license") or {}).get("state")
+        if lic_state in ("missing", "invalid", "wrong_device"):
+            return
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or self.isHidden():
+            return
+        self._whats_new_shown_id = rid
+        QTimer.singleShot(450, lambda data=dict(wn): self.open_whats_new(data, force=False))
+
+    def open_whats_new(self, notes=None, force=False):
+        data = dict(notes) if isinstance(notes, dict) and notes else dict((self.state or {}).get("whats_new") or {})
+        if not data or not data.get("items"):
+            from runner.release_notes import CURRENT_RELEASE
+            from runner.version import APP_VERSION
+            data = {
+                "id": CURRENT_RELEASE["id"],
+                "version": str((self.state or {}).get("app_version") or APP_VERSION),
+                "headline": CURRENT_RELEASE["headline"],
+                "summary": CURRENT_RELEASE["summary"],
+                "items": list(CURRENT_RELEASE["items"]),
+                "unseen": False,
+            }
+        if not force and (os.environ.get("QT_QPA_PLATFORM") == "offscreen" or self.isHidden()):
+            return None
+        if self._whats_new_dialog is not None:
+            try:
+                self._whats_new_dialog.show()
+                self._whats_new_dialog.raise_()
+                self._whats_new_dialog.activateWindow()
+                return self._whats_new_dialog
+            except RuntimeError:
+                self._whats_new_dialog = None
+        dlg = WhatsNewDialog(self, data, on_navigate=self._whats_new_navigate, on_dismiss=self._dismiss_whats_new)
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        dlg.destroyed.connect(lambda _=None: setattr(self, "_whats_new_dialog", None))
+        self._whats_new_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def _whats_new_navigate(self, page_key):
+        if page_key in self.pages:
+            self.show_page(page_key)
+
+    def _dismiss_whats_new(self, release_id):
+        if not release_id:
+            return
+        self._whats_new_shown_id = release_id
+        if isinstance(self.state, dict) and isinstance(self.state.get("whats_new"), dict):
+            self.state["whats_new"]["unseen"] = False
+        run_async(lambda: self.api.post("/api/whats-new/dismiss", {"id": release_id}),
+                  lambda _r: None, lambda _e: None)
 
     def load_features(self):
         if getattr(self, "_loading_features", False):

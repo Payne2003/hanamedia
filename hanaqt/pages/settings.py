@@ -90,6 +90,12 @@ class SettingsPage(Page):
         bl.addWidget(row(button("Quản lý tài khoản", icon="users", slot=lambda: self.window.show_page("accounts")),
                          button("Lưu proxy", icon="check", slot=self.save_proxy)))
         bl.addWidget(self.proxy_status)
+        self.startup_limit_check = Switch(checked=True)
+        self.startup_limit_check.clicked.connect(
+            lambda on: self.post("/api/settings/startup-limit-check", {"enabled": on},
+                                 ok_message="Đã bật tự kiểm tra giới hạn mỗi ngày khi mở app." if on
+                                 else "Đã tắt tự kiểm tra giới hạn khi mở app."))
+        bl.addWidget(row(label("Tự kiểm tra giới hạn mỗi ngày khi mở app", wrap=False), None, self.startup_limit_check, stretch_end=False))
         bl.addStretch(1)
         grid.addWidget(box, 0, 1)
 
@@ -162,8 +168,11 @@ class SettingsPage(Page):
         bl.addWidget(note("Dữ liệu, tài khoản và bản quyền vẫn được giữ nguyên khi cập nhật.", "ok", "shield"))
         self.update_check = button("Kiểm tra cập nhật", icon="refresh", slot=self.check_update)
         self.update_install = button("Cập nhật ngay", primary=True, icon="download", slot=self.window.install_update)
+        self.whats_new_btn = button("Có gì mới & Hướng dẫn", icon="sparkles",
+                                    slot=lambda: self.window.open_whats_new(force=True))
         bl.addWidget(self.update_check)
         bl.addWidget(self.update_install)
+        bl.addWidget(self.whats_new_btn)
         bl.addStretch(1)
         grid.addWidget(box, 2, 0)
 
@@ -299,6 +308,7 @@ class SettingsPage(Page):
         self.proxy_status.setText("Đã lưu. Đóng và mở lại ứng dụng để áp dụng." if s.get("muse_proxy_pending") else
                                   ("Đã cấu hình proxy có xác thực." if s.get("muse_proxy_auth") else "Chrome Muse sẽ dùng proxy đã cấu hình.")
                                   if s.get("muse_proxy_active") else "Đang dùng kết nối hệ thống.")
+        self.startup_limit_check.setChecked(s.get("startup_limit_check", True) is not False)
         engine = s.get("engine") or {}
         self.folder.setText(engine.get("output_folder") or "Chưa chọn thư mục lưu")
         hw = engine.get("hardware") or {}

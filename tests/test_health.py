@@ -310,6 +310,7 @@ class HealthHTTPTests(unittest.TestCase):
         health = type("H", (), {
             "request": lambda h, ids: self.requests.append(ids) or {"queued": len(ids), "busy": []},
             "check_all": lambda h: {"queued": 2, "busy": []},
+            "check_daily_limits_on_startup": lambda h, force=False: {"enabled": True, "released": 1, "queued": 2, "busy": []},
             "set_parallel": lambda h, n: HealthMonitor.set_parallel(h, n),
         })()
         engine = type("E", (), {"snapshot": lambda self: {}, "changed": threading.Event(), "health": health})()
@@ -342,6 +343,10 @@ class HealthHTTPTests(unittest.TestCase):
         self.assertEqual(self.post("/api/accounts/check-all", {"parallel": 9})[0], 400)
         self.assertEqual(self.post("/api/accounts/check-all", {"parallel": 3})[0], 400)
         self.assertEqual(self.post("/api/accounts/check-all", {"parallel": 2})[0], 200)
+        self.assertEqual(self.post("/api/accounts/check-limits", {}),
+                         (200, {"ok": True, "enabled": True, "released": 1, "queued": 2, "busy": []}))
+        self.assertEqual(self.post("/api/settings/startup-limit-check", {"enabled": False}), (200, {"ok": True}))
+        self.assertFalse(self.store.setting("startup_limit_check"))
 
     def test_state_exposes_health_but_no_secrets(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
@@ -349,10 +354,89 @@ class HealthHTTPTests(unittest.TestCase):
         state = json.loads(connection.getresponse().read())
         connection.close()
         account = state["accounts"][0]
-        for field in ("health", "last_checked", "last_error", "jobs_assigned", "jobs_completed", "jobs_failed"):
+        for field in ("health", "last_checked", "last_error", "jobs_assigned", "jobs_completed", "jobs_today", "jobs_failed"):
             self.assertIn(field, account)
+        self.assertTrue(state["startup_limit_check"])
         self.assertNotIn("mailbox", account)
         self.assertFalse({"cookie", "cookies", "otp", "token"} & set(account))
+
+
+class DailyLimitStartupCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.store = Store(self.root / "test.db")
+        self.engine = Engine(self.store, self.root)
+
+    def tearDown(self):
+        self.engine.shutdown()
+        self.engine.close_browsers()
+        self.temp.cleanup()
+
+    def test_quota_reset_parses_relative_24h_and_hours(self):
+        from runner.muse import QUOTA, quota_reset
+        base = 1_700_000_000.0
+        self.assertTrue(QUOTA.search("Bạn đã đạt giới hạn 24h tạo video. Vui lòng thử lại sau 12 giờ."))
+        self.assertAlmostEqual(quota_reset("Thử lại sau 12 giờ", now=base), base + 12 * 3600, delta=2)
+        self.assertAlmostEqual(quota_reset("Daily limit reached, try again in 6 hours", now=base), base + 6 * 3600, delta=2)
+        self.assertAlmostEqual(quota_reset("Bạn đã đạt giới hạn 24h tạo video", now=base), base + 24 * 3600, delta=2)
+
+    def test_check_session_detects_daily_quota_banner(self):
+        class QuotaDriver(Driver):
+            def execute_script(self, script, *args):
+                return "Bạn đã đạt giới hạn tạo video hôm nay. Vui lòng thử lại sau 8 giờ."
+        b = MuseBrowser.__new__(MuseBrowser)
+        b.driver = QuotaDriver(elements=[Element("Nhắn tin")])
+        health, msg = b.check_session(timeout=0)
+        self.assertEqual(health, "QUOTA_LIMITED")
+        self.assertIn("hết hạn mức", msg.lower())
+        self.assertGreater(b._last_quota_until, time.time() + 7 * 3600)
+
+    def test_recover_and_startup_check_release_expired_and_rotate_limited(self):
+        self.store.add_accounts("expired@tuan89.site\nactive_lim@tuan89.site\nbrandnew@tuan89.site", 10)
+        accs = {a["email"]: a["id"] for a in self.store.snapshot()["accounts"]}
+        # Expired 24h limit -> should be unlocked immediately by recover() / startup check
+        with self.store.connect() as db:
+            db.execute("UPDATE accounts SET state='limited', limited_until=?, health='QUOTA_LIMITED' WHERE id=?",
+                       (time.time() - 60, accs["expired@tuan89.site"]))
+        # Active 24h limit still in future + profile dir exists
+        (self.root / "profiles" / accs["active_lim@tuan89.site"]).mkdir(parents=True, exist_ok=True)
+        future_until = time.time() + 10 * 3600
+        self.store.mark_limited(accs["active_lim@tuan89.site"], future_until, "Hết giới hạn 24h")
+
+        # Waiting job on expired -> should stay/replan cleanly; check startup releases expired & skips brandnew
+        world = {"open": 0, "peak": 0, "checked": [], "closed": [], "results": {}}
+        monitor = HealthMonitor(
+            self.engine,
+            factory=lambda profile, dl, **kw: FakeBrowser(world, Path(profile).name),
+            parallel=2,
+            spacing=0.0,
+        )
+        summary = monitor.check_daily_limits_on_startup()
+        self.assertEqual(summary["released"], 1)
+        self.assertEqual(summary["queued"], 2)  # expired + active_lim; brandnew (unlogged) skipped
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (monitor.status()["queued"] or monitor.status()["checking"]):
+            time.sleep(0.02)
+        self.assertNotIn(accs["brandnew@tuan89.site"], world["checked"])
+        # Expired account is now ready/LIVE
+        exp_row = self.store.account(accs["expired@tuan89.site"])
+        self.assertEqual((exp_row["state"], exp_row["health"]), ("ready", "LIVE"))
+        # Active limited account keeps state='limited' even when homepage returned LIVE without banner
+        lim_row = self.store.account(accs["active_lim@tuan89.site"])
+        self.assertEqual(lim_row["state"], "limited")
+        self.assertGreater(lim_row["limited_until"], time.time() + 9 * 3600)
+
+        # Now simulate expired account hitting QUOTA_LIMITED during a check -> rotates waiting jobs away
+        self.store.enqueue(["Prompt test xoay vòng"], 1, uuid.uuid4().hex)
+        world["results"][accs["expired@tuan89.site"]] = ("QUOTA_LIMITED", "Hết lượt hôm nay")
+        self.assertEqual(monitor.check(accs["expired@tuan89.site"]), "QUOTA_LIMITED")
+        exp_after = self.store.account(accs["expired@tuan89.site"])
+        self.assertEqual((exp_after["state"], exp_after["health"]), ("limited", "QUOTA_LIMITED"))
+        self.assertGreater(exp_after["limited_until"], time.time() + 23 * 3600)
+        # Setting startup_limit_check = False disables automatic startup check unless force=True
+        self.store.save_setting("startup_limit_check", False)
+        self.assertEqual(monitor.check_daily_limits_on_startup()["enabled"], False)
 
 
 if __name__ == "__main__":

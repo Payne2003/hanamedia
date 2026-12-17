@@ -186,9 +186,9 @@ REFUSAL = re.compile(r"(không|chưa)\s+(thể\s+)?(tiếp tục\s+)?tạo\s+(đ
 
 
 QUOTA = re.compile(r"hết (?:hạn mức|lượt|tín dụng|credit)|đã dùng hết|đạt (?:tới )?giới hạn|vượt (?:quá )?giới hạn|giới hạn (?:hàng|mỗi) "
-                   r"(?:tuần|ngày|tháng)|hạn mức (?:hàng|mỗi) (?:tuần|ngày)|đã dùng 100|sẽ (?:được )?đặt lại|"
-                   r"reached (?:your|the) (?:\w+ )?limit|usage limit|(?:weekly|daily|monthly) limit|out of credits|"
-                   r"no (?:more )?credits|limit (?:will )?resets?|used 100%|quota", re.IGNORECASE)
+                   r"(?:tuần|ngày|tháng)|giới hạn (?:24\s*(?:h|giờ)|tạo video)|hạn mức (?:hàng|mỗi) (?:tuần|ngày)|đã dùng 100|"
+                   r"sẽ (?:được )?đặt lại|reached (?:your|the) (?:\w+ )?limit|usage limit|(?:weekly|daily|monthly|24[- ]?hour) limit|"
+                   r"video (?:generation|creation) limit|out of credits|no (?:more )?credits|limit (?:will )?resets?|used 100%|quota", re.IGNORECASE)
 SERVER_ERROR = re.compile(r"đã xảy ra lỗi|lỗi không mong muốn|có lỗi xảy ra|đã có lỗi|something went wrong|"
                           r"an unexpected error|error occurred|internal server error|\b50[023]\b|please try again|"
                           r"lỗi nội bộ|lỗi bất ngờ|lỗi (?:từ )?phía máy chủ|trục trặc|gặp sự cố|sự cố tạm thời|"
@@ -223,9 +223,10 @@ MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", 
 
 
 def quota_reset(text, now=None):
-    """Thời điểm hạn mức đặt lại (giây) từ "đặt lại vào 17 tháng 11" / "resets on Nov 17" / "17/11"; 0 nếu không có."""
+    """Thời điểm hạn mức đặt lại (giây) từ ngày cụ thể ('17/11', 'Nov 17') hoặc khoảng chờ ('sau 24 giờ', 'in 12 hours', 'ngày mai'); 0 nếu không có."""
     import datetime
     text = str(text or "").lower()
+    base_ts = float(now if now is not None else time.time())
     day = month = None
     match = re.search(r"(?:đặt lại|reset\w*)[^0-9]{0,40}?(\d{1,2})\s*(?:tháng\s*|/|-)\s*(\d{1,2})", text)
     if match:
@@ -234,16 +235,26 @@ def quota_reset(text, now=None):
         match = re.search(r"reset\w*[^a-z0-9]{0,20}(?:on\s+)?([a-z]{3})[a-z]*\.?\s+(\d{1,2})", text)
         if match and match.group(1) in MONTHS:
             month, day = MONTHS[match.group(1)], int(match.group(2))
-    if not day or not month or not (1 <= month <= 12 and 1 <= day <= 31):
-        return 0.0
-    today = datetime.datetime.fromtimestamp(now or time.time())
-    try:
-        when = datetime.datetime(today.year, month, day)
-        if when < today - datetime.timedelta(days=1):
-            when = datetime.datetime(today.year + 1, month, day)
-    except ValueError:
-        return 0.0
-    return when.timestamp()
+    if day and month and 1 <= month <= 12 and 1 <= day <= 31:
+        today = datetime.datetime.fromtimestamp(base_ts)
+        try:
+            when = datetime.datetime(today.year, month, day)
+            if when < today - datetime.timedelta(days=1):
+                when = datetime.datetime(today.year + 1, month, day)
+            return when.timestamp()
+        except ValueError:
+            return 0.0
+    rel_hours = re.search(r"(?:sau|trong|in|after|wait)\s*(\d{1,3})\s*(?:giờ|tiếng|hours?|hrs?|h\b)", text)
+    if rel_hours:
+        hours = min(168, max(1, int(rel_hours.group(1))))
+        return base_ts + hours * 3600
+    rel_mins = re.search(r"(?:sau|trong|in|after|wait)\s*(\d{1,3})\s*(?:phút|minutes?|mins?)", text)
+    if rel_mins:
+        mins = min(24 * 60, max(1, int(rel_mins.group(1))))
+        return base_ts + mins * 60
+    if re.search(r"\b24\s*(?:h|giờ|hours?)\b|ngày mai|tomorrow|daily limit|giới hạn (?:hàng|mỗi) ngày", text):
+        return base_ts + 24 * 3600
+    return 0.0
 
 
 def reply_problem(text):
@@ -906,10 +917,11 @@ return location.href + '|' + [...document.querySelectorAll('[role="log"] [data-m
         return (host == "muse.ai" or host.endswith(".muse.ai")) and self.composer() is not None
 
     def check_session(self, timeout=45):
-        """Kiểm tra phiên cho Account Health Monitor: chỉ mở trang chủ muse.ai và nhìn trang (không gọi API nội bộ,
-        không gửi prompt, không bấm gì, không tốn credit). Trả về (health, thông báo).
-        LIVE: thấy ô soạn tin. LOGIN_REQUIRED: thấy ô email đăng nhập hoặc yêu cầu xác minh (người dùng tự xử lý).
-        RATE_LIMITED: Muse báo quá nhiều yêu cầu. NETWORK_ERROR: Chrome không tải được trang. UNKNOWN: còn lại."""
+        """Kiểm tra phiên & giới hạn mỗi ngày cho Account Health Monitor: chỉ mở trang chủ muse.ai và nhìn trang
+        (không gọi API nội bộ, không gửi prompt, không bấm gì, không tốn credit). Trả về (health, thông báo).
+        LIVE: thấy ô soạn tin và không có banner hết giới hạn. QUOTA_LIMITED: phiên còn sống nhưng Muse báo hết giới hạn ngày.
+        LOGIN_REQUIRED: thấy ô email đăng nhập hoặc yêu cầu xác minh. RATE_LIMITED: 429. NETWORK_ERROR: lỗi mạng. UNKNOWN: còn lại."""
+        self._last_quota_until = 0.0
         try:
             self.driver.get("https://muse.ai")
         except Exception as error:
@@ -926,6 +938,10 @@ return location.href + '|' + [...document.querySelectorAll('[role="log"] [data-m
                 if url.startswith("chrome-error://"):
                     return "NETWORK_ERROR", "Không tải được muse.ai (lỗi mạng). Chưa đổi trạng thái tài khoản."
                 if self.session_ready():
+                    notice = self.quota_notice()
+                    if notice is not None:
+                        self._last_quota_until = float(getattr(notice, "until", 0.0) or 0.0)
+                        return "QUOTA_LIMITED", str(notice)
                     return "LIVE", ""
                 text = " ".join(e.text for e in self.elements("[role='alert'],[role='status'],h1,h2") if e.is_displayed()).lower()
                 if any(t in text for t in ("too many requests", "rate limit", "quá nhiều yêu cầu", "429")):

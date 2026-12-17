@@ -1,0 +1,84 @@
+"""Ghi chú phát hành & Hướng dẫn nhanh cho popup «Có gì mới» sau mỗi lần cập nhật ứng dụng.
+
+Quy ước cho các bản phát hành sau:
+- Mỗi khi cập nhật tính năng mới, tăng `LATEST_RELEASE_ID` (ví dụ "2026-12-20-ten-tinh-nang")
+  và thêm/cập nhật mục hướng dẫn trong `CURRENT_RELEASE`.
+- Lần đầu mở app sau khi cập nhật, ứng dụng so `whats_new_seen_id` trong Store với `LATEST_RELEASE_ID`:
+  nếu khác nhau sẽ tự bật popup hướng dẫn thao tác từng bước kèm nút mở nhanh đúng trang tính năng.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from .version import APP_VERSION
+
+LATEST_RELEASE_ID = "2026-12-17-v2-bulk-proxy-daily-limits"
+
+CURRENT_RELEASE: dict[str, Any] = {
+    "id": LATEST_RELEASE_ID,
+    "headline": "Có gì mới trong bản cập nhật 2.0",
+    "summary": (
+        "Bản cập nhật mới bổ sung Proxy hàng loạt & Tự xoay Pool, Tự kiểm tra giới hạn Muse mỗi ngày khi mở app, "
+        "cùng các nâng cấp tốc độ xử lý video và AI Agent."
+    ),
+    "items": [
+        {
+            "badge": "Mới",
+            "title": "Nhập Proxy hàng loạt, kiểm tra sống/chết & Tự xoay Proxy Pool",
+            "summary": "Nhập một lần nhiều dòng proxy, chia 1-1 cho dàn nick Muse hoặc bật tự động đổi IP khi proxy gặp lỗi mạng (không cần cài extension VPN vào Chrome).",
+            "steps": [
+                "Vào mục Tài khoản → bấm nút «Proxy hàng loạt» ở thanh công cụ phía trên.",
+                "Dán danh sách nhiều dòng proxy vào ô «Danh sách proxy cần nhập» (IP:port:user:pass, IP:port, http://… hoặc socks5://…) rồi bấm «Nhập hàng loạt».",
+                "Bấm «Kiểm tra sống/chết tất cả» → bấm «Xóa proxy chết» để lọc sạch proxy lỗi.",
+                "Bấm «Chia 1-1 cho tài khoản» (chia đều cố định cho từng nick) hoặc «Đặt sang Tự xoay Pool» (tự chọn proxy sống khác nhau cho từng Chrome và tự đổi khi lỗi mạng).",
+            ],
+            "action_page": "accounts",
+            "action_label": "Mở Tài khoản & Proxy hàng loạt",
+        },
+        {
+            "badge": "Mới",
+            "title": "Tự kiểm tra giới hạn mỗi ngày mỗi khi mở app",
+            "summary": "Mỗi lần mở app, hệ thống tự giải phóng các nick đã hết thời gian nghỉ 24h, kiểm tra nền giới hạn ngày trên Muse và hiện đếm ngược thời gian còn lại.",
+            "steps": [
+                "Mở mục Tài khoản để xem số video đã tạo hôm nay và đồng hồ đếm ngược (ví dụ: «Hết hạn mức · còn 14g 20p»).",
+                "Bấm nút «Kiểm tra giới hạn» bất cứ lúc nào nếu muốn kiểm tra lại toàn bộ dàn tài khoản ngay.",
+                "Có thể bật/tắt tự kiểm tra lúc mở app tại Cài đặt → Tài khoản Muse & Proxy → «Tự kiểm tra giới hạn mỗi ngày khi mở app».",
+            ],
+            "action_page": "accounts",
+            "action_label": "Xem trạng thái tài khoản",
+        },
+        {
+            "badge": "Nâng cấp",
+            "title": "Tối ưu tốc độ phân tích video (PyAV), tải video & AI Agent 2.0",
+            "summary": "Cắt khung hình trong RAM nhanh hơn, tự thử tải lại Muse mỗi 10 giây kèm reload trang, tích hợp MCP + Bộ nhớ Vector giữ đồng nhất nhân vật và lọc ồn thông minh VAD cho AI Voice.",
+            "steps": [
+                "Khi gửi video vào Agent viết kịch bản, app tự tạo file .mcp.json để Claude Code / Codex đọc trực tiếp Character Bible và bộ nhớ prompt.",
+                "Nếu Muse tải video bị đứng, app tự tải lại theo chu kỳ 10 giây (tối đa 12 lần) rồi mới chuyển lượt, không gửi trùng prompt.",
+                "Bấm «Có gì mới & Hướng dẫn» trong Cài đặt → Cập nhật ứng dụng bất cứ lúc nào để xem lại bảng hướng dẫn này.",
+            ],
+            "action_page": "settings",
+            "action_label": "Mở Cài đặt",
+        },
+    ],
+}
+
+
+def whats_new_payload(store, app_version: str = APP_VERSION) -> dict[str, Any]:
+    """Trả dữ liệu popup «Có gì mới» kèm cờ `unseen` cho /api/state."""
+    seen_id = str(store.setting("whats_new_seen_id", "") or "")
+    rel_id = str(CURRENT_RELEASE["id"])
+    return {
+        "id": rel_id,
+        "version": str(app_version or APP_VERSION),
+        "headline": CURRENT_RELEASE["headline"],
+        "summary": CURRENT_RELEASE["summary"],
+        "items": list(CURRENT_RELEASE["items"]),
+        "unseen": seen_id != rel_id,
+    }
+
+
+def mark_whats_new_seen(store, release_id: str = "") -> str:
+    """Đánh dấu người dùng đã xem popup hướng dẫn của bản cập nhật này."""
+    rid = str(release_id or CURRENT_RELEASE["id"]).strip()[:120] or str(CURRENT_RELEASE["id"])
+    store.save_setting("whats_new_seen_id", rid)
+    return rid
