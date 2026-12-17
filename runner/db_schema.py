@@ -19,8 +19,23 @@ def sqlite_transaction(opener):
         db.close()
 
 
+def check_not_newer(db, component, target_version):
+    """Kiểm tra phiên bản schema ở chế độ chỉ đọc trước khi chạy bất kỳ DDL nào."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_versions'").fetchone():
+        return 0
+    row = db.execute("SELECT version FROM schema_versions WHERE component=?", (component,)).fetchone()
+    current = int(row[0]) if row else 0
+    if current > int(target_version):
+        raise RuntimeError(
+            f"CSDL '{component}' có phiên bản {current} mới hơn bản ứng dụng hỗ trợ ({target_version}). "
+            "Không mở để tránh hỏng dữ liệu; hãy cập nhật ứng dụng."
+        )
+    return current
+
+
 def ensure_version(db, component, target_version, note=""):
     """Create `schema_versions` if absent, verify no incompatible downgrade, and record `target_version`."""
+    check_not_newer(db, component, target_version)
     db.execute("""
         CREATE TABLE IF NOT EXISTS schema_versions (
             component TEXT PRIMARY KEY,
@@ -64,10 +79,40 @@ def integrity_check(db, full=False):
     }
 
 
+def _verify_dir_copied(src, dst):
+    """Đảm bảo mọi tệp trong `src` đã có đầy đủ kích thước khớp tại `dst` trước khi xóa `src`."""
+    for item in src.rglob("*"):
+        if item.is_symlink() or item.is_dir():
+            continue
+        rel = item.relative_to(src)
+        copied = dst / rel
+        if not copied.is_file() or copied.stat().st_size != item.stat().st_size:
+            return False
+    return True
+
+
+def _write_json_atomic(path, payload):
+    import json
+    import os
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = path.parent / tmp_name if not os.path.isabs(tmp_name) else type(path)(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, ensure_ascii=False, indent=2))
+            fh.flush()
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def migrate_remove_legacy_features(data_dir, store, key_vault=None):
     """Sao lưu dữ liệu AI Video Editor & Proxy Store cũ rồi dọn cấu hình runtime (idempotent, không ảnh hưởng dữ liệu chính)."""
-    import json
     import shutil
+    import uuid
     from pathlib import Path
 
     if store.setting("content_studio_v5_migrated"):
@@ -81,34 +126,39 @@ def migrate_remove_legacy_features(data_dir, store, key_vault=None):
     if legacy_editor_dir.exists() and legacy_editor_dir.is_dir():
         backup_dir.mkdir(parents=True, exist_ok=True)
         dest = backup_dir / "editor"
+        if dest.exists() and not _verify_dir_copied(legacy_editor_dir, dest):
+            dest = backup_dir / f"editor_{int(time.time())}_{uuid.uuid4().hex[:6]}"
         if not dest.exists():
             shutil.copytree(legacy_editor_dir, dest)
+        if not _verify_dir_copied(legacy_editor_dir, dest):
+            raise OSError(f"Không xác minh được bản sao lưu dữ liệu Editor tại {dest}; giữ nguyên dữ liệu gốc.")
         manifest["backed_up"].append({"type": "directory", "source": str(legacy_editor_dir), "backup": str(dest)})
-        shutil.rmtree(legacy_editor_dir, ignore_errors=True)
+        shutil.rmtree(legacy_editor_dir)
 
     deprecated_settings = {}
     for key in ("proxy_store_url", "editor_workspace_preset", "editor_last_project"):
         val = store.setting(key)
         if val is not None:
             deprecated_settings[key] = val
-            with store.connect() as db:
-                db.execute("DELETE FROM settings WHERE key=?", (key,))
 
     if deprecated_settings:
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        (backup_dir / "deprecated_settings.json").write_text(
-            json.dumps(deprecated_settings, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        manifest["backed_up"].append({"type": "settings", "keys": list(deprecated_settings.keys())})
+        settings_backup = backup_dir / "deprecated_settings.json"
+        if settings_backup.is_file():
+            settings_backup = backup_dir / f"deprecated_settings_{int(time.time())}_{uuid.uuid4().hex[:6]}.json"
+        _write_json_atomic(settings_backup, deprecated_settings)
+        with store.connect() as db:
+            for key in deprecated_settings:
+                db.execute("DELETE FROM settings WHERE key=?", (key,))
+        manifest["backed_up"].append({"type": "settings", "keys": list(deprecated_settings.keys()), "backup": str(settings_backup)})
 
     if key_vault is not None:
         try:
             legacy_ps = key_vault.get("_proxy_store") if hasattr(key_vault, "get") else None
             if legacy_ps is not None:
-                backup_dir.mkdir(parents=True, exist_ok=True)
                 # Chỉ ghi metadata không chứa secret raw khi sao lưu
-                (backup_dir / "proxy_store_vault_keys.json").write_text(
-                    json.dumps({"removed_key": "_proxy_store", "timestamp": time.time()}, indent=2), encoding="utf-8"
+                _write_json_atomic(
+                    backup_dir / "proxy_store_vault_keys.json",
+                    {"removed_key": "_proxy_store", "timestamp": time.time()},
                 )
                 if hasattr(key_vault, "delete"):
                     key_vault.delete("_proxy_store")
@@ -117,10 +167,7 @@ def migrate_remove_legacy_features(data_dir, store, key_vault=None):
             pass
 
     if manifest["backed_up"]:
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        (backup_dir / "manifest.json").write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        _write_json_atomic(backup_dir / "manifest.json", manifest)
 
     store.save_setting("content_studio_v5_migrated", True)
     return {"migrated": True, "backup_dir": str(backup_dir) if manifest["backed_up"] else "", "items": manifest["backed_up"]}

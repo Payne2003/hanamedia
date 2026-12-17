@@ -224,9 +224,13 @@ def upgrade_workflow_skills(workflows, slug: str, stop_event=None) -> int:
             if not any(v.get("version") == cur_ver for v in existing_versions if isinstance(v, dict)):
                 reg.snapshot(skill_id, cur_ver, f"Sao lưu tự động bản {cur_ver} trước khi nâng cấp kết hợp lên v{effective_ver}", "system")
         except Exception:
-            pass
+            # Never mutate live SKILL.md or bump manifest when pre-upgrade snapshot backup fails.
+            continue
 
-        md_changed = _apply_v3_block(skill_md, name, effective_ver, v3_ids)
+        md_changed = _apply_v3_block(skill_md, name, effective_ver, v3_ids) if not has_block else False
+        if not has_block and not md_changed:
+            # Failed to apply managed V3 block (e.g. read-only / over size limit); keep old manifest intact.
+            continue
         manifest_changed = False
         if need_ver_bump or not (folder / mf.MANIFEST).is_file():
             data["version"] = effective_ver
@@ -260,7 +264,10 @@ def upgrade_workflow_skills(workflows, slug: str, stop_event=None) -> int:
 
 
 def sync_v3_skills_to_targets(home: str | Path, sync_targets: list[tuple[str, Path]], stop_event=None) -> dict[str, Any]:
-    """Export all enabled V3.0/V4.0 standalone skills as SKILL.md folders and sync safely to Claude Code & Codex."""
+    """Export all enabled V3.0/V4.0 standalone skills (honoring registry overrides & disabled state) and sync safely."""
+    import shutil
+    from .registry_v3 import SkillRegistryV3
+
     if stop_event is not None and stop_event.is_set():
         return {"skills": 0, "copied": 0, "unchanged": 0, "conflicts": 0}
     base = Path(home)
@@ -268,13 +275,20 @@ def sync_v3_skills_to_targets(home: str | Path, sync_targets: list[tuple[str, Pa
         return {"skills": 0, "copied": 0, "unchanged": 0, "conflicts": 0}
     live_root = base / "skillcenter" / "v3" / "live"
     live_root.mkdir(parents=True, exist_ok=True)
+    reg3 = SkillRegistryV3(lambda: base)
+    with reg3._lock:
+        effective_skills = reg3._all_raw()
     skill_dirs: list[Path] = []
 
-    for sk in builtin_skills_v3():
+    for sid in sorted(effective_skills):
         if stop_event is not None and stop_event.is_set():
             return {"skills": len(skill_dirs), "copied": 0, "unchanged": 0, "conflicts": 0}
-        sid = sk["skill_id"]
+        sk = effective_skills[sid]
         folder = live_root / sid
+        if not sk.get("enabled", True):
+            if folder.is_dir():
+                shutil.rmtree(folder, ignore_errors=True)
+            continue
         folder.mkdir(parents=True, exist_ok=True)
         md_text = render_skill_md(sk)
         md_path = folder / "SKILL.md"

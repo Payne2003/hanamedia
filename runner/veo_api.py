@@ -152,17 +152,20 @@ def download(key, result, path):
                         dl_dir.rmdir()
                     except OSError:
                         pass
+    import uuid as _uuid
+
     data = request('GET', uri, key)
-    tmp = path.with_suffix('.part')
+    tag = _uuid.uuid4().hex[:8]
+    tmp = path.with_name(f'.{path.name}.{tag}.part')
+    candidate = path.with_name(f'.{path.name}.{tag}.download.mp4')
     try:
         tmp.write_bytes(data)
         # valid_mp4 checks the extension as well as the container.
-        candidate = tmp.with_suffix('.download.mp4')
         tmp.replace(candidate)
         if not valid_mp4(candidate):
             raise ValueError('Google API trả về video không hợp lệ.')
         candidate.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
-        path.with_suffix('.download.mp4').unlink(missing_ok=True)
+        candidate.unlink(missing_ok=True)
 

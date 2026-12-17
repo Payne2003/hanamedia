@@ -100,8 +100,23 @@ class Updater:
                       # macOS: chưa có bộ cài tự chạy; bấm cập nhật sẽ mở trang tải file .dmg mới.
                       "manual": sys.platform == "darwin"}
         self.asset = None
+        self.delta_asset = None
         self.log_file = Path(data) / "logs" / "update.log"
         self.check_previous()
+
+    def delta_compat_hash(self):
+        from .delta_updater import runtime_compat_hash
+        return runtime_compat_hash()
+
+    def verify_and_stage_delta(self, zip_path, target_root, expected_sha256="", signature_token=""):
+        from .delta_updater import apply_delta_patch
+        return apply_delta_patch(
+            zip_path,
+            target_root,
+            expected_sha256=expected_sha256,
+            signature_token=signature_token,
+            require_compat=True,
+        )
 
     def log(self, text):
         """Nhật ký cập nhật (data/logs/update.log) để biết bước nào hỏng."""

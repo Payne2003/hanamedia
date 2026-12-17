@@ -76,7 +76,9 @@ def self_check():
         import hanaqt.pages.automation_panel  # noqa: F401
         import app  # noqa: F401
         import httpx  # noqa: F401
-        from runner import automation, characters, engine, gemini_web, muse, playwright_driver, smart_download  # noqa: F401
+        import av  # noqa: F401
+        import pydantic  # noqa: F401
+        from runner import automation, characters, delta_updater, engine, gemini_web, mcp_server, muse, playwright_driver, schemas, semantic_memory, silero_vad, smart_download  # noqa: F401
         import playwright.async_api  # noqa: F401
         pw_drv = automation.ensure_playwright_driver()
         if not pw_drv or not automation.is_playwright_available():
@@ -109,6 +111,16 @@ def main(port=8765):
         from runner.automation.extension_host import run_stdio_native_host
         from runner.paths import data_root
         return run_stdio_native_host(data_root())
+    if "--mcp-server" in sys.argv:
+        from runner.mcp_server import run_stdio_mcp_server
+        from runner.paths import data_root, load_dotenv
+        load_dotenv()
+        target_data = data_root()
+        if "--data-dir" in sys.argv:
+            idx = sys.argv.index("--data-dir")
+            if idx + 1 < len(sys.argv):
+                target_data = sys.argv[idx + 1]
+        return run_stdio_mcp_server(target_data)
     if "--self-check" in sys.argv:
         return self_check()
     if any(flag in sys.argv for flag in PICK_FLAGS):  # hộp chọn thư mục / video / plugin (tiến trình riêng)
@@ -124,8 +136,10 @@ def main(port=8765):
             message(f"Không mở được giao diện {DISPLAY_NAME}:\n{error}\n\n{hint}")
             return 1
     import app
-    from runner.paths import data_root, frozen, import_old_data, resource_root
+    from runner.paths import data_root, frozen, import_old_data, load_dotenv, resource_root
     from runner.version import APP_VERSION
+
+    load_dotenv()
 
     if frozen():
         source = import_old_data(data_root())

@@ -628,6 +628,7 @@ class BatchGenerationOrchestrator:
         t_gen_start = time.perf_counter()
         ext = ".png" if job["kind"] == "image" else ".mp4"
         temp_out = self.downloads.outputs_root / f".api_{jid}{ext}.part"
+        temp_out.parent.mkdir(parents=True, exist_ok=True)
         start_res = provider.start_generation({
             "prompt": job["prompt"],
             "media_type": job["kind"],
@@ -692,20 +693,44 @@ class BatchGenerationOrchestrator:
         t_dl_start = time.perf_counter()
         with self._download_sem:
             self.state_machine.transition(jid, JobState.DOWNLOADING)
+            dest_dir = Path(job["output_dir"]).resolve() if job["output_dir"] else (self.downloads.outputs_root / "video")
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            final_name = f"video_{jid}.mp4"
+            dl_source = ""
+            if isinstance(op_result, dict):
+                samples = ((op_result.get("response") or {}).get("generateVideoResponse") or {}).get("generatedSamples") or []
+                if samples and isinstance(samples[0], dict):
+                    dl_source = str((samples[0].get("video") or {}).get("uri") or "")
+                if not dl_source:
+                    dl_source = str(op_result.get("video_uri") or op_result.get("uri") or "")
+            if not dl_source:
+                dl_source = f"api://{provider.provider_id}/{op_name}"
+            dl_id = self.downloads._create_download_record(
+                job_id=jid,
+                source_url=dl_source,
+                temp_path=temp_out,
+                final_path=dest_dir / final_name,
+            )
             dl_res = provider.download_outputs({"operation_result": op_result}, temp_out)
             if not dl_res.get("ok"):
+                temp_out.unlink(missing_ok=True)
+                self.downloads._update_download_record(
+                    dl_id,
+                    status="failed",
+                    error=dl_res.get("error", "") or "API download failed",
+                )
                 self.state_machine.transition(jid, JobState.DOWNLOAD_FAILED, error_code="DOWNLOAD_FAILED", detail=dl_res.get("error", ""))
-                return dl_res
+                return {**dl_res, "download_id": dl_id}
             self.state_machine.transition(jid, JobState.VALIDATING_MEDIA)
-            dest_dir = Path(job["output_dir"]).resolve() if job["output_dir"] else (self.downloads.outputs_root / "video")
             fin = self.downloads.finalize_from_temp(
                 temp_out,
                 dest_dir,
-                f"video_{jid}.mp4",
+                final_name,
                 media_type="video",
                 job_id=jid,
                 scene_id=job["scene_id"],
                 requested_duration=float((job["settings"] or {}).get("duration") or 0.0),
+                download_id=dl_id,
             )
         dl_ms = round((time.perf_counter() - t_dl_start) * 1000, 2)
         return self._complete_or_fail_download(jid, job, provider.provider_id, "official_api", fin, auto_ms, gen_ms, dl_ms)
@@ -1003,6 +1028,18 @@ class BatchGenerationOrchestrator:
                 "SELECT download_id FROM automation_downloads WHERE job_id=? ORDER BY created_at DESC LIMIT 1",
                 (job_id,),
             ).fetchone()
+
+        if fetcher is None and job.get("resolved_engine") == "official_api" and job.get("provider_job_id"):
+            provider = self.providers.get(job["provider"])
+            op_name = job["provider_job_id"]
+
+            def _api_retry_fetcher(tmp_part: Path) -> dict[str, Any]:
+                st = provider.get_generation_status({"operation_name": op_name})
+                if not st.get("ok") or st.get("status") != "output_ready":
+                    return {"ok": False, "error": st.get("error") or "Google API operation chưa sẵn sàng."}
+                return provider.download_outputs({"operation_result": st.get("operation_result")}, tmp_part)
+
+            fetcher = _api_retry_fetcher
 
         if dl_row:
             fin = self.downloads.retry_download(

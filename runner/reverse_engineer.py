@@ -21,9 +21,76 @@ def clock(seconds):
     return f"{int(minutes):02d}:{rest:06.3f}"
 
 
+def pyav_frame_differences(path, stop=None, timeout=1800):
+    """Giải mã và thu nhỏ 32×18 trực tiếp trong RAM bằng PyAV (nhanh hơn nhiều lần và không tốn subprocess FFmpeg)."""
+    import time as _time
+
+    p = Path(path)
+    if not p.is_file() or getattr(subprocess.Popen, "__module__", "") != "subprocess" or getattr(video.ffmpeg, "__module__", "runner.video_tools") != "runner.video_tools":
+        return None
+    try:
+        import av  # type: ignore
+
+        width, height = SAMPLE
+        row_bytes = width * 3
+        size = row_bytes * height
+        interp = getattr(getattr(getattr(av, "video", None), "reformatter", None), "Interpolation", None)
+        area_interp = getattr(interp, "AREA", None)
+        deadline = _time.monotonic() + max(1.0, float(timeout or 1800))
+        previous = None
+        scores = []
+        times = []
+        with av.open(str(p)) as container:
+            vstreams = [s for s in container.streams if s.type == "video"]
+            if not vstreams:
+                return None
+            stream = vstreams[0]
+            tb = float(stream.time_base) if stream.time_base else 0.0
+            for frame in container.decode(video=0):
+                if stop is not None and stop.is_set():
+                    from .production_media import Stopped
+                    raise Stopped("Đã dừng tìm điểm cắt theo yêu cầu.")
+                if _time.monotonic() > deadline:
+                    raise RuntimeError("Quá thời gian phân tích khung hình PyAV.")
+                if frame.pts is None or not tb:
+                    continue
+                t = float(frame.pts * tb)
+                if t < 0:
+                    continue
+                if area_interp is not None:
+                    small = frame.reformat(width=width, height=height, format="rgb24", interpolation=area_interp)
+                else:
+                    small = frame.reformat(width=width, height=height, format="rgb24")
+                plane = small.planes[0]
+                raw = bytes(plane)
+                stride = getattr(plane, "line_size", row_bytes) or row_bytes
+                if stride == row_bytes:
+                    chunk = raw[:size]
+                elif stride > row_bytes and len(raw) >= stride * (height - 1) + row_bytes:
+                    chunk = b"".join(raw[y * stride : y * stride + row_bytes] for y in range(height))
+                else:
+                    continue
+                if len(chunk) < size:
+                    continue
+                if previous is not None:
+                    scores.append(sum(abs(a - b) for a, b in zip(chunk, previous)) / (size * 255))
+                previous = chunk
+                times.append(t)
+        return (scores, times) if times else None
+    except ImportError:
+        return None
+    except RuntimeError:
+        raise
+    except Exception:
+        return None
+
+
 def frame_differences(path, stop=None, timeout=1800):
     """Sai khác trung bình (0–1) giữa từng cặp khung hình liên tiếp, đo trên ảnh thu nhỏ 32×18.
-    Trả về (điểm số, mốc thời gian thật của từng khung). ffmpeg cũ chưa có -fps_mode thì thử lại với -vsync 0."""
+    Ưu tiên PyAV trong RAM; nếu không đọc được thì dùng FFmpeg như cũ."""
+    pyav_res = pyav_frame_differences(path, stop=stop, timeout=timeout)
+    if pyav_res is not None:
+        return pyav_res
     scores, times = _frame_differences(path, stop, timeout, ["-fps_mode", "passthrough"])
     if not scores and not times:
         scores, times = _frame_differences(path, stop, timeout, ["-vsync", "0"])

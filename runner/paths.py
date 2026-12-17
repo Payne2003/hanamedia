@@ -122,15 +122,25 @@ def import_old_data(target, candidates=None, lock_factory=None):
                         src_lock.close()
                         src_lock = None
                 staged_db = staging / "studio.sqlite3"
-                if not staged_db.is_file() or not _verify_sqlite(staged_db):
+                if not staged_db.is_file():
+                    continue
+                consolidated_db = staging / "studio.consolidated.sqlite3"
+                src_conn = sqlite3.connect(str(staged_db), timeout=10)
+                dst_conn = sqlite3.connect(str(consolidated_db), timeout=10)
+                try:
+                    src_conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+                    src_conn.close()
+                if not consolidated_db.is_file() or not _verify_sqlite(consolidated_db):
                     continue
                 shutil.copytree(
                     staging,
                     target,
                     dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("studio.sqlite3", "studio.sqlite3-*"),
+                    ignore=shutil.ignore_patterns("studio.sqlite3", "studio.sqlite3-*", "studio.consolidated.sqlite3"),
                 )
-                os.replace(staged_db, target / "studio.sqlite3")
+                os.replace(consolidated_db, target / "studio.sqlite3")
                 (target / "imported-from.txt").write_text(str(source), encoding="utf-8")
                 return source
             except (OSError, sqlite3.DatabaseError):
@@ -150,3 +160,47 @@ def import_old_data(target, candidates=None, lock_factory=None):
             if not had_target_lock:
                 target_lock_path.unlink(missing_ok=True)
     return None
+
+
+def load_dotenv(env_file=None) -> Path | None:
+    """Nạp biến môi trường từ file .env cạnh mã nguồn / file .exe mà không ghi đè biến đã đặt sẵn."""
+    candidates: list[Path] = []
+    if env_file is not None:
+        candidates.append(Path(env_file).expanduser())
+    else:
+        root_dir = resource_root()
+        if frozen():
+            candidates.append(Path(sys.executable).resolve().parent / ".env")
+        candidates.append(root_dir / ".env")
+        cwd_env = Path.cwd() / ".env"
+        if cwd_env not in candidates:
+            candidates.append(cwd_env)
+
+    for path in candidates:
+        try:
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8-sig")
+        except OSError:
+            continue
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            if not key or not key.replace("_", "").isalnum():
+                continue
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            elif " #" in val:
+                val = val.split(" #", 1)[0].rstrip()
+            os.environ.setdefault(key, val)
+        return path
+    return None
+

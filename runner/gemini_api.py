@@ -82,7 +82,7 @@ def http(method, url, key="", payload=None, data=None, headers=None, timeout=600
         reason = getattr(error, "reason", None)
         if isinstance(error, (TimeoutError, socket.timeout)) or isinstance(reason, (TimeoutError, socket.timeout)):
             # Google không trả lời trong thời gian cho phép: coi như quá tải để thử lại / đổi model, không dừng hẳn.
-            raise HTTPFailure(504, "Google không trả lời kịp") from None
+            raise HTTPFailure(504, "Google không trả lời kịp", client_timeout=True) from None
         if isinstance(error, (ConnectionResetError, http.client.RemoteDisconnected, http.client.IncompleteRead)) or \
                 isinstance(reason, ConnectionResetError):
             raise HTTPFailure(503, "kết nối bị ngắt giữa chừng") from None
@@ -109,8 +109,9 @@ class HTTPFailure(GeminiAPIError):
                 502: "Máy chủ Gemini lỗi tạm thời (502)", 503: "Gemini đang quá tải (503)",
                 504: "Gemini xử lý quá lâu, hết thời gian (504)"}
 
-    def __init__(self, code, detail="", details=()):
+    def __init__(self, code, detail="", details=(), client_timeout=False):
         self.code, self.detail = code, str(detail or "")[:300]
+        self.client_timeout = bool(client_timeout)
         # Google ghi loại hạn mức (theo phút / theo ngày) và thời gian nên đợi trong phần details.
         blob = json.dumps(details, ensure_ascii=False)[:4000] + " " + str(detail or "")
         delay = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', blob) or re.search(r"retry in (\d+(?:\.\d+)?)\s*s", blob, re.I)
@@ -300,7 +301,7 @@ class GeminiAPISession:
 
     def generate(self, contents, status, stop, timeout):
         url = f"{BASE}/v1beta/models/{quote(self.model, safe='')}:generateContent"
-        thinking, attempt, overloaded = True, 0, 0
+        thinking, attempt, overloaded, media_res_stripped = True, 0, 0, False
         if model_busy(self.model):
             fallback = self.overload_model()
             if fallback:
@@ -320,14 +321,19 @@ class GeminiAPISession:
                     thinking = False  # model không hỗ trợ cấp độ tư duy: hỏi lại không kèm (yêu cầu trước bị từ chối)
                     status("Model này không chỉnh được cấp độ tư duy · dùng mặc định của model")
                     continue
-                if error.code == 400 and re.search(r"media.?resolution", error.detail, re.IGNORECASE):
-                    # Model không nhận chế độ độ phân giải thấp theo từng phần: gửi lại với độ phân giải mặc định.
+                if error.code == 400 and not media_res_stripped and re.search(r"media.?resolution", error.detail, re.IGNORECASE):
+                    # Model không nhận chế độ độ phân giải thấp theo từng phần: gỡ tối đa 1 lần rồi gửi lại.
                     self.low_res = False
+                    media_res_stripped = True
+                    removed = False
                     for turn in contents:
                         for part in turn.get("parts") or []:
-                            part.pop("mediaResolution", None)
-                    status("Model này không nhận chế độ video độ phân giải thấp · dùng mặc định")
-                    continue
+                            if "mediaResolution" in part:
+                                part.pop("mediaResolution", None)
+                                removed = True
+                    if removed:
+                        status("Model này không nhận chế độ video độ phân giải thấp · dùng mặc định")
+                        continue
                 if error.code == 400 and self.max_output > 8192 and re.search(r"max.?output|token", error.detail, re.IGNORECASE):
                     self.max_output = 8192  # model giới hạn độ dài trả lời thấp hơn: hỏi lại với giới hạn của model
                     continue
@@ -351,7 +357,11 @@ class GeminiAPISession:
                         url = f"{BASE}/v1beta/models/{quote(self.model, safe='')}:generateContent"
                         pace = "gemini:" + hashlib.sha256(self.key.encode()).hexdigest()[:12] + ":" + self.model
                         continue
-                if error.code in (500, 502, 503, 504) and not error.quota:
+                if error.code == 504 and not getattr(error, "client_timeout", False):
+                    raise GeminiAPIError(
+                        f"{error} Google AI Studio hết thời gian chờ (HTTP 504) sau khi đã gửi yêu cầu — không tự gửi lại để tránh trùng chi phí."
+                    ) from None
+                if error.code in (500, 502, 503) and not error.quota:
                     # Google quá tải (không phải do mình gửi nhiều): không bắt mọi yêu cầu khác cùng đợi.
                     if error.code == 503:
                         # 503 "high demand" = model đang quá đông: thử lại chính nó vài giây sau hầu như vô ích. Ghi nhớ
@@ -378,7 +388,7 @@ class GeminiAPISession:
                         url = f"{BASE}/v1beta/models/{quote(self.model, safe='')}:generateContent"
                         pace = "gemini:" + hashlib.sha256(self.key.encode()).hexdigest()[:12] + ":" + self.model
                         continue
-                    if error.code in (500, 502, 503, 504):
+                    if error.code in (500, 502, 503):
                         # Mọi model đã thử đều quá tải: lỗi phía Google, không phải do tool hay API key.
                         rounds = len(BUSY_WAIT) if self.busy_rounds is None else self.busy_rounds
                         if attempt < rounds:

@@ -19,8 +19,42 @@ SHOWINFO = re.compile(r"\bn:\s*(\d+)\b.*?\bpts_time:\s*(-?[\d.]+)")
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def _frame_pts_pyav(path, stop=None):
+    """Đọc mốc pts_time trực tiếp trong RAM bằng PyAV (tránh spawn subprocess FFmpeg)."""
+    p = Path(path)
+    if not p.is_file() or getattr(subprocess.Popen, "__module__", "") != "subprocess" or getattr(video.ffmpeg, "__module__", "runner.video_tools") != "runner.video_tools":
+        return None
+    try:
+        import av  # type: ignore
+
+        times = []
+        with av.open(str(p)) as container:
+            vstreams = [s for s in container.streams if s.type == "video"]
+            if not vstreams:
+                return None
+            stream = vstreams[0]
+            tb = float(stream.time_base) if stream.time_base else 0.0
+            if not tb:
+                return None
+            for frame in container.decode(video=0):
+                if stop is not None and stop.is_set():
+                    raise RuntimeError("Đã dừng.")
+                if frame.pts is not None:
+                    t = float(frame.pts * tb)
+                    if t >= 0:
+                        times.append(t)
+        return sorted(times) if times else None
+    except RuntimeError:
+        raise
+    except Exception:
+        return None
+
+
 def frame_pts(path, stop=None, timeout=1800):
     """Danh sách mốc thời gian (giây) của mọi khung hình, theo thứ tự hiển thị. [] nếu không đọc được."""
+    pyav_times = _frame_pts_pyav(path, stop=stop)
+    if pyav_times is not None:
+        return pyav_times
     process = subprocess.Popen([video.ffmpeg(), "-hide_banner", "-nostats", "-v", "info", "-i", str(path), "-map", "0:v:0",
                                 "-vf", "scale=16:16,showinfo", "-f", "null", "-"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, creationflags=FLAGS)
@@ -86,10 +120,77 @@ def pick_range(times, start, end, low, high, limit):
     return [inside[round(i * (len(inside) - 1) / (limit - 1))] for i in range(limit)]
 
 
+def _extract_pyav(path, moment, target, width=256, height=144, crop=None, quality=4, fit="pad"):
+    """Trích 1 khung hình tại `moment` bằng PyAV trong RAM (tua gần keyframe rồi tới pts >= moment - EPS)."""
+    p = Path(path)
+    if not p.is_file() or getattr(video.run, "__module__", "runner.video_tools") != "runner.video_tools":
+        return None
+    try:
+        import av  # type: ignore
+        from PIL import Image, ImageOps
+    except ImportError:
+        return None
+    try:
+        target = Path(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with av.open(str(p)) as container:
+            vstreams = [s for s in container.streams if s.type == "video"]
+            if not vstreams:
+                return None
+            stream = vstreams[0]
+            tb = float(stream.time_base) if stream.time_base else 0.0
+            if not tb:
+                return None
+            seek_sec = max(0.0, float(moment) - EPS)
+            container.seek(int(seek_sec / tb), backward=True, any_frame=False, stream=stream)
+            chosen_img = None
+            chosen_pts = None
+            for frame in container.decode(video=0):
+                if frame.pts is None:
+                    continue
+                t = float(frame.pts * tb)
+                chosen_img = frame.to_image()
+                chosen_pts = t
+                if t >= seek_sec - EPS:
+                    break
+            if chosen_img is None:
+                return None
+        if crop:
+            cx, cy, cw, ch = crop
+            iw, ih = chosen_img.size
+            box = (
+                max(0, int(round(iw * cx))),
+                max(0, int(round(ih * cy))),
+                min(iw, int(round(iw * (cx + cw)))),
+                min(ih, int(round(ih * (cy + ch)))),
+            )
+            if box[2] > box[0] and box[3] > box[1]:
+                chosen_img = chosen_img.crop(box)
+        if fit == "width":
+            nw = int(width)
+            nh = max(2, int(round(chosen_img.height * (nw / max(1, chosen_img.width)))) & ~1)
+            chosen_img = chosen_img.resize((nw, nh), Image.Resampling.LANCZOS)
+        else:
+            chosen_img = ImageOps.pad(
+                chosen_img.convert("RGB"),
+                (int(width), int(height)),
+                method=Image.Resampling.LANCZOS,
+                color=(0, 0, 0),
+            )
+        jpeg_q = max(40, min(95, 100 - int(quality) * 4))
+        chosen_img.convert("RGB").save(target, format="JPEG", quality=jpeg_q)
+        return float(chosen_pts) if chosen_pts is not None else float(moment)
+    except Exception:
+        return None
+
+
 def extract(path, moment, target, width=256, height=144, crop=None, quality=4, fit="pad"):
     """Trích đúng khung hình tại mốc `moment` (giây). Trả về mốc thật của ảnh (đọc từ showinfo) hoặc None nếu không trích được.
     fit="pad": nền đen cho đủ width×height (ô lát tờ ảnh); fit="width": giữ tỉ lệ, chỉ ép chiều rộng (ảnh xem kỹ).
     crop=(x, y, w, h) tỉ lệ 0–1 của khung gốc: phóng to vùng nghi vấn (điểm tiếp xúc)."""
+    pyav_pts = _extract_pyav(path, moment, target, width=width, height=height, crop=crop, quality=quality, fit=fit)
+    if pyav_pts is not None and Path(target).is_file() and Path(target).stat().st_size > 0:
+        return pyav_pts
     target = Path(target)
     filters = []
     if crop:

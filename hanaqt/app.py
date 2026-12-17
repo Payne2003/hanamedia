@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, 
 from runner.paths import DISPLAY_NAME
 
 from . import icons, theme
-from .api import ApiClient, run_async
+from .api import ApiClient, EventStreamClient, run_async
 from .i18n import i18n, tr
 from .settings_store import prefs
 from .widgets import Pill, Toast, button, set_icon, set_theme, themed
@@ -182,6 +182,11 @@ class MainWindow(QMainWindow):
         self.timer.start()
         self.feature_timer = QTimer(self, interval=30000, timeout=self.load_features)
         self.feature_timer.start()
+        self._event_debounce = QTimer(self, singleShot=True, interval=150, timeout=self.refresh)
+        self.events = EventStreamClient(self.api, self)
+        self.events.eventReceived.connect(lambda _t, _d: self._event_debounce.start())
+        self.events.connectedChanged.connect(lambda ok: self.timer.setInterval(8000 if ok else 2000))
+        self.events.start()
         self.refresh()
         self.load_features()
 
@@ -595,6 +600,8 @@ class MainWindow(QMainWindow):
         if (self.state or {}).get("update", {}).get("phase") == "installing":
             self.timer.stop()
             self.feature_timer.stop()
+            if hasattr(self, "events"):
+                self.events.stop()
             event.accept()
             return
         running = sum((self.state or {}).get("totals", {}).get(k, 0) for k in ("running",))
@@ -604,6 +611,8 @@ class MainWindow(QMainWindow):
             return
         self.timer.stop()
         self.feature_timer.stop()
+        if hasattr(self, "events"):
+            self.events.stop()
         if self.current is not None:
             try:
                 self.current.on_hide()

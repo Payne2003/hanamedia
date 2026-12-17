@@ -1,5 +1,5 @@
 # Build HANA MEDIA cho Windows (.exe) và macOS (.dmg) mỗi lần cập nhật main (tải ở tab Actions → Artifacts).
-# Mỗi lần cập nhật main: tự đánh số phiên bản 1.1.<số lần build> và đăng bộ cài lên mục Releases;
+# Mỗi lần cập nhật main: tự đánh số phiên bản 2.0.<số lần build> và đăng bộ cài lên mục Releases;
 # app đã cài thấy "Có bản mới" và tự cập nhật từ đó (runner/updater.py). Đẩy tag v* thì dùng đúng số của tag.
 name: Windows app
 # (Cùng workflow có job macOS: cùng số phiên bản, file .dmg đăng chung Release với bộ cài Windows.)
@@ -62,7 +62,7 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          if ("${{ github.ref }}".StartsWith("refs/tags/v")) { $v = "${{ github.ref_name }}".TrimStart("v") } else { $v = "1.1.${{ github.run_number }}" }
+          if ("${{ github.ref }}".StartsWith("refs/tags/v")) { $v = "${{ github.ref_name }}".TrimStart("v") } else { $v = "2.0.${{ github.run_number }}" }
           $file = "runner/version.py"
           $text = (Get-Content $file -Raw -Encoding utf8) -replace 'APP_VERSION = "[^"]*"', "APP_VERSION = `"$v`""
           [IO.File]::WriteAllText((Resolve-Path $file), $text, (New-Object Text.UTF8Encoding $false))
@@ -163,7 +163,7 @@ jobs:
       - name: Đặt số phiên bản
         id: version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="1.1.${{ github.run_number }}"; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="2.0.${{ github.run_number }}"; fi
           python - "$v" <<'PY'
           import re, sys
           from pathlib import Path
