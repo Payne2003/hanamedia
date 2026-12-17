@@ -170,9 +170,17 @@ class SettingsPage(Page):
         self.update_install = button("Cập nhật ngay", primary=True, icon="download", slot=self.window.install_update)
         self.whats_new_btn = button("Có gì mới & Hướng dẫn", icon="sparkles",
                                     slot=lambda: self.window.open_whats_new(force=True))
+        self.niche_guide_btn = button("Hướng dẫn làm video đa ngách", icon="list",
+                                      slot=lambda: self.window.open_niche_guide(force=True))
+        self.niche_guide_startup = Switch(checked=True)
+        self.niche_guide_startup.clicked.connect(
+            lambda on: self.post("/api/settings/niche-guide", {"show_on_startup": on},
+                                 ok_message="Đã lưu cài đặt hiện hướng dẫn đa ngách khi mở app."))
         bl.addWidget(self.update_check)
         bl.addWidget(self.update_install)
-        bl.addWidget(self.whats_new_btn)
+        bl.addWidget(row(self.niche_guide_btn, self.whats_new_btn))
+        bl.addWidget(row(label("Hiện hướng dẫn đa ngách mỗi khi mở app", wrap=False), None,
+                         self.niche_guide_startup, stretch_end=False))
         bl.addStretch(1)
         grid.addWidget(box, 2, 0)
 
@@ -309,6 +317,7 @@ class SettingsPage(Page):
                                   ("Đã cấu hình proxy có xác thực." if s.get("muse_proxy_auth") else "Chrome Muse sẽ dùng proxy đã cấu hình.")
                                   if s.get("muse_proxy_active") else "Đang dùng kết nối hệ thống.")
         self.startup_limit_check.setChecked(s.get("startup_limit_check", True) is not False)
+        self.niche_guide_startup.setChecked((s.get("niche_guide") or {}).get("show_on_startup", True) is not False)
         engine = s.get("engine") or {}
         self.folder.setText(engine.get("output_folder") or "Chưa chọn thư mục lưu")
         hw = engine.get("hardware") or {}
