@@ -492,6 +492,11 @@ class MultiNicheGuideTests(unittest.TestCase):
         raw_dump = json.dumps(NICHE_GUIDES, ensure_ascii=False)
         self.assertNotIn("85.195.81.167", raw_dump)
         self.assertNotIn("toan59.site", raw_dump)
+        # Proxy setup must point to Tài khoản Muse -> Proxy hàng loạt -> Tự xoay Pool (not Cài đặt)
+        self.assertIn("Proxy hàng loạt", raw_dump)
+        self.assertIn("Tự xoay Pool", raw_dump)
+        self.assertNotIn("Lưu proxy", raw_dump)
+        self.assertNotIn("Mở Cài đặt (Proxy)", raw_dump)
 
         updated = save_niche_guide_pref(store, show_on_startup=False, last_niche="shorts-reels")
         self.assertFalse(updated["show_on_startup"])
