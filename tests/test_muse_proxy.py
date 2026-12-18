@@ -265,4 +265,99 @@ class PerAccountMuseProxyTests(unittest.TestCase):
                     server.shutdown()
                     backend.stop_runner(server, engine, instance, wait=5)
 
+    def test_bulk_proxy_list_edit_delete_and_dialog_display(self):
+        import json
+        import os
+        import threading
+        import time
+        import urllib.request
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        import app as backend
+        from hanaqt.api import ApiClient
+        from hanaqt.app import MainWindow
+        from hanaqt.pages.accounts import BulkProxyDialog
+        from runner import paths
+
+        with tempfile.TemporaryDirectory() as root:
+            srv_dir = Path(root) / 'srv'
+            with patch.object(backend, 'DATA', srv_dir), patch.object(paths, 'data_root', return_value=srv_dir):
+                server, engine, instance = backend.start_runner(0)
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    def req(method, path, body=None):
+                        headers = {'Origin': server.origin, 'X-Runner-Key': server.secret}
+                        data = None
+                        if body is not None:
+                            data = json.dumps(body).encode('utf-8')
+                            headers['Content-Type'] = 'application/json'
+                        r = urllib.request.Request(server.origin + path, data=data, headers=headers, method=method)
+                        with urllib.request.urlopen(r, timeout=5) as resp:
+                            return json.loads(resp.read().decode('utf-8'))
+
+                    imp = req('POST', '/api/proxies/bulk-import', {
+                        'text': '10.9.0.1:8080:u1:p1\n10.9.0.2:8080:u2:p2\n10.9.0.3:3128\n',
+                        'prefix': 'PoolVN',
+                    })
+                    self.assertEqual(imp['added_count'], 3)
+
+                    # Both /api/proxies and backward-compatible alias /api/proxy/profiles must list all 3 proxies
+                    lst = req('GET', '/api/proxies')
+                    lst_alias = req('GET', '/api/proxy/profiles')
+                    self.assertEqual(len(lst['items']), 3)
+                    self.assertEqual(len(lst_alias['items']), 3)
+
+                    # Edit proxy name and endpoint
+                    first_id = lst['items'][0]['id']
+                    saved = req('POST', '/api/proxies/save', {
+                        'id': first_id,
+                        'name': 'PoolVN Da Sua',
+                        'proxy': '10.9.0.99:8080:newu:newp',
+                    })
+                    self.assertTrue(saved['ok'])
+                    lst2 = req('GET', '/api/proxies')['items']
+                    edited = next(i for i in lst2 if i['id'] == first_id)
+                    self.assertEqual(edited['name'], 'PoolVN Da Sua')
+                    self.assertEqual(edited['endpoint'], 'http://10.9.0.99:8080')
+
+                    # Verify BulkProxyDialog populates its table from live backend
+                    qt_app = QApplication.instance() or QApplication([])
+                    assert qt_app is not None
+                    win = MainWindow(ApiClient(server.origin))
+                    try:
+                        acc_page = win.pages['accounts']
+                        dlg = BulkProxyDialog(acc_page)
+                        try:
+                            deadline = time.time() + 5.0
+                            while dlg.table.rowCount() < 3 and time.time() < deadline:
+                                qt_app.processEvents()
+                                time.sleep(0.05)
+                            self.assertEqual(dlg.table.rowCount(), 3)
+                            self.assertEqual(dlg.table.item(0, 0).text(), 'PoolVN Da Sua')
+                            self.assertIn('Tổng 3 proxy', dlg.summary.text())
+                        finally:
+                            dlg.close()
+                    finally:
+                        win.timer.stop()
+                        win.feature_timer.stop()
+                        if hasattr(win, 'events'):
+                            win.events.stop()
+                        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+                            win.close()
+                        win.deleteLater()
+
+                    # Delete one proxy then delete all remaining
+                    d1 = req('POST', '/api/proxies/delete', {'id': first_id})
+                    self.assertTrue(d1['ok'])
+                    self.assertEqual(len(req('GET', '/api/proxies')['items']), 2)
+
+                    da = req('POST', '/api/proxies/delete-all', {})
+                    self.assertTrue(da['ok'])
+                    self.assertEqual(da['deleted'], 2)
+                    self.assertEqual(len(req('GET', '/api/proxies')['items']), 0)
+                finally:
+                    server.shutdown()
+                    backend.stop_runner(server, engine, instance, wait=5)
+
+
 

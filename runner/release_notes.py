@@ -12,17 +12,29 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-18-v2-video-style-remake"
+LATEST_RELEASE_ID = "2026-12-18-v2-proxy-list-edit-delete"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
     "headline": "Có gì mới trong bản cập nhật 2.0",
     "summary": (
-        "Bản cập nhật mới tích hợp nối skill video-style-remake trực tiếp vào HanaMedia (chọn 5 đầu vào, "
-        "cắt nối theo nhịp video mẫu, vẽ chữ/nhãn/CTA HTML trong suốt bằng Playwright, trộn thoại + nhạc -14 LUFS, "
-        "dừng xem ảnh duyệt trước khi xuất Final _v01.mp4)."
+        "Sửa lỗi không hiển thị danh sách Proxy sau khi tải lên, bổ sung nút Sửa / Xóa từng proxy, "
+        "Xóa tất cả và Tải danh sách từ file .txt; cùng tích hợp video-style-remake & Hướng dẫn đa ngách."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "Hiển thị đầy đủ danh sách Proxy · Sửa, Xóa từng dòng & Tải từ file .txt",
+            "summary": "Khắc phục triệt để lỗi tải danh sách proxy lên không hiện bảng trong mục Proxy hàng loạt; bổ sung nút «Sửa» (hoặc bấm đúp dòng) để đổi tên/địa chỉ proxy, «Xóa», «Xóa tất cả» và «Tải từ file .txt».",
+            "steps": [
+                "Vào mục «Tài khoản Muse» → bấm nút «Proxy hàng loạt».",
+                "Dán danh sách hoặc bấm «Tải từ file .txt» → bấm «Nhập hàng loạt»: danh sách proxy sẽ hiện ngay ở bảng bên dưới.",
+                "Bấm «Sửa» (hoặc bấm đúp vào dòng) để sửa tên/địa chỉ proxy, bấm «Kiểm» để test từng cái, «Xóa» từng dòng hoặc «Xóa proxy chết» / «Xóa tất cả».",
+                "Bấm «Đặt sang Tự xoay Pool» để dàn nick Muse tự xoay vòng các proxy sống.",
+            ],
+            "action_page": "accounts",
+            "action_label": "Mở Tài khoản Muse · Proxy hàng loạt",
+        },
         {
             "badge": "Mới",
             "title": "Nối skill video-style-remake với HanaMedia (5 đầu vào · Duyệt ảnh · -14 LUFS)",

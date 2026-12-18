@@ -4,11 +4,12 @@ Bản Qt quản lý danh sách tài khoản: thêm, bật/tắt, credit, chế �
 Đăng nhập: mở Chrome riêng của tài khoản (có cửa sổ), điền email rồi NGƯỜI DÙNG tự nhập mã OTP trên Muse.
 Không có đăng nhập hàng loạt, không lưu mật khẩu / OTP trong app.
 """
+from pathlib import Path
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLineEdit,
-                               QPlainTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout,
+                               QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget)
 
 from .. import icons
 from ..api import run_async
@@ -337,27 +338,32 @@ class BulkProxyDialog(QDialog):
             "accent", "shield",
         ))
 
+        self.setMinimumWidth(860)
+        self.resize(900, 660)
         self.prefix = QLineEdit("Proxy")
         self.prefix.setFixedWidth(160)
         self.prefix.setPlaceholderText("Tiền tố tên (vd: VN, US)")
         self.bulk_text = QPlainTextEdit()
         self.bulk_text.setPlaceholderText("Ví dụ:\n45.10.20.30:8080:user1:pass1\n45.10.20.31:8080:user2:pass2\nVN #03 | 103.1.2.3:3128:u3:p3")
-        self.bulk_text.setFixedHeight(110)
+        self.bulk_text.setFixedHeight(105)
         lay.addWidget(row(label("Danh sách proxy cần nhập", "fieldLabel"), None,
                           label("Nhãn tên:", "small"), self.prefix, stretch_end=False))
         lay.addWidget(self.bulk_text)
         lay.addWidget(row(
             button("Nhập hàng loạt", primary=True, icon="plus", slot=self.import_bulk),
+            button("Tải từ file .txt", icon="upload", slot=self.load_from_file),
             button("Kiểm tra sống/chết tất cả", icon="refresh", slot=self.check_all),
             button("Xóa proxy chết", danger=True, icon="trash", slot=self.delete_failed),
+            button("Xóa tất cả", danger=True, icon="trash", slot=self.delete_all),
             None, stretch_end=False,
         ))
 
         self.summary = label("Đang tải danh sách proxy…", "small")
         lay.addWidget(self.summary)
         self.table = table(["TÊN", "ĐỊA CHỈ", "LOẠI", "TRẠNG THÁI", "THAO TÁC"], stretch_col=1)
-        self.table.setMinimumHeight(200)
-        self.table.verticalHeader().setDefaultSectionSize(42)
+        self.table.setMinimumHeight(220)
+        self.table.verticalHeader().setDefaultSectionSize(44)
+        self.table.cellDoubleClicked.connect(self._row_double_clicked)
         lay.addWidget(self.table, 1)
 
         self.only_default = QCheckBox("Chỉ chia cho tài khoản đang để Mặc định (giữ nguyên nick đã gắn proxy riêng)")
@@ -370,8 +376,9 @@ class BulkProxyDialog(QDialog):
             None, button("Đóng", slot=self.accept), stretch_end=False,
         ))
 
+        self._reloading = False
         self._poll = QTimer(self)
-        self._poll.setInterval(2000)
+        self._poll.setInterval(2500)
         self._poll.timeout.connect(self.reload)
         self._poll.start()
         self.reload()
@@ -380,10 +387,42 @@ class BulkProxyDialog(QDialog):
         self._poll.stop()
         super().closeEvent(event)
 
-    def reload(self):
-        if not getattr(self.page, "api", None) or not getattr(self.page.api, "ready", True):
+    def _row_double_clicked(self, row_idx, _col):
+        if 0 <= row_idx < len(self.items):
+            self.edit_one(self.items[row_idx])
+
+    def load_from_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Chọn file danh sách proxy", str(Path.home()), "Tệp văn bản (*.txt *.csv);;Tất cả (*.*)"
+        )
+        if not path:
             return
-        run_async(lambda: self.page.api.get("/api/proxy/profiles"), self._render_list, lambda _e: None)
+        try:
+            content = Path(path).read_text(encoding="utf-8", errors="replace").strip()
+        except OSError as err:
+            self.page.toast(f"Không đọc được file: {err}", True)
+            return
+        if not content:
+            self.page.toast("File rỗng, không có dòng proxy nào.", True)
+            return
+        existing = self.bulk_text.toPlainText().strip()
+        self.bulk_text.setPlainText((existing + "\n" + content) if existing else content)
+        self.page.toast(f"Đã nạp {len([x for x in content.splitlines() if x.strip()])} dòng từ {Path(path).name}. Bấm «Nhập hàng loạt» để lưu.")
+
+    def reload(self):
+        if self._reloading or not getattr(self.page, "api", None):
+            return
+        self._reloading = True
+
+        def done(data):
+            self._reloading = False
+            self._render_list(data)
+
+        def fail(err):
+            self._reloading = False
+            self.summary.setText(f"Không tải được danh sách proxy: {err}")
+
+        run_async(lambda: self.page.api.get("/api/proxies"), done, fail)
 
     def _render_list(self, data):
         items = self.items = (data or {}).get("items") or []
@@ -394,6 +433,7 @@ class BulkProxyDialog(QDialog):
         self.summary.setText(
             f"Tổng {len(items)} proxy · Sống (OK): {ok_n} · Lỗi: {fail_n}"
             + (f" · Đang kiểm tra: {chk_n}…" if chk_n else "")
+            + (" · Bấm «Sửa» hoặc bấm đúp dòng để chỉnh sửa." if items else " · Chưa có proxy nào — dán danh sách ở trên rồi bấm «Nhập hàng loạt».")
         )
         rows = []
         for item in items:
@@ -417,11 +457,45 @@ class BulkProxyDialog(QDialog):
                 host += f" ({item['username']})"
             chk_btn = button("Kiểm", icon="refresh", slot=lambda _=False, pid=item["id"]: self.check_one(pid))
             chk_btn.setProperty("small", True)
+            edit_btn = button("Sửa", icon="pen", slot=lambda _=False, it=dict(item): self.edit_one(it))
+            edit_btn.setProperty("small", True)
             del_btn = button("Xóa", danger=True, icon="trash", slot=lambda _=False, pid=item["id"]: self.delete_one(pid))
             del_btn.setProperty("small", True)
             rows.append([item.get("name", ""), host, item.get("scheme", "HTTP"), _cell(pill),
-                         row(chk_btn, del_btn, stretch_end=False)])
+                         row(chk_btn, edit_btn, del_btn, stretch_end=False)])
         fill(self.table, rows)
+        self.table.setColumnWidth(4, 240)
+
+    def edit_one(self, item):
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Sửa proxy — {item.get('name') or item.get('endpoint')}")
+        dlg.setMinimumWidth(480)
+        fl = QVBoxLayout(dlg)
+        fl.setContentsMargins(16, 14, 16, 14)
+        fl.setSpacing(10)
+        name_ed = QLineEdit(str(item.get("name") or ""))
+        name_ed.setPlaceholderText("Tên gợi nhớ (vd: VN #01)")
+        fl.addWidget(field("Tên proxy", name_ed))
+        proxy_ed = QLineEdit()
+        proxy_ed.setPlaceholderText(
+            f"Để trống nếu giữ nguyên ({item.get('endpoint')}). Hoặc nhập mới: IP:port:user:pass / http://…"
+        )
+        fl.addWidget(field("Địa chỉ & tài khoản proxy mới (tùy chọn)", proxy_ed))
+        fl.addWidget(label(
+            "Mật khẩu cũ được mã hóa an toàn trong KeyVault nên không hiển thị lại. "
+            "Chỉ đổi tên thì để trống ô địa chỉ proxy ở trên.",
+            "small",
+        ))
+        save_btn = button("Lưu thay đổi", primary=True, icon="check", slot=dlg.accept)
+        fl.addWidget(row(None, button("Hủy", slot=dlg.reject), save_btn, stretch_end=False))
+        if dlg.exec() != QDialog.Accepted:
+            return
+        payload = {"id": item["id"], "name": name_ed.text().strip()}
+        raw_proxy = proxy_ed.text().strip()
+        if raw_proxy:
+            payload["proxy"] = raw_proxy
+        self.page.post("/api/proxies/save", payload, done=lambda _r: (self.reload(), self.page.window.refresh()),
+                       refresh=False, ok_message="Đã cập nhật proxy.")
 
     def import_bulk(self):
         text = self.bulk_text.toPlainText().strip()
@@ -454,17 +528,35 @@ class BulkProxyDialog(QDialog):
         self.page.post("/api/proxies/check", {"id": pid}, done=lambda _r: self.reload(), refresh=False)
 
     def delete_one(self, pid):
-        self.page.post("/api/proxies/delete", {"id": pid}, done=lambda _r: self.reload(), refresh=False,
-                       ok_message="Đã xóa proxy.")
+        if not confirm(self, "Xóa proxy này khỏi danh sách?"):
+            return
+        self.page.post("/api/proxies/delete", {"id": pid}, done=lambda _r: (self.reload(), self.page.window.refresh()),
+                       refresh=False, ok_message="Đã xóa proxy.")
 
     def delete_failed(self):
         def done(r):
             self.reload()
+            self.page.window.refresh()
             self.page.toast(
                 f"Đã xóa {r.get('deleted', 0)} proxy lỗi"
                 + (f" (giữ lại {r['skipped']} proxy đang gắn tài khoản)" if r.get("skipped") else "") + "."
             )
         self.page.post("/api/proxies/delete-failed", {}, done=done, refresh=False)
+
+    def delete_all(self):
+        if not self.items:
+            return self.page.toast("Danh sách proxy đang trống.")
+        if not confirm(self, f"Xóa toàn bộ {len(self.items)} proxy chưa gắn tài khoản?"):
+            return
+
+        def done(r):
+            self.reload()
+            self.page.window.refresh()
+            self.page.toast(
+                f"Đã xóa {r.get('deleted', 0)} proxy"
+                + (f" (giữ lại {r['skipped']} proxy đang gắn tài khoản)" if r.get("skipped") else "") + "."
+            )
+        self.page.post("/api/proxies/delete-all", {}, done=done, refresh=False)
 
     def assign_bulk(self, mode):
         only_def = self.only_default.isChecked()
@@ -562,7 +654,7 @@ class AccountsPage(Page):
         self._load_proxy_profiles()
 
     def _load_proxy_profiles(self):
-        if self._loading_proxies or not getattr(self.api, "ready", True):
+        if self._loading_proxies or not getattr(self, "api", None):
             return
         self._loading_proxies = True
 
@@ -573,7 +665,7 @@ class AccountsPage(Page):
         def fail(_e):
             self._loading_proxies = False
 
-        run_async(lambda: self.api.get("/api/proxy/profiles"), done, fail)
+        run_async(lambda: self.api.get("/api/proxies"), done, fail)
 
     def _row_double_clicked(self, row_idx, _col):
         if 0 <= row_idx < len(self._shown_accounts):

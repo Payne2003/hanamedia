@@ -1005,7 +1005,7 @@ class Handler(BaseHTTPRequestHandler):
             if manager.issuer_context():
                 data["dashboard"] = manager.dashboard()
             return self.reply(data)
-        if path == "/api/proxies":
+        if path in ("/api/proxies", "/api/proxy/profiles"):
             engine = self.server.engine
             return self.reply(self.server.proxy_profiles.public(getattr(engine, "muse_proxy_endpoint", ""),
                                                                 getattr(engine, "muse_proxy_revision", "")))
@@ -2456,6 +2456,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply({"ok": True, **profiles.check_all()})
                     if action == "delete-failed":
                         return self.reply({"ok": True, **profiles.delete_failed()})
+                    if action == "delete-all":
+                        return self.reply({"ok": True, **profiles.delete_all()})
                     if action == "assign-accounts":
                         mode = str(body.get("mode") or "profile").strip()
                         only_default = bool(body.get("only_default"))
@@ -2490,6 +2492,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply({"ok": True, **res})
                     if action == "delete":
                         profiles.delete(str(body.get("id") or ""))
+                        return self.reply({"ok": True})
                     elif action == "check":
                         return self.reply({"ok": True, **profiles.check(str(body.get("id") or ""))})
                     elif action == "apply":
