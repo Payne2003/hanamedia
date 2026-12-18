@@ -63,7 +63,8 @@ def command(engine, exe, images, answer_file, model=""):
     if engine == "gemini":
         args = [exe, "-p", "", "--output-format", "json", "--approval-mode", "plan"]
         return args + (["-m", model] if model else [])
-    args = [exe, "-p", "--output-format", "json", "--allowedTools", "Read", "--permission-mode", "default"]
+    args = [exe, "-p", "--output-format", "json", "--allowedTools", "Read", "--permission-mode", "default",
+            "--strict-mcp-config"]  # QC chỉ xem ảnh: không dùng MCP / connector của tài khoản
     return args + (["--model", model] if model else [])
 
 

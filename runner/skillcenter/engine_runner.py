@@ -43,10 +43,11 @@ class EngineRunner:
         return find(engine)
 
     def command(self, engine, exe, chat=False):
-        from ..workflows import CLAUDE_TOOLS
+        from ..workflows import CLAUDE_NO_MCP, CLAUDE_TOOLS
         model = model_for(engine, self.home)
         if engine == "claude":
-            args = [exe] + ([] if chat else ["-p"]) + ["--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS]
+            args = [exe] + ([] if chat else ["-p"]) + ["--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS,
+                                                           *CLAUDE_NO_MCP]
             return args + (["--model", model] if model else [])
         if engine == "gemini":
             if chat:
