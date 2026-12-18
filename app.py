@@ -1025,6 +1025,18 @@ class Handler(BaseHTTPRequestHandler):
                 "lang_image_prompt": st.setting("lang_image_prompt") or "en",
                 "lang_video_prompt": st.setting("lang_video_prompt") or "en",
             })
+        if path == "/api/style-remake/defaults":
+            from runner import claude_bridge
+            hana_folder = str(self.server.store.setting("claude_folder") or claude_bridge.default_folder())
+            hana_out = str(Path(hana_folder) / "output")
+            studio_out = str(self.server.store.setting("output_folder") or "")
+            default_root = r"D:\Edit" if (sys.platform == "win32" and Path("D:/").exists()) else str(Path.home() / "HanaEdit")
+            work_root = str(self.server.store.setting("style_remake_root") or default_root)
+            return self.reply({
+                "work_root": work_root,
+                "hana_output": hana_out,
+                "studio_output": studio_out,
+            })
         if path == "/api/home/overview":
             return self.reply(self.home_overview())
         if path == "/api/history":
@@ -2503,6 +2515,61 @@ class Handler(BaseHTTPRequestHandler):
                 last_arg = str(body.get("last_niche") or "") if "last_niche" in body else None
                 info = save_niche_guide_pref(store, show_on_startup=show_arg, last_niche=last_arg)
                 return self.reply({"ok": True, **info})
+            elif path.startswith("/api/style-remake/"):
+                from runner import style_remake
+                action = path[len("/api/style-remake/"):]
+                try:
+                    if action == "setup":
+                        work_root = str(body.get("work_root") or "").strip()
+                        if not work_root:
+                            work_root = r"D:\Edit" if (sys.platform == "win32" and Path("D:/").exists()) else str(Path.home() / "HanaEdit")
+                        store.save_setting("style_remake_root", work_root)
+                        res = style_remake.setup_hana_job(
+                            sample=str(body.get("sample") or ""),
+                            hana_dir=str(body.get("hana_dir") or ""),
+                            clips_dir=str(body.get("clips_dir") or "") or None,
+                            voice_dir=str(body.get("voice_dir") or "") or None,
+                            music_dir=str(body.get("music_dir") or "") or None,
+                            work_root=work_root,
+                            style_dna=str(body.get("style_dna") or "") or None,
+                            overlay_label=str(body.get("overlay_label") or ""),
+                            overlay_cta=str(body.get("overlay_cta") or ""),
+                        )
+                        return self.reply({"ok": True, **res})
+                    if action == "preview":
+                        res = style_remake.generate_previews(
+                            str(body.get("job_path") or ""),
+                            work_root=str(body.get("work_root") or "") or None,
+                            style_dna=str(body.get("style_dna") or "") or None,
+                        )
+                        return self.reply({"ok": True, **res})
+                    if action == "approve":
+                        marker = style_remake.approve_preview(
+                            str(body.get("job_path") or ""),
+                            work_root=str(body.get("work_root") or "") or None,
+                        )
+                        return self.reply({"ok": True, "approved": True, "marker": str(marker)})
+                    if action == "render":
+                        jp = str(body.get("job_path") or "")
+                        wr = str(body.get("work_root") or "") or None
+                        if body.get("approve") is True:
+                            style_remake.approve_preview(jp, work_root=wr)
+                        res = style_remake.assemble_final(
+                            jp,
+                            work_root=wr,
+                            style_dna=str(body.get("style_dna") or "") or None,
+                            output_name=str(body.get("output_name") or ""),
+                        )
+                        return self.reply({"ok": True, **res})
+                    if action == "launch-claude":
+                        res = style_remake.launch_claude_code_remake(
+                            str(body.get("work_root") or ""),
+                            str(body.get("project") or ""),
+                        )
+                        return self.reply({"ok": True, **res})
+                    return self.reply({"error": "Không có thao tác style-remake này."}, 404)
+                except (FileNotFoundError, PermissionError, ValueError, RuntimeError) as error:
+                    return self.reply({"error": str(error)}, 400)
             elif path == "/api/start":
                 engine.start(body["parallel"], body["headless"], body.get("automatic", True))
             elif path == "/api/pause":

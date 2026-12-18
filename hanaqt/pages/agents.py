@@ -100,10 +100,12 @@ class AgentsPage(Page):
 
         # ---- đầu trang (CLI Workflow Runner) ----
         self.send_btn = button("Gửi video", primary=True, slot=self.send_video, icon="upload")
+        self.remake_btn = button("Ghép theo Video Mẫu", icon="film", slot=self.window.open_style_remake)
         self.header = page_header("Script Writing & CLI Workflow", "Viết kịch bản & Workflow CLI",
                                   "Điều phối Claude Code / Codex từ video nguồn đến kịch bản và Tạo video AI.",
-                                  [self.send_btn, button("Thư mục chung", icon="folder",
-                                                         slot=lambda: self.claude_call("/api/claude/folder", {"action": "open"}))])
+                                  [self.send_btn, self.remake_btn,
+                                   button("Thư mục chung", icon="folder",
+                                          slot=lambda: self.claude_call("/api/claude/folder", {"action": "open"}))])
         lay.addWidget(self.header)
         self.intro = label(WF_UI["wildlife"]["intro"], "muted")
         self.intro.hide()   # mô tả workflow hiện ở tooltip của tab

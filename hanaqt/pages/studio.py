@@ -423,12 +423,13 @@ class StudioPage(Page):
         self.heading = label("Hàng đợi", "h1", wrap=False)
         self.heading.setTextFormat(Qt.RichText)
         self.heading_count = self.heading
+        self.remake_btn = button("Ghép theo mẫu", icon="film", slot=self.window.open_style_remake)
         self.copy_btn = button("Sao chép tất cả", icon="copy", slot=self.copy_all)
         self.pause_btn = button("Dừng nhận mới", icon="pause", slot=self.pause)
         self.run_btn = button("Chạy", primary=True, icon="play", slot=self.run)
         head.addWidget(self.heading)
         head.addStretch(1)
-        for b in (self.copy_btn, self.pause_btn, self.run_btn):
+        for b in (self.remake_btn, self.copy_btn, self.pause_btn, self.run_btn):
             head.addWidget(b)
         left.addLayout(head)
         frow = QHBoxLayout()

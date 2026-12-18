@@ -12,16 +12,30 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-17-v2-multi-niche-guide-popup"
+LATEST_RELEASE_ID = "2026-12-18-v2-video-style-remake"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
     "headline": "Có gì mới trong bản cập nhật 2.0",
     "summary": (
-        "Bản cập nhật mới bổ sung Popup hướng dẫn làm video chuẩn theo đa ngách (tự hiện mỗi khi mở app), "
-        "Proxy hàng loạt & Tự xoay Pool, và Tự kiểm tra giới hạn Muse mỗi ngày khi mở app."
+        "Bản cập nhật mới tích hợp nối skill video-style-remake trực tiếp vào HanaMedia (chọn 5 đầu vào, "
+        "cắt nối theo nhịp video mẫu, vẽ chữ/nhãn/CTA HTML trong suốt bằng Playwright, trộn thoại + nhạc -14 LUFS, "
+        "dừng xem ảnh duyệt trước khi xuất Final _v01.mp4)."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "Nối skill video-style-remake với HanaMedia (5 đầu vào · Duyệt ảnh · -14 LUFS)",
+            "summary": "Chọn 5 đầu vào (Video mẫu, Dự án Hana, Thư mục clip Studio, Thư mục thoại, Thư mục nhạc thương mại), tự tạo hana_job.json, gọi Claude Code hoặc ghép thẳng theo nhịp Style DNA, vẽ chữ/nhãn/CTA nền trong suốt (Playwright omit_background), dừng xem ảnh trước khi xuất Final\\<dự-án>\\<tên>_v01.mp4 không ghi đè.",
+            "steps": [
+                "Vào mục «Viết kịch bản» → bấm «Ghép theo Video Mẫu» (hoặc vào «Tạo video AI» → bấm «Ghép theo mẫu»).",
+                "Chọn 5 đầu vào bằng hộp thoại chọn file/thư mục (app CHỈ ĐỌC nguồn, không sửa Video Mẫu, Soucre hay input\\) → bấm «1. Tạo hana_job.json & Khớp clip» để kiểm tra bảng khớp clip Studio.",
+                "Bấm «Gọi Claude Code» nếu muốn Claude dựng tiếp bằng skill video-style-remake, HOẶC bấm «2. Xuất ảnh xem trước» để xem ảnh đã chồng chữ/nhãn/CTA.",
+                "Kiểm tra ảnh xem trước xong → bấm «3. Duyệt ảnh & Xuất Final (_v01.mp4)» để trộn thoại + nhạc (-14 LUFS) và xuất file không ghi đè.",
+            ],
+            "action_page": "agents",
+            "action_label": "Mở Viết kịch bản · Ghép theo mẫu",
+        },
         {
             "badge": "Mới",
             "title": "Popup Hướng dẫn làm video chuẩn theo đa ngách (hiện mỗi khi mở tool)",
