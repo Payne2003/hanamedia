@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-18-workflow-an-toan-de-dung"
+LATEST_RELEASE_ID = "2026-12-18-workflow-an-toan-de-dung-2"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,

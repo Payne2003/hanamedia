@@ -10,6 +10,28 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 STALE_KEY = "Mở tool tại địa chỉ"  # câu backend trả khi khóa phiên cũ (app.py invalid_message)
 
 
+def offline_message(error):
+    """Mất kết nối tới bộ chạy: nói bằng lời dễ hiểu và cách xử lý, không hiện lỗi kỹ thuật (urlopen / WinError)."""
+    text = str(error).lower()
+    if isinstance(error, TimeoutError) or "timed out" in text or "timeout" in text:
+        return ("Bộ chạy HanaMedia trả lời quá lâu (có thể đang bận tải video hoặc mạng chậm). "
+                "Đợi một lát rồi bấm lại; nếu vẫn vậy, đóng và mở lại ứng dụng.")
+    return ("Không kết nối được bộ chạy HanaMedia (bộ chạy chưa mở xong hoặc vừa bị tắt). "
+            "Đợi vài giây rồi bấm lại; nếu vẫn lỗi, đóng và mở lại ứng dụng.")
+
+
+def status_message(status):
+    """Lỗi máy chủ không kèm lời giải thích: nói rõ chuyện gì xảy ra và nên làm gì (thay cho «Lỗi 500»)."""
+    if status == 404:
+        return "Không tìm thấy mục này (có thể đã bị xóa). Bấm Tải lại rồi thử lại."
+    if status in (401, 403):
+        return "Phiên làm việc đã hết hạn. Bấm lại thao tác; nếu vẫn lỗi, đóng và mở lại ứng dụng."
+    if status >= 500:
+        return (f"Bộ chạy gặp lỗi khi làm việc này (mã {status}). Thử lại sau vài giây; "
+                "nếu lặp lại, đóng và mở lại ứng dụng.")
+    return f"Yêu cầu chưa thực hiện được (mã {status}). Kiểm tra lại thông tin đã nhập rồi thử lại."
+
+
 class ApiError(Exception):
     def __init__(self, message, status=0, payload=None):
         super().__init__(message)
@@ -63,25 +85,28 @@ class ApiClient:
                 kind = response.headers.get_content_type()
                 return 200, (json.loads(payload or b"{}") if kind == "application/json" else payload)
         except urllib.error.HTTPError as error:
-            payload = error.read()
+            try:
+                payload = error.read()
+            except OSError:  # máy chủ đóng kết nối giữa chừng: vẫn báo theo mã lỗi
+                payload = b""
             try:
                 parsed = json.loads(payload or b"{}")
             except ValueError:
                 parsed = {"error": payload.decode("utf-8", "replace")[:300]}
             return error.code, parsed
         except (urllib.error.URLError, OSError) as error:
-            raise ApiError(f"Không kết nối được bộ chạy: {error}") from error
+            raise ApiError(offline_message(error)) from error
 
     def get(self, path, timeout=None):
         status, data = self._send("GET", path, timeout=timeout)
         if status != 200:
-            raise ApiError((data or {}).get("error") or f"Lỗi {status}", status, data)
+            raise ApiError((data or {}).get("error") or status_message(status), status, data)
         return data
 
     def get_bytes(self, path, timeout=None):
         status, data = self._send("GET", path, timeout=timeout)
         if status != 200:
-            raise ApiError((data or {}).get("error") if isinstance(data, dict) else f"Lỗi {status}", status)
+            raise ApiError(((data or {}).get("error") if isinstance(data, dict) else "") or status_message(status), status)
         return data if isinstance(data, bytes) else json.dumps(data).encode()
 
     def state(self):
@@ -97,7 +122,7 @@ class ApiClient:
             self.state()
             return self.call(method, path, body, raw, headers, retry=False, timeout=timeout)
         if status != 200:
-            raise ApiError((data or {}).get("error") or "Yêu cầu thất bại.", status, data)
+            raise ApiError((data or {}).get("error") or status_message(status), status, data)
         return data
 
     def post(self, path, body=None, **kw):

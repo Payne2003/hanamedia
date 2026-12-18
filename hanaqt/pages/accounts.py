@@ -534,6 +534,10 @@ class BulkProxyDialog(QDialog):
                        refresh=False, ok_message="Đã xóa proxy.")
 
     def delete_failed(self):
+        if not confirm(self, "Xóa mọi proxy đang lỗi (kiểm tra không đạt) khỏi danh sách?\n"
+                             "Proxy đang gắn tài khoản được giữ lại."):
+            return
+
         def done(r):
             self.reload()
             self.page.window.refresh()
