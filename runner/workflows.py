@@ -45,7 +45,14 @@ BUILTIN = ("wildlife", "thoai-phim", "universal", "kich-ban")
 
 CLAUDE_TOOLS = ",".join(["Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "Skill", "TodoWrite"] + [
     f"Bash({cmd}:*)" for cmd in ("python", "python3", "py", "ffmpeg", "ffprobe", "ls", "dir", "mkdir", "cp", "copy", "mv",
-                                 "move", "cat", "type", "head", "tail", "wc", "find", "pwd", "echo", "cd")])
+                                 "move", "cat", "type", "head", "tail", "wc", "find", "pwd", "echo", "cd")] + [
+    # Windows: Claude Code chạy lệnh bằng PowerShell — cho phép các lệnh xem / đọc thư mục, python, ffmpeg như bên Bash
+    f"PowerShell({cmd}:*)" for cmd in ("Get-ChildItem", "Get-Content", "Test-Path", "Get-Item", "Resolve-Path", "Measure-Object",
+                                       "New-Item", "Copy-Item", "Move-Item", "ls", "dir", "cat", "type", "python", "py", "ffmpeg",
+                                       "ffprobe", "Set-Location", "cd", "pwd", "echo", "Write-Output")])
+# Không cho workflow dùng MCP / connector (vidIQ, ElevenLabs, Canva… trong tài khoản claude.ai): workflow chỉ viết prompt ra
+# file, gọi công cụ tạo ảnh / video là tự ý tiêu credit của người dùng. Cờ + biến môi trường đi cùng mọi lần chạy Claude.
+CLAUDE_NO_MCP = ["--strict-mcp-config"]
 
 
 def run_env():
@@ -58,6 +65,7 @@ def run_env():
     except Exception:
         pass
     env.setdefault("PYTHONIOENCODING", "utf-8")
+    env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"  # tắt connector của tài khoản claude.ai (xem CLAUDE_NO_MCP)
     return env
 
 
@@ -773,7 +781,8 @@ class Workflows:
                  f". Đọc file {rel} và làm đúng theo hướng dẫn trong đó, chạy liền một mạch tới khi xong rồi báo ngắn gọn.")
         model = model_for(engine, self.home)
         if engine == "claude":
-            args = [exe, "--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS] + (["--model", model] if model else [])
+            args = ([exe, "--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS, "--add-dir", str(self.home)]
+                    + CLAUDE_NO_MCP + (["--model", model] if model else []))
         elif engine == "gemini":
             args = [exe, "--approval-mode", "auto_edit"] + (["-m", model] if model else [])
         else:
@@ -784,7 +793,8 @@ class Workflows:
                                        creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
         else:
             quote = lambda value: "'" + str(value).replace("'", "'\\''") + "'"
-            open_terminal(f"cd {quote(self.home)} && " + " ".join(quote(a) for a in args), f"HanaMedia - {ENGINE_NAMES[engine]}")
+            open_terminal(f"cd {quote(self.home)} && ENABLE_CLAUDEAI_MCP_SERVERS=false " + " ".join(quote(a) for a in args),
+                          f"HanaMedia - {ENGINE_NAMES[engine]}")
             process = None
         self.chats[slug] = {"process": process, "engine": engine, "started": time.time(), "prompt": str(prompt_file)}
         return process
@@ -819,7 +829,7 @@ class Workflows:
                 # chỉ đọc / ghi file, gọi kỹ năng, chạy python / ffmpeg và vài lệnh xem thư mục — không toàn quyền shell
                 # stream-json: thấy từng bước Claude làm trong nhật ký / cửa sổ xem (text thường chỉ in khi xong hẳn)
                 args = [exe, "-p", "--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS,
-                        "--output-format", "stream-json", "--verbose"]
+                        "--add-dir", str(self.home), *CLAUDE_NO_MCP, "--output-format", "stream-json", "--verbose"]
                 if model:
                     args += ["--model", model]
             elif engine == "gemini":

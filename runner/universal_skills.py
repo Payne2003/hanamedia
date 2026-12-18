@@ -21,7 +21,8 @@ LESSONS = "workflows/universal/lessons.md"
 UPGRADES = {
     f"{CONDUCTOR}/SKILL.md": ("1ace46fa19b76644", "c55b238635204502", "da66a2488a539696", "822fa1b1771168ff"),
     f"{ASSETS}/SKILL.md": ("63dbcef80ac2238b", "7995b9f7cbf519af"),
-    f"{PROMPTS}/SKILL.md": ("4a2bf5c63d30d731", "bf7e3dabfeaf4403"),
+    f"{PROMPTS}/SKILL.md": ("4a2bf5c63d30d731", "bf7e3dabfeaf4403", "e6307c91691ca3f9"),
+    f"{ROUTER}/SKILL.md": ("4d9ef55092f27cca",),
 }
 REFERENCE_RULE = (
     "- CHỈ TẠO PROMPT, KHÔNG TẠO ẢNH THAM CHIẾU (bắt buộc): Workflow CHỈ phân tích và xuất prompt văn bản "
@@ -155,23 +156,24 @@ Số nhân vật mỗi cảnh phải khớp đúng số nhân vật thấy trong
 
 ROUTER_SKILL = f'''---
 name: "{ROUTER}"
-description: "Module 05 — Phân loại từng cảnh để chọn cách tạo: dễ / có nhân vật cần ảnh tham chiếu / cảnh khó."
+description: "Module 05 — Gắn nhãn từng cảnh: dễ / có nhân vật / cảnh khó (chỉ ghi nhãn chữ, không tạo ảnh)."
 ---
 # Module 05 — Scene Classification & Render Router
 
 Đọc `{LESSONS}`. Với mỗi cảnh gán `route`:
-- `character`: có nhân vật trong `scene_map` → tool sẽ gắn ảnh tham chiếu (chế độ Ảnh → video) và chặn cảnh nếu thiếu ảnh.
+- `character`: có nhân vật trong `scene_map` → chỉ ghi nhãn và mã nhân vật. Ảnh tham chiếu do người dùng tạo sau trong tool
+  HanaMedia (Reference Studio); workflow KHÔNG tạo, KHÔNG tìm, KHÔNG gọi công cụ nào để có ảnh.
 - `easy`: không nhân vật cố định (phong cảnh, đồ vật, chuyển cảnh) → Prompt → video.
 - `hard`: nhiều nhân vật tương tác, chuyển động nhanh, cảnh có tay / mặt gần, cảnh trùng lỗi trong lessons.md →
   đánh dấu `difficult` để chạy thử trước và QC kỹ.
-Ghi `route` + lý do một câu vào từng cảnh.
+Ghi `route` + lý do một câu vào từng cảnh. Module này chỉ ghi chữ vào file JSON.
 '''
 
 PROMPTS_SKILL = f'''---
 name: "{PROMPTS}"
 description: "Module 06 — Sinh prompt tiếng Anh từng cảnh (kèm thông số tỷ lệ khung hình & thời lượng) cho Meta Muse, kiểm tra theo style-master và lessons.md rồi mới xuất."
 ---
-# Module 06 — AI Asset & Prompt Generator
+# Module 06 — Prompt Generator (chỉ viết chữ, không tạo ảnh)
 
 Đọc `{LESSONS}` và `style-master.json` — **mọi luật trong lessons.md phải được áp vào prompt**.
 Mỗi prompt viết theo KIỂU ĐƠN GIẢN ở mục cuối kỹ năng (một câu bối cảnh + «1. … 2. … 3. … 4. …» + kết thúc bằng thông số video `Aspect ratio <16:9|9:16|...>, duration <số> seconds.`). Ghi đồng bộ `scenes[].aspect`, `scenes[].duration` và `scenes[].characters` (mã nhân vật không lặp nguyên mã IN_HOA vào chữ prompt).
