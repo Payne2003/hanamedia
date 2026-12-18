@@ -8,6 +8,15 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    # Chỉ đổi cấu hình AI agent / Graphify (công cụ cho lập trình viên) thì không build và phát hành
+    # bản mới cho người dùng. Push có thay đổi khác vẫn build như cũ; tag v* không bị ảnh hưởng.
+    paths-ignore:
+      - "CLAUDE.md"
+      - "AGENTS.md"
+      - ".claude/**"
+      - ".graphifyignore"
+      - "tools/graphify/**"
+      - "docs/graphify.md"
   pull_request:
   workflow_dispatch:
 

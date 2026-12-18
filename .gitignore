@@ -12,3 +12,9 @@ runner/support_key.py
 .env
 .env.*
 !.env.example
+
+# Graphify (công cụ cho lập trình viên, không thuộc ứng dụng): đồ thị dựng lại cục bộ bằng `graphify update .`
+graphify-out/
+.claude/settings.local.json
+.claude/settings.json.graphify-bak
+.codex/

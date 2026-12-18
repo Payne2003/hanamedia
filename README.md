@@ -75,3 +75,4 @@ Xem thêm tài liệu chi tiết tại:
 - [`docs/skills/GITHUB_SOURCE_REGISTRY.md`](docs/skills/GITHUB_SOURCE_REGISTRY.md) · [`docs/agents/AGENT_ARCHITECTURE.md`](docs/agents/AGENT_ARCHITECTURE.md)
 - [`docs/testing/TEST_REPORT.md`](docs/testing/TEST_REPORT.md)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SECURITY_ARCHITECTURE.md`](docs/SECURITY_ARCHITECTURE.md) · [`docs/PERMISSION_MATRIX.md`](docs/PERMISSION_MATRIX.md)
+- [`docs/graphify.md`](docs/graphify.md): Knowledge Graph mã nguồn cho AI coding agent (Graphify; công cụ cho lập trình viên, không đóng gói vào app). Cài: `tools\graphify\setup.cmd`.

@@ -1,0 +1,90 @@
+# .graphifyignore — những gì KHÔNG được đưa vào Knowledge Graph của Graphify.
+# Cú pháp giống .gitignore. Graphify cũng tôn trọng .gitignore; file này chặn thêm để
+# dữ liệu nhạy cảm không bao giờ lọt vào graphify-out/ (kể cả khi .gitignore bị sửa).
+
+# --- Bí mật, khóa API, token ---
+.env
+.env.*
+*.env
+runner/support_key.py
+**/support_key*.py
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+**/*secret*
+**/*credential*
+**/*token*.json
+**/key_vault*
+**/keyvault*
+*.kdbx
+
+# --- Cookies, phiên đăng nhập, hồ sơ trình duyệt (Chrome/Playwright/Selenium) ---
+**/cookies*
+**/Cookies
+**/*cookie*.json
+**/*session*.json
+**/storage_state*.json
+**/profiles/
+**/profile/
+**/chrome_profile*/
+**/chrome-profile*/
+**/User Data/
+**/Default/
+**/playwright/.auth/
+**/.auth/
+
+# --- Dữ liệu người dùng & cơ sở dữ liệu cục bộ ---
+data/
+**/data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db-journal
+*.db-wal
+*.log
+
+# --- File tải xuống, media, đầu ra ---
+downloads/
+**/downloads/
+**/login-downloads/
+*.crdownload
+*.part
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.mp3
+*.wav
+*.m4a
+*.zip
+*.7z
+*.rar
+*.exe
+*.msi
+*.dmg
+
+# --- Build, đóng gói, cache ---
+build/
+dist/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# --- Nhị phân đóng gói (không có mã nguồn) ---
+packaging/*.ico
+packaging/*.png
+
+# --- Bản thân Graphify / công cụ AI (tránh đồ thị tự lập chỉ mục chính nó) ---
+graphify-out/
+.claude/
+.agents/
