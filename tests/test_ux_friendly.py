@@ -21,6 +21,9 @@ def free_port():
 
 class _Empty500(BaseHTTPRequestHandler):
     def do_GET(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
         self.send_response(500)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -36,13 +39,16 @@ class _Empty500(BaseHTTPRequestHandler):
 class FriendlyApiErrors(unittest.TestCase):
     def test_offline_message_has_no_technical_text_and_says_what_to_do(self):
         from hanaqt.api import ApiClient, ApiError
+        from hanaqt.api import offline_message
+        self.assertIn("Không kết nối được bộ chạy HanaMedia", offline_message(ConnectionRefusedError(10061, "refused")))
+        # Windows thử lại kết nối tới cổng đóng ~2 giây nên có thể ra câu «quá lâu»: câu nào cũng phải dễ hiểu
         client = ApiClient(f"http://127.0.0.1:{free_port()}", timeout=2)
         with self.assertRaises(ApiError) as caught:
             client.get("/api/state")
         text = str(caught.exception)
-        self.assertIn("Không kết nối được bộ chạy HanaMedia", text)
+        self.assertIn("bộ chạy HanaMedia", text.replace("Bộ", "bộ"))
         self.assertIn("mở lại ứng dụng", text)
-        for raw in ("urlopen", "WinError", "Errno", "refused"):
+        for raw in ("urlopen", "WinError", "Errno", "refused", "timed out"):
             self.assertNotIn(raw, text)
 
     def test_timeout_has_its_own_message(self):
@@ -66,6 +72,16 @@ class FriendlyApiErrors(unittest.TestCase):
             self.assertIn("mã 500", text)
             self.assertIn("Thử lại", text)
             self.assertEqual(caught.exception.status, 500)
+
+    def test_connection_dropped_while_reading_error_body_still_gives_status_message(self):
+        from hanaqt import api
+        error = api.urllib.error.HTTPError("http://x", 500, "err", {}, None)
+        with mock.patch.object(error, "read", side_effect=ConnectionResetError(54, "reset")), \
+                mock.patch.object(api.urllib.request.OpenerDirector, "open", side_effect=error):
+            client = api.ApiClient("http://127.0.0.1:9", timeout=2)
+            with self.assertRaises(api.ApiError) as caught:
+                client.post("/x", {}, retry=False)
+        self.assertIn("mã 500", str(caught.exception))
 
     def test_status_messages(self):
         from hanaqt.api import status_message

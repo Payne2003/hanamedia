@@ -85,7 +85,10 @@ class ApiClient:
                 kind = response.headers.get_content_type()
                 return 200, (json.loads(payload or b"{}") if kind == "application/json" else payload)
         except urllib.error.HTTPError as error:
-            payload = error.read()
+            try:
+                payload = error.read()
+            except OSError:  # máy chủ đóng kết nối giữa chừng: vẫn báo theo mã lỗi
+                payload = b""
             try:
                 parsed = json.loads(payload or b"{}")
             except ValueError:
