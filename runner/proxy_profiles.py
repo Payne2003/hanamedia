@@ -494,6 +494,33 @@ class ProxyProfiles:
                     self.vault.save_private_record(SECRETS, secrets)
         return {"deleted": deleted, "skipped": skipped}
 
+    def delete_all(self):
+        """Xóa toàn bộ proxy chưa gắn vào cấu hình chung hay tài khoản nào (an toàn, trả về số đã xóa & bỏ qua)."""
+        deleted, skipped = 0, 0
+        with self.lock:
+            items, secrets = self._meta(), self._secrets()
+            conf_endpoint, conf_user = self.configured()
+            kept = []
+            secrets_changed = False
+            for item in items:
+                in_shared = bool(conf_endpoint) and self._matches(item, secrets, conf_endpoint, conf_user)
+                in_accounts = bool(
+                    hasattr(self.store, "accounts_using_proxy_profile")
+                    and self.store.accounts_using_proxy_profile(item["id"])
+                )
+                if in_shared or in_accounts:
+                    kept.append(item)
+                    skipped += 1
+                    continue
+                deleted += 1
+                if secrets.pop(item["id"], None) is not None:
+                    secrets_changed = True
+            if deleted:
+                self._save_meta(kept)
+                if secrets_changed:
+                    self.vault.save_private_record(SECRETS, secrets)
+        return {"deleted": deleted, "skipped": skipped}
+
     def mark_runtime_failure(self, pid, reason=""):
         """Đánh dấu proxy vừa lỗi khi chạy thật để bộ xoay Pool tạm tránh và chuyển sang proxy sống khác."""
         pid = str(pid or "").strip()
