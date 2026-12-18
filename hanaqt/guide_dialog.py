@@ -25,6 +25,7 @@ class MultiNicheGuideDialog(QDialog):
         on_navigate=None,
         on_pref_change=None,
         on_open_whats_new=None,
+        on_open_autopilot=None,
         on_toast=None,
     ):
         super().__init__(parent)
@@ -34,6 +35,7 @@ class MultiNicheGuideDialog(QDialog):
         self._on_navigate = on_navigate
         self._on_pref_change = on_pref_change
         self._on_open_whats_new = on_open_whats_new
+        self._on_open_autopilot = on_open_autopilot
         self._on_toast = on_toast
         self.current_niche_id = str(self.guide_data.get("default_niche") or "")
         if self.current_niche_id not in self._by_id and self.niches:
@@ -99,9 +101,10 @@ class MultiNicheGuideDialog(QDialog):
         self.show_startup_cb.setChecked(bool(self.guide_data.get("show_on_startup", True)))
         self.show_startup_cb.toggled.connect(self._startup_toggled)
 
+        auto_btn = button("AI làm từ Link", icon="zap", slot=self._open_autopilot)
         whats_new_btn = button("Có gì mới", icon="sparkles", slot=self._open_whats_new)
         ok_btn = button("Đã hiểu, bắt đầu làm việc", primary=True, icon="check", slot=self.accept)
-        root.addWidget(row(self.show_startup_cb, None, whats_new_btn, ok_btn, stretch_end=False))
+        root.addWidget(row(self.show_startup_cb, None, auto_btn, whats_new_btn, ok_btn, stretch_end=False))
 
         self.section_cards: list[QWidget] = []
         if self.current_niche_id:
@@ -129,6 +132,11 @@ class MultiNicheGuideDialog(QDialog):
     def _open_whats_new(self):
         if callable(self._on_open_whats_new):
             self._on_open_whats_new()
+
+    def _open_autopilot(self):
+        if callable(self._on_open_autopilot):
+            self._on_open_autopilot()
+            self.accept()
 
     def _copy_snippet(self, text: str, title: str):
         cb = QApplication.clipboard()

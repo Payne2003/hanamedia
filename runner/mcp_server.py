@@ -19,13 +19,46 @@ PROTOCOL_VERSION = "2024-11-05"
 
 
 class HanaMediaMCPTools:
-    """In-process MCP tool dispatcher backed by SQLite Store, SkillRegistryV3 & SemanticMemoryStore."""
+    """In-process MCP tool dispatcher backed by SQLite Store, SkillRegistryV3, SemanticMemoryStore & live loopback API."""
 
-    def __init__(self, store, home: str | Path):
+    def __init__(self, store, home: str | Path, data_dir: str | Path | None = None):
         self.store = store
         self.home = Path(home)
+        self.data_dir = Path(data_dir) if data_dir else self.home
         self.memory = SemanticMemoryStore(store)
         self.registry_v3 = SkillRegistryV3(lambda: self.home)
+
+    def _api_call(self, method: str, path: str, body: dict[str, Any] | None = None, timeout: int = 120) -> dict[str, Any]:
+        """Gọi trực tiếp máy chủ loopback nội bộ (127.0.0.1) của ứng dụng HanaMedia đang mở."""
+        import urllib.error
+        import urllib.request
+        from .autopilot import read_runtime_bridge
+
+        bridge = read_runtime_bridge(self.data_dir)
+        if not bridge:
+            raise RuntimeError("Ứng dụng HanaMedia Desktop chưa mở (không thấy .runtime_api.json). Hãy mở app trước.")
+        origin = bridge["origin"]
+        headers = {"Accept": "application/json"}
+        data = None
+        if method.upper() != "GET":
+            headers["Origin"] = origin
+            headers["X-Runner-Key"] = bridge["secret"]
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body if body is not None else {}).encode("utf-8")
+        req = urllib.request.Request(origin + path, data=data, headers=headers, method=method.upper())
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return json.loads(raw) if raw.strip() else {"ok": True}
+        except urllib.error.HTTPError as err:
+            raw = err.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw)
+                msg = parsed.get("error") or raw[:240]
+            except ValueError:
+                msg = raw[:240]
+            raise RuntimeError(f"HanaMedia API lỗi {err.code}: {msg}") from None
 
     def tool_definitions(self) -> list[dict[str, Any]]:
         return [
@@ -78,6 +111,115 @@ class HanaMediaMCPTools:
                     "type": "object",
                     "properties": {"skill_id": {"type": "string"}},
                     "required": ["skill_id"],
+                },
+            },
+            {
+                "name": "get_app_status",
+                "description": "Đọc trạng thái trực tiếp của HanaMedia: dàn tài khoản Muse (sẵn sàng / cần OTP / hết hạn mức), danh sách Proxy Pool, hàng đợi Tạo video AI và thư mục lưu.",
+                "inputSchema": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "get_niche_guide",
+                "description": "Đọc quy trình làm video chuẩn theo đa ngách (dong-vat, tai-lieu, shorts-reels, da-ngach) của HanaMedia.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "niche_id": {"type": "string", "default": "dong-vat"},
+                    },
+                },
+            },
+            {
+                "name": "download_video_from_url",
+                "description": "Tải video từ link (YouTube, TikTok, Reels, Shorts, Facebook, .mp4) bằng yt-dlp và đo thông số + điểm cắt cảnh FFmpeg.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "Link video http:// hoặc https://"},
+                        "out_dir": {"type": "string", "description": "Thư mục lưu file tải về (tùy chọn)."},
+                    },
+                    "required": ["url"],
+                },
+            },
+            {
+                "name": "manage_proxies",
+                "description": "Quản lý Proxy hàng loạt & Tự xoay Proxy Pool trong mục Tài khoản Muse: list | bulk_import | check_all | delete_failed | assign_pool.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["list", "bulk_import", "check_all", "delete_failed", "assign_pool"]},
+                        "text": {"type": "string", "description": "Danh sách nhiều dòng proxy (cho action=bulk_import)."},
+                        "prefix": {"type": "string", "default": "Proxy"},
+                        "mode": {"type": "string", "enum": ["pool", "profile", "default"], "default": "pool"},
+                        "only_default": {"type": "boolean", "default": False},
+                    },
+                    "required": ["action"],
+                },
+            },
+            {
+                "name": "manage_muse_accounts",
+                "description": "Quản lý danh sách tài khoản Muse: list | add (thêm 1 hoặc nhiều email, mỗi dòng 1 mail) | check_limits (kiểm tra giới hạn ngày). Không vượt OTP.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["list", "add", "check_limits"]},
+                        "emails": {"type": "array", "items": {"type": "string"}, "description": "Danh sách email Muse (cho action=add)."},
+                        "budget": {"type": "number", "default": 10000},
+                    },
+                    "required": ["action"],
+                },
+            },
+            {
+                "name": "queue_and_run_studio_videos",
+                "description": "Nạp danh sách prompt vào Tạo video AI đúng thông số chuẩn (Prompt -> video, 16:9/9:16, Xoay vòng nick, Tự ghép video dài) và tùy chọn bấm Chạy ngay.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "prompts": {"type": "array", "items": {"type": "string"}},
+                        "project": {"type": "string", "description": "Tên dự án lưu trong thư mục video."},
+                        "aspect": {"type": "string", "default": "16:9"},
+                        "duration": {"type": "string", "default": ""},
+                        "resolution": {"type": "string", "default": ""},
+                        "merge": {"type": "boolean", "default": True},
+                        "start_now": {"type": "boolean", "default": True},
+                        "parallel": {"type": "integer", "default": 1},
+                        "headless": {"type": "boolean", "default": False},
+                    },
+                    "required": ["prompts"],
+                },
+            },
+            {
+                "name": "generate_voice_lines",
+                "description": "Tạo hàng loạt file MP3 lời thoại theo từng dòng bằng AI Voice tích hợp trong HanaMedia.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "lines": {"type": "array", "items": {"type": "string"}},
+                        "title": {"type": "string", "default": "AI Voice"},
+                        "profile": {"type": "string", "default": ""},
+                        "start": {"type": "boolean", "default": True},
+                    },
+                    "required": ["lines"],
+                },
+            },
+            {
+                "name": "style_remake_action",
+                "description": "Chạy pipeline nối video-style-remake: setup (tạo hana_job.json) | preview (dừng chờ người dùng duyệt ảnh) | approve | render (xuất Final _v01.mp4 -14 LUFS).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["setup", "preview", "approve", "render"]},
+                        "sample": {"type": "string"},
+                        "hana_dir": {"type": "string"},
+                        "clips_dir": {"type": "string"},
+                        "voice_dir": {"type": "string"},
+                        "music_dir": {"type": "string"},
+                        "style_dna": {"type": "string"},
+                        "work_root": {"type": "string"},
+                        "job_path": {"type": "string"},
+                        "overlay_label": {"type": "string"},
+                        "overlay_cta": {"type": "string"},
+                    },
+                    "required": ["action"],
                 },
             },
         ]
@@ -147,6 +289,154 @@ class HanaMediaMCPTools:
                 "instructions": skill["instructions"],
                 "validation_rules": skill.get("validation_rules") or [],
             }
+
+        if name == "get_app_status":
+            state = self._api_call("GET", "/api/state")
+            proxies = self._api_call("GET", "/api/proxies")
+            accounts = state.get("accounts") or []
+            p_items = proxies.get("items") or []
+            return {
+                "app_version": state.get("app_version"),
+                "output_folder": (state.get("engine") or {}).get("output_folder"),
+                "max_parallel": (state.get("engine") or {}).get("max_parallel"),
+                "totals": state.get("totals") or {},
+                "accounts": [
+                    {
+                        "id": a.get("id"),
+                        "email": a.get("email"),
+                        "state": a.get("state"),
+                        "health": a.get("health"),
+                        "proxy_mode": a.get("proxy_mode"),
+                        "proxy_label": a.get("proxy_label"),
+                        "jobs_today": a.get("jobs_today"),
+                        "limited_until": a.get("limited_until"),
+                    }
+                    for a in accounts
+                ],
+                "proxy_summary": {
+                    "total": len(p_items),
+                    "ok": sum(1 for i in p_items if (i.get("check") or {}).get("state") == "ok"),
+                    "failed": sum(1 for i in p_items if (i.get("check") or {}).get("state") == "failed"),
+                },
+            }
+
+        if name == "get_niche_guide":
+            from .niche_guides import DEFAULT_NICHE_ID, NICHE_GUIDES
+            nid = str(args.get("niche_id") or DEFAULT_NICHE_ID).strip()
+            found = next((n for n in NICHE_GUIDES if n["id"] == nid), NICHE_GUIDES[0])
+            return {"niche": found, "available_niches": [n["id"] for n in NICHE_GUIDES]}
+
+        if name == "download_video_from_url":
+            from .autopilot import download_video_url
+            out_dir = Path(str(args.get("out_dir") or (self.home / "autopilot" / "downloads")))
+            return download_video_url(str(args.get("url") or ""), out_dir)
+
+        if name == "manage_proxies":
+            action = str(args.get("action") or "list").strip()
+            if action == "list":
+                return self._api_call("GET", "/api/proxies")
+            if action == "bulk_import":
+                return self._api_call("POST", "/api/proxies/bulk-import", {
+                    "text": str(args.get("text") or ""),
+                    "prefix": str(args.get("prefix") or "Proxy"),
+                })
+            if action == "check_all":
+                return self._api_call("POST", "/api/proxies/check-all", {})
+            if action == "delete_failed":
+                return self._api_call("POST", "/api/proxies/delete-failed", {})
+            if action == "assign_pool":
+                return self._api_call("POST", "/api/proxies/assign-accounts", {
+                    "mode": str(args.get("mode") or "pool"),
+                    "only_default": bool(args.get("only_default", False)),
+                })
+            raise ValueError(f"Action proxy không hợp lệ: {action}")
+
+        if name == "manage_muse_accounts":
+            action = str(args.get("action") or "list").strip()
+            if action == "list":
+                st = self._api_call("GET", "/api/state")
+                return {"accounts": st.get("accounts") or []}
+            if action == "add":
+                emails = [str(e).strip() for e in (args.get("emails") or []) if str(e).strip()]
+                budget = float(args.get("budget") or 10000)
+                added, errors = [], []
+                for em in emails:
+                    try:
+                        self._api_call("POST", "/api/accounts", {"email": em, "mailbox": "", "budget": budget})
+                        added.append(em)
+                    except Exception as err:
+                        errors.append({"email": em, "error": str(err)})
+                return {"added": added, "errors": errors}
+            if action == "check_limits":
+                return self._api_call("POST", "/api/accounts/check-limits", {})
+            raise ValueError(f"Action tài khoản không hợp lệ: {action}")
+
+        if name == "queue_and_run_studio_videos":
+            import uuid
+            prompts = [str(p or "").strip() for p in (args.get("prompts") or []) if str(p or "").strip()]
+            if not prompts:
+                raise ValueError("Danh sách prompts đang trống.")
+            batch_id = f"autopilot-{uuid.uuid4().hex[:16]}"
+            options = {
+                "aspect": str(args.get("aspect") or "16:9"),
+                "duration": str(args.get("duration") or ""),
+                "resolution": str(args.get("resolution") or ""),
+                "merge": bool(args.get("merge", True)),
+                "folder": str(args.get("project") or f"Autopilot-{batch_id[-6:]}"),
+                "account": "",  # xoay vòng nick Muse
+            }
+            chunk_size = 200
+            for idx in range(0, len(prompts), chunk_size):
+                chunk = prompts[idx:idx + chunk_size]
+                more = (idx + chunk_size) < len(prompts)
+                payload: dict[str, Any] = {
+                    "prompts": chunk,
+                    "cost": 1,
+                    "batch": batch_id,
+                    "mode": "text",
+                    "options": options,
+                }
+                if idx > 0:
+                    payload["append"] = idx + 1
+                if more:
+                    payload["more"] = True
+                self._api_call("POST", "/api/jobs", payload)
+            started = False
+            if args.get("start_now", True):
+                parallel = max(1, int(args.get("parallel") or 1))
+                self._api_call("POST", "/api/start", {
+                    "parallel": parallel,
+                    "headless": bool(args.get("headless", False)),
+                    "automatic": True,
+                })
+                started = True
+            return {"ok": True, "batch": batch_id, "queued": len(prompts), "started": started, "options": options}
+
+        if name == "generate_voice_lines":
+            lines = [str(x).strip() for x in (args.get("lines") or []) if str(x).strip()]
+            if not lines:
+                raise ValueError("Danh sách lời thoại (lines) đang trống.")
+            profile = str(args.get("profile") or "").strip()
+            if not profile:
+                st = self._api_call("GET", "/api/voice/status")
+                profs = st.get("profiles") or []
+                if profs:
+                    profile = str(profs[0].get("id") or "")
+            return self._api_call("POST", "/api/voice/batch", {
+                "profile": profile,
+                "text": "\n".join(lines),
+                "title": str(args.get("title") or "AI Voice"),
+                "format": "mp3",
+                "speed": 1.0,
+                "start": bool(args.get("start", True)),
+            })
+
+        if name == "style_remake_action":
+            action = str(args.get("action") or "").strip()
+            if action not in ("setup", "preview", "approve", "render"):
+                raise ValueError(f"Action style_remake không hợp lệ: {action}")
+            body = {k: v for k, v in args.items() if k != "action" and v is not None}
+            return self._api_call("POST", f"/api/style-remake/{action}", body, timeout=300)
 
         raise ValueError(f"MCP tool không tồn tại: {name}")
 
@@ -219,14 +509,14 @@ def write_workspace_mcp_config(workspace_dir: str | Path, data_dir: str | Path, 
 
 
 def run_stdio_mcp_server(data_dir: str | Path) -> int:
-    """Run blocking stdio JSON-RPC 2.0 MCP loop against SQLite Store."""
+    """Run blocking stdio JSON-RPC 2.0 MCP loop against SQLite Store + live loopback HanaMedia app."""
     from .store import Store
     from .workflows import Workflows
 
     data = Path(data_dir)
     store = Store(data / "studio.sqlite3")
     flows = Workflows(lambda: data)
-    tools = HanaMediaMCPTools(store, flows.home)
+    tools = HanaMediaMCPTools(store, flows.home, data_dir=data)
     for line in sys.stdin:
         raw = line.strip()
         if not raw:

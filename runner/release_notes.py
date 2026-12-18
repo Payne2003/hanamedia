@@ -12,16 +12,29 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-18-v2-proxy-list-edit-delete"
+LATEST_RELEASE_ID = "2026-12-18-v2-ai-link-autopilot"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
     "headline": "Có gì mới trong bản cập nhật 2.0",
     "summary": (
-        "Sửa lỗi không hiển thị danh sách Proxy sau khi tải lên, bổ sung nút Sửa / Xóa từng proxy, "
-        "Xóa tất cả và Tải danh sách từ file .txt; cùng tích hợp video-style-remake & Hướng dẫn đa ngách."
+        "Bản cập nhật mới bổ sung nút «AI làm từ Link» (dán 1 link YouTube/TikTok/Reels/MP4 để Claude Code / Codex / Gemini CLI "
+        "tự điều khiển toàn bộ ứng dụng qua 13 công cụ MCP), cùng bảng Proxy hàng loạt Sửa/Xóa và ghép video theo mẫu."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "Nút «AI làm từ Link» — Dán 1 link video là AI Agent CLI tự điều khiển app làm hết",
+            "summary": "Chỉ cần dán link YouTube, TikTok, Reels, Shorts, Facebook hoặc file .mp4: app tự tải video bằng yt-dlp, đo nhịp cắt, gắn .mcp.json nối 13 công cụ điều khiển app trực tiếp (Proxy Pool, Tài khoản Muse, Tạo video AI, AI Voice, Ghép theo mẫu) rồi gọi Claude Code / Codex / Gemini CLI chạy trọn gói.",
+            "steps": [
+                "Bấm nút «AI làm từ Link» ngay trên thanh trên cùng (hoặc trong popup Hướng dẫn đa ngách).",
+                "Dán link video nguồn + nhập ý tưởng biến tấu (nếu muốn) → chọn Ngách, Tỉ lệ khung và AI Agent CLI.",
+                "Tích các bước muốn AI tự làm (nạp Tạo video AI & Chạy ngay, AI Voice, Ghép theo mẫu) → bấm «Tải link & Gọi AI Agent làm hết».",
+                "AI sẽ tự điều khiển app làm lần lượt và dừng nhắc bạn ở các bước an toàn (nhập OTP Muse nếu nick chưa đăng nhập, duyệt ảnh preview trước khi xuất video cuối).",
+            ],
+            "action_page": "agents",
+            "action_label": "Mở không gian AI Agent",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "Hiển thị đầy đủ danh sách Proxy · Sửa, Xóa từng dòng & Tải từ file .txt",

@@ -435,6 +435,10 @@ class MainWindow(QMainWindow):
         for w in (crumb, arrow, self.crumb_now):
             lay.addWidget(w)
         lay.addStretch(1)
+        self.autopilot_button = button("AI làm từ Link", primary=True, icon="zap",
+                                       slot=self.open_autopilot)
+        self.autopilot_button.setToolTip("Dán link video để gọi AI Agent CLI (Claude / Codex / Gemini) tự điều khiển app làm trọn gói")
+        lay.addWidget(self.autopilot_button)
         self.guide_button = button("Hướng dẫn đa ngách", icon="list",
                                    slot=lambda: self.open_niche_guide(force=True))
         self.guide_button.setToolTip("Mở hướng dẫn làm video chuẩn theo đa ngách (Ngách ĐV, Tài liệu, Shorts/Reels…)")
@@ -618,6 +622,7 @@ class MainWindow(QMainWindow):
             on_navigate=self._whats_new_navigate,
             on_pref_change=self._save_niche_guide_pref,
             on_open_whats_new=lambda: self.open_whats_new(wn, force=True),
+            on_open_autopilot=self.open_autopilot,
             on_toast=self.toast,
         )
         dlg.setAttribute(Qt.WA_DeleteOnClose, True)
@@ -643,6 +648,26 @@ class MainWindow(QMainWindow):
                 self.state["niche_guide"]["default_niche"] = str(last_niche)
         run_async(lambda: self.api.post("/api/settings/niche-guide", payload),
                   lambda _r: None, lambda _e: None)
+
+    def open_autopilot(self):
+        existing = getattr(self, "_autopilot_dialog", None)
+        if existing is not None:
+            try:
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return existing
+            except RuntimeError:
+                self._autopilot_dialog = None
+        from .autopilot_dialog import AutopilotDialog
+        dlg = AutopilotDialog(self)
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        dlg.destroyed.connect(lambda _=None: setattr(self, "_autopilot_dialog", None))
+        self._autopilot_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
 
     def open_style_remake(self):
         existing = getattr(self, "_style_remake_dialog", None)

@@ -1037,6 +1037,18 @@ class Handler(BaseHTTPRequestHandler):
                 "hana_output": hana_out,
                 "studio_output": studio_out,
             })
+        if path == "/api/autopilot/status":
+            from runner import agent_cli
+            cli_st = agent_cli.status(check_login=False)
+            accounts = self.server.store.snapshot().get("accounts") or []
+            ready_n = sum(1 for a in accounts if a.get("state") == "ready" or (a.get("state") == "new" and a.get("health") == "LIVE"))
+            proxies = self.server.proxy_profiles.public().get("items") or []
+            return self.reply({
+                "engines": cli_st.get("engines") or {},
+                "ready_accounts": ready_n,
+                "total_accounts": len(accounts),
+                "proxy_count": len(proxies),
+            })
         if path == "/api/home/overview":
             return self.reply(self.home_overview())
         if path == "/api/history":
@@ -2573,6 +2585,28 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply({"error": "Không có thao tác style-remake này."}, 404)
                 except (FileNotFoundError, PermissionError, ValueError, RuntimeError) as error:
                     return self.reply({"error": str(error)}, 400)
+            elif path == "/api/autopilot/run":
+                from runner import autopilot, claude_bridge
+                ws_root = str(store.setting("claude_folder") or claude_bridge.default_folder())
+                try:
+                    res = autopilot.prepare_and_launch_autopilot(
+                        data_dir=self.server.data_dir,
+                        workspace_root=ws_root,
+                        video_url=str(body.get("video_url") or ""),
+                        local_video=str(body.get("local_video") or ""),
+                        niche=str(body.get("niche") or "dong-vat"),
+                        aspect=str(body.get("aspect") or "auto"),
+                        idea=str(body.get("idea") or ""),
+                        engine=str(body.get("engine") or "auto"),
+                        auto_run_studio=body.get("auto_run_studio", True) is not False,
+                        auto_voice=bool(body.get("auto_voice")),
+                        auto_style_remake=bool(body.get("auto_style_remake")),
+                        pause_for_review=bool(body.get("pause_for_review")),
+                        launch_cli=body.get("launch_cli", True) is not False,
+                    )
+                    return self.reply({"ok": True, **res})
+                except (FileNotFoundError, PermissionError, ValueError, RuntimeError) as error:
+                    return self.reply({"error": str(error)}, 400)
             elif path == "/api/start":
                 engine.start(body["parallel"], body["headless"], body.get("automatic", True))
             elif path == "/api/pause":
@@ -2802,6 +2836,11 @@ def start_runner(port=8765):
             except OSError:
                 if not candidate:
                     raise
+        try:
+            from runner.autopilot import write_runtime_bridge
+            write_runtime_bridge(DATA, server.origin, server.secret)
+        except Exception:
+            pass
     except Exception:
         instance.close()
         raise
@@ -2811,6 +2850,11 @@ def start_runner(port=8765):
 def stop_runner(server, engine, instance, wait=None):
     """Dừng nhận tác vụ mới, đợi tác vụ đang chạy (tối đa `wait` giây; None = đợi hết), đóng mọi Chrome."""
     import time
+    try:
+        from runner.autopilot import clear_runtime_bridge
+        clear_runtime_bridge(getattr(server, "data_dir", DATA))
+    except Exception:
+        pass
     stop_event = getattr(server, "_stop", None)
     if stop_event is not None:
         stop_event.set()
