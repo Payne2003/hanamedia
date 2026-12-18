@@ -644,6 +644,26 @@ class MainWindow(QMainWindow):
         run_async(lambda: self.api.post("/api/settings/niche-guide", payload),
                   lambda _r: None, lambda _e: None)
 
+    def open_style_remake(self):
+        existing = getattr(self, "_style_remake_dialog", None)
+        if existing is not None:
+            try:
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return existing
+            except RuntimeError:
+                self._style_remake_dialog = None
+        from .style_remake_dialog import StyleRemakeDialog
+        dlg = StyleRemakeDialog(self)
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        dlg.destroyed.connect(lambda _=None: setattr(self, "_style_remake_dialog", None))
+        self._style_remake_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
     def open_whats_new(self, notes=None, force=False):
         data = dict(notes) if isinstance(notes, dict) and notes else dict((self.state or {}).get("whats_new") or {})
         if not data or not data.get("items"):
