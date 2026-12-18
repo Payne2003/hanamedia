@@ -12,16 +12,42 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-18-v2-ai-link-autopilot"
+LATEST_RELEASE_ID = "2026-12-18-workflow-an-toan-de-dung"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
-    "headline": "Có gì mới trong bản cập nhật 2.0",
+    "headline": "Có gì mới: workflow an toàn hơn, thông báo dễ hiểu hơn",
     "summary": (
-        "Bản cập nhật mới bổ sung nút «AI làm từ Link» (dán 1 link YouTube/TikTok/Reels/MP4 để Claude Code / Codex / Gemini CLI "
-        "tự điều khiển toàn bộ ứng dụng qua 13 công cụ MCP), cùng bảng Proxy hàng loạt Sửa/Xóa và ghép video theo mẫu."
+        "Workflow chỉ viết prompt, không còn tự gọi công cụ tạo ảnh tốn credit; thông báo lỗi nói rõ cách xử lý, "
+        "bấm để đóng được; các nút xóa khó lấy lại sẽ hỏi lại trước. Bên dưới vẫn giữ hướng dẫn «AI làm từ Link» và các tính năng 2.0."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "Workflow chỉ viết prompt — không tự tạo ảnh, không tiêu credit vidIQ / ElevenLabs / Canva",
+            "summary": "Trước đây khi chạy workflow, Claude Code có thể tự gọi công cụ tạo ảnh trong tài khoản claude.ai của bạn. Từ bản này, mọi lần app gọi Claude (chạy nền, cửa sổ trò chuyện, Skill Center, QC ảnh) đều tắt các công cụ đó. Ảnh tham chiếu nhân vật bạn tự tạo trong Reference Studio như bình thường.",
+            "steps": [
+                "Gửi video / bấm chạy workflow như mọi khi — không cần cài đặt gì thêm.",
+                "Workflow phân tích, viết prompt rồi ghi kết quả vào output\\<tên>\\; app tự nhập prompt vào hàng đợi Studio.",
+                "Cần ảnh tham chiếu nhân vật thì vào «Reference Studio» để tạo; workflow không tự làm ảnh nữa.",
+                "Nếu bạn từng tự sửa kỹ năng Universal thì bản của bạn được giữ nguyên; bản chưa sửa được tự thay bằng bản mới.",
+            ],
+            "action_page": "agents",
+            "action_label": "Mở không gian AI Agent",
+        },
+        {
+            "badge": "Dễ dùng hơn",
+            "title": "Thông báo lỗi dễ hiểu · Bấm để đóng · Hỏi lại trước khi xóa",
+            "summary": "Khi mất kết nối hay bộ chạy gặp lỗi, thông báo nói rõ chuyện gì xảy ra và nên làm gì (không còn chữ kỹ thuật như «urlopen error» hay «Lỗi 500»). Nút «Xóa proxy chết» và «Xóa khóa đã lưu» (khóa Google Veo) giờ hỏi lại trước khi xóa.",
+            "steps": [
+                "Thấy thông báo lỗi ở góc dưới: đọc phần gợi ý cách xử lý (thường là đợi vài giây rồi bấm lại, hoặc đóng và mở lại app).",
+                "Bấm vào thông báo để đóng ngay; bôi đen chữ trong thông báo để sao chép khi cần gửi hỗ trợ.",
+                "Câu thông báo dài sẽ hiện lâu hơn để kịp đọc (tối đa 30 giây).",
+                "Bấm «Xóa proxy chết» hoặc «Xóa khóa đã lưu» sẽ có hộp hỏi lại — chọn «Yes» mới xóa, «No» để giữ nguyên.",
+            ],
+            "action_page": "accounts",
+            "action_label": "Mở Tài khoản Muse",
+        },
         {
             "badge": "Mới",
             "title": "Nút «AI làm từ Link» — Dán 1 link video là AI Agent CLI tự điều khiển app làm hết",
