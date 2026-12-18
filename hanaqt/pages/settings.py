@@ -10,7 +10,7 @@ from runner.paths import DISPLAY_NAME
 from .. import icons
 from ..api import run_async
 from ..base import Page, scroll_page
-from ..widgets import Pill, Segmented, Switch, button, colors, field, kv_row, label, note, page_header, row, section
+from ..widgets import Pill, Segmented, Switch, button, colors, confirm, field, kv_row, label, note, page_header, row, section
 
 
 def secret_input(placeholder):
@@ -398,6 +398,9 @@ class SettingsPage(Page):
                   "Đã lưu cài đặt Veo.", refresh=False)
 
     def remove_veo(self):
+        if not confirm(self, "Xóa khóa Google (Veo) đã lưu trên máy này?\n"
+                             "Sau khi xóa phải nhập lại khóa mới tạo được video Veo."):
+            return
         body = {"method": self.veo_method.currentData(), "remove": True}
         self.call(lambda: self.api.post("/api/veo/settings", body),
                   lambda _r: (self.veo_key.clear(), run_async(lambda: self.api.get("/api/veo"), self._got_veo)),

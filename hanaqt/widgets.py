@@ -537,9 +537,25 @@ class Toast(QFrame):
         self.text = QLabel()
         self.text.setWordWrap(True)
         self.text.setMaximumWidth(520)
+        # bôi đen / chép được nội dung lỗi để gửi hỗ trợ; bấm vào thông báo (ngoài chữ) để đóng
+        self.text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Bấm để đóng · bôi đen chữ để sao chép")
         lay.addWidget(self.text)
         self.timer = QTimer(self, singleShot=True, timeout=self.hide)
         self.hide()
+
+    @staticmethod
+    def duration(message, error=False):
+        """Thời gian hiện (ms): lỗi lâu hơn, câu dài thêm thời gian đọc (tối đa 30 giây)."""
+        base = 12000 if error else 5500
+        return min(30000, base + max(0, len(str(message)) - 80) * 60)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.timer.stop()
+            self.hide()
+        super().mousePressEvent(event)
 
     def show_message(self, message, error=False):
         self.text.setText(str(message))
@@ -551,7 +567,7 @@ class Toast(QFrame):
         self.move(p.width() - self.width() - 24, p.height() - self.height() - 24)
         self.show()
         self.raise_()
-        self.timer.start(12000 if error else 5500)
+        self.timer.start(self.duration(message, error))
 
 
 class Stepper(QWidget):
