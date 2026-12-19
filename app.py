@@ -241,6 +241,19 @@ class AppServer(ThreadingHTTPServer):
                     scenes=pack.get("scenes"), sheets=pack.get("sheets"), auto=bool(auto))
         return sent
 
+    def auto_outline(self, slug, project, engine):
+        """Chạy tự động xong một video → nhờ Claude / Codex tách sườn theo hồi (thay bước NotebookLM làm tay).
+        Bản nháp vào AI Skill Center › Sườn kịch bản để duyệt rồi dùng cho «Kịch bản theo sườn»."""
+        if self.store.setting("auto_outline", True) is False or slug == "thoai-phim" or not engine:
+            return ""
+        from runner import claude_bridge as bridge
+        folder = Path(self.store.setting("claude_folder") or bridge.default_folder())
+        source = bridge.outline_source(folder, project)
+        if not source:
+            return ""
+        self.skills.outlines.extract(engine, "auto", input_file=str(source))
+        return "Đang tự tách sườn theo hồi — xem ở AI Skill Center › Sườn kịch bản."
+
     def get_prepare_status(self):
         with self.prepare_lock:
             return dict(self.prepare_state)
@@ -412,7 +425,8 @@ class AppServer(ThreadingHTTPServer):
                                   show_window=lambda: False,
                                   chat=lambda: True,  # đã bỏ chế độ chạy ngầm: luôn mở cửa sổ trò chuyện Claude / Codex
                                   done=lambda slug, name: _bridge.project_done(
-                                      store.setting("claude_folder") or _bridge.default_folder(), name, slug))
+                                      store.setting("claude_folder") or _bridge.default_folder(), name, slug),
+                                  after=self.auto_outline)
         from runner.voice import VoiceStudio
         self.voice = VoiceStudio(self.data_dir)  # AI Voice (F5-TTS trên máy) — chỉ máy Super Admin dùng
         from runner.ai_providers import ProviderAdapterRegistry

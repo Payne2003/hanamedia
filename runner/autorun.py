@@ -22,7 +22,7 @@ def explain(engine, code, log):
 
 class AutoRunner:
     def __init__(self, workflows, prepare, engine_pref=lambda: "auto", pick=None, poll=2.0, show_window=lambda: False,
-                 chat=lambda: False, done=None, chat_timeout=3 * 3600):
+                 chat=lambda: False, done=None, chat_timeout=3 * 3600, after=None):
         self.workflows = workflows
         self.prepare = prepare          # prepare(video) -> kết quả bridge.send (chép video, điểm cắt, gói ảnh)
         self.engine_pref = engine_pref  # "auto" | "claude" | "codex"
@@ -30,6 +30,7 @@ class AutoRunner:
         self.chat = chat                # True: mở cửa sổ trò chuyện Claude / Codex (người dùng chat tiếp được)
         self.done = done                # done(slug, project) -> bool: workflow đã ghi xong kết quả
         self.chat_timeout = chat_timeout
+        self.after = after              # after(slug, project, engine) -> chữ báo thêm: việc làm tiếp khi một video xong
         if pick is None:
             from .agent_cli import pick as pick_engine
             pick = pick_engine
@@ -68,6 +69,14 @@ class AutoRunner:
                 self.queue.pop(index)
 
     def note(self, item, ok, message):
+        current = self.current or {}
+        if ok and self.after and current.get("project"):
+            try:
+                extra = self.after(item["slug"], current["project"], current.get("engine"))
+            except Exception as error:  # việc làm tiếp lỗi không làm hỏng kết quả video
+                extra = f"Chưa tự tách sườn được: {error}"
+            if extra:
+                message = f"{message} {extra}"
         self.history.insert(0, {"name": item["name"], "slug": item["slug"], "ok": ok, "message": message[:300],
                                 "time": time.time()})
         del self.history[20:]

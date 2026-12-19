@@ -12,16 +12,31 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-18-workflow-an-toan-de-dung-2"
+LATEST_RELEASE_ID = "2026-12-19-tu-dong-tach-suon"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
-    "headline": "Có gì mới: workflow an toàn hơn, thông báo dễ hiểu hơn",
+    "headline": "Có gì mới: chạy tự động xong là có luôn sườn theo hồi",
     "summary": (
+        "Gửi video chạy tự động xong, app tự tách sườn theo từng hồi (thay bước NotebookLM làm tay) để bạn viết kịch bản mới theo sườn đó. "
         "Workflow chỉ viết prompt, không còn tự gọi công cụ tạo ảnh tốn credit; thông báo lỗi nói rõ cách xử lý, "
         "bấm để đóng được; các nút xóa khó lấy lại sẽ hỏi lại trước. Bên dưới vẫn giữ hướng dẫn «AI làm từ Link» và các tính năng 2.0."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "Chạy tự động xong → tự tách sườn theo hồi (không cần NotebookLM)",
+            "summary": "Giờ hai cách làm nối liền nhau: hàng đợi tự động vẫn viết prompt và đưa vào Studio như cũ, đồng thời Claude / Codex tự phân tích kịch bản theo từng hồi giống câu lệnh mẫu NotebookLM, rồi để bản sườn nháp trong thư viện sườn. Bạn duyệt sườn đó và dùng lại để viết kịch bản mới với bối cảnh / nhân vật khác.",
+            "steps": [
+                "Gửi video vào hàng đợi chạy tự động như mọi khi.",
+                "Khi video xong, dòng kết quả trong hàng đợi báo «Đang tự tách sườn theo hồi».",
+                "Đợi vài phút rồi vào «AI Skill Center» → tab «Sườn kịch bản»: bản nháp mới nằm đầu danh sách → xem, sửa nếu cần → bấm lưu vào thư viện.",
+                "Vào «Viết kịch bản» → chọn workflow «Kịch bản theo sườn» → chọn sườn vừa lưu → ghi ý tưởng mới → chạy Claude / Codex.",
+                "Vẫn muốn dùng NotebookLM? Cách làm tay trong «Hướng dẫn theo ngách» vẫn giữ nguyên.",
+            ],
+            "action_page": "skills",
+            "action_label": "Mở AI Skill Center",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "Workflow chỉ viết prompt — không tự tạo ảnh, không tiêu credit vidIQ / ElevenLabs / Canva",
