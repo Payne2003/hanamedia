@@ -1212,6 +1212,21 @@ def progress(folder, imported=None, jobs=None):
     return board[:40]
 
 
+def outline_source(folder, name):
+    """File kịch bản của dự án <name> để tách sườn theo hồi: ưu tiên kich-ban_*.md, rồi hanamedia_*.json."""
+    root = Path(folder).expanduser() / "output"
+    if not root.is_dir():
+        return None
+    for sub in sorted(root.iterdir()):
+        if not sub.is_dir() or sub.name.startswith(("_", ".")) or source_name(sub) != name:
+            continue
+        for pattern in ("kich-ban_*.md", "kich_ban_*.md", "hanamedia_*.json"):
+            files = sorted(f for f in sub.glob(pattern) if f.is_file())
+            if files:
+                return files[0]
+    return None
+
+
 def project_done(folder, name, slug="wildlife", settle=20):
     """Workflow đã ghi xong kết quả cho dự án <name> chưa (dùng khi chạy trong cửa sổ trò chuyện, tool không biết lúc
     nào Claude / Codex xong): có file kết quả cuối và không ghi thêm trong settle giây."""
