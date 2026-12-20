@@ -55,8 +55,8 @@ SMOKE = textwrap.dedent(r'''
             from hanaqt.support import SupportDialog
             d = SupportDialog(w); d.show()
             sk = w.pages["skills"]; w.show_page("skills")
-            from hanaqt.pages.skills import TABS
-            tabs = [k for k, _ in TABS]
+            from hanaqt.pages.skills import TAB_GROUP
+            tabs = ["library"] + list(TAB_GROUP)
             def tab(j=0):
                 if j == len(tabs):
                     d.close(); print("PAGES", ",".join(keys)); qapp.exit(0); return

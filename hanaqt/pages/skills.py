@@ -6,6 +6,7 @@ Kiểm thử ở đây là kiểm tra tĩnh / giả lập, không phải kết q
 import json
 import time
 
+import shiboken6
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -15,27 +16,33 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
 from .. import icons
 from ..api import run_async
 from ..base import Page
+from ..components.card_grid import CardGrid
 from ..components.skill_panel import NO_PERM, SkillPanelMixin, engine_combo, esc, line, st, textedit, when
+from ..settings_store import prefs
 from ..widgets import (DropZone, Pill, Segmented, StatCard, Switch, button, card, colors, confirm, field, fill, hline, kv_row, label,
                        note, page_header, row, section, set_icon, stat_row, switch_row, table)
 
-TABS = [("overview", "Tổng quan Engine"), ("v3", "Skill Engine V3 & GitHub"), ("library", "Thư viện Skill"), ("installer", "Cài đặt & đồng bộ"),
-        ("agents", "Phân công Agent"), ("board", "Workflow Builder"), ("logs", "Nhật ký chạy"), ("versions", "Lịch sử phiên bản"), ("testing", "Kiểm thử"), ("errors", "Trung tâm lỗi"),
-        ("permissions", "Phân quyền")]
-TAB_ICONS = {"overview": "chart", "v3": "sparkles", "library": "box", "installer": "download", "agents": "users", "board": "layers",
-             "logs": "terminal", "versions": "clock", "testing": "shield",
-             "errors": "alert", "permissions": "key"}
-TAB_SUB = {"overview": "Tình trạng môi trường, kỹ năng và công việc đang chạy.",
-           "v3": "Skill Engine V3.0 (Progressive Disclosure), Prompt V4.0, Multi-Agent & GitHub Skill Update Engine.",
-           "library": "Kỹ năng theo workflow, phiên bản và bản chờ kiểm thử / duyệt.",
-           "installer": "Kiểm tra engine, nhập gói kỹ năng an toàn và đồng bộ sang Claude Code / Codex.",
-           "agents": "Gán engine và kỹ năng cho từng vai trò agent.",
-           "board": "Trạng thái từng dự án đi qua các bước của workflow.",
-           "logs": "Tác vụ engine, log lần chạy và sổ thao tác.",
-           "versions": "Các phiên bản đã chụp của từng kỹ năng và khôi phục.",
-           "testing": "Kiểm tra tĩnh / giả lập trước khi phát hành.",
-           "errors": "Lỗi đã phân loại theo nguyên nhân và cách xử lý.",
-           "permissions": "Quyền của từng vai trò trong Skill Center."}
+SECTIONS = [("library", "THƯ VIỆN SKILL"), ("settings", "CÀI ĐẶT SKILL & HỆ THỐNG")]
+# Nhóm A–F của mục «Cài đặt Skill & hệ thống»: (chữ nhóm, tên, mô tả, các nội dung dựng sẵn)
+GROUPS = [("A", "AI Engine", "Engine Claude Code / Codex / Gemini CLI: môi trường, đăng nhập và model.", ["overview"]),
+          ("B", "Thư viện Skill", "Nhập gói Skill an toàn và đồng bộ sang Claude Code / Codex.", ["installer"]),
+          ("C", "GitHub & Update", "Skill Engine V3, nguồn GitHub và cập nhật Skill.", ["v3"]),
+          ("D", "Agent & Workflow defaults", "Phân công Agent mặc định và bảng Workflow.", ["agents", "board"]),
+          ("E", "Phân quyền", "Quyền của từng vai trò trong Skill Center.", ["permissions"]),
+          ("F", "Chẩn đoán", "Nhật ký chạy và trung tâm lỗi.", ["logs", "errors"])]
+TAB_TITLES = {"overview": "Tổng quan Engine", "installer": "Cài đặt & đồng bộ", "v3": "Skill Engine V3 & GitHub", "agents": "Phân công Agent",
+              "board": "Workflow Builder", "permissions": "Phân quyền", "logs": "Nhật ký chạy", "errors": "Trung tâm lỗi"}
+TAB_GROUP = {tab: g for g, _n, _s, tabs in GROUPS for tab in tabs}
+LIB_STATES = [("all", "Tất cả"), ("Published", "Published"), ("Testing", "Testing"), ("Approved", "Approved"), ("draft", "Có bản nháp"),
+              ("Disabled", "Disabled")]
+LIB_SORTS = [("name", "Tên A → Z"), ("state", "Trạng thái"), ("version", "Phiên bản mới nhất"), ("workflow", "Workflow")]
+
+
+def _vkey(version):
+    out = []
+    for part in str(version or "0").replace("-", ".").split("."):
+        out.append((0, int(part), "") if part.isdigit() else (1, 0, part))
+    return out
 AUDIT_LABEL = {"install": ("Mở trình cài engine", "info"), "sync": ("Đồng bộ", "ok"), "resolve": ("Xử lý xung đột", "warn"),
                "publish": ("Đã phát hành", "ok"), "published": ("Đã phát hành", "ok"), "rollback": ("Khôi phục phiên bản", "warn"),
                "test": ("Đã kiểm thử", "info"), "testing": ("Đưa vào kiểm thử", "info"), "candidate": ("Tạo bản nháp", "accent"),
@@ -101,17 +108,32 @@ def html_table(headers, rows):
 
 
 class SkillsPage(SkillPanelMixin, Page):
+    """AI Skill Center — chỉ 2 mục ngang: THƯ VIỆN SKILL (mặc định) và CÀI ĐẶT SKILL & HỆ THỐNG. Không có thanh bên trong.
+
+    Các tab cũ không mất: Thư viện → mục 1; Phiên bản / Kiểm thử → trong cửa sổ chi tiết Skill; Tổng quan Engine, Cài đặt & đồng bộ,
+    Skill V3 & GitHub, Phân công Agent, Workflow, Phân quyền, Nhật ký, Trung tâm lỗi → các nhóm A–F của mục 2.
+    Sườn / Duyệt kịch bản đã chuyển sang trang Viết kịch bản.
+    """
     key = "skills"
     title = "AI Skill Center"
 
     def __init__(self, window):
         super().__init__(window)
-        self.tab = "overview"
+        self.section = prefs.get("hq-skill-section", "library") or "library"
+        if self.section not in dict(SECTIONS):
+            self.section = "library"
+        saved = prefs.get_json("hq-skill-groups")
+        self.open_groups = set(saved) if isinstance(saved, list) else {"A"}
         self.info = None
         self.busy = False
         self.ui = {"skill": "", "candidate": "", "workflow": "", "project": "", "outline": "", "review": "", "task": ""}
-        self.f = {}          # ô nhập của tab đang mở
+        self.f = {}          # ô nhập của nội dung đang dựng
+        self._sink = None    # gom nút thao tác của nội dung nhúng
         self._loading = False
+        self._tokens = {}
+        self.detail = None
+        self.detail_view = "info"
+        self.group_hosts = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 24, 28, 14)
@@ -123,59 +145,34 @@ class SkillsPage(SkillPanelMixin, Page):
                                 [self.role, button("Làm mới", icon="refresh", slot=self.load)])
         self.head.actions.setAlignment(self.role, Qt.AlignVCenter)
         outer.addWidget(self.head)
-        body = QHBoxLayout()
-        body.setSpacing(16)
-        nav = QFrame()
-        nav.setObjectName("subnav")
-        nav.setFixedWidth(190)
-        nl = QVBoxLayout(nav)
-        nl.setContentsMargins(10, 16, 10, 12)
-        nl.setSpacing(4)
-        cap = label("QUẢN LÝ KỸ NĂNG", "navCaption", wrap=False)
-        cap.setContentsMargins(10, 0, 0, 8)
-        nl.addWidget(cap)
-        self.nav = {}
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.section_btns = {}
         group = QButtonGroup(self)
         group.setExclusive(True)
-        for key, name in TABS:
-            b = QPushButton("  " + name.replace("&", "&&"))
-            b.setObjectName("subnavItem")
+        for key, name in SECTIONS:
+            b = QPushButton(name.replace("&", "&&"))
+            b.setProperty("tab", True)
             b.setCheckable(True)
-            b.setIcon(icons.icon(TAB_ICONS.get(key, "dot"), colors()["muted"]))
-            b.setIconSize(icons.qsize(15))
             b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, k=key: self._tab_clicked(k))
+            b.setObjectName(f"section_{key}")
+            b.clicked.connect(lambda _=False, k=key: self.set_section(k))
             group.addButton(b)
-            nl.addWidget(b)
-            self.nav[key] = b
-        nl.addStretch(1)
-        body.addWidget(nav)
-        col = QVBoxLayout()
-        col.setSpacing(4)
-        self.tab_title = label("", "h1", wrap=False)
-        self.tab_sub = label("", "muted")
-        th = QHBoxLayout()
-        th.setSpacing(10)
-        tc = QVBoxLayout()
-        tc.setSpacing(4)
-        tc.addWidget(self.tab_title)
-        tc.addWidget(self.tab_sub)
-        th.addLayout(tc, 1)
-        self.tab_actions = QHBoxLayout()
-        self.tab_actions.setSpacing(10)
-        th.addLayout(self.tab_actions)
-        col.addLayout(th)
+            bar.addWidget(b)
+            self.section_btns[key] = b
+        bar.addStretch(1)
+        outer.addLayout(bar)
         self.area = QScrollArea()
         self.area.setObjectName("plainScroll")
         self.area.setFrameShape(QFrame.NoFrame)
         self.area.setWidgetResizable(True)
-        col.addWidget(self.area, 1)
-        body.addLayout(col, 1)
-        outer.addLayout(body, 1)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        outer.addWidget(self.area, 1)
         foot = label("Kỹ năng và quyền luôn được xác minh phía backend.", "small", wrap=False)
         outer.addWidget(foot)
         self._set_body(label("Đang tải…", "muted"))
         self.timer = QTimer(self, interval=5000, timeout=self._auto)
+        self.section_btns[self.section].setChecked(True)
 
     # ------------------------------------------------------------------ hạ tầng
     def _set_body(self, widget):
@@ -183,6 +180,16 @@ class SkillsPage(SkillPanelMixin, Page):
         if old is not None:
             old.deleteLater()
         self.area.setWidget(widget)
+
+    def set_actions(self, *widgets):
+        """Nội dung nhúng gọi hàm này để đặt nút thao tác; gom lại và hiện ngay trên nội dung đó."""
+        if self._sink is not None:
+            self._sink.extend(w for w in widgets if w is not None)
+        else:
+            for w in widgets:   # dựng ngoài khung nhúng (kiểm thử gọi trực tiếp): giữ nút làm con của trang, không hiển thị
+                if w is not None:
+                    w.setParent(self)
+                    w.hide()
 
     # ------------------------------------------------------------------ vòng đời
     def on_show(self):
@@ -194,28 +201,44 @@ class SkillsPage(SkillPanelMixin, Page):
         super().on_hide()
         self.timer.stop()
 
-    def _go(self, tab):
-        self.tab = tab
-        c = colors()
-        for key, b in self.nav.items():
-            b.setChecked(key == tab)
-            b.setIcon(icons.icon(TAB_ICONS.get(key, "dot"), c["accent_fg"] if key == tab else c["muted"]))
-        self.tab_title.setText(dict(TABS)[tab])
-        self.tab_sub.setText(TAB_SUB.get(tab, ""))
-
-    def _tab_clicked(self, key):
-        self.tab = key
-        if self.tab != "library":
-            self.ui["candidate"] = ""
-        self.set_actions()
+    def set_section(self, key, remember=True):
+        if key not in dict(SECTIONS):
+            return
+        self.section = key
+        self.section_btns[key].setChecked(True)
+        if remember:
+            prefs.set("hq-skill-section", key)
         self.render()
 
+    def _tab_clicked(self, key):
+        """Điều hướng theo tên tab cũ (các nút trong nội dung vẫn gọi tên này): đưa tới đúng mục / nhóm / cửa sổ chi tiết."""
+        if key == "library":
+            self.close_detail()
+            return self.set_section("library")
+        if key in ("versions", "testing"):
+            return self.open_detail(self.ui.get("skill") or "", key)
+        group = TAB_GROUP.get(key)
+        if group:
+            self.close_detail()
+            self.open_groups.add(group)
+            prefs.set_json("hq-skill-groups", sorted(self.open_groups))
+            self.set_section("settings")
+            QTimer.singleShot(250, lambda: self._reveal(group))
+
+    def _reveal(self, group):
+        host = self.group_hosts.get(group)
+        if host is not None:
+            try:
+                self.area.ensureWidgetVisible(host, 0, 40)
+            except RuntimeError:
+                pass
+
     def _auto(self):
-        # Duyệt kịch bản không tự tải lại (giữ phần đang sửa); chỉ Nhật ký và Sườn khi không có ô đang gõ.
-        if self.tab == "logs" and self.visible_now:
+        # Chỉ Nhật ký (nhóm F) tự làm mới và chỉ khi không có ô đang gõ; Duyệt kịch bản đã nằm ở trang Viết kịch bản.
+        if self.section == "settings" and "F" in self.open_groups and self.visible_now:
             fw = self.focusWidget()
             if not (fw and self.area.isAncestorOf(fw) and isinstance(fw, (QLineEdit, QPlainTextEdit))):
-                self.render(quiet=True)
+                self._fill_group("F", quiet=True)
 
     def load(self, *_):
         def ok(info):
@@ -227,7 +250,6 @@ class SkillsPage(SkillPanelMixin, Page):
             self.render()
 
         def fail(e):
-            self.set_actions()
             w, lay = self.page()
             lay.addWidget(label(str(e), "error"))
             lay.addStretch(1)
@@ -235,50 +257,191 @@ class SkillsPage(SkillPanelMixin, Page):
         run_async(lambda: self.c("overview"), ok, fail)
 
     def render(self, quiet=False):
-        if self.info is None or self._loading:
+        if self.info is None:
             return
-        self._go(self.tab)
-        tab = self.tab
-        loader, builder = getattr(self, "load_" + tab), getattr(self, "build_" + tab)
-        self._loading = True
-
-        def ok(data):
-            self._loading = False
-            if tab != self.tab:
-                return self.render()
-            self.f = {}
-            self.set_actions()
-            w = builder(data)
-            pos = self.area.verticalScrollBar().value() if quiet else 0
-            self._set_body(w)
-            if quiet:
-                QTimer.singleShot(0, lambda: self.area.verticalScrollBar().setValue(pos))
-
-        def fail(e):
-            self._loading = False
-            if tab != self.tab:
-                return self.render()
-            if quiet:
-                return
-            self.set_actions()
-            w, lay = self.page()
-            lay.addWidget(label(str(e), "error"))
-            lay.addStretch(1)
-            self._set_body(w)
-        run_async(loader, ok, fail)
+        if self.section == "settings":
+            self._render_settings(quiet)
+        else:
+            self._render_library(quiet)
+        if self.detail is not None:
+            self._render_detail(quiet=True)
 
     refresh_tab = render
 
-    # ------------------------------------------------------------------ khối dựng chung (theo ảnh thiết kế)
-    def set_actions(self, *widgets):
-        """Nút bên phải tiêu đề tab (Nhập kỹ năng, Lưu phân công, …)."""
-        while self.tab_actions.count():
-            it = self.tab_actions.takeAt(0)
+    # ------------------------------------------------------------------ nhúng nội dung (loader nền + builder giao diện)
+    def _embed(self, tab, holder, quiet=False):
+        """Dựng nội dung của `tab` vào `holder` (QWidget có layout dọc). Gọi lại thì thay nội dung, bỏ kết quả cũ đến muộn."""
+        token = object()
+        self._tokens[id(holder)] = token
+        loader, builder = getattr(self, "load_" + tab), getattr(self, "build_" + tab)
+
+        def ok(data):
+            if self._tokens.get(id(holder)) is not token or not shiboken6.isValid(holder):
+                return
+            self._sink = []
+            try:
+                w = builder(data)
+            finally:
+                acts, self._sink = self._sink, None
+            lay = holder.layout()
+            while lay.count():
+                it = lay.takeAt(0)
+                if it.widget():
+                    it.widget().deleteLater()
+            if acts:
+                lay.addWidget(row(None, *acts))
+            lay.addWidget(w)
+
+        def fail(e):
+            if quiet or self._tokens.get(id(holder)) is not token or not shiboken6.isValid(holder):
+                return
+            lay = holder.layout()
+            while lay.count():
+                it = lay.takeAt(0)
+                if it.widget():
+                    it.widget().deleteLater()
+            lay.addWidget(label(str(e), "error"))
+        run_async(loader, ok, fail)
+
+    @staticmethod
+    def _holder():
+        h = QWidget()
+        lay = QVBoxLayout(h)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        return h
+
+    # ------------------------------------------------------------------ mục 2: Cài đặt skill & hệ thống (nhóm A–F)
+    def _render_settings(self, quiet=False):
+        pos = self.area.verticalScrollBar().value() if quiet else 0
+        w, lay = self.page()
+        self.group_hosts = {}
+        self.group_bodies = {}
+        for letter, name, sub, tabs in GROUPS:
+            box, bl = card()
+            bl.setSpacing(6)
+            opened = letter in self.open_groups
+            head = QPushButton(f"{letter}   {name}")
+            head.setObjectName("groupHead")
+            head.setCheckable(True)
+            head.setChecked(opened)
+            head.setCursor(Qt.PointingHandCursor)
+            head.setIcon(icons.icon("chevron-down" if opened else "chevron-right", colors()["muted"]))
+            head.setStyleSheet("text-align:left; padding:8px 4px; font-weight:600; border:0; background:transparent;")
+            head.setToolTip(sub)
+            head.clicked.connect(lambda _=False, g=letter: self._toggle_group(g))
+            bl.addWidget(head)
+            bl.addWidget(label(sub, "small"))
+            body = self._holder()
+            bl.addWidget(body)
+            body.setVisible(opened)   # sau khi đã có cha: tránh hiện thành cửa sổ rời
+            self.group_hosts[letter] = box
+            self.group_bodies[letter] = body
+            lay.addWidget(box)
+        lay.addStretch(1)
+        self._set_body(w)
+        for letter, _name, _sub, _tabs in GROUPS:
+            if letter in self.open_groups:
+                self._fill_group(letter, quiet=quiet)
+        if quiet:
+            QTimer.singleShot(0, lambda: self.area.verticalScrollBar().setValue(pos))
+
+    def _toggle_group(self, letter):
+        if letter in self.open_groups:
+            self.open_groups.discard(letter)
+        else:
+            self.open_groups.add(letter)
+        prefs.set_json("hq-skill-groups", sorted(self.open_groups))
+        self._render_settings(quiet=True)
+
+    def _fill_group(self, letter, quiet=False):
+        body = self.group_bodies.get(letter)
+        if body is None or not shiboken6.isValid(body):
+            return
+        tabs = next(t for g, _n, _s, t in GROUPS if g == letter)
+        lay = body.layout()
+        while lay.count():
+            it = lay.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
-        for x in widgets:
-            if x is not None:
-                self.tab_actions.addWidget(x, 0, Qt.AlignBottom)
+        for tab in tabs:
+            if len(tabs) > 1:
+                lay.addWidget(label(TAB_TITLES[tab], "h3"))
+            h = self._holder()
+            lay.addWidget(h)
+            self._embed(tab, h, quiet=quiet)
+
+    # ------------------------------------------------------------------ cửa sổ chi tiết Skill (Thông tin / Phiên bản / Kiểm thử)
+    def open_detail(self, sid, view="info"):
+        if sid:
+            self.ui["skill"] = sid
+        if view == "testing":
+            self.ui["test_skill"] = self.ui.get("skill")
+        self.detail_view = view if view in ("info", "versions", "testing") else "info"
+        if self.detail is None:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Chi tiết Skill")
+            dlg.resize(820, 720)
+            lay = QVBoxLayout(dlg)
+            self.detail_seg = Segmented([("info", "Thông tin"), ("versions", "Phiên bản & khôi phục"), ("testing", "Kiểm thử")], self.detail_view)
+            self.detail_seg.changed.connect(self._detail_tab)
+            lay.addWidget(self.detail_seg)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.detail_host = self._holder()
+            scroll.setWidget(self.detail_host)
+            lay.addWidget(scroll, 1)
+            dlg.finished.connect(lambda _r: self._detail_closed())
+            self.detail = dlg
+        else:
+            self.detail_seg.set_current(self.detail_view)
+        self.detail.show()
+        self.detail.raise_()
+        self._render_detail()
+
+    def _detail_tab(self, key):
+        self.detail_view = key
+        if key == "testing":
+            self.ui["test_skill"] = self.ui.get("skill")
+        self._render_detail()
+
+    def _render_detail(self, quiet=False):
+        if self.detail is None:
+            return
+        tab = {"info": "detail", "versions": "versions", "testing": "testing"}[self.detail_view]
+        self._embed(tab, self.detail_host, quiet=quiet)
+
+    def _detail_closed(self):
+        self.detail = None
+        self.ui["candidate"] = ""
+        self.render(quiet=True)
+
+    def close_detail(self):
+        if self.detail is not None:
+            self.detail.close()
+
+    def load_detail(self):
+        d = {}
+        if self.ui["candidate"]:
+            try:
+                d["candidate"] = self.c("candidate", {"id": self.ui["candidate"]})
+            except Exception:  # noqa: BLE001 — bản nháp đã bị xóa hoặc không tồn tại
+                self.ui["candidate"] = ""
+        if "candidate" not in d and self.ui["skill"]:
+            d["skill"] = self.c("skill", {"id": self.ui["skill"]})
+        return d
+
+    def build_detail(self, d):
+        w, lay = self.page()
+        if "candidate" in d:
+            self.candidate_view(lay, d["candidate"])
+        elif "skill" in d:
+            self.skill_view(lay, d["skill"])
+        else:
+            lay.addWidget(label("Chọn một kỹ năng để xem chi tiết.", "muted"))
+        return w
 
     # ------------------------------------------------------------------ 1. Tổng quan
     def load_overview(self):
@@ -386,119 +549,211 @@ class SkillsPage(SkillPanelMixin, Page):
         return w
 
     # ------------------------------------------------------------------ 2. Thư viện
+    # ------------------------------------------------------------------ mục 1: Thư viện Skill
+    def _render_library(self, quiet=False):
+        token = object()
+        self._lib_token = token
+        pos = self.area.verticalScrollBar().value() if quiet else 0
+
+        def ok(data):
+            if self._lib_token is not token or self.section != "library":
+                return
+            w = self.build_library(data)
+            self._set_body(w)
+            if quiet:
+                QTimer.singleShot(0, lambda: self.area.verticalScrollBar().setValue(pos))
+
+        def fail(e):
+            if self._lib_token is not token or quiet:
+                return
+            w, lay = self.page()
+            lay.addWidget(label(str(e), "error"))
+            lay.addStretch(1)
+            self._set_body(w)
+        run_async(self.load_library, ok, fail)
+
     def load_library(self):
-        data = {"lib": self.c("library")}
-        skills = data["lib"].get("skills") or []
-        if not self.ui["skill"] and skills:
-            self.ui["skill"] = skills[0].get("id") or ""
-        if self.ui["candidate"]:
-            try:
-                data["candidate"] = self.c("candidate", {"id": self.ui["candidate"]})
-            except Exception:  # noqa: BLE001 — bản nháp đã bị xóa hoặc không tồn tại
-                self.ui["candidate"] = ""
-        if "candidate" not in data and self.ui["skill"]:
-            try:
-                data["skill"] = self.c("skill", {"id": self.ui["skill"]})
-            except Exception:  # noqa: BLE001 — kỹ năng đã bị gỡ
-                self.ui["skill"] = ""
-        return data
+        return {"lib": self.c("library")}
+
+    def pins(self):
+        raw = prefs.get_json("hana-skill-pins")
+        return set(raw) if isinstance(raw, list) else set()
+
+    def toggle_pin(self, sid):
+        pins = self.pins()
+        pins.symmetric_difference_update({sid})
+        prefs.set_json("hana-skill-pins", sorted(pins))
+        self.render(quiet=True)
 
     def build_library(self, data):
-        self.set_actions(self.pbtn("  Nhập kỹ năng", "import_skill", lambda: self._tab_clicked("installer"), primary=True))
-        self.nav_icon_btn(self.tab_actions.itemAt(0).widget(), "upload")
         w, lay = self.page()
         lib = data["lib"]
+        skills = list(lib.get("skills") or [])
+        cands = list(lib.get("candidates") or [])
         wf_names = {x.get("slug"): x.get("name") for x in (self.info or {}).get("workflows") or []}
-        search = QLineEdit(self.ui.get("lib_q", ""))
-        search.setPlaceholderText("Tìm tên kỹ năng...")
-        search.addAction(icons.icon("search", colors()["muted"]), QLineEdit.LeadingPosition)
-        search.setFixedWidth(160)
-        wf = QComboBox()
-        wf.addItem("Workflow: Tất cả", "")
-        for slug, name in wf_names.items():
-            wf.addItem(f"Workflow: {name}", slug)
-        wf.setFixedWidth(200)
-        wf.setCurrentIndex(max(0, wf.findData(self.ui.get("lib_wf", ""))))
-        seg = Segmented([("all", "Tất cả"), ("Published", "Published"), ("draft", "Bản nháp")], self.ui.get("lib_state") or "all")
-        lay.addWidget(row(search, wf, None, seg, stretch_end=False))
+        pins = self.pins()
+        cats = sorted({str(s.get("category") or "") for s in skills if s.get("category")})
 
-        def shown_skills():
-            q, f, s = search.text().strip().lower(), wf.currentData(), seg.current()
+        # ---- thanh công cụ ----
+        count = Pill("", "accent")
+        title_row = QHBoxLayout()
+        title_row.setSpacing(10)
+        title_row.addWidget(label("Thư viện Skill", "h2", wrap=False))
+        title_row.addWidget(count)
+        title_row.addStretch(1)
+        imp = self.pbtn("Nhập Skill", "import_skill", lambda: self._tab_clicked("installer"), primary=True)
+        set_icon(imp, "upload", "accent_text")
+        imp.setToolTip("Nhập gói Skill an toàn (.zip) — mở nhóm B ở mục Cài đặt.")
+        ins = self.pbtn("Cài Engine", "install_engine", lambda: self._tab_clicked("overview"))
+        set_icon(ins, "download", "text")
+        ins.setToolTip("Kiểm tra / cài Claude Code, Codex, Gemini CLI — nhóm A.")
+        upd = button("Kiểm tra cập nhật", icon="refresh", slot=lambda: self._tab_clicked("v3"))
+        upd.setToolTip("Nguồn GitHub và cập nhật Skill — nhóm C.")
+        for b in (imp, ins, upd, button("Làm mới", icon="refresh", slot=self.load)):
+            title_row.addWidget(b)
+        lay.addLayout(title_row)
+
+        search = QLineEdit(self.ui.get("lib_q", ""))
+        search.setPlaceholderText("Tìm tên Skill…")
+        search.addAction(icons.icon("search", colors()["muted"]), QLineEdit.LeadingPosition)
+        search.setMinimumWidth(180)
+        cat = QComboBox()
+        cat.addItem("Nhóm: Tất cả", "")
+        for c in cats:
+            cat.addItem(f"Nhóm: {AGENT_ROLE.get(c, c)}", c)
+        cat.setCurrentIndex(max(0, cat.findData(self.ui.get("lib_cat", ""))))
+        state = QComboBox()
+        for key, text in LIB_STATES:
+            state.addItem(f"Trạng thái: {text}", key)
+        state.setCurrentIndex(max(0, state.findData(self.ui.get("lib_state") or "all")))
+        sort = QComboBox()
+        for key, text in LIB_SORTS:
+            sort.addItem(f"Sắp xếp: {text}", key)
+        sort.setCurrentIndex(max(0, sort.findData(self.ui.get("lib_sort") or "name")))
+        view = Segmented([("grid", "Thẻ"), ("list", "Danh sách")], self.ui.get("lib_view") or "grid")
+        for c in (cat, state, sort):
+            c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            c.setMinimumContentsLength(12)
+        tools = QHBoxLayout()
+        tools.setSpacing(8)
+        tools.addWidget(search, 1)
+        for c in (cat, state, sort):
+            tools.addWidget(c)
+        tools.addWidget(view)
+        lay.addLayout(tools)
+
+        body = QVBoxLayout()
+        lay.addLayout(body)
+
+        def shown():
+            q, c, s = search.text().strip().lower(), cat.currentData(), state.currentData()
             out = []
-            for sk in lib.get("skills") or []:
-                if q and q not in str(sk.get("name") or "").lower():
+            for sk in skills:
+                if q and q not in (str(sk.get("name") or "") + " " + str(sk.get("id") or "")).lower():
                     continue
-                if f and sk.get("workflow") != f:
-                    continue
-                if s == "Published" and sk.get("state") != "Published":
+                if c and sk.get("category") != c:
                     continue
                 if s == "draft" and not sk.get("candidates"):
                     continue
+                if s not in ("all", "draft") and sk.get("state") != s:
+                    continue
                 out.append(sk)
+            key = sort.currentData()
+            if key == "state":
+                out.sort(key=lambda x: (str(x.get("state")), str(x.get("name")).lower()))
+            elif key == "version":
+                out.sort(key=lambda x: _vkey(x.get("version")), reverse=True)
+            elif key == "workflow":
+                out.sort(key=lambda x: (str(x.get("workflow")), str(x.get("name")).lower()))
+            else:
+                out.sort(key=lambda x: str(x.get("name") or "").lower())
+            out.sort(key=lambda x: x.get("id") not in pins)   # Skill đã ghim luôn ở đầu
             return out
 
-        left, ll = section("Danh sách kỹ năng")
-        holder = QVBoxLayout()
-        ll.addLayout(holder)
-        ll.addStretch(1)
-
-        def refill():
-            self.ui.update(lib_q=search.text(), lib_wf=wf.currentData() or "", lib_state=seg.current() or "all")
-            while holder.count():
-                it = holder.takeAt(0)
+        def refill(*_):
+            self.ui.update(lib_q=search.text(), lib_cat=cat.currentData() or "", lib_state=state.currentData() or "all",
+                           lib_sort=sort.currentData() or "name", lib_view=view.current() or "grid")
+            while body.count():
+                it = body.takeAt(0)
                 if it.widget():
                     it.widget().deleteLater()
-            items = shown_skills()
-            rows = []
-            for sk in items:
-                state = sk.get("state")
-                pill = Pill("Lỗi" if sk.get("errors") else state, "danger" if sk.get("errors") else STATE_KIND.get(state, "muted"))
-                if sk.get("candidates") and state == "Published":
-                    pill.setToolTip(f"{sk['candidates']} bản nháp chờ")
-                rows.append([sk.get("name"), wf_names.get(sk.get("workflow"), sk.get("workflow")), str(sk.get("version") or ""), pill])
-            sel = next((i for i, sk in enumerate(items) if sk.get("id") == self.ui["skill"]), None)
-            if rows:
-                t = self.dtable(["TÊN SKILL", "WORKFLOW", "VERSION", "TRẠNG THÁI"], rows, {1: 150, 2: 86, 3: 124},
-                                select=lambda r: self._pick_skill(items[r].get("id")), selected=sel)
+            items = shown()
+            count.set(f"{len(items)}/{len(skills)} Skill", "accent")
+            if not items:
+                body.addWidget(note("Không có Skill khớp bộ lọc." if skills else
+                                    "Chưa có Skill nào. Bấm «Nhập Skill» để nhập gói .zip, hoặc «Cài Engine» nếu chưa cài Claude Code / Codex.",
+                                    "accent", "help"))
+                return
+            if view.current() == "list":
+                rows = []
+                for sk in items:
+                    rows.append([("★ " if sk.get("id") in pins else "") + str(sk.get("name") or ""), wf_names.get(sk.get("workflow"), sk.get("workflow")),
+                                 AGENT_ROLE.get(sk.get("category"), sk.get("category") or "—"), str(sk.get("version") or ""), self._state_pill(sk)])
+                t = self.dtable(["TÊN SKILL", "WORKFLOW", "NHÓM", "VERSION", "TRẠNG THÁI"], rows, {1: 180, 2: 170, 3: 90, 4: 130},
+                                select=lambda r: self.open_detail(items[r].get("id")))
                 for r in range(len(rows)):
                     it = t.item(r, 0)
                     f = it.font()
                     f.setBold(True)
                     it.setFont(f)
-                holder.addWidget(t)
+                body.addWidget(t)
             else:
-                holder.addWidget(label("Không có kỹ năng khớp bộ lọc." if lib.get("skills") else "Chưa có kỹ năng nào.", "muted"))
-        search.textChanged.connect(lambda _t: refill())
-        wf.currentIndexChanged.connect(lambda _i: refill())
-        seg.changed.connect(lambda _k: refill())
+                grid = CardGrid(min_card=300)
+                grid.set_widgets([self._skill_card(sk, wf_names, sk.get("id") in pins) for sk in items])
+                body.addWidget(grid)
+        for sig in (search.textChanged, cat.currentIndexChanged, state.currentIndexChanged, sort.currentIndexChanged, view.changed):
+            sig.connect(refill)
         refill()
 
-        right, rl = section("Thông tin kỹ năng")
-        right.setFixedWidth(392)
-        if "candidate" in data:
-            right.setFixedWidth(560)
-            self.candidate_view(rl, data["candidate"])
-        elif "skill" in data:
-            self.skill_view(rl, data["skill"])
-        else:
-            rl.addWidget(label("Chọn một kỹ năng để xem chi tiết.", "muted"))
-        rl.addStretch(1)
-        lay.addWidget(self.hbox((left, 1), (right, 0)), 1)
+        pending = [c for c in cands if c.get("state") in ("Draft", "Testing", "Approved")]
+        if pending:
+            lay.addWidget(label("BẢN NHÁP CHỜ XỬ LÝ", "groupLabel", wrap=False))
+            for cnd in pending[:12]:
+                t = self._tile("pen", f"{cnd.get('skill_id') or ''} · {str(cnd.get('note') or cnd.get('source') or 'Bản nháp')[:40]}",
+                               when(cnd.get("updated")), (st(cnd.get("state")), STATE_KIND.get(cnd.get("state"), "muted")))
+                lay.addWidget(self.tile_button(t, lambda i=cnd.get("id"), s=cnd.get("skill_id"): self._pick_candidate(i, skill=s)))
+        lay.addStretch(1)
         return w
+
+    def _state_pill(self, sk):
+        state = sk.get("state")
+        pill = Pill("Lỗi" if sk.get("errors") else str(state), "danger" if sk.get("errors") else STATE_KIND.get(state, "muted"))
+        if sk.get("candidates"):
+            pill.setToolTip(f"{sk['candidates']} bản nháp chờ")
+        return pill
+
+    def _skill_card(self, sk, wf_names, pinned):
+        frame, fl = card()
+        fl.setSpacing(6)
+        top = QHBoxLayout()
+        name = label(str(sk.get("name") or sk.get("id")), "strong", wrap=False)
+        name.setToolTip(str(sk.get("id") or ""))
+        top.addWidget(name, 1)
+        top.addWidget(self._state_pill(sk))
+        fl.addLayout(top)
+        meta = " · ".join(x for x in (wf_names.get(sk.get("workflow"), sk.get("workflow")), AGENT_ROLE.get(sk.get("category"), sk.get("category")),
+                                      f"v{sk.get('version')}" if sk.get("version") else "") if x)
+        m = label(meta, "small", wrap=False)
+        m.setToolTip(meta)
+        fl.addWidget(m)
+        if sk.get("candidates"):
+            fl.addWidget(label(f"{sk['candidates']} bản nháp chờ", "small", wrap=False))
+        sid = sk.get("id")
+        pin = button("Bỏ ghim" if pinned else "Ghim", icon="star", slot=lambda: self.toggle_pin(sid))
+        pin.setToolTip("Ghim lên đầu thư viện (chỉ trên máy này).")
+        fl.addWidget(row(button("Chi tiết", slot=lambda: self.open_detail(sid)), pin, None))
+        return frame
 
     def nav_icon_btn(self, b, name):
         if b is not None:
             b.setIcon(icons.icon(name, colors()["accent_text"] if b.property("primary") else colors()["text"]))
 
     def _pick_skill(self, sid):
-        self.ui.update(skill=sid, candidate="")
-        self.render(quiet=True)
+        self.open_detail(sid)
 
-    def _pick_candidate(self, cid, go=None):
-        self.ui["candidate"] = cid
-        if go:
-            self.tab = go
-        self.render()
+    def _pick_candidate(self, cid, go=None, skill=None):
+        self.ui["candidate"] = cid or ""
+        self.open_detail(skill or self.ui.get("skill") or "", "info")
 
     def skill_view(self, lay, d):
         m, sid = d.get("manifest") or {}, self.ui["skill"]
@@ -917,7 +1172,7 @@ class SkillsPage(SkillPanelMixin, Page):
                                  self.pbtn("Dùng bản nguồn (có sao lưu)", "resolve_conflict", lambda _=False, p=p: self._resolve(p, "use_source")),
                                  self.pbtn("Đưa bản sửa tay thành bản nháp", "edit_draft", lambda _=False, p=p: self.run(
                                      lambda: self.c("candidate-adopt", {"path": p}), "Đã tạo bản nháp từ bản sửa tay.",
-                                     lambda r: (self.ui.__setitem__("candidate", r.get("id")), setattr(self, "tab", "library"), self.render())))))
+                                     lambda r: self._pick_candidate(r.get("id"))))))
             if pinned:
                 bl.addWidget(label("Đang ghim (giữ bản sửa tay)", "h3"))
                 for cf in pinned:

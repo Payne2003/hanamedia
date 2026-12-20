@@ -276,10 +276,10 @@ class SkillCenterV3RBACAndUITests(unittest.TestCase):
     def test_pyside6_skills_page_v3_tab_contains_required_buttons(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication, QPushButton
-        from hanaqt.pages.skills import SkillsPage, TABS
+        from hanaqt.pages.skills import GROUPS, SkillsPage
 
         app = QApplication.instance() or QApplication([])
-        self.assertIn("v3", [k for k, _ in TABS])
+        self.assertIn("v3", [t for _g, _n, _s, tabs in GROUPS for t in tabs])
 
         class _StubAPI:
             def __init__(self, center):
