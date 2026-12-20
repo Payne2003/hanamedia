@@ -43,7 +43,7 @@ class EngineRunner:
         return find(engine)
 
     def command(self, engine, exe, chat=False):
-        from ..workflows import CLAUDE_NO_MCP, CLAUDE_TOOLS, CODEX_NO_ASK
+        from ..workflows import CLAUDE_NO_MCP, CLAUDE_TOOLS, codex_safe_args
         model = model_for(engine, self.home)
         if engine == "claude":
             args = [exe] + ([] if chat else ["-p"]) + ["--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS,
@@ -55,7 +55,7 @@ class EngineRunner:
             return [exe, "-p", "", "--output-format", "stream-json", "--approval-mode", "auto_edit"] + (["-m", model] if model else [])
         if chat:
             return [exe, "-s", "workspace-write", "-a", "on-request", "-C", str(self.home)] + (["-m", model] if model else [])
-        return [exe, "exec", "--json", "-s", "workspace-write", *CODEX_NO_ASK, "--skip-git-repo-check", "-C", str(self.home)] + \
+        return [exe, "exec", "--json", "-s", "workspace-write", *codex_safe_args(), "--skip-git-repo-check", "-C", str(self.home)] + \
             (["-m", model] if model else []) + ["-"]
 
     def start(self, kind, engine, prompt, label="", on_finish=None, chat=False, meta=None):

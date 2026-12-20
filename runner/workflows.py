@@ -56,16 +56,50 @@ CLAUDE_NO_MCP = ["--strict-mcp-config"]
 # Codex chạy ngầm không có ai bấm «đồng ý»: tắt hỏi quyền (cấu hình approvals của người dùng làm mọi lệnh bị từ chối).
 # Vẫn giữ -s workspace-write / read-only: chỉ ghi được trong thư mục HanaMedia.
 CODEX_NO_ASK = ["-c", 'approval_policy="never"']
-BLOCKED_MARKERS = ("approval request failed", "approval request was rejected", "rejected(\"approval")
+# Windows: approval_policy="never" mà chưa có sandbox Windows thì Codex chặn MỌI lệnh («blocked by policy»).
+# Sandbox «unelevated» không cần quyền quản trị; người dùng đã tự chọn sandbox (mxc / elevated) thì giữ nguyên.
+CODEX_WINDOWS_SANDBOX = ["-c", 'windows.sandbox="unelevated"']
+BLOCKED_MARKERS = ("approval request failed", "approval request was rejected", "rejected(\"approval",
+                   "blocked by policy")
+
+
+def codex_home():
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def user_windows_sandbox(home=None):
+    """Sandbox Windows người dùng đã chọn trong config.toml của Codex ("" = chưa chọn)."""
+    try:
+        text = (Path(home) if home else codex_home()).joinpath("config.toml").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    try:
+        import tomllib
+        value = (tomllib.loads(text).get("windows") or {}).get("sandbox")
+        return str(value or "")
+    except Exception:  # file viết sai cú pháp: đọc thô
+        match = re.search(r"(?ms)^\[windows\][^\[]*?^\s*sandbox\s*=\s*[\"']?([\w-]+)", text)
+        return match.group(1) if match else ""
+
+
+def codex_safe_args(windows=None, home=None):
+    """Cờ cho mọi lần gọi codex exec chạy ngầm: không hỏi quyền, và trên Windows bật sandbox để lệnh không bị chặn."""
+    if windows is None:
+        from .agent_cli import WINDOWS as windows
+    args = list(CODEX_NO_ASK)
+    if windows and not user_windows_sandbox(home):
+        args += CODEX_WINDOWS_SANDBOX
+    return args
 
 
 def blocked_reason(text):
     """Agent thoát mã 0 nhưng mọi lệnh bị từ chối quyền → câu báo lỗi dễ hiểu (rỗng = không bị chặn)."""
     low = str(text or "").lower()
     if any(marker in low for marker in BLOCKED_MARKERS):
-        return ("Codex bị chặn quyền chạy lệnh (approval request failed) nên chưa làm được gì. "
-                "Cập nhật HanaMedia bản mới rồi chạy lại; nếu vẫn bị, mở Codex một lần và chọn chế độ "
-                "«Auto» / tắt hỏi quyền cho thư mục HanaMedia.")
+        return ("Codex bị chặn quyền chạy lệnh (approval request failed / blocked by policy) nên chưa làm được gì. "
+                "Cập nhật HanaMedia bản mới rồi chạy lại. Nếu vẫn bị trên Windows: mở file "
+                "C:\\Users\\<tên bạn>\\.codex\\config.toml, thêm hai dòng [windows] và sandbox = \"unelevated\" "
+                "ở cuối file, lưu lại rồi chạy lại.")
     return ""
 
 
@@ -854,7 +888,7 @@ class Workflows:
             else:
                 # bản Codex mới bỏ --full-auto: chạy không hỏi, chỉ ghi được trong thư mục HanaMedia
                 # --json: từng sự kiện một dòng → app dịch ra tiếng Việt dễ hiểu (không hiện dòng lệnh khó đọc)
-                args = [exe, "exec", "--json", "-s", "workspace-write", *CODEX_NO_ASK, "--skip-git-repo-check",
+                args = [exe, "exec", "--json", "-s", "workspace-write", *codex_safe_args(), "--skip-git-repo-check",
                         "-C", str(self.home)]
                 if model:
                     args += ["-m", model]

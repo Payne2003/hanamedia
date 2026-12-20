@@ -25,12 +25,13 @@ CURRENT_RELEASE: dict[str, Any] = {
     "items": [
         {
             "badge": "Sửa lỗi",
-            "title": "Codex không còn bị «approval request failed» khi chạy ngầm",
-            "summary": "Trước đây nếu Codex trên máy đang bật chế độ hỏi quyền, mọi lệnh (kể cả đọc file) bị từ chối vì chạy ngầm không có ai bấm đồng ý — nhật ký báo lỗi nhưng app vẫn hiện «Thành công». Từ bản này app tắt hỏi quyền khi gọi Codex chạy ngầm (vẫn chỉ ghi được trong thư mục HanaMedia), và nếu vẫn bị chặn thì báo lỗi rõ ràng thay vì «Thành công».",
+            "title": "Codex không còn bị «approval request failed» / «blocked by policy» khi chạy ngầm",
+            "summary": "Trước đây nếu Codex trên máy đang bật chế độ hỏi quyền, mọi lệnh (kể cả đọc file) bị từ chối vì chạy ngầm không có ai bấm đồng ý — nhật ký báo lỗi nhưng app vẫn hiện «Thành công». Từ bản này app tắt hỏi quyền khi gọi Codex chạy ngầm và trên Windows tự bật sandbox của Codex (không cần quyền quản trị; vẫn chỉ ghi được trong thư mục HanaMedia), và nếu vẫn bị chặn thì báo lỗi rõ ràng thay vì «Thành công».",
             "steps": [
                 "Cập nhật xong, chạy lại việc vừa bị chặn (ví dụ «Kịch bản theo sườn») bằng Codex — không cần cài đặt gì thêm.",
                 "Nhật ký không còn dòng «approval request failed» và kết quả được ghi vào output\\<tên dự án>\\.",
-                "Nếu vẫn thấy báo «Codex bị chặn quyền chạy lệnh»: mở Codex một lần, chọn chế độ Auto / tắt hỏi quyền cho thư mục HanaMedia, rồi chạy lại.",
+                "Nếu vẫn thấy báo «Codex bị chặn quyền chạy lệnh»: mở C:\\Users\\<tên bạn>\\.codex\\config.toml bằng Notepad, thêm ở cuối file hai dòng: [windows] và sandbox = \"unelevated\", lưu lại rồi chạy lại.",
+                "Nếu trước đây bạn đã thêm dòng approval_policy = \"never\" vào config.toml: giữ cũng được khi đã có [windows] sandbox ở trên; hoặc xóa đi để Codex hỏi quyền như cũ khi bạn tự dùng.",
             ],
             "action_page": "agents",
             "action_label": "Mở Viết kịch bản",
