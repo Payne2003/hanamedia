@@ -784,6 +784,7 @@ class PlaywrightChromeDriver:
         self._page_media_urls: dict[int, list[tuple[int, str]]] = {}
         self._page_media_baseline: dict[int, int] = {}
         self._inflight_download_paths: set[Path] = set()
+        self._page_inflight_downloads: dict[int, int] = {}
         self._media_seq = 0
         self._default_handle = ""
         self._download_tasks: set[Any] = set()
@@ -1016,9 +1017,22 @@ class PlaywrightChromeDriver:
         with self._lock:
             explicit_dir = self._page_download_dirs.get(id(page)) if page is not None else None
             fallback_dir = self._download_dir
+        pid = id(page) if page is not None else 0
+        with self._lock:
+            self._page_inflight_downloads[pid] = self._page_inflight_downloads.get(pid, 0) + 1
+
+        def _done(t, pid=pid):
+            self._download_tasks.discard(t)
+            with self._lock:
+                left = self._page_inflight_downloads.get(pid, 0) - 1
+                if left > 0:
+                    self._page_inflight_downloads[pid] = left
+                else:
+                    self._page_inflight_downloads.pop(pid, None)
+
         task = loop.create_task(self._save_download_coro(download, explicit_dir, fallback_dir, page))
         self._download_tasks.add(task)
-        task.add_done_callback(self._download_tasks.discard)
+        task.add_done_callback(_done)
 
     async def _save_download_coro(
         self,
@@ -1594,6 +1608,15 @@ class PlaywrightChromeDriver:
                 self._page_download_dirs.pop(pid, None)
             if not self._page_download_dirs:
                 self._download_dir = self._base_download_dir
+
+    def page_downloads_inflight(self) -> int:
+        """Số file Chrome đang tải dở trên tab hiện tại (đã bấm Lưu nhưng chưa ghi xong)."""
+        try:
+            pid = id(self._active_page())
+        except Exception:  # noqa: BLE001
+            return 0
+        with self._lock:
+            return int(self._page_inflight_downloads.get(pid, 0))
 
     def wait_for_page_download(self, timeout_s: float = 0.15) -> Path | None:
         """Wait for a completed Playwright download on the calling thread's active tab and pop its Path."""

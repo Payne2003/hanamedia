@@ -779,7 +779,7 @@ class DownloadRetryAndReloadTests(unittest.TestCase):
 
             attempts: list[object] = []
 
-            def fake_once(card, files_before, automatic=True, marker=None, wait_timeout=10.0):
+            def fake_once(card, files_before, automatic=True, marker=None, wait_timeout=10.0, retry=False):
                 attempts.append(card)
                 if len(attempts) < 3:
                     raise MuseFailure("Chưa tải xong video.", pending=True)

@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-20-don-video-tai-trung"
+LATEST_RELEASE_ID = "2026-12-20-cho-tai-khong-tai-lai"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -25,6 +25,18 @@ CURRENT_RELEASE: dict[str, Any] = {
         "bấm để đóng được; các nút xóa khó lấy lại sẽ hỏi lại trước. Bên dưới vẫn giữ hướng dẫn «AI làm từ Link» và các tính năng 2.0."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "Tải video nhanh hơn: chờ file đang về, không bấm tải lại nên không bị trùng",
+            "summary": "Khi mạng/proxy chậm, app từng tưởng Muse chưa xong nên tải lại trang và bấm Lưu thêm lần nữa — mỗi lần là một bản tải mới (video (1), (2)…) và phải tải lại từ đầu nên rất lâu. Từ bản này, nếu Chrome vẫn đang tải file về thì app chờ tiếp tới khi xong (tối đa 15 phút), còn nếu lần bấm trước đã tải xong thì lấy luôn file đó; chỉ khi không có file nào đang về mới tải lại trang như cũ.",
+            "steps": [
+                "Chạy tạo video như bình thường.",
+                "Dòng trạng thái «Chrome vẫn đang tải video về… chờ tiếp» nghĩa là đang chờ file, không phải bị treo.",
+                "Mỗi cảnh chỉ còn một file, không còn các bản «(1)», «(2)» sinh thêm.",
+            ],
+            "action_page": "studio",
+            "action_label": "Mở Studio",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "Không còn sót video tải trùng «(1)», «(2)» ngoài thư mục lưu",
