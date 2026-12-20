@@ -117,8 +117,8 @@ class SkillCenterAndGuiBehaviorTests(unittest.TestCase):
             "proxy_label": "9.8.7.6:8080 (al•••)",
         }
         page.on_state({"accounts": [acc]})
-        self.assertEqual(page.table.columnCount(), 9)
-        self.assertEqual(page.table.item(0, 4).text(), "9.8.7.6:8080 (al•••)")
+        self.assertEqual(page.table.columnCount(), 10)
+        self.assertEqual(page.table.item(0, 5).text(), "9.8.7.6:8080 (al•••)")
 
         page.save = lambda *args, **kwargs: saved.append((args, kwargs))
         dlg = AccountDialog(page, acc)

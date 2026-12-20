@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-20-bang-tai-khoan-moi"
+LATEST_RELEASE_ID = "2026-12-20-hoi-han-muc-muse"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -25,6 +25,19 @@ CURRENT_RELEASE: dict[str, Any] = {
         "bấm để đóng được; các nút xóa khó lấy lại sẽ hỏi lại trước. Bên dưới vẫn giữ hướng dẫn «AI làm từ Link» và các tính năng 2.0."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "App tự hỏi Muse hạn mức: token còn lại và số video còn tạo được hôm nay",
+            "summary": "Muse không cho app đọc số dư trên giao diện, nên app hỏi thẳng trong khung chat bằng một câu cố định rồi đưa câu trả lời vào cột «Hạn mức (Muse báo)» của bảng Tài khoản Muse. App tự hỏi mỗi 6 giờ cho tài khoản LIVE đang rảnh (chỉ khi hàng đợi video trống, không giành tài khoản đang tạo video). Muse là AI trò chuyện nên số nó báo có thể sai: ô luôn ghi giờ hỏi, rê chuột vào để xem câu trả lời gốc và đối chiếu với giao diện Muse.",
+            "steps": [
+                "Mở Tài khoản Muse → bấm «Hỏi hạn mức Muse» (tick chọn dòng để chỉ hỏi những tài khoản đó, không chọn thì hỏi mọi tài khoản đang bật).",
+                "Đợi Muse trả lời (vài chục giây mỗi tài khoản); cột «Hạn mức (Muse báo)» tự cập nhật.",
+                "Rê chuột vào ô hạn mức để xem giờ hỏi và câu trả lời gốc. Số khác với giao diện Muse thì tin giao diện Muse.",
+                "Không muốn tự hỏi nữa: tắt cài đặt auto_quota (mặc định bật, hỏi lại sau mỗi 6 giờ).",
+            ],
+            "action_page": "accounts",
+            "action_label": "Mở Tài khoản Muse",
+        },
         {
             "badge": "Mới",
             "title": "Bảng tài khoản Muse mới: nhìn là biết nick nào LIVE, LIMIT, DIE",

@@ -77,6 +77,7 @@ class Engine:
         self.account_pool_failed = {}  # account_id -> set(profile_id vừa lỗi khi chạy)
         from .power import KeepAwake
         self.awake = KeepAwake()  # máy không tự ngủ khi đang tạo video (chỉ gọi từ luồng supervise)
+        self.quota_next = time.monotonic() + 120.0  # tự hỏi Muse hạn mức: chờ 2 phút sau khi mở app (đang kiểm tra phiên)
         self.network_pause = 0.0  # mất mạng (đổi VPN, rớt Wi-Fi): tạm không giao tác vụ mới tới thời điểm này  # mở Chrome / đăng nhập / mở tab của một tài khoản: mỗi lúc một luồng
         self.login_all_status = ""
         self.login_all_running = False
@@ -605,6 +606,13 @@ class Engine:
                     if self.reference_ok():
                         pair = self.claim_reference_work()
                     if not pair:
+                        if time.monotonic() >= self.quota_next:
+                            self.quota_next = time.monotonic() + 60.0
+                            try:
+                                from . import muse_quota
+                                muse_quota.enqueue_due(self.store)  # tự hỏi Muse hạn mức khi rảnh
+                            except Exception:
+                                pass
                         training = self.store.training.claim()  # Huấn luyện Muse: tin nhắn chữ, khi tài khoản rảnh
                         if training:
                             with self.lock:
@@ -1159,6 +1167,9 @@ class Engine:
             browser.url_seen = lambda url, run_id=run["id"]: training.url(run_id, url)
             reply = browser.send_training(run["text"], lambda: training.submitting(run["id"]))
             training.complete(run["id"], reply)
+            from . import muse_quota
+            if muse_quota.is_quota_run(run.get("text")):
+                muse_quota.record(self.store, account["id"], reply)
             training.release_account(account["id"])
         except Exception as error:
             known = isinstance(error, MuseFailure)

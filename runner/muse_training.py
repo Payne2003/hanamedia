@@ -123,7 +123,9 @@ class MuseTraining:
 
     def overview(self, limit=5):
         with self.store.connect() as db:
-            trainings = [dict(r) for r in db.execute("SELECT * FROM muse_training ORDER BY created DESC LIMIT ?", (limit,))]
+            from .muse_quota import QUESTION  # câu hỏi hạn mức tự động không hiện trong danh sách huấn luyện
+            trainings = [dict(r) for r in db.execute(
+                "SELECT * FROM muse_training WHERE text<>? ORDER BY created DESC LIMIT ?", (QUESTION, limit))]
             for t in trainings:
                 t["runs"] = [dict(r) for r in db.execute(
                     """SELECT r.id,r.account_id,r.status,r.reply,r.error,r.url,r.updated,COALESCE(a.email,'(đã xóa)') AS email
