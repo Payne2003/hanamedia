@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-21-viet-kich-ban-tu-dong"
+LATEST_RELEASE_ID = "2026-12-21-viet-kich-ban-tu-dong-v2"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -26,13 +26,18 @@ CURRENT_RELEASE: dict[str, Any] = {
     "items": [
         {
             "badge": "Mới",
-            "title": "Viết kịch bản tự động từ sườn: một nút, tự chạy tới bước Kiểm duyệt",
-            "summary": "Chọn sườn trong thư viện, nhập chủ đề rồi bấm «Chạy tự động»: Agent (Claude Code, Codex hoặc Gemini CLI — app tự chọn cái đã cài) viết kịch bản kèm prompt theo từng hồi, tự kiểm theo sườn rồi app tự mở bước 04 Kiểm duyệt. Đầu trang hiện thanh phần trăm và đang ở phần nào (vd «Bước 3/6: Viết kịch bản theo sườn · 42%»). App không tự duyệt và không tự chạy video: bạn xem lại rồi bấm «Duyệt và chuyển sang Tạo video hàng loạt».",
+            "title": "Viết kịch bản tự động từ sườn: ĐỌC KỸ rồi làm đủ từng bước",
+            "summary": "Quy trình mới chỉ cần một nút nhưng vẫn có những bước bạn bắt buộc phải tự làm: chọn sườn, nhập chủ đề, chọn Agent, rồi tự xem và tự duyệt. Hãy đọc hết các bước bên dưới và làm lần lượt, đừng bỏ bước nào. App KHÔNG tự duyệt kịch bản và KHÔNG tự chạy video; hai việc đó luôn do bạn bấm. Lưu ý: chưa kiểm chứng trên Windows / Claude Code / Codex / Gemini thật, nên nếu Agent báo lỗi hãy làm theo bước 9.",
             "steps": [
-                "Mở Viết kịch bản → bước 01: bấm một sườn trong thư viện, nhập chủ đề (nhân vật và thời lượng nằm trong mục «Nhân vật và thời lượng»).",
-                "Bấm «Chạy tự động». Trang chuyển sang bước 02 để theo dõi; đầu trang có thanh % và tên phần đang chạy, bấm Dừng nếu muốn hủy.",
-                "Xong, app tự sang bước 04: xem các cảnh, sửa nếu cần rồi bấm «Duyệt và chuyển sang Tạo video hàng loạt» (hàng đợi chỉ chạy khi bạn bấm bắt đầu).",
-                "Đã bỏ: khối Tóm tắt kịch bản, thẻ phần trăm cũ, khối Workflow Claude / Codex ở cuối trang, nút Lưu và các nút lặp.",
+                "BƯỚC 1 — Kiểm tra Agent: cài ít nhất một trong Claude Code, Codex hoặc Gemini CLI trên máy và đăng nhập sẵn. Nếu chưa có, bước 01 sẽ báo «Chưa thấy Claude Code / Codex / Gemini CLI» và nút chạy không làm được gì.",
+                "BƯỚC 2 — Mở «Viết kịch bản» → bước 01 «Sườn kịch bản». Nếu chưa có sườn nào: bấm «Thêm sườn mới», điền các hồi rồi bấm Lưu; hoặc bấm «Tách sườn từ kịch bản» (cửa sổ nhỏ hiện ra) → dán câu chuyện hoặc chọn file trong input/ → chọn Agent → bấm «Chạy tách sườn» và chờ bản «Chờ lưu» xuất hiện trong thư viện, mở ra kiểm tra rồi bấm «Lưu vào thư viện».",
+                "BƯỚC 3 — Bấm đúng MỘT sườn trong cột thư viện bên trái (sườn được chọn sẽ sáng lên và tên nó hiện trong khối «Viết kịch bản tự động»). Nếu tên sườn trong khối đó chưa đúng thì chưa được bấm chạy.",
+                "BƯỚC 4 — Trong khối «Viết kịch bản tự động»: gõ chủ đề / ý tưởng câu chuyện vào ô «Chủ đề» (bắt buộc, để trống app sẽ không chạy). Nếu cần, mở mục «Nhân vật và thời lượng» để ghi nhân vật chính và số giây mong muốn.",
+                "BƯỚC 5 — Ở ô «Agent» cạnh nút chạy, chọn Agent bạn muốn dùng (chỉ hiện các Agent đã cài). Muốn đổi Agent thì đổi ở đây trước khi bấm chạy; đang chạy thì không đổi được, hãy bấm Dừng rồi chạy lại.",
+                "BƯỚC 6 — Bấm «Chạy tự động». Trang tự chuyển sang bước 02 và đầu trang hiện «Bước i/n: tên phần đang chạy · %». Hãy để app mở, không đóng cửa sổ Agent nếu nó bật lên; chỉ bấm Dừng khi muốn hủy.",
+                "BƯỚC 7 — Chờ đến khi app tự mở bước 04 «Kiểm duyệt». Nếu thanh % dừng lâu hoặc có thông báo «Agent dừng giữa chừng», mở nhật ký ở bước 02 để xem lỗi, sửa chủ đề / sườn rồi chạy lại.",
+                "BƯỚC 8 — Ở bước 04: đọc từng cảnh, xem danh sách lỗi bắt buộc / cảnh báo (lỗi bắt buộc phải sửa hết mới duyệt được), sửa ở bước 03 «Viết Prompt» nếu cần. Chỉ khi bạn hài lòng mới bấm «Duyệt và chuyển sang Tạo video hàng loạt». Sang đó vẫn phải tự bấm bắt đầu thì video mới chạy.",
+                "BƯỚC 9 — Nếu có sự cố: chụp màn hình bước 02 (nhật ký) và báo lại, đừng bấm chạy liên tục vì mỗi lần chạy tốn lượt của Agent. Đã bỏ khỏi trang: Tóm tắt kịch bản, thẻ % cũ, khối Workflow Claude / Codex ở cuối trang, nút Lưu và nút «Tiếp tục viết Prompt».",
             ],
             "action_page": "agents",
             "action_label": "Mở Viết kịch bản",
