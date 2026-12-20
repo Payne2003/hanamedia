@@ -180,18 +180,19 @@ def _fixed_option_errors(message: str) -> bool:
 
 
 def transfer(api, pkg: Package, *, options=None, cost=1.0, valid_accounts=None, resume=None, progress=None,
-             veo_method="chrome", mark=None):
+             veo_method="chrome", mark=None, salt=""):
     """Đưa cả gói vào hàng đợi (CHẠY Ở LUỒNG NỀN). Không bấm Chạy. Trả {"count","chunks","provider","batch","resumed"}.
 
     - Gửi lại cả gói là an toàn: nhóm đã có được backend bỏ qua (trả 0). Tiến độ đã ghi chỉ dùng để báo cáo & bỏ qua nhóm đã xong.
     - Ảnh nhân vật cố định / nick Muse đã bị xóa: bỏ khỏi cài đặt rồi gửi lại nhóm đó (không bỏ cảnh).
+    - salt: đổi chuỗi này để cố ý xếp lại cùng nội dung lần nữa (nút «Đưa lại»).
     - mark(): gọi một lần sau khi XONG hết (đánh dấu kết quả Agent đã nhập)."""
     validate(pkg)
     resume = resume if resume is not None else MemoryResume()
     options = dict(options or {})
     if options.get("account_id") and valid_accounts is not None and options["account_id"] not in valid_accounts:
         options["account_id"] = None
-    sig = signature(pkg, repr(sorted((k, repr(v)) for k, v in options.items())) if route(pkg.provider) == "muse" else veo_method)
+    sig = signature(pkg, (repr(sorted((k, repr(v)) for k, v in options.items())) if route(pkg.provider) == "muse" else veo_method) + salt)
     which = route(pkg.provider)
     key = pkg.project_id or sig
     state = resume.get(key)
