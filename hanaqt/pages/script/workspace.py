@@ -68,6 +68,7 @@ class ScriptWorkspace(Page):
         self.outline.data_changed.connect(self.refresh_projects)
         self.outline.auto_requested.connect(self.start_auto)
         self.outline.engine_hint = self._engine_hint
+        self.outline.engine_options = self._engine_options
         self.script.run_finished.connect(self._script_done)
         self.prompts.continue_requested.connect(lambda: self.go("review"))
         self.prompts.scene_changed.connect(self.refresh_status)
@@ -320,11 +321,24 @@ class ScriptWorkspace(Page):
         engine = self.script.engine_auto()
         return {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}.get(engine, "chưa cài Claude Code / Codex / Gemini CLI")
 
+    def _sync_engines(self):
+        have = tuple(k for _n, k in self._engine_options())
+        if have != getattr(self, "_engines_seen", None):
+            self._engines_seen = have
+            self.outline.refresh_engines()
+
+    def _engine_options(self):
+        eng = self.script.wf["engines"] or {}
+        names = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}
+        return [(n, k) for k, n in names.items() if eng.get(k)]
+
     def start_auto(self, req):
         """Giao Agent viết kịch bản + prompt theo sườn đã chọn. Xong thì tự mở bước Kiểm duyệt (không tự duyệt, không tự chạy video)."""
         if self.auto is not None or (self.script.wf["status"] or {}).get("running"):
             return self.toast("Đang có một lần viết kịch bản chạy. Chờ xong hoặc bấm Dừng.", True)
-        engine = self.script.engine_auto()
+        engine = req.get("engine") or ""
+        if not (self.script.wf["engines"] or {}).get(engine):
+            engine = self.script.engine_auto()
         if not engine:
             self.script.load_workflows()
             return self.toast("Chưa thấy Claude Code / Codex / Gemini CLI trên máy. Cài một trong ba rồi thử lại.", True)
@@ -332,7 +346,7 @@ class ScriptWorkspace(Page):
         def started(r):
             self.auto = {"project": str(r.get("project") or ""), "tries": 0}
             self.go("script", remember=False)
-            self.toast(f"Đã bắt đầu viết «{self.auto['project']}» bằng {self._engine_hint()}. Xong sẽ tự mở bước Kiểm duyệt.")
+            self.toast(f"Đã bắt đầu viết «{self.auto['project']}» bằng {({"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}).get(engine, engine)}. Xong sẽ tự mở bước Kiểm duyệt.")
             self._tick()
         self.script.start_outline(engine, req.get("slug"), req.get("topic"), req.get("characters") or "", req.get("seconds") or 120,
                                   started, lambda e: self.toast(str(e), True))
@@ -385,6 +399,7 @@ class ScriptWorkspace(Page):
     def _tick(self):
         self._ticks += 1
         self._update_run()
+        self._sync_engines()
         pr = self.project
         if pr.project() is None:
             self.save_pill.set("Chưa có dự án", "muted")
