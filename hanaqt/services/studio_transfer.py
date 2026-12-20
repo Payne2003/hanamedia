@@ -241,3 +241,21 @@ def package_from_read(r: dict, file: str, options: dict | None = None, *, provid
                    script_version=r.get("version") or r.get("signature") or 0, provider=provider, model=model,
                    aspect=r.get("aspect") or options.get("aspect") or "16:9", duration=options.get("duration") or 0,
                    source="claude:" + name)
+
+
+def studio_target(studio) -> dict:
+    """Nơi nhận theo trang Tạo video hàng loạt đang mở: Muse hay Veo 3 (mô hình, tỉ lệ, Google Flow / API).
+
+    Trước đây luôn gửi sang Muse nên khi đang ở Veo 3 thì hàng đợi Veo trống."""
+    if getattr(studio, "provider", "muse") != "veo":
+        return {"provider": "muse", "model": "", "aspect": "", "veo_method": "chrome"}
+    veo = getattr(studio, "veo", None) or {}
+    return {"provider": "veo", "model": studio.veo_model.currentData() or VEO_MODELS[0],
+            "aspect": studio.veo_aspect.currentData() or "16:9", "veo_method": veo.get("method") or "chrome"}
+
+
+def apply_target(pkg: Package, target: dict) -> Package:
+    if target.get("provider") == "veo":
+        pkg.provider, pkg.model = "veo", target.get("model") or VEO_MODELS[0]
+        pkg.aspect = target.get("aspect") or pkg.aspect
+    return pkg

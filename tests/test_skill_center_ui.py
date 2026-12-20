@@ -49,21 +49,6 @@ class SkillCenterAndGuiBehaviorTests(unittest.TestCase):
         labels = [w.text() for w in holder.findChildren(QLabel)]
         self.assertTrue(any("abc123def456" in t or "wildlife/prompt-writer" in t for t in labels))
 
-    def test_voice_page_apply_preset_handles_missing_fields_without_crash(self):
-        from hanaqt.pages.voice import VA_DEFAULT, VoicePage
-        win = SimpleNamespace(api=SimpleNamespace(origin="http://127.0.0.1:0", ready=False),
-                              toast=lambda *_a, **_k: None, refresh=lambda: None, features={"ai_voice": True})
-        page = VoicePage(win)
-        page.presets = [{"id": "p1", "name": "Thiếu dữ liệu"}]  # missing speed, nfe, gap, format
-        page.preset.clear()
-        page.preset.addItem("Thiếu dữ liệu", "p1")
-        page.preset.setCurrentIndex(0)
-        page.apply_preset(0)
-        self.assertEqual(page.va["speed"], VA_DEFAULT["speed"])
-        self.assertEqual(page.va["nfe"], VA_DEFAULT["nfe"])
-        self.assertEqual(page.va["gap"], VA_DEFAULT["gap"])
-        self.assertEqual(page.va["format"], VA_DEFAULT["format"])
-
     def test_ref_card_show_compatible_with_qwidget(self):
         from hanaqt.pages.references import RefCard
         page = SimpleNamespace(api=SimpleNamespace(origin="http://127.0.0.1:0"), open_image=lambda _t: None)
@@ -90,12 +75,13 @@ class SkillCenterAndGuiBehaviorTests(unittest.TestCase):
         win.timer.stop()
         win.feature_timer.stop()
         try:
-            win._got_features({"ai_voice": True, "reference_studio": True})
-            win.show_page("voice")
-            self.assertIs(win.stack.currentWidget(), win.pages["voice"])
-            win._got_features({"ai_voice": False, "reference_studio": True})
+            win._got_features({"reference_studio": True})
+            win.show_page("references")
+            self.assertIs(win.stack.currentWidget(), win.pages["references"])
+            win._got_features({"reference_studio": False})
             self.assertIs(win.stack.currentWidget(), win.pages["studio"])
-            self.assertFalse(win.nav_buttons["voice"].isVisible())
+            self.assertFalse(win.nav_buttons["references"].isVisible())
+            self.assertNotIn("voice", win.pages)
         finally:
             with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
                 win.close()

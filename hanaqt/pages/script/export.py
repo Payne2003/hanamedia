@@ -1,4 +1,4 @@
-"""Bước 05 · Xuất kết quả: chuyển sang Tạo video hàng loạt / Ảnh tham chiếu / AI Voice, hoặc xuất TXT + JSON.
+"""Bước 05 · Xuất kết quả: chuyển sang Tạo video hàng loạt / Ảnh tham chiếu, hoặc xuất TXT + JSON.
 
 Định dạng tệp do `services.script_export` quyết định (hàm thuần, có test). Chuyển sang Tạo video hàng loạt đi qua
 `services.studio_transfer` — cùng dịch vụ với bước Kiểm duyệt — và chỉ chạy khi kịch bản đã được duyệt (review_required).
@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QFileDialog
 
 from ...components.skill_panel import SkillPanel
 from ...services import script_export as sx
-from ...services.studio_transfer import PrefsResume, package_from_read, transfer
+from ...services.studio_transfer import PrefsResume, apply_target, package_from_read, studio_target, transfer
 from ...widgets import button, card, field, label, note, row
 
 SCOPE_LABELS = {"project": "Cả dự án", "chapter": "Một chương", "selected": "Các cảnh đang chọn", "approved": "Các cảnh đã duyệt"}
@@ -97,9 +97,7 @@ class ExportPanel(SkillPanel):
         to_video.setToolTip("Chuyển prompt + ảnh tham chiếu của phạm vi đã chọn sang hàng đợi (không tự chạy).")
         to_refs = button("→ Ảnh tham chiếu", slot=lambda: self.window.show_page("references"))
         to_refs.setToolTip("Mở Reference Studio. Cảnh xuất hiện ở đó sau khi chuyển sang Tạo video hàng loạt.")
-        to_voice = button("→ AI Voice (thoại)", slot=lambda: self.to_voice(v, pick))
-        to_voice.setEnabled(any(sx.one_line(s.get("dialogue")) for s in pick))
-        gl.addWidget(row(to_video, to_refs, to_voice, None))
+        gl.addWidget(row(to_video, to_refs, None))
         gl.addWidget(label("Chuyển trực tiếp trong ứng dụng, không cần xuất rồi nhập tệp. Hàng đợi chỉ chạy khi bạn bấm bắt đầu.", "muted"))
         lay.addWidget(card_go)
 
@@ -149,13 +147,6 @@ class ExportPanel(SkillPanel):
         QApplication.clipboard().setText(text)
         self.toast(f"Đã chép {what} vào bộ nhớ tạm.")
 
-    def to_voice(self, v, pick):
-        voice = (getattr(self.window, "pages", None) or {}).get("voice")
-        if voice is None or not hasattr(voice, "set_script_text"):
-            return self.toast("Không tìm thấy trang AI Voice.", True)
-        voice.set_script_text(sx.dialogue_txt(pick), v.get("name") or "")
-        self.window.show_page("voice")
-
     def to_video(self, v):
         """Chuyển các cảnh trong phạm vi sang Tạo video hàng loạt qua dịch vụ chung. Chỉ chạy khi đã duyệt."""
         studio = (getattr(self.window, "pages", None) or {}).get("studio")
@@ -173,13 +164,15 @@ class ExportPanel(SkillPanel):
             self._resume = PrefsResume()
         resume = self._resume
 
+        target = studio_target(studio)
+
         def work():
             r = self.api.post("/api/claude/read", {"path": file, "aspect": options.get("aspect") or "16:9",
                                                    "duration": options.get("duration") or 8})
-            pkg = package_from_read(r, file, options)
+            pkg = apply_target(package_from_read(r, file, options), target)
             if len(keep) != len(pkg.scenes):
                 pkg.scenes = [s for i, s in enumerate(pkg.scenes) if i in keep]
-            res = transfer(self.api, pkg, options=options, cost=cost, valid_accounts=valid, resume=resume,
+            res = transfer(self.api, pkg, options=options, cost=cost, valid_accounts=valid, resume=resume, veo_method=target["veo_method"],
                            mark=(lambda: self.api.post("/api/claude/mark", {"signature": r.get("signature"), "folder_key": r.get("folder_key")}))
                            if len(keep) == len(scenes) else None)
             res["name"] = r.get("name")
