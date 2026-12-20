@@ -279,7 +279,7 @@ class QtSmoke(unittest.TestCase):
         self.assertNotIn("STRAYWIN", text, text[-4000:])
         self.assertNotIn("Traceback", out.stderr, out.stderr[-4000:])
         pages = text.split("PAGES", 1)[1].split()[0].split(",")
-        for key in ("studio", "agents", "narration", "voice", "media", "accounts", "skills", "license", "settings"):
+        for key in ("studio", "agents", "media", "accounts", "skills", "license", "settings"):
             self.assertIn(key, pages)
 
 

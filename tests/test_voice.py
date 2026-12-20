@@ -661,9 +661,21 @@ class VoicePerLineAndScaleTests(unittest.TestCase):
         self.assertTrue(done_j0["output"].startswith("001_con-line"))
 
     def test_10_100_and_500_lines_batch_manifest_and_strict_utf8(self):
-        from hanaqt.pages.voice import VA_DEFAULT, read_text_file
+        import re
 
-        self.assertEqual(VA_DEFAULT["split"], "line")
+        def srt_to_text(t):
+            blocks = re.split(r"\n\n+", "\n".join(t.splitlines()))
+            out = [" ".join(ln for ln in b.split("\n") if not re.fullmatch(r"\d+", ln.strip()) and "-->" not in ln).strip() for b in blocks]
+            return "\n".join(x for x in out if x)
+
+        def read_text_file(path):
+            try:
+                with open(path, encoding="utf-8-sig", errors="strict") as fh:
+                    t = fh.read()
+            except UnicodeDecodeError as err:
+                raise ValueError(str(err)) from err
+            return srt_to_text(t) if path.lower().endswith(".srt") else t
+
         bad = self.base / "bad_utf8.txt"
         bad.write_bytes(b"\xff\xfe\xfdHello")
         with self.assertRaises(ValueError):

@@ -16,7 +16,7 @@ from .settings_store import prefs
 from .widgets import Pill, Toast, button, card, label, row, set_icon, set_theme, themed
 
 NAV = [
-    ("nav.group.production", ["agents", "references", "studio", "narration", "voice"]),
+    ("nav.group.production", ["agents", "references", "studio"]),
     ("nav.group.assets", ["media", "history", "accounts", "skills"]),
     ("nav.group.admin", ["license", "settings"]),
 ]
@@ -26,8 +26,6 @@ NAV_TITLES = {
     "studio": "Tạo video hàng loạt",
     "media": "Thư viện",
     "history": "Lịch sử",
-    "narration": "Thoại phim",
-    "voice": "AI Voice",
     "accounts": "Tài khoản Muse",
     "skills": "AI Skill Center",
     "license": "Bản quyền",
@@ -39,8 +37,6 @@ NAV_ICONS = {
     "studio": "film",
     "media": "folder",
     "history": "clock",
-    "narration": "message",
-    "voice": "mic",
     "accounts": "users",
     "skills": "layers",
     "license": "key",
@@ -56,13 +52,11 @@ def page_classes():
     from .pages.studio import StudioPage
     from .pages.media import MediaPage
     from .pages.history import HistoryPage
-    from .pages.narration import NarrationPage
-    from .pages.voice import VoicePage
     from .pages.accounts import AccountsPage
     from .pages.skills import SkillsPage
     from .pages.license import LicensePage
     from .pages.settings import SettingsPage
-    return [ScriptWorkspace, ReferencesPage, StudioPage, NarrationPage, VoicePage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
+    return [ScriptWorkspace, ReferencesPage, StudioPage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
 
 
 PREFERRED = (1600, 1000)
@@ -760,7 +754,7 @@ class MainWindow(QMainWindow):
 
     def _got_features(self, features):
         self.features = features or {}
-        gated = (("voice", "ai_voice"), ("references", "reference_studio"))
+        gated = (("references", "reference_studio"),)
         for page_key, flag in gated:
             allowed = bool(self.features.get(flag))
             if page_key in self.nav_buttons:
