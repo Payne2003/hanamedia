@@ -1227,11 +1227,41 @@ class Engine:
                     shutil.move(str(file), str(final))  # khác ổ đĩa (C: → D:) vẫn chuyển được
                 except OSError:
                     final = file  # giữ video ở chỗ cũ, không báo lỗi tác vụ
+            if Path(final) != file:
+                self.drop_duplicate_downloads(file, Path(final))
         temp = Path(target)
         if temp != root and temp.resolve().is_relative_to((self.data / "downloads").resolve()) \
                 and not Path(final).resolve().is_relative_to(temp.resolve()):
             shutil.rmtree(temp, ignore_errors=True)  # chỉ xóa thư mục tạm khi video đã nằm ngoài nó
         return final
+
+    @staticmethod
+    def drop_duplicate_downloads(original, final):
+        """Muse / Chrome đôi khi tải CÙNG một video 2–3 lần («Tên.mp4», «Tên (1).mp4», «Tên (2).mp4») vào thư mục lưu.
+        Video đã chuyển vào thư mục dự án thì xóa các bản thừa GIỐNG HỆT từng byte còn sót lại cạnh chỗ tải.
+        File khác nội dung (dù trùng tên) hoặc đang tải dở thì giữ nguyên."""
+        import filecmp
+        original, final = Path(original), Path(final)
+        base = re.sub(r" \(\d+\)$", "", original.stem)
+        pattern = re.compile(re.escape(base) + r"( \(\d+\))?", re.IGNORECASE)
+        removed = []
+        try:
+            size = final.stat().st_size
+            siblings = list(original.parent.iterdir())
+        except OSError:
+            return removed
+        for path in siblings:
+            try:
+                if (path.suffix.lower() != ".mp4" or not pattern.fullmatch(path.stem) or path == final
+                        or not path.is_file() or path.stat().st_size != size
+                        or path.with_name(path.name + ".crdownload").exists()
+                        or not filecmp.cmp(path, final, shallow=False)):
+                    continue
+                path.unlink()
+                removed.append(path)
+            except OSError:
+                continue  # file đang bị khóa (Windows) / không đọc được: để nguyên
+        return removed
 
     def complete(self, job, target, file, folder=None):
         self.server_streak.pop(job.get("account_id"), None)  # tạo được video: xoá chuỗi lỗi máy chủ của tài khoản

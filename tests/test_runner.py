@@ -80,6 +80,32 @@ class StoreTests(unittest.TestCase):
         finally:
             engine.shutdown()
 
+    def test_duplicate_muse_downloads_are_cleaned_after_placing(self):
+        from runner.engine import Engine
+        engine = Engine(self.store, self.root / "data")
+        try:
+            out = self.root / "out"
+            out.mkdir()
+            video = b"video-sam" * 1000
+            for name in ("Wolf springs toward boar.mp4", "Wolf springs toward boar (1).mp4",
+                         "Wolf springs toward boar (2).mp4"):
+                (out / name).write_bytes(video)
+            (out / "Wolf springs toward boar (3).mp4").write_bytes(b"x" * len(video))  # cùng cỡ, khác nội dung
+            (out / "Wild boar and wolf.mp4").write_bytes(video)  # video khác tên: không đụng
+            (out / "Wolf springs toward boar (4).mp4").write_bytes(video)
+            (out / "Wolf springs toward boar (4).mp4.crdownload").write_bytes(b"")  # đang tải dở: giữ
+            final = engine.place({"ordinal": 0, "folder": "Lợn rừng Sấm"}, out, out / "Wolf springs toward boar (1).mp4",
+                                 str(out))
+            self.assertEqual(final, out / "Lợn rừng Sấm" / "Cảnh 01.mp4")
+            self.assertEqual(final.read_bytes(), video)
+            left = sorted(p.name for p in out.iterdir() if p.is_file())
+            self.assertEqual(left, ["Wild boar and wolf.mp4", "Wolf springs toward boar (3).mp4",
+                                    "Wolf springs toward boar (4).mp4", "Wolf springs toward boar (4).mp4.crdownload"])
+            from runner import release_notes
+            self.assertTrue(any("tải trùng" in i["title"] for i in release_notes.CURRENT_RELEASE["items"]))
+        finally:
+            engine.shutdown()
+
     def test_project_folder_is_named_and_kept_for_later_groups(self):
         import uuid
         batch = uuid.uuid4().hex
