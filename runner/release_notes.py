@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-20-cho-tai-khong-tai-lai"
+LATEST_RELEASE_ID = "2026-12-20-bang-tai-khoan-moi"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -25,6 +25,18 @@ CURRENT_RELEASE: dict[str, Any] = {
         "bấm để đóng được; các nút xóa khó lấy lại sẽ hỏi lại trước. Bên dưới vẫn giữ hướng dẫn «AI làm từ Link» và các tính năng 2.0."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "Bảng tài khoản Muse mới: nhìn là biết nick nào LIVE, LIMIT, DIE",
+            "summary": "Trang Tài khoản Muse có bảng mới: ô chọn và số thứ tự, lượt tạo (hôm nay / tổng / chờ / lỗi), proxy, nhãn tình trạng LIVE · BẬN · LIMIT · DIE · CHẶN · MỚI · TẮT, giờ mở lại khi hết giới hạn và dòng trạng thái gần nhất. Các bước sau sẽ thêm bộ lọc theo nhãn và thao tác hàng loạt trên các dòng đã chọn.",
+            "steps": [
+                "Mở Tài khoản Muse: mỗi dòng có một nhãn tình trạng — LIVE là dùng được, LIMIT là hết giới hạn (xem cột Mở lại), DIE là cần đăng nhập lại.",
+                "Cột Trạng thái gần nhất cho biết lỗi hoặc kết quả kiểm tra mới nhất của tài khoản đó.",
+                "Tick ô vuông đầu dòng để chọn tài khoản; số tài khoản đã chọn hiện phía trên bảng và được giữ khi bảng làm mới.",
+            ],
+            "action_page": "accounts",
+            "action_label": "Mở Tài khoản Muse",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "Tải video nhanh hơn: chờ file đang về, không bấm tải lại nên không bị trùng",

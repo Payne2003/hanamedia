@@ -77,6 +77,50 @@ def status_of(a):
     return text, STATE_KIND.get(a.get("state"), "muted")
 
 
+BADGES = {  # khóa -> (chữ trên nhãn, kiểu màu)
+    "LIVE": ("LIVE", "ok"), "BUSY": ("BẬN", "accent"), "LIMIT": ("LIMIT", "warn"), "DIE": ("DIE", "danger"),
+    "BLOCK": ("CHẶN", "danger"), "NEW": ("MỚI", "muted"), "OFF": ("TẮT", "muted"), "CHECK": ("KIỂM TRA", "info"),
+}
+
+
+def badge_of(a):
+    """Một nhãn duy nhất cho mỗi tài khoản (LIVE / BẬN / LIMIT / DIE / CHẶN / MỚI / TẮT / KIỂM TRA); ưu tiên điều cần xử lý."""
+    h = health(a)
+    if not a.get("enabled"):
+        return "OFF"
+    if a.get("video_blocked"):
+        return "BLOCK"
+    if a.get("state") == "checking" or h == "CHECKING":
+        return "CHECK"
+    if a.get("state") in LOCKED:
+        return "BUSY"
+    if h in ("LOGIN_REQUIRED", "EXPIRED") or a.get("state") == "attention":
+        return "DIE"
+    if a.get("state") == "limited" or h in ("QUOTA_LIMITED", "RATE_LIMITED"):
+        return "LIMIT"
+    if h == "LIVE" or a.get("state") == "ready":
+        return "LIVE"
+    return "NEW"
+
+
+def reopen_text(a):
+    """Giờ tài khoản được dùng lại sau khi hết giới hạn ('' nếu không bị giới hạn)."""
+    until = float(a.get("limited_until") or 0)
+    if not until:
+        return ""
+    rem = until - time.time()
+    if rem <= 0:
+        return "Sắp mở lại"
+    return time.strftime("%H:%M %d/%m", time.localtime(until)) + (f" (còn {int(rem // 3600)}g {int(rem % 3600 // 60)}p)" if rem <= 48 * 3600 else "")
+
+
+def recent_text(a):
+    """Dòng 'Trạng thái gần nhất': lỗi gần nhất nếu có, không thì chi tiết lần kiểm tra."""
+    msg = str(a.get("last_error") or a.get("detail") or "").strip()
+    when = ago(a.get("last_checked")) if a.get("last_checked") else ""
+    return (msg + (f" · {when}" if when and msg else "")) or when or "—"
+
+
 PROXY_MODES_UI = [
     ("default", "Mặc định (dùng proxy chung của Muse / mạng máy)"),
     ("direct", "Trực tiếp (không dùng proxy)"),
@@ -593,6 +637,8 @@ class AccountsPage(Page):
         super().__init__(window)
         self._sig = None
         self._shown_accounts = []
+        self._checks = {}  # id tài khoản -> QCheckBox (cột chọn)
+        self._selected = set()  # id các tài khoản đang được chọn (giữ nguyên khi bảng vẽ lại)
         self.accounts = []
         self.proxy_profiles = []
         self._loading_proxies = False
@@ -616,13 +662,15 @@ class AccountsPage(Page):
                           button("Proxy hàng loạt", icon="globe", slot=self.open_bulk_proxy),
                           button("Huấn luyện Muse", primary=True, icon="sparkles", slot=self.open_training), None, stretch_end=False))
 
-        self.table = table(["EMAIL", "TRẠNG THÁI", "PROXY", "CREDIT DỰ KIẾN", "CHẾ ĐỘ CHAT", "TAB", "THAO TÁC"], stretch_col=0)
+        self.table = table(["", "STT", "EMAIL / TÀI KHOẢN MUSE", "LƯỢT TẠO", "PROXY / IP", "TÌNH TRẠNG", "MỞ LẠI", "TRẠNG THÁI GẦN NHẤT", "THAO TÁC"], stretch_col=7)
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
         self.table.verticalHeader().setDefaultSectionSize(54)
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.table.setMinimumHeight(240)
         self.table.cellDoubleClicked.connect(self._row_double_clicked)
+        self.sel_label = label("", "muted", wrap=False)
+        lay.addWidget(self.sel_label)
         lay.addWidget(self.table)
         self.empty = note("Chưa có tài khoản Muse nào. Thêm email ở khung bên dưới.", "accent", "users")
         lay.addWidget(self.empty)
@@ -697,7 +745,7 @@ class AccountsPage(Page):
         q = self.search.text().strip().lower()
         shown = [a for a in accounts if not q or q in str(a.get("email") or "").lower()]
         self._shown_accounts = shown
-        sig = repr([(a.get("id"), a.get("state"), a.get("health"), a.get("enabled"), a.get("budget"), a.get("chat_mode"),
+        sig = repr([(badge_of(a), a.get("id"), a.get("state"), a.get("health"), a.get("enabled"), a.get("budget"), a.get("chat_mode"),
                      a.get("threads"), a.get("proxy_mode"), a.get("proxy_profile_id"), a.get("proxy_endpoint"), a.get("proxy_label"),
                      a.get("last_checked"), a.get("jobs_assigned"), a.get("jobs_completed"), a.get("jobs_today"), a.get("jobs_failed"),
                      a.get("limited_until"), a.get("video_blocked"), a.get("detail"), a.get("last_error")) for a in shown])
@@ -707,13 +755,14 @@ class AccountsPage(Page):
         self.empty.setVisible(not accounts)
         self.table.setVisible(bool(accounts))
         rows = []
-        for a in shown:
-            status, kind = status_of(a)
-            pill = Pill("● " + status, kind)
+        self._checks = {}
+        for n, a in enumerate(shown, 1):
+            badge_key = badge_of(a)
+            badge_text, kind = BADGES[badge_key]
+            pill = Pill(badge_text, kind)
+            status, _kind = status_of(a)
             h = health(a)
-            today_n = int(a.get("jobs_today") or 0)
-            today_hint = f"Hôm nay: {today_n} video" if today_n else ""
-            pill.setToolTip(" · ".join(x for x in (HEALTH.get(h, h), today_hint, ago(a.get("last_checked")), str(a.get("detail") or "")) if x))
+            pill.setToolTip(" · ".join(x for x in (status, HEALTH.get(h, h), ago(a.get("last_checked"))) if x))
             needs_login = h in ("LOGIN_REQUIRED", "EXPIRED") or a.get("state") in ("new", "attention")
             needs_check = h in ("UNKNOWN", "NETWORK_ERROR")
             free = a.get("state") not in LOCKED + ("checking",)
@@ -741,31 +790,53 @@ class AccountsPage(Page):
                 act_cell = row(primary_btn, detail_btn, stretch_end=False)
             else:
                 act_cell = _cell(detail_btn)
-            budget = a.get("budget")
-            credit = "—" if budget in (None, "") else f"{float(budget):g}"
+            check = QCheckBox()
+            check.setToolTip("Chọn tài khoản này")
+            check.setChecked(a.get("id") in self._selected)
+            check.toggled.connect(lambda on, i=a.get("id"): self._toggle_selected(i, on))
+            self._checks[a.get("id")] = check
+            today, total = int(a.get("jobs_today") or 0), int(a.get("jobs_completed") or 0)
+            waiting, failed = int(a.get("jobs_assigned") or 0), int(a.get("jobs_failed") or 0)
+            runs = label(f"Hôm nay {today}", "kvValue", wrap=False)
+            sub = label(f"Tổng {total} · chờ {waiting} · lỗi {failed}", "muted", wrap=False)
+            runs_cell = QWidget()
+            rl = QVBoxLayout(runs_cell)
+            rl.setContentsMargins(8, 2, 8, 2)
+            rl.setSpacing(0)
+            rl.addWidget(runs)
+            rl.addWidget(sub)
             proxy_text = str(a.get("proxy_label") or "Mặc định")
-            rows.append([a.get("email", ""), _cell(pill), proxy_text, credit,
-                         dict(CHAT).get(a.get("chat_mode") or "auto", "Tự động"),
-                         str(int(a.get("threads") or 1)), act_cell])
+            rows.append([_cell(check), str(n), a.get("email", ""), runs_cell, proxy_text, _cell(pill),
+                         reopen_text(a) or "—", recent_text(a), act_cell])
         fill(self.table, rows)
         for r_, a in enumerate(shown):
-            item = self.table.item(r_, 0)
+            item = self.table.item(r_, 2)
             if item:
                 f = item.font()
                 f.setBold(True)
                 item.setFont(f)
-            p_item = self.table.item(r_, 2)
+            p_item = self.table.item(r_, 4)
             if p_item:
                 tip = " · ".join(x for x in (a.get("proxy_name"), a.get("proxy_endpoint"), a.get("proxy_username")) if x)
                 if tip:
                     p_item.setToolTip(tip)
         hh = self.table.horizontalHeader()
-        for col, width in ((1, 175), (2, 175), (3, 110), (4, 120), (5, 58), (6, 200)):
+        for col, width in ((0, 40), (1, 48), (3, 150), (4, 190), (5, 100), (6, 150), (8, 270)):
             hh.setSectionResizeMode(col, hh.ResizeMode.Fixed)
             self.table.setColumnWidth(col, width)
+        hh.setSectionResizeMode(2, hh.ResizeMode.Interactive)
+        self.table.setColumnWidth(2, 230)
         for i in range(len(rows)):
             self.table.setRowHeight(i, 52)
         self.table.setFixedHeight(min(560, self.table.horizontalHeader().height() + 6 + 52 * len(rows)))
+
+    def _toggle_selected(self, account_id, on):
+        (self._selected.add if on else self._selected.discard)(account_id)
+        self.sel_label.setText(f"Đã chọn {len(self._selected)} tài khoản" if self._selected else "")
+
+    def selected_accounts(self):
+        ids = {a.get("id") for a in self.accounts}
+        return [a for a in self.accounts if a.get("id") in self._selected and a.get("id") in ids]
 
     def open_detail(self, a):
         AccountDialog(self, a).exec()
