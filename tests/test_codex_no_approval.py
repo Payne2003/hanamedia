@@ -66,8 +66,7 @@ class CodexNoApprovalTests(unittest.TestCase):
             self.assertIn("bị chặn quyền", data["error"])
 
     def test_popup_guide(self):
-        first = release_notes.CURRENT_RELEASE["items"][0]
-        self.assertIn("approval request failed", first["title"])
+        first = next(i for i in release_notes.CURRENT_RELEASE["items"] if "approval request failed" in i["title"])
         self.assertTrue(first["steps"])
 
 

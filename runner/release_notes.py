@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-20-them-tai-khoan-chay-cung-luc"
+LATEST_RELEASE_ID = "2026-12-20-don-video-tai-trung"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -25,6 +25,18 @@ CURRENT_RELEASE: dict[str, Any] = {
         "bấm để đóng được; các nút xóa khó lấy lại sẽ hỏi lại trước. Bên dưới vẫn giữ hướng dẫn «AI làm từ Link» và các tính năng 2.0."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "Không còn sót video tải trùng «(1)», «(2)» ngoài thư mục lưu",
+            "summary": "Đôi khi Muse / Chrome tải cùng một video 2–3 lần (tên tiếng Anh kèm «(1)», «(2)») vào thư mục lưu. App vẫn đưa một bản vào thư mục dự án (Cảnh 01.mp4, Cảnh 02.mp4…) nhưng các bản thừa bị bỏ lại bên ngoài. Từ bản này, sau khi đưa video vào thư mục dự án, app tự xóa các bản thừa giống hệt từng byte; file khác nội dung hoặc đang tải dở thì giữ nguyên.",
+            "steps": [
+                "Chạy tạo video như bình thường — video vào <thư mục lưu>\\<Tên dự án>\\Cảnh 01.mp4, Cảnh 02.mp4…",
+                "Ngoài thư mục lưu không còn các file tên tiếng Anh tải trùng.",
+                "Các file thừa từ những lần chạy trước bản này: mở thư mục dự án kiểm tra đủ cảnh rồi tự xóa các file tên tiếng Anh bên ngoài.",
+            ],
+            "action_page": "studio",
+            "action_label": "Mở Studio",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "Codex không còn bị «approval request failed» / «blocked by policy» khi chạy ngầm",
