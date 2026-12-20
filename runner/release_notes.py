@@ -18,11 +18,26 @@ CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
     "headline": "Có gì mới: chạy nhiều tài khoản Muse cùng lúc hơn",
     "summary": (
+        "Tự chọn số tài khoản Muse chạy cùng lúc (tới 20) trong Cài đặt; tài khoản mới không cần bấm Đăng nhập. "
+        "Codex chạy ngầm không còn bị «approval request failed» / «blocked by policy». "
         "Gửi video chạy tự động xong, app tự tách sườn theo từng hồi (thay bước NotebookLM làm tay) để bạn viết kịch bản mới theo sườn đó. "
         "Workflow chỉ viết prompt, không còn tự gọi công cụ tạo ảnh tốn credit; thông báo lỗi nói rõ cách xử lý, "
         "bấm để đóng được; các nút xóa khó lấy lại sẽ hỏi lại trước. Bên dưới vẫn giữ hướng dẫn «AI làm từ Link» và các tính năng 2.0."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "Codex không còn bị «approval request failed» / «blocked by policy» khi chạy ngầm",
+            "summary": "Trước đây nếu Codex trên máy đang bật chế độ hỏi quyền, mọi lệnh (kể cả đọc file) bị từ chối vì chạy ngầm không có ai bấm đồng ý — nhật ký báo lỗi nhưng app vẫn hiện «Thành công». Từ bản này app tắt hỏi quyền khi gọi Codex chạy ngầm và trên Windows tự bật sandbox của Codex (không cần quyền quản trị; vẫn chỉ ghi được trong thư mục HanaMedia), và nếu vẫn bị chặn thì báo lỗi rõ ràng thay vì «Thành công».",
+            "steps": [
+                "Cập nhật xong, chạy lại việc vừa bị chặn (ví dụ «Kịch bản theo sườn») bằng Codex — không cần cài đặt gì thêm.",
+                "Nhật ký không còn dòng «approval request failed» và kết quả được ghi vào output\\<tên dự án>\\.",
+                "Nếu vẫn thấy báo «Codex bị chặn quyền chạy lệnh»: mở C:\\Users\\<tên bạn>\\.codex\\config.toml bằng Notepad, thêm ở cuối file hai dòng: [windows] và sandbox = \"unelevated\", lưu lại rồi chạy lại.",
+                "Nếu trước đây bạn đã thêm dòng approval_policy = \"never\" vào config.toml: giữ cũng được khi đã có [windows] sandbox ở trên; hoặc xóa đi để Codex hỏi quyền như cũ khi bạn tự dùng.",
+            ],
+            "action_page": "agents",
+            "action_label": "Mở Viết kịch bản",
+        },
         {
             "badge": "Mới",
             "title": "Tự chọn số tài khoản Muse chạy cùng lúc · Tài khoản mới không cần bấm Đăng nhập",

@@ -57,7 +57,8 @@ def pick(engine, finder=find):
 
 def command(engine, exe, images, answer_file, model=""):
     if engine == "codex":
-        args = [exe, "exec", "--skip-git-repo-check", "-s", "read-only", "-C", ".",
+        from .workflows import codex_safe_args
+        args = [exe, "exec", "--skip-git-repo-check", "-s", "read-only", *codex_safe_args(), "-C", ".",
                 "--image", ",".join(images), "--output-last-message", str(answer_file)]
         return args + (["-m", model] if model else []) + ["-"]
     if engine == "gemini":

@@ -64,8 +64,7 @@ class MaxAccountsTests(unittest.TestCase):
         self.assertIn("hạ số", SettingsPage.max_accounts_hint(10, 5))
 
     def test_popup_guide(self):
-        first = release_notes.CURRENT_RELEASE["items"][0]
-        self.assertIn("cùng lúc", first["title"])
+        first = next(i for i in release_notes.CURRENT_RELEASE["items"] if "cùng lúc" in i["title"])
         self.assertEqual(first["action_page"], "settings")
 
 
