@@ -408,13 +408,13 @@ class SimplePromptGuiTests(unittest.TestCase):
 
     def test_script_review_gui_shows_only_prompt_and_reference_images(self):
         from PySide6.QtWidgets import QDoubleSpinBox, QLabel, QPlainTextEdit
-        from hanaqt.pages.skills import SkillsPage
+        from hanaqt.pages.script.review import ReviewPanel
 
         fake_win = mock.MagicMock()
         fake_win.api = mock.MagicMock()
         fake_win.state = {"license": {"role": "super_admin", "permissions": ["edit_script", "run_workflow"]}}
-        page = SkillsPage(fake_win)
-        page.role_info = {"role": "super_admin", "permissions": ["edit_script", "run_workflow"]}
+        page = ReviewPanel(fake_win)
+        page.info = {"allowed": ["edit_script", "run_workflow"]}
         page.ui["review"] = "/tmp/demo/hanamedia_demo.json"
         page.ui["scene"] = 0
 
@@ -436,7 +436,7 @@ class SimplePromptGuiTests(unittest.TestCase):
             },
             "missing": False,
         }
-        widget = page.build_reviews(review_payload)
+        widget = page.build(review_payload)
         # No QDoubleSpinBox (duration) in the per-scene editor
         self.assertEqual(widget.findChildren(QDoubleSpinBox), [])
         # Prompt editor is directly present with the prompt text

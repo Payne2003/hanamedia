@@ -143,7 +143,7 @@ class QtWidgetsLayout(unittest.TestCase):
         """Bấm vào thẻ hồi ở Sườn kịch bản phải mở phần sửa (trước đây chữ cho bôi đen nuốt cú bấm)."""
         from PySide6.QtCore import QEvent, QPointF, Qt
         from PySide6.QtGui import QMouseEvent
-        from hanaqt.pages.skills import ClickRow
+        from hanaqt.components.skill_panel import ClickRow
         row = ClickRow()
         hits = []
         row.clicked.connect(lambda: hits.append(1))
