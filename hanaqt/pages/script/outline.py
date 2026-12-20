@@ -13,6 +13,7 @@ class OutlinePanel(SkillPanel):
     """Thư viện sườn + trình sửa sườn. Dùng cùng API /api/skills/outline* với Skill Center."""
     outline_selected = Signal(str)   # slug sườn đang chọn (dự án dùng sườn này)
     auto_requested = Signal(dict)    # «Chạy tự động»: {slug, topic, characters, seconds}
+    engine_options = staticmethod(lambda: [])   # [(tên, mã)] các Agent đã cài; không gian Viết kịch bản gắn vào
     engine_hint = staticmethod(lambda: "")   # không gian Viết kịch bản gắn: tên Agent sẽ chạy (Claude Code / Codex / Gemini CLI)
 
     def _task_given(self, r):
@@ -55,10 +56,14 @@ class OutlinePanel(SkillPanel):
                 self.tile_button(t, lambda i=x.get("id"): (self.ui.__setitem__("outline", "draft:" + str(i)), self.render()))
             ll.addWidget(t)
         if not data.get("outlines") and not drafts:
-            ll.addWidget(label("Chưa có sườn. Bấm «Thêm sườn mới» để tạo sườn.", "muted"))
+            ll.addWidget(label("Chưa có sườn. Thêm sườn mới hoặc bấm «Tách sườn từ kịch bản» bên dưới.", "muted"))
         add = self.pbtn("  Thêm sườn mới", "edit_outline", lambda: (self.ui.__setitem__("outline", "__new"), self.render()), primary=True)
         set_icon(add, "plus", "accent_text")
         ll.addWidget(add)
+        extract = self.pbtn("  Tách sườn từ kịch bản", "run_workflow", self._outline_extract_dialog, enabled=self.can("run_workflow"))
+        extract.setToolTip("Agent đọc một kịch bản / câu chuyện và tách thành sườn theo hồi, lưu vào thư viện.")
+        set_icon(extract, "sparkles", "text")
+        ll.addWidget(extract)
         ll.addStretch(1)
 
         right, rl = section("Chỉnh sửa sườn")
@@ -120,17 +125,42 @@ class OutlinePanel(SkillPanel):
         fl.addWidget(self.collapsible("Nhân vật và thời lượng", more))
         fl.addWidget(more)
 
+        eng = QComboBox()
+        eng.setToolTip("Chọn Agent sẽ viết kịch bản.")
+        eng_lbl = label("Agent:", "small", wrap=False)
+        self._eng, self._eng_lbl = eng, eng_lbl
+        eng.currentIndexChanged.connect(lambda _i: eng.currentData() and self.ui.__setitem__("engine", eng.currentData()))
+
         def go():
             text = topic.toPlainText().strip()
             if not text:
                 topic.setFocus()
                 return self.toast("Nhập chủ đề / ý tưởng câu chuyện mới.", True)
-            self.auto_requested.emit({"slug": slug, "topic": text, "characters": chars.text().strip(), "seconds": secs.value()})
+            self.auto_requested.emit({"slug": slug, "topic": text, "characters": chars.text().strip(), "seconds": secs.value(),
+                                      "engine": eng.currentData() or ""})
         run = self.pbtn("  Chạy tự động", "run_workflow", go, enabled=bool(slug), primary=True)
         set_icon(run, "play", "accent_text")
-        who = self.engine_hint()
-        fl.addWidget(row(run, label(f"Agent: {who}" if who else "", "small", wrap=False), stretch_end=True))
+        fl.addWidget(row(run, eng_lbl, eng, stretch_end=True))
+        self.refresh_engines()
         return frame
+
+    def refresh_engines(self):
+        """Điền ô chọn Agent bằng các Agent đã cài (gọi lại khi danh sách engine tải xong); không có cái nào thì ẩn ô và báo."""
+        eng = getattr(self, "_eng", None)
+        if eng is None:
+            return
+        try:
+            opts = self.engine_options()
+            eng.blockSignals(True)
+            eng.clear()
+            for name, key in opts:
+                eng.addItem(name, key)
+            eng.setCurrentIndex(max(0, eng.findData(self.ui.get("engine") or "")))
+            eng.blockSignals(False)
+            eng.setVisible(bool(opts))
+            self._eng_lbl.setText("Agent:" if opts else "Chưa thấy Claude Code / Codex / Gemini CLI")
+        except RuntimeError:   # widget đã bị dựng lại
+            self._eng = None
 
     def outline_editor(self, lay, o, slug, draft_id, warnings):
         if draft_id:
@@ -286,6 +316,22 @@ class OutlinePanel(SkillPanel):
         lay.addWidget(row(add, save))
         lay.addWidget(self.collapsible("Tùy chọn nâng cao", adv))
         lay.addWidget(adv)
+
+    def _outline_extract_dialog(self):
+        ex_text = textedit(height=160, placeholder="Dán kịch bản, đoạn chat, câu chuyện… Hồi 1: … Hồi 2: …")
+        ex_file, ex_engine = line(placeholder="input/cau-chuyen.txt"), engine_combo()
+        ex_chat = QCheckBox("Mở cửa sổ trò chuyện (chat tiếp với Agent)")
+
+        def extract():
+            chat = ex_chat.isChecked()
+            self.run(lambda: self.c("outline-extract", {"engine": ex_engine.currentData(), "text": ex_text.toPlainText(),
+                                                        "file": ex_file.text().strip(), "chat": chat}),
+                     lambda r: "Đã mở cửa sổ trò chuyện. Agent ghi sườn xong sẽ hiện trong Thư viện sườn (Chờ lưu)." if r.get("chat")
+                     else "Agent đang tách sườn (chạy nền). Theo dõi ở khung Tiến độ phía trên.",
+                     lambda r: self._task_given(r))
+        self.form_dialog("Tách sườn từ kịch bản", [("Văn bản", ex_text), ("Hoặc file trong input/ (txt, md, json, srt)", ex_file),
+                                                    ("Engine", ex_engine), ("", ex_chat)], "Chạy tách sườn", extract,
+                         "Thông tin xác thực trong văn bản bị che trước khi gửi cho engine.")
 
     def _outline_delete(self, slug):
         if confirm(self, "Xóa sườn này? (chuyển vào outlines/_deleted, khôi phục tay được)"):

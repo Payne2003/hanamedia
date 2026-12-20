@@ -387,7 +387,8 @@ class UiTests(unittest.TestCase):
         self.assertEqual(CURRENT_RELEASE["id"], LATEST_RELEASE_ID)
         first = CURRENT_RELEASE["items"][:4]
         self.assertEqual([i["action_page"] for i in first], ["agents", "agents", "studio", "skills"])
-        self.assertIn("Chạy tự động", first[0]["title"] + first[0]["summary"])
+        self.assertIn("Chạy tự động", " ".join(first[0]["steps"]))
+        self.assertGreaterEqual(len(first[0]["steps"]), 8)   # hướng dẫn chi tiết từng bước
         for item in first:
             self.assertTrue(item["steps"] and item["title"] and item["action_label"])
 
@@ -500,6 +501,7 @@ class AutoPipelineTests(unittest.TestCase):
         buttons = {b.text().strip(): b for b in body.findChildren(QPushButton)}
         self.assertIn("Chạy tự động", buttons)
         self.assertNotIn("Giao Agent viết", buttons)
+        self.assertIn("Tách sườn từ kịch bản", buttons)        # mở popup tách sườn bằng Agent
         self.assertTrue(buttons["Chạy tự động"].isEnabled())
         buttons["Chạy tự động"].click()
         self.assertEqual(got, [])                          # chưa có chủ đề → không chạy
@@ -514,6 +516,31 @@ class AutoPipelineTests(unittest.TestCase):
         body2 = panel.build(panel.load_data())
         none = {b.text().strip(): b for b in body2.findChildren(QPushButton)}
         self.assertFalse(none["Chạy tự động"].isEnabled())
+
+    def test_user_can_pick_the_agent_for_the_auto_run(self):
+        from PySide6.QtWidgets import QComboBox, QPlainTextEdit, QPushButton
+        ws, api, _t = self.workspace({"claude": True, "codex": True, "gemini": False})
+        panel, got = ws.outline, []
+        panel.info = {"allowed": ["view", "edit_outline", "run_workflow"]}
+        panel.auto_requested.connect(got.append)
+        panel.ui["outline"] = "dai-bang"
+        body = panel.build(panel.load_data())
+        panel._set_body(body)
+        combo = next(c for c in body.findChildren(QComboBox) if c.findData("codex") >= 0)
+        self.assertEqual([combo.itemData(i) for i in range(combo.count())], ["claude", "codex"])   # chỉ Agent đã cài
+        combo.setCurrentIndex(combo.findData("codex"))
+        next(t for t in body.findChildren(QPlainTextEdit) if "Chủ đề" in t.placeholderText()).setPlainText("x")
+        next(b for b in body.findChildren(QPushButton) if b.text().strip() == "Chạy tự động").click()
+        self.assertEqual(got[0]["engine"], "codex")
+        ws.start_auto(got[0])
+        run = [c for c in api.calls if c[0] == "/api/workflows/outline-run"]
+        self.assertEqual(run[0][1]["engine"], "codex")            # không bị thay bằng Claude (engine đầu tiên)
+        # engine chọn nhưng đã gỡ khỏi máy → quay về engine cài sẵn
+        ws.auto = None
+        ws.script.wf["status"] = None
+        api.calls.clear()
+        ws.start_auto({"slug": "dai-bang", "topic": "x", "engine": "gemini"})
+        self.assertEqual([c for c in api.calls if c[0] == "/api/workflows/outline-run"][0][1]["engine"], "claude")
 
 
 if __name__ == "__main__":
