@@ -31,6 +31,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-app.txt
+            requirements-dev.txt
       - name: Cài thư viện hệ thống cho PySide6 offscreen (Linux)
         run: |
           sudo apt-get update
@@ -47,12 +51,18 @@ jobs:
 
   build:
     needs: [quality]
+    # Pull request chỉ chạy job quality (kiểm thử + bảo mật); đóng gói bộ cài chỉ chạy khi cập nhật main / tag / chạy tay.
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-app.txt
+            requirements-dev.txt
       - name: Cài thư viện
         run: python -m pip install -r requirements-app.txt
       - name: Kiểm thử
@@ -140,6 +150,8 @@ jobs:
 
   mac:
     needs: [quality]
+    # Pull request chỉ chạy job quality (kiểm thử + bảo mật); đóng gói bộ cài chỉ chạy khi cập nhật main / tag / chạy tay.
+    if: github.event_name != 'pull_request'
     # Bản macOS: chip Apple (M1/M2/M3/M4) và chip Intel, mỗi loại một file .dmg riêng.
     # Chưa ký Apple Developer ID: lần đầu mở cần chuột phải → Mở (hoặc Cài đặt → Quyền riêng tư & Bảo mật → Vẫn mở).
     strategy:
@@ -160,6 +172,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-app.txt
+            requirements-dev.txt
       - name: Cài thư viện
         run: |
           if [ -n "${{ matrix.pin }}" ]; then
