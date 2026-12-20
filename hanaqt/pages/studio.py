@@ -406,11 +406,6 @@ class StudioPage(Page):
         bar.addWidget(self.engine_pill)
         root.addLayout(bar)
 
-        self.st_total = StatCard("layers", "Tổng tác vụ", "0", "Trong hàng đợi")
-        self.st_running = StatCard("zap", "Đang chạy", "0", "Tự động điều phối")
-        self.st_done = StatCard("check", "Video đã xong", "0", "Sẵn sàng tải")
-        self.st_error = StatCard("alert", "Cần kiểm tra", "0", "Xem lỗi / kết quả")
-        root.addWidget(stat_row(self.st_total, self.st_running, self.st_done, self.st_error))
 
         main = QHBoxLayout()
         main.setSpacing(16)
@@ -1196,10 +1191,6 @@ class StudioPage(Page):
         self.engine_pill.set("● Đang chạy" if on else "● Đã dừng", "ok" if on else "muted")
         project = self.v_project.text().strip()
         self.project_pill.set(f"Dự án: {project}" if project else "", "accent")
-        self.st_total.set(total)
-        self.st_running.set(running)
-        self.st_done.set(counts.get("done", 0))
-        self.st_error.set(counts.get("error", 0))
         self.delete_btn.setText(f"Xóa ({len(self.selected)})")
         self.delete_btn.setEnabled(bool(self.selected))
         selectable = [j for j in self.visible if j["id"] in self.live]
