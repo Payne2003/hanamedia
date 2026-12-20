@@ -13,7 +13,7 @@ from ...components.skill_panel import SkillPanel, engine_combo, esc, fmt, line, 
 from ...visuals import ImagePicker, SceneArt, load_pixmap
 from ...widgets import Pill, button, confirm, field, label, note, row, section, set_icon
 from ...services.script_checks import LEVEL_TEXT, run_checks
-from ...services.studio_transfer import PrefsResume, package_from_read, transfer
+from ...services.studio_transfer import PrefsResume, apply_target, package_from_read, studio_target, transfer
 
 
 class ReviewPanel(SkillPanel):
@@ -370,13 +370,15 @@ class ReviewPanel(SkillPanel):
             self._resume = PrefsResume()
         resume = self._resume
 
+        target = studio_target(studio)
+
         def work():
             if not already_approved:
                 self.c("review-approve", {"file": file})
             r = self.api.post("/api/claude/read", {"path": file, "aspect": options.get("aspect") or "16:9",
                                                    "duration": options.get("duration") or 8})
-            pkg = package_from_read(r, file, options)
-            res = transfer(self.api, pkg, options=options, cost=cost, valid_accounts=valid_accounts, resume=resume,
+            pkg = apply_target(package_from_read(r, file, options), target)
+            res = transfer(self.api, pkg, options=options, cost=cost, valid_accounts=valid_accounts, resume=resume, veo_method=target["veo_method"],
                            mark=lambda: self.api.post("/api/claude/mark", {"signature": r.get("signature"),
                                                                            "folder_key": r.get("folder_key")}))
             res["name"] = r.get("name")

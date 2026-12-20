@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QFileDialog
 
 from ...components.skill_panel import SkillPanel
 from ...services import script_export as sx
-from ...services.studio_transfer import PrefsResume, package_from_read, transfer
+from ...services.studio_transfer import PrefsResume, apply_target, package_from_read, studio_target, transfer
 from ...widgets import button, card, field, label, note, row
 
 SCOPE_LABELS = {"project": "Cả dự án", "chapter": "Một chương", "selected": "Các cảnh đang chọn", "approved": "Các cảnh đã duyệt"}
@@ -173,13 +173,15 @@ class ExportPanel(SkillPanel):
             self._resume = PrefsResume()
         resume = self._resume
 
+        target = studio_target(studio)
+
         def work():
             r = self.api.post("/api/claude/read", {"path": file, "aspect": options.get("aspect") or "16:9",
                                                    "duration": options.get("duration") or 8})
-            pkg = package_from_read(r, file, options)
+            pkg = apply_target(package_from_read(r, file, options), target)
             if len(keep) != len(pkg.scenes):
                 pkg.scenes = [s for i, s in enumerate(pkg.scenes) if i in keep]
-            res = transfer(self.api, pkg, options=options, cost=cost, valid_accounts=valid, resume=resume,
+            res = transfer(self.api, pkg, options=options, cost=cost, valid_accounts=valid, resume=resume, veo_method=target["veo_method"],
                            mark=(lambda: self.api.post("/api/claude/mark", {"signature": r.get("signature"), "folder_key": r.get("folder_key")}))
                            if len(keep) == len(scenes) else None)
             res["name"] = r.get("name")

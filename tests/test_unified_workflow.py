@@ -544,5 +544,27 @@ class AutoPipelineTests(unittest.TestCase):
         self.assertEqual([c for c in api.calls if c[0] == "/api/workflows/outline-run"][0][1]["engine"], "claude")
 
 
+class VeoTransferTests(unittest.TestCase):
+    """Đang ở Veo 3 mà bấm «Duyệt và chuyển…» → prompt phải vào hàng đợi Veo, không phải Muse."""
+
+    def test_transfer_follows_the_studio_provider(self):
+        from hanaqt.services import studio_transfer as st
+        combo = lambda v: SimpleNamespace(currentData=lambda: v)   # noqa: E731
+        studio = SimpleNamespace(provider="veo", veo={"method": "api"}, veo_model=combo("Veo 3.1 - Quality"), veo_aspect=combo("9:16"))
+        target = st.studio_target(studio)
+        self.assertEqual(target, {"provider": "veo", "model": "Veo 3.1 - Quality", "aspect": "9:16", "veo_method": "api"})
+        r = {"prompts": ["a cat runs", "a dog jumps"], "name": "p", "folder_key": "p"}
+        pkg = st.apply_target(st.package_from_read(r, "f.json", {}), target)
+        calls = []
+        api = SimpleNamespace(post=lambda path, body=None: calls.append((path, body)) or {"added": 2})
+        res = st.transfer(api, pkg, veo_method=target["veo_method"])
+        self.assertEqual(res["provider"], "veo")
+        self.assertEqual([c[0] for c in calls], ["/api/veo/enqueue"])
+        body = calls[0][1]
+        self.assertEqual((body["model"], body["aspect"], body["provider"], body["expected_count"]), ("Veo 3.1 - Quality", "9:16", "api", 2))
+        # ở Muse thì vẫn gửi sang Muse
+        self.assertEqual(st.studio_target(SimpleNamespace(provider="muse"))["provider"], "muse")
+
+
 if __name__ == "__main__":
     unittest.main()
