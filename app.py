@@ -2336,6 +2336,14 @@ class Handler(BaseHTTPRequestHandler):
                 if "parallel" in body:
                     engine.health.set_parallel(body["parallel"])
                 return self.reply({"ok": True, **engine.health.check_daily_limits_on_startup(force=True)})
+            elif path == "/api/accounts/ask-quota":
+                from runner import muse_quota
+                ids = body.get("ids")
+                if ids is None:
+                    ids = [a["id"] for a in store.snapshot().get("accounts") or [] if a.get("enabled")]
+                if not isinstance(ids, list) or any(not re.fullmatch(r"[a-f0-9]{32}", str(i)) for i in ids):
+                    raise ValueError("Tài khoản không hợp lệ.")
+                return self.reply({"ok": True, "queued": muse_quota.ask(store, [str(i) for i in ids])})
             elif path == "/api/accounts/update":
                 with engine.lock:
                     account_id = body["id"]

@@ -605,6 +605,13 @@ class Engine:
                     if self.reference_ok():
                         pair = self.claim_reference_work()
                     if not pair:
+                        if time.monotonic() >= getattr(self, "quota_next", 0.0):
+                            self.quota_next = time.monotonic() + 60.0
+                            try:
+                                from . import muse_quota
+                                muse_quota.enqueue_due(self.store)  # tự hỏi Muse hạn mức khi rảnh
+                            except Exception:
+                                pass
                         training = self.store.training.claim()  # Huấn luyện Muse: tin nhắn chữ, khi tài khoản rảnh
                         if training:
                             with self.lock:
@@ -1159,6 +1166,9 @@ class Engine:
             browser.url_seen = lambda url, run_id=run["id"]: training.url(run_id, url)
             reply = browser.send_training(run["text"], lambda: training.submitting(run["id"]))
             training.complete(run["id"], reply)
+            from . import muse_quota
+            if muse_quota.is_quota_run(run.get("text")):
+                muse_quota.record(self.store, account["id"], reply)
             training.release_account(account["id"])
         except Exception as error:
             known = isinstance(error, MuseFailure)

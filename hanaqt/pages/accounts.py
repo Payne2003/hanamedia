@@ -114,6 +114,24 @@ def reopen_text(a):
     return time.strftime("%H:%M %d/%m", time.localtime(until)) + (f" (còn {int(rem // 3600)}g {int(rem % 3600 // 60)}p)" if rem <= 48 * 3600 else "")
 
 
+def quota_text(a):
+    """(chữ ô bảng, chú thích) hạn mức do Muse tự báo khi app hỏi trong chat; '—' nếu chưa hỏi."""
+    import json as _json
+    from runner.muse_quota import summary
+    at = float(a.get("quota_at") or 0)
+    if not at:
+        return "Chưa hỏi", "Bấm «Hỏi hạn mức Muse» hoặc đợi app tự hỏi khi rảnh."
+    try:
+        info = _json.loads(a.get("quota_info") or "{}")
+    except ValueError:
+        info = {}
+    text = summary(info) or "Muse không báo được số"
+    tip = f"Muse tự báo lúc {time.strftime('%H:%M %d/%m', time.localtime(at))} — có thể sai, hãy đối chiếu với giao diện Muse."
+    if a.get("quota_reply"):
+        tip += "\nTrả lời gốc: " + str(a["quota_reply"])[:300]
+    return text, tip
+
+
 def recent_text(a):
     """Dòng 'Trạng thái gần nhất': lỗi gần nhất nếu có, không thì chi tiết lần kiểm tra."""
     msg = str(a.get("last_error") or a.get("detail") or "").strip()
@@ -659,10 +677,11 @@ class AccountsPage(Page):
         self.search.setFixedWidth(160)
         lay.addWidget(row(self.search, button("Kiểm tra tất cả", icon="refresh", slot=self.check_all),
                           button("Kiểm tra giới hạn", icon="shield", slot=self.check_limits),
+                          button("Hỏi hạn mức Muse", icon="sparkles", slot=self.ask_quota),
                           button("Proxy hàng loạt", icon="globe", slot=self.open_bulk_proxy),
                           button("Huấn luyện Muse", primary=True, icon="sparkles", slot=self.open_training), None, stretch_end=False))
 
-        self.table = table(["", "STT", "EMAIL / TÀI KHOẢN MUSE", "LƯỢT TẠO", "PROXY / IP", "TÌNH TRẠNG", "MỞ LẠI", "TRẠNG THÁI GẦN NHẤT", "THAO TÁC"], stretch_col=7)
+        self.table = table(["", "STT", "EMAIL / TÀI KHOẢN MUSE", "LƯỢT TẠO", "HẠN MỨC (MUSE BÁO)", "PROXY / IP", "TÌNH TRẠNG", "MỞ LẠI", "TRẠNG THÁI GẦN NHẤT", "THAO TÁC"], stretch_col=8)
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
         self.table.verticalHeader().setDefaultSectionSize(54)
@@ -748,7 +767,7 @@ class AccountsPage(Page):
         sig = repr([(badge_of(a), a.get("id"), a.get("state"), a.get("health"), a.get("enabled"), a.get("budget"), a.get("chat_mode"),
                      a.get("threads"), a.get("proxy_mode"), a.get("proxy_profile_id"), a.get("proxy_endpoint"), a.get("proxy_label"),
                      a.get("last_checked"), a.get("jobs_assigned"), a.get("jobs_completed"), a.get("jobs_today"), a.get("jobs_failed"),
-                     a.get("limited_until"), a.get("video_blocked"), a.get("detail"), a.get("last_error")) for a in shown])
+                     a.get("limited_until"), a.get("video_blocked"), a.get("detail"), a.get("last_error"), a.get("quota_at")) for a in shown])
         if sig == self._sig:
             return
         self._sig = sig
@@ -806,7 +825,10 @@ class AccountsPage(Page):
             rl.addWidget(runs)
             rl.addWidget(sub)
             proxy_text = str(a.get("proxy_label") or "Mặc định")
-            rows.append([_cell(check), str(n), a.get("email", ""), runs_cell, proxy_text, _cell(pill),
+            q_text, q_tip = quota_text(a)
+            q_label = label(q_text, "muted", wrap=True)
+            q_label.setToolTip(q_tip)
+            rows.append([_cell(check), str(n), a.get("email", ""), runs_cell, q_label, proxy_text, _cell(pill),
                          reopen_text(a) or "—", recent_text(a), act_cell])
         fill(self.table, rows)
         for r_, a in enumerate(shown):
@@ -815,13 +837,13 @@ class AccountsPage(Page):
                 f = item.font()
                 f.setBold(True)
                 item.setFont(f)
-            p_item = self.table.item(r_, 4)
+            p_item = self.table.item(r_, 5)
             if p_item:
                 tip = " · ".join(x for x in (a.get("proxy_name"), a.get("proxy_endpoint"), a.get("proxy_username")) if x)
                 if tip:
                     p_item.setToolTip(tip)
         hh = self.table.horizontalHeader()
-        for col, width in ((0, 40), (1, 48), (3, 150), (4, 190), (5, 100), (6, 150), (8, 270)):
+        for col, width in ((0, 40), (1, 48), (3, 150), (4, 210), (5, 170), (6, 100), (7, 150), (9, 270)):
             hh.setSectionResizeMode(col, hh.ResizeMode.Fixed)
             self.table.setColumnWidth(col, width)
         hh.setSectionResizeMode(2, hh.ResizeMode.Interactive)
@@ -887,6 +909,14 @@ class AccountsPage(Page):
             (f"Đã mở lại {r.get('released')} tài khoản hết giới hạn · " if r.get("released") else "")
             + f"Đang kiểm tra giới hạn ngày cho {r.get('queued', 0)} tài khoản"
             + (f" (bỏ qua {len(r['busy'])} đang bận)" if r.get("busy") else "") + "."))
+
+    def ask_quota(self):
+        chosen = [a["id"] for a in self.selected_accounts()]
+        body = {"ids": chosen} if chosen else {}
+        self.post("/api/accounts/ask-quota", body, ok_message=lambda r: (
+            f"Đã xếp hàng hỏi hạn mức cho {r.get('queued', 0)} tài khoản"
+            + (" đã chọn" if chosen else " đang bật")
+            + ". Muse trả lời xong, cột Hạn mức tự cập nhật (tài khoản đang bận sẽ được hỏi khi rảnh)."))
 
     def unblock(self, a):
         if confirm(self, "Bỏ chặn tài khoản này? Chỉ bỏ chặn khi chắc chắn tài khoản đã tạo được video trên Muse, "

@@ -154,6 +154,10 @@ ACCOUNT_COLUMNS = {
     "proxy_mode": "TEXT NOT NULL DEFAULT 'default'",
     "proxy_profile_id": "TEXT NOT NULL DEFAULT ''",
     "proxy_endpoint": "TEXT NOT NULL DEFAULT ''",
+    # Hạn mức do Muse tự báo khi hỏi trong chat (runner/muse_quota.py): JSON đã đọc, câu trả lời gốc, giờ hỏi.
+    "quota_info": "TEXT NOT NULL DEFAULT '{}'",
+    "quota_reply": "TEXT NOT NULL DEFAULT ''",
+    "quota_at": "REAL NOT NULL DEFAULT 0",
 }
 THREAD_CHOICES = (1, 2, 3, 4, 5)
 CHAT_MODES = ("auto", "main", "side")
@@ -1672,7 +1676,7 @@ class Store:
         today_start = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         with self.connect() as db:
             accounts = [dict(r) for r in db.execute(
-                """SELECT a.id,a.email,a.enabled,a.budget,a.state,a.detail,a.health,a.last_checked,a.last_error,a.video_blocked,a.threads,a.chat_mode,a.limited_until,a.proxy_mode,a.proxy_profile_id,a.proxy_endpoint,
+                """SELECT a.id,a.email,a.enabled,a.budget,a.state,a.detail,a.health,a.last_checked,a.last_error,a.video_blocked,a.threads,a.chat_mode,a.limited_until,a.proxy_mode,a.proxy_profile_id,a.proxy_endpoint,a.quota_info,a.quota_reply,a.quota_at,
                    (SELECT count(*) FROM jobs j WHERE j.status='running' AND j.account_id=a.id) AS jobs_running,
                    (SELECT count(*) FROM jobs j WHERE j.status='waiting' AND j.assigned_account_id=a.id) AS jobs_assigned,
                    (SELECT count(*) FROM jobs j WHERE j.status='done' AND j.account_id=a.id) AS jobs_completed,
