@@ -275,6 +275,24 @@ class ScriptReview:
         (self.review_dir(path) / "approved.json").unlink(missing_ok=True)
         return self.view(path)
 
+    def duplicate(self, file, name, actor="system"):
+        """Nhân đôi dự án: sao bản mới nhất sang output/<tên mới>/hanamedia_<tên mới>.json (bản duyệt mới, chưa duyệt)."""
+        path = self._file(file)
+        state = self._state(path)
+        if not state:
+            raise ReviewError("Mở bản duyệt trước.")
+        clean = re.sub(r"[^\w\- ]+", "", str(name or ""), flags=re.UNICODE).strip().replace(" ", "_")[:60]
+        if not clean:
+            raise ReviewError("Tên dự án mới không hợp lệ.")
+        target_dir = path.parent.parent / clean
+        target = target_dir / f"hanamedia_{clean}.json"
+        if target.exists():
+            raise ReviewError("Đã có dự án trùng tên, hãy chọn tên khác.")
+        data = self.version_data(path, self.latest(path))
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        return self.open(str(target), actor)
+
     def revert(self, file, version, actor):
         """Quay lại một phiên bản cũ: chép nguyên phiên bản đó thành phiên bản mới (lịch sử không bị xóa)."""
         path = self._file(file)

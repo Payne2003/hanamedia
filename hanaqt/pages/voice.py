@@ -430,6 +430,12 @@ class VoicePage(Page):
         self.generate_btn.setText("  Tạo dự án (mỗi dòng 1 file)" if v["split"] == "line" else "  Tạo giọng nói")
         self.count()
 
+    def set_script_text(self, text, source=""):
+        """Nhận lời thoại từ không gian Viết kịch bản (không tự đọc, người dùng bấm tạo giọng)."""
+        self.text.setPlainText(str(text or ""))
+        if source:
+            self.toast(f"Đã nhận lời thoại từ «{source}». Chọn giọng rồi bấm tạo.")
+
     def count(self):
         t = self.text.toPlainText()
         lines = len([x for x in t.split("\n") if x.strip()])

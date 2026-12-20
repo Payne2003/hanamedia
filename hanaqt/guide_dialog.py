@@ -174,7 +174,7 @@ class MultiNicheGuideDialog(QDialog):
 
         preset = list(niche.get("studio_preset") or [])
         if preset:
-            il.addWidget(label("Thông số chuẩn khuyến nghị trong «Tạo video AI»:", "strong", wrap=False))
+            il.addWidget(label("Thông số chuẩn khuyến nghị trong «Tạo video hàng loạt»:", "strong", wrap=False))
             grid_wrap = QFrame()
             grid_wrap.setObjectName("sceneRow")
             gl = QGridLayout(grid_wrap)

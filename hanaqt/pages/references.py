@@ -189,7 +189,7 @@ class ReferencesPage(Page):
         self.resume_btn = button("Tiếp tục tạo ảnh", primary=True, icon="play", slot=lambda: self.act("resume-all"))
         self.resume_btn.hide()
         lay.addWidget(page_header("Image Generation Studio", "Tạo hình ảnh & Tham chiếu",
-                                  "Studio tạo ảnh có Trợ lý Prompt AI, Character Consistency, Canvas xem ảnh và gửi thẳng sang Tạo video AI.",
+                                  "Studio tạo ảnh có Trợ lý Prompt AI, Character Consistency, Canvas xem ảnh và gửi thẳng sang Tạo video hàng loạt.",
                                   (self.project_box, self.reload_btn, self.delete_proj_btn, self.clear_proj_btn,
                                    self.stop_btn, self.resume_btn)))
         self.stopped_note = note("<b>Đã dừng tạo ảnh</b> ở mọi dự án (bấm Dừng, hoặc app vừa mở lại). Không có ảnh mới nào được "

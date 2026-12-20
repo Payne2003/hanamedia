@@ -115,7 +115,7 @@ class HanaMediaMCPTools:
             },
             {
                 "name": "get_app_status",
-                "description": "Đọc trạng thái trực tiếp của HanaMedia: dàn tài khoản Muse (sẵn sàng / cần OTP / hết hạn mức), danh sách Proxy Pool, hàng đợi Tạo video AI và thư mục lưu.",
+                "description": "Đọc trạng thái trực tiếp của HanaMedia: dàn tài khoản Muse (sẵn sàng / cần OTP / hết hạn mức), danh sách Proxy Pool, hàng đợi Tạo video hàng loạt và thư mục lưu.",
                 "inputSchema": {"type": "object", "properties": {}},
             },
             {
@@ -170,7 +170,7 @@ class HanaMediaMCPTools:
             },
             {
                 "name": "queue_and_run_studio_videos",
-                "description": "Nạp danh sách prompt vào Tạo video AI đúng thông số chuẩn (Prompt -> video, 16:9/9:16, Xoay vòng nick, Tự ghép video dài) và tùy chọn bấm Chạy ngay.",
+                "description": "Nạp danh sách prompt vào Tạo video hàng loạt đúng thông số chuẩn (Prompt -> video, 16:9/9:16, Xoay vòng nick, Tự ghép video dài) và tùy chọn bấm Chạy ngay.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

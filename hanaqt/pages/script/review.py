@@ -12,6 +12,7 @@ from ...api import run_async
 from ...components.skill_panel import SkillPanel, engine_combo, esc, fmt, line, rich, st, textedit, when
 from ...visuals import ImagePicker, SceneArt, load_pixmap
 from ...widgets import Pill, StatCard, button, confirm, field, label, note, row, section, set_icon, stat_row
+from ...services.script_checks import LEVEL_TEXT, run_checks
 from ...services.studio_transfer import PrefsResume, package_from_read, transfer
 
 
@@ -20,6 +21,9 @@ class ReviewPanel(SkillPanel):
     sent_to_studio = Signal(str)     # file vừa chuyển sang Tạo video hàng loạt
 
     _resume = None
+    fixed_project = False            # True: dự án do không gian Viết kịch bản chọn → ẩn ô chọn kết quả riêng
+    state = None                     # ProjectState (nếu đặt: có khóa / duyệt từng cảnh, nhớ theo dự án)
+    continue_requested = Signal()
 
     def load_data(self):
         d = {"list": self.c("reviews"), "review": None, "missing": False}
@@ -47,7 +51,8 @@ class ReviewPanel(SkillPanel):
             lay.addWidget(note("Chưa có kết quả nào trong output/. Agent viết kịch bản xong sẽ dừng ở đây để duyệt.", "accent", "help"))
             lay.addStretch(1)
             return w
-        lay.addWidget(field("Kết quả Agent", pick))
+        if not self.fixed_project:
+            lay.addWidget(field("Kết quả Agent", pick))
         if d["missing"] or not v:
             self.set_actions()
             lay.addWidget(note("Kết quả này chưa mở bản duyệt. Mở để sửa, tạo phiên bản và duyệt (bản Agent gốc được giữ làm v0).", "warn", "alert"))
@@ -64,18 +69,20 @@ class ReviewPanel(SkillPanel):
         diff_btn.setEnabled(bool(cur_v))
         is_approved = v.get("state") == "Approved"
         approve = self.pbtn("  Duyệt kịch bản", "edit_script", lambda: self.run(
-            lambda: self.c("review-approve", {"file": file}), "Đã duyệt kịch bản. Có thể bấm «→ Đưa vào Hàng đợi» ngay.",
+            lambda: self.c("review-approve", {"file": file}), "Đã duyệt kịch bản. Có thể bấm «→ Chuyển sang Tạo video hàng loạt» ngay.",
             lambda _r: self.render()), primary=not is_approved, enabled=not is_approved)
         set_icon(approve, "check", "accent_text" if not is_approved else "text")
-        to_queue = button("→ Đưa vào Hàng đợi", primary=is_approved, icon="play",
+        to_queue = button("→ Chuyển sang Tạo video hàng loạt", primary=is_approved, icon="play",
                           slot=lambda: self._review_to_queue(file, is_approved))
-        self.set_actions(diff_btn, approve, to_queue)
+        nxt = button("Tiếp tục xuất kết quả  →", slot=self.continue_requested.emit)
+        self.set_actions(diff_btn, approve, to_queue, nxt)
         with_refs = sum(1 for s in scenes if s.get("images"))
         lay.addWidget(stat_row(StatCard("film", "Số prompt", str(len(scenes))),
                                StatCard("image", "Có ảnh tham chiếu", f"{with_refs}/{len(scenes)}"),
                                StatCard("file", "Phiên bản", f"v{cur_v}", "Bản gốc v0 giữ nguyên")))
+        lay.addWidget(self._checks_box(file, scenes, v))
         if v.get("state") == "Approved" or v.get("approved") == cur_v:
-            lay.addWidget(note(f"<b>Kịch bản đã duyệt (v{v.get('approved')}).</b> Bấm «→ Đưa vào Hàng đợi» để đưa ngay vào Studio.", "ok", "check"))
+            lay.addWidget(note(f"<b>Kịch bản đã duyệt (v{v.get('approved')}).</b> Bấm «→ Chuyển sang Tạo video hàng loạt» để đưa prompt sang trang Tạo video hàng loạt (chưa tự chạy).", "ok", "check"))
         else:
             extra = f" · {v['blocking']} cảnh thiếu prompt" if v.get("blocking") else ""
             lay.addWidget(note(f"<b>Kịch bản đang chờ duyệt.</b> Chỉ cần đủ nội dung prompt (và ảnh tham chiếu nếu có) là duyệt và đưa vào hàng đợi được ngay.{esc(extra)}",
@@ -291,6 +298,38 @@ class ReviewPanel(SkillPanel):
         lay.addWidget(self.hbox((leftcol, 1), (rightcol, 1)))
         lay.addStretch(1)
         return w
+
+    def _checks_box(self, file, scenes, v):
+        """Kết quả kiểm tra tự động theo mức: lỗi bắt buộc / cảnh báo / gợi ý / đạt + duyệt từng cảnh (khóa) và duyệt hàng loạt."""
+        res = run_checks(scenes)
+        box, bl = section("Kiểm tra trước khi duyệt")
+        c = res["counts"]
+        bl.addWidget(row(Pill(f"{c['error']} lỗi bắt buộc", "danger" if c["error"] else "muted"),
+                         Pill(f"{c['warning']} cảnh báo", "warn" if c["warning"] else "muted"),
+                         Pill(f"{c['suggestion']} gợi ý", "info" if c["suggestion"] else "muted"),
+                         Pill(f"{c['passed']} cảnh đạt", "ok"), stretch_end=False))
+        for f in res["findings"][:30]:
+            where = f"Cảnh {f['scene']:03d}" if f["scene"] else "Toàn kịch bản"
+            bl.addWidget(label(f"[{LEVEL_TEXT[f['level']]}] {where}: {f['message']}",
+                               "error" if f["level"] == "error" else "small"))
+        if len(res["findings"]) > 30:
+            bl.addWidget(label(f"… và {len(res['findings']) - 30} mục khác.", "small"))
+        if not res["findings"]:
+            bl.addWidget(label("Không phát hiện vấn đề cấu trúc nào.", "muted"))
+        if self.state is not None and self.state.project(file):
+            locked = self.state.locked(file)
+            ok_nums = [int(s.get("scene") or 0) for s in scenes if res["per_scene"].get(int(s.get("scene") or 0), "passed") in ("passed", "suggestion")]
+            sel = min(int(self.ui.get("scene") or 0), max(0, len(scenes) - 1))
+            cur = int(scenes[sel].get("scene") or 0) if scenes else 0
+            can = self.can("edit_script")
+            one = self.pbtn("Bỏ duyệt cảnh này" if cur in locked else "Duyệt cảnh đang chọn", "edit_script",
+                            lambda: (self.state.lock(cur, cur not in locked, file), self.render(quiet=True)),
+                            enabled=can and bool(scenes) and (cur in locked or cur in ok_nums))
+            bulk = self.pbtn("Duyệt hàng loạt các cảnh đạt", "edit_script",
+                             lambda: (self.state.set("locked", sorted(locked | set(ok_nums)), file), self.render(quiet=True)), enabled=can and bool(ok_nums))
+            bl.addWidget(row(one, bulk, label(f"Đã duyệt / khóa {len(locked)}/{len(scenes)} cảnh. Cảnh khóa không bị Agent viết lại.", "small"),
+                             stretch_end=False))
+        return box
 
     def _scene_save(self, file, scenes, sel, fields, step, note_text, drop=False):
         """Lưu phiên bản mới: sửa prompt và ảnh tham chiếu của cảnh đang chọn, đổi chỗ (step ±1) hoặc bỏ cảnh (drop)."""

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxL
 
 from ..api import run_async
 from ..base import Page, scroll_page
+from ..services.studio_transfer import PrefsResume, package_from_read, transfer
 from ..settings_store import prefs
 from ..widgets import Pill, Segmented, Stepper, button, card, label, note, page_header, row, section
 
@@ -95,6 +96,7 @@ class AgentsPage(Page):
         self.script_busy = False
         self.notice_id = None
         self._lists = {}
+        self._resume = None
 
         lay = scroll_page(self)
 
@@ -102,7 +104,7 @@ class AgentsPage(Page):
         self.send_btn = button("Gửi video", primary=True, slot=self.send_video, icon="upload")
         self.remake_btn = button("Ghép theo Video Mẫu", icon="film", slot=self.window.open_style_remake)
         self.header = page_header("Script Writing & CLI Workflow", "Viết kịch bản & Workflow CLI",
-                                  "Điều phối Claude Code / Codex từ video nguồn đến kịch bản và Tạo video AI.",
+                                  "Điều phối Claude Code / Codex từ video nguồn đến kịch bản và Tạo video hàng loạt.",
                                   [self.send_btn, self.remake_btn,
                                    button("Thư mục chung", icon="folder",
                                           slot=lambda: self.claude_call("/api/claude/folder", {"action": "open"}))])
@@ -241,7 +243,7 @@ class AgentsPage(Page):
         lay.addWidget(self.wf_panel)
 
         # ---- tóm tắt kịch bản ----
-        self.as_open = button("Mở Duyệt kịch bản", primary=True, slot=self.open_review, icon="file")
+        self.as_open = button("Mở bước Kiểm duyệt", primary=True, slot=self.open_review, icon="file")
         self.as_open.hide()
         sc, sl = section("Tóm tắt kịch bản", self.as_open)
         self.as_info = label("", "small")
@@ -595,45 +597,29 @@ class AgentsPage(Page):
         options = dict(studio.video_options())
         cost = float(studio.cost.value() or 1)
 
+        state = self.window.state or {}
+        valid_accounts = {a.get("id") for a in (state.get("accounts") or []) if a.get("id")}
+        if self._resume is None:
+            self._resume = PrefsResume()
+        resume = self._resume
+
         def work():
             r = self.api.post("/api/claude/read", {
                 "path": path,
                 "aspect": options.get("aspect") or "16:9",
                 "duration": options.get("duration") or 8,
             })
-            prompts = r.get("prompts") or []
-            prompt_images = r.get("images") or []
-            batch = str(uuid.uuid4()) if again else r.get("batch")
-            opts = dict(options, aspect=r.get("aspect") or options.get("aspect") or "16:9", duration=0, folder=r.get("name"))
-            # Tránh lỗi do ảnh cố định / nick Muse cũ trong cấu hình giao diện đã bị xóa khỏi thư viện.
-            state = self.window.state or {}
-            valid_accounts = {a.get("id") for a in (state.get("accounts") or []) if a.get("id")}
-            if opts.get("account_id") and valid_accounts and opts["account_id"] not in valid_accounts:
-                opts["account_id"] = None
-            def enqueue_all(use_batch, use_opts):
-                for start in range(0, len(prompts), 200):
-                    group = prompts[start:start + 200]
-                    group_images = [list(prompt_images[start + i]) if start + i < len(prompt_images) and isinstance(prompt_images[start + i], list) else []
-                                    for i in range(len(group))]
-                    self.api.post("/api/jobs", {"prompts": group, "cost": cost, "mode": "text", "batch": use_batch, "append": start,
-                                                "more": start + 200 < len(prompts), "images": group_images,
-                                                "sources": ["claude:" + str(r.get("name")) for _ in group],
-                                                "scene_ids": [None for _ in group],
-                                                "options": use_opts})
-
+            pkg = package_from_read(r, path, options)
+            mark = lambda: self.api.post("/api/claude/mark", {"signature": r.get("signature"), "folder_key": r.get("folder_key")})  # noqa: E731
+            salt = str(uuid.uuid4()) if again else ""
             try:
-                enqueue_all(batch, opts)
-            except Exception as error:
-                msg = str(error)
-                if "Mã yêu cầu đã được dùng" in msg:
-                    enqueue_all(str(uuid.uuid4()), opts)
-                elif "Ảnh nhân vật cố định không còn" in msg or "Nick Muse đã chọn không còn" in msg:
-                    clean_opts = dict(opts, characters=[], account_id=None)
-                    enqueue_all(str(uuid.uuid4()), clean_opts)
-                else:
+                transfer(self.api, pkg, options=options, cost=cost, valid_accounts=valid_accounts, resume=resume, mark=mark, salt=salt)
+            except Exception as error:  # noqa: BLE001
+                if "Mã yêu cầu đã được dùng" not in str(error):
                     raise
-            self.api.post("/api/claude/mark", {"signature": r.get("signature"), "folder_key": r.get("folder_key")})
-            return len(prompts), r.get("name")
+                transfer(self.api, pkg, options=options, cost=cost, valid_accounts=valid_accounts, resume=resume, mark=mark,
+                         salt=str(uuid.uuid4()))
+            return len(pkg.scenes), r.get("name")
 
         def ok(res):
             self.importing.discard(sig)
@@ -936,13 +922,11 @@ class AgentsPage(Page):
         return "".join(out)
 
     def open_review(self, file=None):
+        """Mở bước 04 Kiểm duyệt của không gian Viết kịch bản (không còn nhảy sang AI Skill Center)."""
         file = file or self.as_file
-        skills = self.window.pages.get("skills")
-        if not file or skills is None:
-            return
-        self.window.show_page("skills")
-        if hasattr(skills, "open_review"):
-            skills.open_review(file)
+        opener = getattr(self.window, "open_script_review", None)
+        if file and opener:
+            opener(file)
 
     # ------------------------------------------------------------------ workflow (máy được quyền)
     def current_wf(self):
@@ -1168,7 +1152,7 @@ class AgentsPage(Page):
         self.ol_codex.setEnabled(has and bool(eng.get("codex")))
         self.ol_gemini.setEnabled(has and bool(eng.get("gemini")))
         if not has:
-            self.ol_info.setText("Thư viện chưa có sườn nào. Bấm «Mở thư viện sườn» (AI Skill Center › Sườn kịch bản) để học sườn "
+            self.ol_info.setText("Thư viện chưa có sườn nào. Bấm «Mở thư viện sườn» (bước 01 Sườn kịch bản) để học sườn "
                                  "từ một câu chuyện / video rồi lưu vào thư viện.")
             return
         o = next((x for x in self.outlines if x.get("slug") == self.ol_pick.currentData()), {})
@@ -1178,10 +1162,9 @@ class AgentsPage(Page):
         self.ol_info.setText(" · ".join(b for b in bits if b))
 
     def open_outline_library(self):
-        skills = self.window.pages.get("skills")
-        self.window.show_page("skills")
-        if skills is not None and hasattr(skills, "_tab_clicked"):
-            skills._tab_clicked("outlines")
+        opener = getattr(self.window, "open_script_step", None)
+        if opener:
+            opener("outline")
 
     def outline_run(self, engine):
         slug = self.ol_pick.currentData()

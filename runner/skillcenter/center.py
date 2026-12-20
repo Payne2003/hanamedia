@@ -35,7 +35,7 @@ NEEDS = {
     "outline-save": "edit_outline", "outline-revert": "edit_outline", "outline-delete": "edit_outline",
     "outline-promote": "edit_outline", "outline-extract": "edit_outline", "outline-write": "run_workflow",
     "outline-collect": "run_workflow", "task-stop": "run_workflow",
-    "review-open": "edit_script", "review-save": "edit_script", "review-revert": "edit_script",
+    "review-open": "edit_script", "review-duplicate": "edit_script", "review-save": "edit_script", "review-revert": "edit_script",
     "review-approve": "edit_script", "review-rewrite": "edit_script", "review-apply-rewrite": "edit_script",
     "review-revise": "edit_script", "review-apply-revise": "edit_script",
     # Skill Engine V3.0 / Prompt Engineering V4.0 / Multi-Agent / GitHub Updater
@@ -420,6 +420,9 @@ class SkillCenter:
 
     def do_review_open(self, body, role):
         return self.review.open(str(body.get("file") or ""), role)
+
+    def do_review_duplicate(self, body, role):
+        return self.review.duplicate(str(body.get("file") or ""), body.get("name"), role)
 
     def do_review_save(self, body, role):
         return self.review.save(str(body.get("file") or ""), body.get("scenes"), role, str(body.get("note") or ""))

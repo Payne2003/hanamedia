@@ -48,9 +48,9 @@ FAQ = (
      "http://host:cổng → Lưu proxy rồi đóng và mở lại app để áp dụng."),
     (("skill", "skill center", "claude code", "codex", "agent", "viet kich ban"),
      "Vào Viết kịch bản hoặc AI Skill Center ở thanh bên trái để kiểm tra Claude Code / Codex, viết kịch bản đa dự án, "
-     "quản lý kỹ năng và đẩy thẳng sang Tạo hình ảnh / Tạo video AI."),
+     "quản lý kỹ năng và đẩy thẳng sang Tạo hình ảnh / Tạo video hàng loạt."),
     (("thu muc", "luu video", "video o dau", "khong thay video", "lay video"),
-     "Video tải về thư mục lưu chọn ở thanh trên cùng của Tạo video AI (hoặc Cài đặt → Thư mục & hiệu năng). Video đã tạo mà "
+     "Video tải về thư mục lưu chọn ở thanh trên cùng của Tạo video hàng loạt (hoặc Cài đặt → Thư mục & hiệu năng). Video đã tạo mà "
      "không thấy: mở tác vụ trong hàng đợi, bấm “⇩ Lấy video”."),
     (("so luong chay", "bao nhieu luong", "luong chay", "chay nhieu tai khoan", "chay cung luc"),
      "Số luồng = số tài khoản Muse chạy cùng lúc; mỗi luồng là 1 Chrome, cần khoảng 1,5 GB RAM. Tool tự tính mức tối đa "
@@ -67,10 +67,10 @@ mã OTP, API key của khách. Nếu không chắc hoặc cần xử lý tài kh
 KIẾN THỨC VỀ Reelix (tên kỹ thuật / tên cũ: HANA MEDIA, khách có thể vẫn gọi tên cũ):
 - Kiến trúc hiện tại: Ứng dụng Desktop PySide6 (`hanaqt/`) kết nối backend nội bộ loopback `127.0.0.1` (`app.py`), không còn dùng Web UI trình duyệt.
 - Thanh điều hướng bên trái gồm 3 nhóm:
-  1. SẢN XUẤT: Trang chủ (Home), Viết kịch bản (Claude Code / Codex workflow), Tạo hình ảnh (Image Generation Studio), Tạo video AI (Muse & Veo 3 Queue), Thoại phim (Narration), AI Voice (F5-TTS cục bộ).
+  1. SẢN XUẤT: Trang chủ (Home), Viết kịch bản (Claude Code / Codex workflow), Tạo hình ảnh (Image Generation Studio), Tạo video hàng loạt (Muse & Veo 3 Queue), Thoại phim (Narration), AI Voice (F5-TTS cục bộ).
   2. TÀI NGUYÊN: Thư viện (Media Library có bảo vệ tham chiếu), Lịch sử (History tổng hợp kịch bản/ảnh/video), Tài khoản Muse (email + OTP, proxy riêng từng nick), AI Skill Center (quản lý kỹ năng, bản nháp, duyệt kịch bản).
   3. QUẢN TRỊ: Bản quyền (kích hoạt key, mã ngắn, kiểm tra cập nhật key), Cài đặt (Ngôn ngữ VI/EN, Veo 3 & Google Flow, Proxy Muse, Thư mục & GPU, Agent kiểm duyệt video, Giao diện, Nhật ký lỗi, Cập nhật).
-- Tạo video AI: dán prompt hoặc nhập .txt; hỗ trợ ảnh nhân vật cố định và tối đa 10 ảnh tham chiếu/prompt; chọn tỉ lệ khung, thời lượng, độ phân giải, xoay vòng nick, tự ghép video; nhấn vào cảnh mở Prompt Studio để sửa chi tiết.
+- Tạo video hàng loạt: dán prompt hoặc nhập .txt; hỗ trợ ảnh nhân vật cố định và tối đa 10 ảnh tham chiếu/prompt; chọn tỉ lệ khung, thời lượng, độ phân giải, xoay vòng nick, tự ghép video; nhấn vào cảnh mở Prompt Studio để sửa chi tiết.
 - Proxy cho Muse: định dạng chuẩn `IP:cổng:user:mật-khẩu` (mật khẩu lưu mã hóa trong KeyVault) hoặc `http://host:cổng`; đổi proxy cần đóng và mở lại app.
 - Cập nhật: thanh “⟳ Cập nhật ngay” hoặc Cài đặt → Kiểm tra cập nhật; bộ cài bắt buộc khớp mã kiểm tra SHA-256 trước khi chạy.
 - Gửi hỗ trợ khi gặp lỗi: Cài đặt → Sao chép nhật ký lỗi rồi gửi Zalo {zalo}."""
@@ -148,7 +148,7 @@ class SupportChat:
             raise ValueError(f"Câu hỏi tối đa {MAX_MESSAGE} ký tự.")
         if GREETING.match(plain(message)):  # chào / cảm ơn: trả lời ngay, không gọi AI
             text = ("Không có gì ạ! Bạn cần hỏi thêm gì về Reelix cứ nhắn nhé." if plain(message).startswith(("cam on", "thank"))
-                    else "Chào bạn! Bạn đang cần giúp phần nào: Viết kịch bản, Tạo hình ảnh, Tạo video AI, Tài khoản Muse hay Skill Center? "
+                    else "Chào bạn! Bạn đang cần giúp phần nào: Viết kịch bản, Tạo hình ảnh, Tạo video hàng loạt, Tài khoản Muse hay Skill Center? "
                          "Cứ mô tả vấn đề, mình hướng dẫn ngay.")
             return {"answer": text, "source": "faq", **self.status()}
         answer = faq_answer(message)

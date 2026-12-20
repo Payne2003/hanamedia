@@ -24,7 +24,7 @@ NAV_TITLES = {
     "home": "Trang chủ",
     "agents": "Viết kịch bản",
     "references": "Tạo hình ảnh",
-    "studio": "Tạo video AI",
+    "studio": "Tạo video hàng loạt",
     "media": "Thư viện",
     "history": "Lịch sử",
     "narration": "Thoại phim",
@@ -54,7 +54,7 @@ ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin", "manager": "Manage
 
 def page_classes():
     from .pages.home import HomePage
-    from .pages.agents import AgentsPage
+    from .pages.script.workspace import ScriptWorkspace
     from .pages.references import ReferencesPage
     from .pages.studio import StudioPage
     from .pages.media import MediaPage
@@ -65,7 +65,7 @@ def page_classes():
     from .pages.skills import SkillsPage
     from .pages.license import LicensePage
     from .pages.settings import SettingsPage
-    return [HomePage, AgentsPage, ReferencesPage, StudioPage, NarrationPage, VoicePage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
+    return [HomePage, ScriptWorkspace, ReferencesPage, StudioPage, NarrationPage, VoicePage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
 
 
 PREFERRED = (1600, 1000)
@@ -523,6 +523,20 @@ class MainWindow(QMainWindow):
             set_theme(name)
             if hasattr(self, "theme_button"):
                 self.theme_button.setIcon(icons.icon("moon" if name == "light" else "sun", theme.palette(name)["muted"], size=18))
+
+    def open_script_step(self, step):
+        """Mở không gian Viết kịch bản ở một bước (outline / script / prompts / review / export)."""
+        ws = self.pages.get("agents")
+        self.show_page("agents")
+        if ws is not None and hasattr(ws, "go"):
+            ws.go(step, remember=False)
+
+    def open_script_review(self, file):
+        """Mở bước Kiểm duyệt của dự án `file` ngay trong không gian Viết kịch bản (không qua AI Skill Center)."""
+        ws = self.pages.get("agents")
+        self.show_page("agents")
+        if ws is not None and hasattr(ws, "open_project"):
+            ws.open_project(file, step="review")
 
     def show_page(self, key):
         if key not in self.pages:

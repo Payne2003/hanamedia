@@ -200,6 +200,21 @@ class SimplePromptWorkspaceAndReviewTests(unittest.TestCase):
         self.assertEqual(imported["scenes"][0]["prompt"], "A cinematic wide shot of a snow leopard on a misty ridge.")
         self.assertEqual(imported["scenes"][1]["images"], ["anh-tham-chieu/ref1.png"])
 
+    def test_duplicate_project_copies_latest_version_as_unapproved_review(self):
+        file = self.out / "hanamedia_demo.json"
+        file.write_text(json.dumps({"scenes": [{"prompt": "Scene one prompt."}, {"prompt": "Scene two prompt."}]}), encoding="utf-8")
+        self.review.open(file, "content")
+        self.review.approve(file, "content")
+        copy = self.review.duplicate(file, "demo copy", "content")
+        target = self.out.parent / "demo_copy" / "hanamedia_demo_copy.json"
+        self.assertTrue(target.is_file())
+        self.assertEqual(copy["state"], "Reviewing")  # bản nhân đôi chưa duyệt
+        self.assertEqual(len(copy["scenes"]), 2)
+        with self.assertRaises(ReviewError):
+            self.review.duplicate(file, "demo copy", "content")  # trùng tên
+        with self.assertRaises(ReviewError):
+            self.review.duplicate(file, "///", "content")  # tên không hợp lệ
+
     def test_missing_prompt_still_blocks_without_mentioning_duration(self):
         file = self.out / "hanamedia_demo.json"
         file.write_text(json.dumps({"scenes": [{"prompt": ""}]}), encoding="utf-8")
