@@ -14,7 +14,8 @@ import threading
 
 PER_CHROME_GB = 1.5   # RAM một Chrome Muse dùng khi tải ảnh tham chiếu / phát video 4K
 RESERVE_GB = 4.0      # để lại cho Windows, app và bước xử lý video
-HARD_CAP = 8          # trần an toàn dù máy rất mạnh
+HARD_CAP = 8          # trần của mức KHUYẾN NGHỊ tự tính (máy rất mạnh cũng chỉ gợi ý 8)
+USER_CAP = 20         # trần người dùng tự chọn trong Cài đặt (máy mạnh / chấp nhận chậm hơn)
 
 ENCODERS = {
     "h264_nvenc": ("NVIDIA (NVENC)", ["-c:v", "h264_nvenc", "-preset", "p3", "-rc", "vbr", "-cq", "19", "-b:v", "0"]),

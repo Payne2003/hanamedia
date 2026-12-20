@@ -720,7 +720,16 @@ class AccountsPage(Page):
             detail_btn = button("Chi tiết", icon="chevron-right", slot=lambda _=False, a=a: self.open_detail(a))
             detail_btn.setProperty("small", True)
             detail_btn.setToolTip("Cấu hình proxy riêng, credit, chế độ chat, số tab của tài khoản này.")
-            if needs_login and free:
+            # Tài khoản mới (chưa kiểm tra) KHÔNG cần bấm đăng nhập: tới lượt chạy, bộ chạy tự mở Chrome đăng nhập.
+            # Chỉ phiên hết hạn / cần đăng nhập lại mới hiện nút Đăng nhập nổi bật.
+            only_new = needs_login and a.get("state") == "new" and h not in ("LOGIN_REQUIRED", "EXPIRED")
+            if only_new and free:
+                primary_btn = button("Đăng nhập trước", icon="user", slot=lambda _=False, a=a: self.login(a))
+                primary_btn.setProperty("small", True)
+                primary_btn.setToolTip("Không bắt buộc: tới lượt chạy, app tự mở Chrome đăng nhập tài khoản này.\n"
+                                       "Bấm nếu muốn đăng nhập sẵn trước (bạn tự nhập mã OTP trên cửa sổ Muse).")
+                act_cell = row(primary_btn, detail_btn, stretch_end=False)
+            elif needs_login and free:
                 primary_btn = button("Đăng nhập", primary=True, icon="user", slot=lambda _=False, a=a: self.login(a))
                 primary_btn.setProperty("small", True)
                 primary_btn.setToolTip("Mở Chrome của tài khoản này, điền email; bạn tự nhập mã OTP trên cửa sổ Muse.")
