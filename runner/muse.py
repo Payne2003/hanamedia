@@ -2588,6 +2588,18 @@ return null;
 
     DOWNLOAD_RETRY_WAIT = 10.0
     DOWNLOAD_MAX_CYCLES = 12
+    # Chrome đang tải dở file (proxy chậm) thì cứ chờ tiếp tới mức này thay vì bấm Lưu lại — bấm lại
+    # chỉ sinh thêm bản "(1)", "(2)"… và tải lại từ đầu qua proxy nên càng lâu.
+    DOWNLOAD_INFLIGHT_MAX_WAIT = 900.0
+
+    def _downloads_inflight(self):
+        fn = getattr(self.driver, "page_downloads_inflight", None)
+        if not callable(fn):
+            return 0
+        try:
+            return int(fn() or 0)
+        except Exception:
+            return 0
 
     def _reload_and_relocate_card(self, marker, fallback_card, timeout_s=10.0):
         self.phase("Đang tải lại trang Muse để thử tải lại video")
@@ -2646,10 +2658,15 @@ return null;
                     automatic=True,
                     marker=marker,
                     wait_timeout=max(0.05, retry_wait),
+                    retry=cycle > 1,
                 )
             except MuseFailure as error:
                 if not error.pending or cycle >= max_cycles:
                     raise
+                if self._downloads_inflight():
+                    # File vẫn đang về: không tải lại trang, không bấm Lưu lần nữa — vòng sau chỉ chờ file đó.
+                    self.phase("Chrome vẫn đang tải video về (mạng/proxy chậm); chờ tiếp, không tải lại từ đầu")
+                    continue
                 remaining = max(0.0, retry_wait - (time.monotonic() - cycle_start))
                 self.phase(
                     f"Chưa tải xong video; tải lại trang và thử tải lại sau {int(round(retry_wait))}s "
@@ -2661,7 +2678,7 @@ return null;
                     marker, card, timeout_s=min(15.0, max(0.05, retry_wait))
                 )
 
-    def _download_card_once(self, new_card, files_before, automatic=True, marker=None, wait_timeout=10.0):
+    def _download_card_once(self, new_card, files_before, automatic=True, marker=None, wait_timeout=10.0, retry=False):
         from selenium.webdriver.common.keys import Keys
 
         from .playwright_driver import action_chains
@@ -2725,9 +2742,17 @@ return null;
 
         det_latency_ms = max(0.5, (time.monotonic() - t_detected) * 1000.0)
 
+        # Lần thử lại: cú bấm Lưu trước có thể đã tải xong hoặc đang tải dở. Lấy file đó, đừng bấm lại.
+        skip_click = False
+        if has_pw_event_dl and retry:
+            done = self.driver.wait_for_page_download(timeout_s=0.01)
+            if done is not None and done.is_file() and done.suffix.lower() == ".mp4" and valid_mp4(done):
+                return done
+            skip_click = self._downloads_inflight() > 0
+
         # TẦNG 1 — SMART MEDIA DOWNLOAD ENGINE V2 (0-CLICK DIRECT LINK PLUG-IN):
         # Vừa thấy video là cắm thẳng vào link gốc (React Fiber HD / <video> / CDP Network / WebSocket / Blob) tải ngay!
-        if automatic:
+        if automatic and not skip_click:
             direct_fast = self._run_smart_direct_download(
                 video_src=video_src,
                 expected_stem=expected_stem,
@@ -2758,7 +2783,7 @@ return null;
                 self.set_download_directory(self.downloads)
             menu_error = None
             for attempt in range(3):
-                if not automatic:
+                if not automatic or skip_click:
                     break
                 if not has_pw_event_dl and not self.router and any(
                     matching_download(p) for p in self.downloads.iterdir() if p not in click_files_before
@@ -2900,11 +2925,17 @@ return null;
         tried_post_click_direct = False
         stall_wait = max(0.05, float(wait_timeout))
         until = wait_started + stall_wait
+        inflight_cap = wait_started + max(stall_wait, float(self.DOWNLOAD_INFLIGHT_MAX_WAIT))
         while time.monotonic() < until:
             if has_pw_event_dl:
                 pw_file = self.driver.wait_for_page_download(timeout_s=min(0.25, stall_wait))
                 if pw_file is not None and pw_file.is_file() and pw_file.suffix.lower() == ".mp4" and valid_mp4(pw_file):
                     return pw_file
+                if self._downloads_inflight():
+                    # Playwright chỉ ghi file khi tải xong (file .crdownload đứng ở 0 byte), nên không đo được tiến độ:
+                    # còn tải dở là còn chờ, tới trần DOWNLOAD_INFLIGHT_MAX_WAIT.
+                    until = max(until, min(inflight_cap, time.monotonic() + stall_wait))
+                    continue
                 # Nếu cú bấm Lưu vừa kích hoạt API trả về link MP4 mới trên mạng mà chưa tạo sự kiện download trình duyệt:
                 if automatic and not tried_post_click_direct and (time.monotonic() - wait_started) >= min(2.0, stall_wait * 0.5):
                     tried_post_click_direct = True
