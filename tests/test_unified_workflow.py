@@ -389,9 +389,9 @@ class UiTests(unittest.TestCase):
         from runner.release_notes import CURRENT_RELEASE, LATEST_RELEASE_ID
         self.assertEqual(CURRENT_RELEASE["id"], LATEST_RELEASE_ID)
         first = CURRENT_RELEASE["items"][:4]
-        self.assertEqual([i["action_page"] for i in first], ["studio", "agents", "agents", "agents"])
-        self.assertIn("Chạy tự động", " ".join(first[3]["steps"]))
-        self.assertGreaterEqual(len(first[3]["steps"]), 8)   # hướng dẫn chi tiết từng bước
+        self.assertEqual([i["action_page"] for i in first], ["accounts", "studio", "agents", "agents"])
+        auto = next(i for i in CURRENT_RELEASE["items"] if "Chạy tự động" in " ".join(i["steps"]) and len(i["steps"]) >= 8)
+        self.assertIn("ĐỌC KỸ", auto["title"])                 # hướng dẫn chi tiết từng bước
         for item in first:
             self.assertTrue(item["steps"] and item["title"] and item["action_label"])
 

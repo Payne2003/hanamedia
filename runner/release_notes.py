@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-21-veo-va-bo-voice"
+LATEST_RELEASE_ID = "2026-12-21-muse-han-muc-tai-video"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,19 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "Tài khoản Muse: biết mỗi nick tạo được bao nhiêu video/ngày và còn tải được video không",
+            "summary": "App tự học từ dữ liệu chạy thật, không gửi gì lên Muse, không tốn lượt. Mỗi lần Muse báo hết hạn mức, app ghi lại và đếm số video thật sự tải xong trong ngày đó (kể cả video Muse vẫn tạo SAU khi báo hết). Số video/ngày = trung vị các ngày chạm hạn mức. Cột Tải kiểm tra 10 lượt gần nhất: video báo xong phải có tệp thật trên máy. Hãy đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Mở «Tài khoản Muse». Cột «Lượt tạo» giờ hiện «Hôm nay X / ~Y»: X là số video tải xong hôm nay, Y là số ước lượng mỗi ngày. Có dấu «≥» nghĩa là tài khoản chưa từng chạm hạn mức nên app mới biết cận dưới.",
+                "BƯỚC 2 — Dưới đó có nhãn «Tải: …»: xanh «Tải được» = tải bình thường; vàng «Chập chờn»; đỏ «Không tải được» = hai lượt gần nhất đều hỏng, hãy bấm «Chi tiết» và kiểm tra thư mục lưu / đăng nhập lại trước khi giao thêm việc. Di chuột vào nhãn để xem lỗi gần nhất.",
+                "BƯỚC 3 — Cột «Hạn mức» hiện số theo dữ liệu thật trước (ví dụ «~25/ngày · còn 7»), dòng dưới là số «Muse báo». Nếu thấy «vẫn tạo được N sau khi báo hết» nghĩa là hạn mức của Muse là mềm: tài khoản vẫn dùng được nhưng nên theo dõi nhãn Tải.",
+                "BƯỚC 4 — Con số chính xác dần khi chạy nhiều ngày (độ tin cậy hiện trong chú thích khi di chuột). Ngày đầu chưa có dữ liệu sẽ ghi «Chưa đủ dữ liệu».",
+            ],
+            "action_page": "accounts",
+            "action_label": "Mở Tài khoản Muse",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "Chuyển kịch bản sang Veo 3 đã vào đúng hàng đợi Veo · Bỏ Thoại phim và AI Voice",

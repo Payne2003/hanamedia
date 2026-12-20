@@ -1401,6 +1401,8 @@ class Store:
         until = until if until and until > time.time() else time.time() + 24 * 3600
         with self.connect() as db:
             db.execute("UPDATE accounts SET state='limited',detail=?,limited_until=? WHERE id=?", (note[:300], until, account_id))
+            from .muse_capacity import record_limit
+            record_limit(db, account_id, note)   # mốc chạm hạn mức → ước lượng số video/ngày
             db.execute("UPDATE jobs SET assigned_account_id=NULL,assigned_manual=0 WHERE status='waiting' AND assigned_account_id=?",
                        (account_id,))
         self.plan_waiting()
@@ -1683,6 +1685,8 @@ class Store:
                    (SELECT count(*) FROM jobs j WHERE j.status='done' AND j.account_id=a.id AND j.updated>=?) AS jobs_today,
                    (SELECT count(*) FROM jobs j WHERE j.status='error' AND j.account_id=a.id) AS jobs_failed
                    FROM accounts a ORDER BY a.rowid""", (today_start,))]
+            from .muse_capacity import analyze
+            analyze(db, accounts)   # số video/ngày ước lượng + tải video còn chạy không (chỉ đọc dữ liệu trên máy)
             jobs = []
             for row in db.execute("SELECT * FROM jobs ORDER BY created DESC,rowid DESC LIMIT 2000"):
                 job = dict(row)
