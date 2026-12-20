@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-21-huong-dan-ngach-moi"
+LATEST_RELEASE_ID = "2026-12-21-veo-va-bo-voice"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,19 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "Chuyển kịch bản sang Veo 3 đã vào đúng hàng đợi Veo · Bỏ Thoại phim và AI Voice",
+            "summary": "Trước đây bấm «Duyệt và chuyển sang Tạo video hàng loạt» luôn đưa prompt vào hàng đợi Muse, nên khi đang dùng Veo 3 thì hàng đợi Veo trống. Giờ app gửi theo nơi đang chọn ở trang Tạo video (Muse hoặc Veo 3, kèm mô hình, tỉ lệ và Google Flow / API). Trang Thoại phim và AI Voice đã bỏ khỏi app. Hãy đọc và làm đủ các bước dưới đây.",
+            "steps": [
+                "BƯỚC 1 — Mở «Tạo video hàng loạt», bấm «Veo 3» ở góc trên (hoặc «Muse» nếu muốn chạy Muse). Chọn mô hình Veo và tỉ lệ khung TRƯỚC khi chuyển.",
+                "BƯỚC 2 — Quay lại «Viết kịch bản» → bước 04 → bấm «Duyệt và chuyển sang Tạo video hàng loạt». Prompt sẽ vào đúng hàng đợi vừa chọn ở bước 1.",
+                "BƯỚC 3 — Mở lại «Tạo video hàng loạt» → tab Veo 3: kiểm tra các prompt đã hiện trong hàng đợi rồi tự bấm «Chạy». App không tự chạy.",
+                "BƯỚC 4 — Lời thoại vẫn xuất được ở bước 05 bằng «Thoại TXT» / «Chép Thoại»; không còn nút chuyển sang AI Voice.",
+            ],
+            "action_page": "studio",
+            "action_label": "Mở Tạo video hàng loạt",
+        },
         {
             "badge": "Thay đổi",
             "title": "Hướng dẫn theo ngách viết lại theo quy trình mới",
