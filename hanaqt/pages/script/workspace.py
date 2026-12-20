@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QProgressBar, QStackedWidget, QVBoxLayout, QWidget
 
 from ...api import run_async
 from ...base import Page
@@ -22,9 +22,6 @@ from .export import ExportPanel
 from .outline import OutlinePanel
 from .prompts import PromptsPanel
 from .review import ReviewPanel
-
-FOOTER = {"outline": ("Tiếp tục viết kịch bản  →", "script"), "script": ("Tiếp tục viết Prompt  →", "prompts")}
-
 
 class ScriptWorkspace(Page):
     key = "agents"
@@ -38,9 +35,12 @@ class ScriptWorkspace(Page):
         self.files = []
         self._ai_busy = False
         self._loading_projects = False
+        self.auto = None          # lần «Chạy tự động» đang theo dõi: {"project": tên dự án, "tries": số lần tìm bản duyệt}
+        self._ticks = 0
 
         self.outline = OutlinePanel(window)
         self.script = AgentsPage(window)
+        self.script.set_embedded()
         self.prompts = PromptsPanel(window, self.project)
         self.review = ReviewPanel(window)
         self.review.state = self.project
@@ -61,13 +61,14 @@ class ScriptWorkspace(Page):
         for k in STEPS:
             self.stack.addWidget(self.panels[k])
         root.addWidget(self.stack, 1)
-        self.footer = self._footer()
-        root.addWidget(self.footer)
 
         for panel in (self.outline, self.prompts, self.review, self.export):
             panel.task_started.connect(self.track_task)
             panel.data_changed.connect(self.refresh_status)
         self.outline.data_changed.connect(self.refresh_projects)
+        self.outline.auto_requested.connect(self.start_auto)
+        self.outline.engine_hint = self._engine_hint
+        self.script.run_finished.connect(self._script_done)
         self.prompts.continue_requested.connect(lambda: self.go("review"))
         self.prompts.scene_changed.connect(self.refresh_status)
         self.review.continue_requested.connect(lambda: self.go("export"))
@@ -90,9 +91,7 @@ class ScriptWorkspace(Page):
         self.picker.setToolTip("Dự án (kết quả trong output/). Đổi dự án không làm mất bản đang sửa — mọi thay đổi đã là phiên bản.")
         self.picker.activated.connect(self._picked)
         self.btn_new = button("Dự án mới", icon="plus", slot=self.new_project)
-        self.btn_new.setToolTip("Bắt đầu dự án mới: chọn sườn ở bước 01 hoặc gửi video / ý tưởng ở bước 02.")
-        self.btn_save = button("Lưu", icon="check", slot=self.save_now)
-        self.btn_save.setToolTip("Lưu ngay trạng thái dự án (Ctrl+S). Phiên bản kịch bản được lưu mỗi lần bấm Lưu ở bước Prompt / Kiểm duyệt.")
+        self.btn_new.setToolTip("Bắt đầu dự án mới: chọn sườn và bấm «Chạy tự động» ở bước 01.")
         self.btn_dup = button("Nhân bản", icon="copy", slot=self.duplicate_project)
         self.btn_dup.setToolTip("Tạo dự án mới từ bản mới nhất của dự án này (bản mới chưa duyệt).")
         self.save_pill = Pill("Chưa có dự án", "muted")
@@ -104,7 +103,7 @@ class ScriptWorkspace(Page):
         top.setSpacing(8)
         top.addWidget(label("Viết kịch bản", "h2", wrap=False))
         top.addWidget(self.picker, 1)
-        for b in (self.btn_new, self.btn_save, self.btn_dup):
+        for b in (self.btn_new, self.btn_dup):
             top.addWidget(b)
         lay.addLayout(top)
         status = QHBoxLayout()
@@ -115,17 +114,21 @@ class ScriptWorkspace(Page):
         status.addWidget(self.ai_pill)
         status.addWidget(self.stop_btn)
         lay.addLayout(status)
+        # tiến độ lần chạy Agent: đang ở phần nào + bao nhiêu % (chỉ hiện khi có lần chạy)
+        self.run_box = QWidget()
+        rl = QVBoxLayout(self.run_box)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(4)
+        self.run_text = label("", "strong", wrap=False)
+        rl.addWidget(self.run_text)
+        self.run_bar = QProgressBar()
+        self.run_bar.setRange(0, 100)
+        self.run_bar.setTextVisible(False)
+        self.run_bar.setFixedHeight(8)
+        rl.addWidget(self.run_bar)
+        self.run_box.hide()
+        lay.addWidget(self.run_box)
         return box
-
-    def _footer(self):
-        w = QWidget()
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addStretch(1)
-        self.next_btn = button("", primary=True, slot=self._next)
-        lay.addWidget(self.next_btn)
-        w.hide()
-        return w
 
     # ------------------------------------------------------------------ tương thích trang cũ
     def __getattr__(self, name):
@@ -152,6 +155,7 @@ class ScriptWorkspace(Page):
     def on_show(self):
         super().on_show()
         self.refresh_projects()
+        self.script.load_workflows()   # biết Agent nào đã cài để «Chạy tự động» chọn engine
         self.panels[self.step].on_show()
         self.tick.start()
         self._tick()
@@ -171,21 +175,10 @@ class ScriptWorkspace(Page):
         self.step = step
         self.stack.setCurrentWidget(self.panels[step])
         self.stepper.set_current(step)
-        text, _target = FOOTER.get(step, ("", ""))
-        self.footer.setVisible(bool(text))
-        self.next_btn.setText(text)
         if remember and self.project.project() is not None:
             self.project.set_step(step)
         if self.visible_now:
             self.panels[step].on_show()
-
-    def _next(self):
-        _text, target = FOOTER.get(self.step, ("", ""))
-        if not target:
-            return
-        if target == "prompts" and self.project.project() is None:
-            return self.toast("Chưa có kịch bản để viết Prompt. Chọn dự án ở ô trên cùng, hoặc viết kịch bản ở bước này trước.", True)
-        self.go(target)
 
     # ------------------------------------------------------------------ dự án
     def refresh_projects(self, *_):
@@ -249,14 +242,7 @@ class ScriptWorkspace(Page):
         self.picker.setCurrentIndex(0)
         self.go("outline", remember=False)
         self.refresh_status()
-        self.toast("Dự án mới: chọn hoặc tạo sườn ở bước 01, rồi viết kịch bản ở bước 02.")
-
-    def save_now(self):
-        if self.project.project() is None:
-            return self.toast("Chưa mở dự án nào để lưu.")
-        self.project.flush(force=True)
-        self._tick()
-        self.toast("Đã lưu trạng thái dự án (bước, khóa cảnh, Skill). Nội dung cảnh được lưu thành phiên bản ở bước Prompt / Kiểm duyệt.")
+        self.toast("Dự án mới: chọn sườn, nhập chủ đề rồi bấm «Chạy tự động».")
 
     def duplicate_project(self):
         src = self.project.current
@@ -307,7 +293,7 @@ class ScriptWorkspace(Page):
         missing = sum(1 for s in scenes if not str((s or {}).get("prompt") or "").strip())
         state = v.get("state")
         p = self.project.project() or {}
-        busy = bool(self.task_id)
+        busy = bool(self.task_id) or bool((self.script.wf["status"] or {}).get("running"))
         self.stepper.set_state("script", "running" if busy else "done", "Agent đang chạy" if busy else f"{len(scenes)} cảnh")
         if not scenes:
             self.stepper.set_state("prompts", "pending", "Chưa có cảnh")
@@ -329,12 +315,76 @@ class ScriptWorkspace(Page):
             self.project.set("exported", time.time(), file=file)
         self.refresh_status()
 
+    # ------------------------------------------------------------------ chạy tự động: sườn → kịch bản + prompt → kiểm duyệt
+    def _engine_hint(self):
+        engine = self.script.engine_auto()
+        return {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}.get(engine, "chưa cài Claude Code / Codex / Gemini CLI")
+
+    def start_auto(self, req):
+        """Giao Agent viết kịch bản + prompt theo sườn đã chọn. Xong thì tự mở bước Kiểm duyệt (không tự duyệt, không tự chạy video)."""
+        if self.auto is not None or (self.script.wf["status"] or {}).get("running"):
+            return self.toast("Đang có một lần viết kịch bản chạy. Chờ xong hoặc bấm Dừng.", True)
+        engine = self.script.engine_auto()
+        if not engine:
+            self.script.load_workflows()
+            return self.toast("Chưa thấy Claude Code / Codex / Gemini CLI trên máy. Cài một trong ba rồi thử lại.", True)
+
+        def started(r):
+            self.auto = {"project": str(r.get("project") or ""), "tries": 0}
+            self.go("script", remember=False)
+            self.toast(f"Đã bắt đầu viết «{self.auto['project']}» bằng {self._engine_hint()}. Xong sẽ tự mở bước Kiểm duyệt.")
+            self._tick()
+        self.script.start_outline(engine, req.get("slug"), req.get("topic"), req.get("characters") or "", req.get("seconds") or 120,
+                                  started, lambda e: self.toast(str(e), True))
+
+    def _script_done(self, code):
+        if self.auto is None:
+            return
+        if code != 0:
+            self.toast("Agent dừng giữa chừng. Xem nhật ký ở bước 02; sửa chủ đề / sườn rồi chạy lại.", True)
+            self.auto = None
+            return
+        self._open_written()
+
+    def _open_written(self):
+        """Tìm bản duyệt vừa được backend mở (output/<dự án>/hanamedia_<dự án>.json) rồi chuyển tới bước Kiểm duyệt."""
+        auto = self.auto
+        if auto is None:
+            return
+        project = auto["project"]
+
+        def got(r):
+            items = list((r or {}).get("items") or [])
+            hit = next((i for i in items if str(i.get("file") or "").replace("\\", "/").endswith(f"hanamedia_{project}.json")), None)
+            if hit:
+                self.auto = None
+                self.files = items
+                self._fill_picker()
+                self.open_project(hit["file"], step="review")
+                self.toast("Kịch bản + prompt đã viết xong và kiểm theo sườn. Xem lại rồi bấm «Duyệt & chuyển sang Tạo video hàng loạt».")
+            else:
+                self._retry_open()
+
+        run_async(lambda: self.review.c("reviews"), got, lambda _e: self._retry_open())
+
+    def _retry_open(self):
+        auto = self.auto
+        if auto is None:
+            return
+        auto["tries"] += 1
+        if auto["tries"] > 8:
+            self.auto = None
+            return self.toast("Agent đã xong nhưng chưa thấy kết quả trong output/. Mở dự án ở ô trên cùng hoặc xem nhật ký bước 02.", True)
+        QTimer.singleShot(1500, self._open_written)
+
     # ------------------------------------------------------------------ AI đang chạy / tự lưu
     def track_task(self, tid):
         self.task_id = str(tid or "")
         self._tick()
 
     def _tick(self):
+        self._ticks += 1
+        self._update_run()
         pr = self.project
         if pr.project() is None:
             self.save_pill.set("Chưa có dự án", "muted")
@@ -361,15 +411,31 @@ class ScriptWorkspace(Page):
             self._set_ai(self._script_busy())
 
     def _script_busy(self):
-        return bool(getattr(self.script, "claude_busy", False) or getattr(self.script, "script_busy", False))
+        return bool(getattr(self.script, "claude_busy", False) or getattr(self.script, "script_busy", False)
+                    or (self.script.wf["status"] or {}).get("running"))
+
+    def _update_run(self):
+        """Đầu không gian: «Bước i/n: <phần> · %» của lần Agent đang chạy (kể cả khi đang ở bước khác)."""
+        running = bool((self.script.wf["status"] or {}).get("running"))
+        if (self.auto is not None or running) and self._ticks % 2 == 0:
+            self.script.poll_agents(force=True)   # 3 giây một lần, kể cả khi bước 02 không hiện
+        text, pct, live = self.script.progress_line()
+        show = bool(text) and (live or self.auto is not None)
+        self.run_box.setVisible(show)
+        if show:
+            self.run_text.setText(text)
+            self.run_bar.setValue(pct)
 
     def _set_ai(self, on):
         if on != self._ai_busy:
             self._ai_busy = on
         self.ai_pill.set("AI đang chạy" if on else "AI rảnh", "accent" if on else "muted")
-        self.stop_btn.setVisible(bool(self.task_id))
+        self.stop_btn.setVisible(bool(self.task_id) or bool((self.script.wf["status"] or {}).get("running")))
 
     def stop_ai(self):
+        if (self.script.wf["status"] or {}).get("running"):
+            self.auto = None
+            return self.script.wf_stop_run()
         if not self.task_id:
             return
         tid = self.task_id

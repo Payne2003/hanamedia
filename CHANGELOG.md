@@ -10,6 +10,7 @@ Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chu�
 - **AI Skill Center**: bỏ thanh bên trong trang; 2 mục ngang "Thư viện Skill" và "Cài đặt Skill & Hệ thống" (nhóm A–F).
 
 ### Added
+- **Viết kịch bản tự động**: chọn sườn + chủ đề → «Chạy tự động» → Agent viết kịch bản + prompt → tự mở bước Kiểm duyệt (không tự duyệt, không tự chạy video); thanh % «Bước i/n · %» ở đầu trang. Bỏ Tóm tắt kịch bản, thẻ % cũ, khối Workflow Claude/Codex, nút Lưu và các nút lặp.
 - Xuất Prompt TXT / Thoại TXT / Kịch bản TXT / Dự án JSON theo phạm vi; kiểm tra kịch bản theo mức độ; `ScriptReview.duplicate`; `tests/test_unified_workflow.py`.
 
 ## [Unreleased] — Kiểm toán & Nâng cấp toàn diện (P0, AI Voice, P1, P2, P3)

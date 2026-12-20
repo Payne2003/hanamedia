@@ -8,7 +8,7 @@ import html
 import time
 import uuid
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLineEdit,
                                QPlainTextEdit, QProgressBar, QSpinBox, QVBoxLayout)
@@ -80,6 +80,7 @@ def copy_text(text):
 class AgentsPage(Page):
     key = "agents"
     title = "Viết kịch bản"
+    run_finished = Signal(int)   # workflow vừa chạy xong (mã thoát) — không gian Viết kịch bản dùng để tự sang bước Kiểm duyệt
 
     def __init__(self, window):
         super().__init__(window)
@@ -97,8 +98,10 @@ class AgentsPage(Page):
         self.notice_id = None
         self._lists = {}
         self._resume = None
+        self.embedded = False
 
         lay = scroll_page(self)
+        self._lay = lay
 
         # ---- đầu trang (CLI Workflow Runner) ----
         self.send_btn = button("Gửi video", primary=True, slot=self.send_video, icon="upload")
@@ -117,7 +120,8 @@ class AgentsPage(Page):
         self.wf_new = button("Workflow", slot=self.new_workflow, icon="plus")
         self.wf_new.setObjectName("ghost")
         self.engine_pill = Pill("", "ok")
-        lay.addWidget(row(self.wf_select, self.wf_new, None, self.engine_pill, stretch_end=False))
+        self.wf_row = row(self.wf_select, self.wf_new, None, self.engine_pill, stretch_end=False)
+        lay.addWidget(self.wf_row)
 
         # ---- cắt cảnh xong ----
         self.notice, nl = card()
@@ -160,6 +164,7 @@ class AgentsPage(Page):
         pl.addWidget(self.ap_bar)
         self.ap_steps = Stepper()
         pl.addWidget(self.ap_steps)
+        self.prog_card = prog
         lay.addWidget(prog)
 
         # ---- kịch bản theo sườn: chọn sườn trong thư viện (không gửi video) ----
@@ -234,9 +239,11 @@ class AgentsPage(Page):
         self.run_claude = button("Chạy bằng Claude Code", primary=True, icon="play", slot=lambda: self.wf_run("claude", "run"))
         self.run_codex = button("Chạy bằng Codex", icon="play", slot=lambda: self.wf_run("codex", "run"))
         self.run_gemini = button("Chạy bằng Gemini CLI", icon="play", slot=lambda: self.wf_run("gemini", "run"))
-        wl.addWidget(row(self.run_claude, self.run_codex, self.run_gemini,
-                         button("Chép lệnh cho Claude desktop", icon="copy", slot=self.wf_copy), None, self.wf_engines,
-                         stretch_end=False))
+        self.copy_cmd = button("Chép lệnh cho Claude desktop", icon="copy", slot=self.wf_copy)
+        self.copy_log_btn = copy_log
+        self.run_row = row(self.run_claude, self.run_codex, self.run_gemini, self.copy_cmd, None, self.wf_engines,
+                           stretch_end=False)
+        wl.addWidget(self.run_row)
         self.wf_run_info = label("", "small")
         wl.addWidget(self.wf_run_info)
         self.wf_panel.hide()
@@ -258,6 +265,7 @@ class AgentsPage(Page):
         sl.addLayout(self.as_rows)
         sl.addWidget(self.as_info)
         self.as_file = ""
+        self.summary_card = sc
         lay.addWidget(sc)
 
         # ---- thoại phim: trang riêng ----
@@ -269,7 +277,8 @@ class AgentsPage(Page):
         lay.insertWidget(lay.count(), self.nr_panel)
 
         # ---- Claude / Codex ----
-        lay.addWidget(self._build_claude())
+        self.claude_card = self._build_claude()
+        lay.addWidget(self.claude_card)
         lay.addStretch(1)
 
         self.board_timer = QTimer(self, interval=3000, timeout=self.poll_agents)
@@ -309,6 +318,24 @@ class AgentsPage(Page):
         self.list_box = QVBoxLayout()
         l.addLayout(self.list_box)
         return frame
+
+    def set_embedded(self):
+        """Chế độ trong không gian Viết kịch bản: trang chỉ còn việc theo dõi lần chạy (trạng thái + nhật ký).
+
+        Chọn sườn + bấm chạy nằm ở bước 01; tiến độ % + «đang ở phần nào» nằm ở đầu không gian; tóm tắt kịch bản và duyệt
+        nằm ở bước 04; chuyển / xuất nằm ở bước 05 — nên các khối trùng lặp được ẩn (đối tượng vẫn còn để vòng thăm dò chạy bình thường).
+        """
+        self.embedded = True
+        for w in (self.header, self.prog_card, self.summary_card, self.claude_card, self.ol_panel, self.notice, self.copy_cmd,
+                  self.copy_log_btn, self.wf_new):
+            w.hide()
+        self.bar = row(self.send_btn, self.remake_btn, None, stretch_end=False)
+        self._lay.insertWidget(0, self.bar)
+
+    def engine_auto(self):
+        """Engine dùng khi người dùng không chọn: Claude Code → Codex → Gemini CLI, cái nào đã cài trước."""
+        eng = self.wf["engines"] or {}
+        return next((e for e in ("claude", "codex", "gemini") if eng.get(e)), "")
 
     # ------------------------------------------------------------------ vòng đời trang
     def on_show(self):
@@ -736,8 +763,8 @@ class AgentsPage(Page):
                     flow=[("tool", "Nhận dữ liệu"), ("analyst", n("analyst")), ("writer", n("writer")),
                           ("conductor", n("conductor")), ("studio", n("studio")), ("done", "Hoàn tất")])
 
-    def poll_agents(self):
-        if not self.visible_now or not self.api.ready or getattr(self, "_polling_agents", False):
+    def poll_agents(self, force=False):
+        if not (self.visible_now or force) or not self.api.ready or getattr(self, "_polling_agents", False):
             return
         self._polling_agents = True
 
@@ -798,7 +825,7 @@ class AgentsPage(Page):
         return next((r for r in items if n and str(r.get("name") or "").lower() == n), items[0])
 
     def render_script_summary(self):
-        if not self.visible_now or self.script_busy:
+        if not self.visible_now or self.script_busy or self.embedded:
             return
         r = self.pick_script()
         if not r:
@@ -965,7 +992,10 @@ class AgentsPage(Page):
     def _outline_mode(self):
         """Kịch bản theo sườn: hiện khung chọn sườn, ẩn «Gửi video» (workflow này không dùng video)."""
         on = self.wf["owner"] and self.wf["slug"] == OUTLINE_SLUG
-        self.ol_panel.setVisible(on)
+        self.ol_panel.setVisible(on and not self.embedded)
+        if self.embedded:   # Kịch bản theo sườn chỉ có một workflow: không cần dải chọn workflow
+            self.wf_row.setVisible(not on)
+            self.bar.setVisible(not on)
         self.send_btn.setVisible(not on)
         self.run_claude.setText("Viết kịch bản bằng Claude Code" if on else "Chạy bằng Claude Code")
         self.run_codex.setText("Viết kịch bản bằng Codex" if on else "Chạy bằng Codex")
@@ -1006,7 +1036,15 @@ class AgentsPage(Page):
         self.run_claude.setEnabled(bool(eng.get("claude")))
         self.run_codex.setEnabled(bool(eng.get("codex")))
         self.run_gemini.setEnabled(bool(eng.get("gemini")))
-        self.wf_new.setVisible(not limited)
+        if self.embedded:   # chỉ hiện nút của engine đã cài (không còn 3 nút lặp, nút xám)
+            for key, btn in (("claude", self.run_claude), ("codex", self.run_codex), ("gemini", self.run_gemini)):
+                btn.setVisible(bool(eng.get(key)))
+        self.wf_new.setVisible(not limited and not self.embedded)
+        if self.embedded:   # Kịch bản theo sườn chạy từ bước 01 (có chủ đề); ở đây chỉ theo dõi, không có nút chạy lặp
+            outline = self.wf["slug"] == OUTLINE_SLUG
+            self.run_row.setVisible(not outline)
+            self.wf_bar.hide()
+            self.wf_stop.hide()
         self.wf_panel.show()
         self.render_wf_status()
 
@@ -1043,15 +1081,30 @@ class AgentsPage(Page):
             parts.append(f"Vừa rồi: {last[:160]}")
         return head, pct if running or not st.get("engine") or st.get("code") != 0 else 100, " · ".join(p for p in parts if p)
 
+    def progress_line(self):
+        """(chữ, %, đang chạy?) cho đầu không gian Viết kịch bản: đang ở phần nào của quy trình và đã chạy bao nhiêu %."""
+        st = self.wf["status"] or {}
+        if not st.get("engine"):
+            return "", 0, False
+        _head, pct, _doing = self.wf_summary(st)
+        if st.get("running"):
+            info = getattr(self, "step_info", None) or {}
+            part = (f"Bước {info['index']}/{info['total']}: {info['name']}" if info.get("index") and info.get("name")
+                    else "Agent đang đọc sườn và chuẩn bị")
+            return f"{part} · {pct}%", pct, True
+        if st.get("code") == 0:
+            return "Viết xong · 100%", 100, False
+        return f"Dừng ở {pct}% — xem nhật ký bên dưới", pct, False
+
     def render_wf_status(self):
         st = self.wf["status"] or {}
         head, pct, doing = self.wf_summary(st)
         self.wf_state.setText(head)
         self.wf_bar.setValue(pct)
-        self.wf_bar.setVisible(bool(st.get("engine")))
+        self.wf_bar.setVisible(bool(st.get("engine")) and not self.embedded)
         self.wf_doing.setText(doing)
         self.wf_doing.setVisible(bool(doing))
-        self.wf_stop.setVisible(bool(st.get("running")))
+        self.wf_stop.setVisible(bool(st.get("running")) and not self.embedded)
         self.run_pill.set(*(("Đang chạy", "accent") if st.get("running") else
                             ("Thành công", "ok") if st.get("engine") and st.get("code") == 0 else
                             ("Đã dừng", "danger") if st.get("engine") else ("Chưa chạy", "muted")))
@@ -1082,6 +1135,7 @@ class AgentsPage(Page):
                 code = self.wf["status"].get("code")
                 self.toast("Workflow đã chạy xong." if code == 0 else f"Workflow dừng (mã {code}). Xem nhật ký.", code != 0)
                 self.render_workflow()
+                self.run_finished.emit(int(code) if isinstance(code, int) else -1)
             else:
                 self.render_wf_status()
         self._async(lambda: self.api.post("/api/workflows/status", {"slug": slug}), ok, lambda _e: None)
@@ -1174,14 +1228,22 @@ class AgentsPage(Page):
         if not topic:
             self.ol_topic.setFocus()
             return self.toast("Nhập chủ đề / ý tưởng câu chuyện mới.", True)
+        self.start_outline(engine, slug, topic, self.ol_chars.text().strip(), self.ol_seconds.value())
+
+    def start_outline(self, engine, slug, topic, characters="", seconds=120, started=None, failed=None):
+        """Giao Agent viết kịch bản (+ prompt) theo sườn; chạy xong backend tự kiểm theo sườn và mở bản chờ duyệt."""
+        if self.wf["slug"] != OUTLINE_SLUG:
+            self.select_workflow(OUTLINE_SLUG)
 
         def done(r):
             self.wf["status"] = r.get("status") or {}
             self.render_wf_status()
-            self.toast(f"Đã bắt đầu viết kịch bản «{r.get('project')}». Theo dõi tiến độ ở khung Chạy & nhật ký.")
-        self.wf_call("/api/workflows/outline-run", {"engine": engine, "outline": slug, "topic": topic[:2000],
-                                                    "characters": self.ol_chars.text().strip()[:2000],
-                                                    "duration": self.ol_seconds.value()}, done)
+            if started:
+                started(r)
+            else:
+                self.toast(f"Đã bắt đầu viết kịch bản «{r.get('project')}». Theo dõi tiến độ ở khung Chạy & nhật ký.")
+        self.wf_call("/api/workflows/outline-run", {"engine": engine, "outline": slug, "topic": str(topic)[:2000],
+                                                    "characters": str(characters)[:2000], "duration": seconds}, done, failed)
 
     def wf_stop_run(self):
         def done(r):
