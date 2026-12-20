@@ -53,6 +53,20 @@ CLAUDE_TOOLS = ",".join(["Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "
 # Không cho workflow dùng MCP / connector (vidIQ, ElevenLabs, Canva… trong tài khoản claude.ai): workflow chỉ viết prompt ra
 # file, gọi công cụ tạo ảnh / video là tự ý tiêu credit của người dùng. Cờ + biến môi trường đi cùng mọi lần chạy Claude.
 CLAUDE_NO_MCP = ["--strict-mcp-config"]
+# Codex chạy ngầm không có ai bấm «đồng ý»: tắt hỏi quyền (cấu hình approvals của người dùng làm mọi lệnh bị từ chối).
+# Vẫn giữ -s workspace-write / read-only: chỉ ghi được trong thư mục HanaMedia.
+CODEX_NO_ASK = ["-c", 'approval_policy="never"']
+BLOCKED_MARKERS = ("approval request failed", "approval request was rejected", "rejected(\"approval")
+
+
+def blocked_reason(text):
+    """Agent thoát mã 0 nhưng mọi lệnh bị từ chối quyền → câu báo lỗi dễ hiểu (rỗng = không bị chặn)."""
+    low = str(text or "").lower()
+    if any(marker in low for marker in BLOCKED_MARKERS):
+        return ("Codex bị chặn quyền chạy lệnh (approval request failed) nên chưa làm được gì. "
+                "Cập nhật HanaMedia bản mới rồi chạy lại; nếu vẫn bị, mở Codex một lần và chọn chế độ "
+                "«Auto» / tắt hỏi quyền cho thư mục HanaMedia.")
+    return ""
 
 
 def run_env():
@@ -840,7 +854,8 @@ class Workflows:
             else:
                 # bản Codex mới bỏ --full-auto: chạy không hỏi, chỉ ghi được trong thư mục HanaMedia
                 # --json: từng sự kiện một dòng → app dịch ra tiếng Việt dễ hiểu (không hiện dòng lệnh khó đọc)
-                args = [exe, "exec", "--json", "-s", "workspace-write", "--skip-git-repo-check", "-C", str(self.home)]
+                args = [exe, "exec", "--json", "-s", "workspace-write", *CODEX_NO_ASK, "--skip-git-repo-check",
+                        "-C", str(self.home)]
                 if model:
                     args += ["-m", model]
                 args.append("-")
@@ -921,6 +936,10 @@ class Workflows:
         if run:
             info.update(running=run["process"].poll() is None, engine=run["engine"], mode=run["mode"], label=run.get("label", ""),
                         code=run["process"].poll(), started=run["started"], log=self.read_tail(run["log"], 6000))
+            if info["code"] == 0:
+                reason = blocked_reason(self.read_tail(run["log"], 20000))
+                if reason:  # thoát mã 0 nhưng không làm được gì: báo lỗi thay vì «Thành công»
+                    info.update(code=1, error=reason)
         status_file = self.home / "output" / "_status" / f"{slug}.json"
         try:
             info["progress"] = json.loads(status_file.read_text(encoding="utf-8"))

@@ -43,7 +43,7 @@ class EngineRunner:
         return find(engine)
 
     def command(self, engine, exe, chat=False):
-        from ..workflows import CLAUDE_NO_MCP, CLAUDE_TOOLS
+        from ..workflows import CLAUDE_NO_MCP, CLAUDE_TOOLS, CODEX_NO_ASK
         model = model_for(engine, self.home)
         if engine == "claude":
             args = [exe] + ([] if chat else ["-p"]) + ["--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS,
@@ -55,7 +55,7 @@ class EngineRunner:
             return [exe, "-p", "", "--output-format", "stream-json", "--approval-mode", "auto_edit"] + (["-m", model] if model else [])
         if chat:
             return [exe, "-s", "workspace-write", "-a", "on-request", "-C", str(self.home)] + (["-m", model] if model else [])
-        return [exe, "exec", "--json", "-s", "workspace-write", "--skip-git-repo-check", "-C", str(self.home)] + \
+        return [exe, "exec", "--json", "-s", "workspace-write", *CODEX_NO_ASK, "--skip-git-repo-check", "-C", str(self.home)] + \
             (["-m", model] if model else []) + ["-"]
 
     def start(self, kind, engine, prompt, label="", on_finish=None, chat=False, meta=None):
@@ -149,12 +149,23 @@ class EngineRunner:
                 pass
         info.update(finished=time.time(), code=process.returncode,
                     state="Completed" if process.returncode == 0 else "Failed")
+        reason = ""
+        if process.returncode == 0:
+            from ..workflows import blocked_reason
+            try:
+                reason = blocked_reason((folder / "run.log").read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                reason = ""
+            if reason:  # Codex thoát mã 0 nhưng mọi lệnh bị từ chối: không báo «Thành công»
+                info.update(code=1, state="Failed", error=reason)
         if on_finish:
             try:
                 extra = on_finish(info) or {}
                 info.update(extra)
             except Exception as error:  # kết quả AI ghi sai định dạng → việc này lỗi, không làm sập luồng
                 info.update(state="Failed", error=redact(str(error))[:600])
+        if reason:  # bước nhận kết quả không được ghi đè lỗi bị chặn quyền
+            info.update(code=1, state="Failed", error=reason)
         self._write(folder, info)
 
     @staticmethod

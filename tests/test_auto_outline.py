@@ -81,8 +81,7 @@ class AutoOutlineTests(unittest.TestCase):
             fake.skills.outlines.extract.assert_not_called()
 
     def test_popup_has_guide(self):
-        first = release_notes.CURRENT_RELEASE["items"][0]
-        self.assertIn("sườn", first["title"].lower())
+        first = next(i for i in release_notes.CURRENT_RELEASE["items"] if "tách sườn" in i["title"].lower())
         self.assertEqual(first["action_page"], "skills")
         self.assertTrue(first["steps"])
         self.assertEqual(release_notes.CURRENT_RELEASE["id"], release_notes.LATEST_RELEASE_ID)

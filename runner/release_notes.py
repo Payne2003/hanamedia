@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-19-tu-dong-tach-suon"
+LATEST_RELEASE_ID = "2026-12-20-codex-khong-bi-chan"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -23,6 +23,18 @@ CURRENT_RELEASE: dict[str, Any] = {
         "bấm để đóng được; các nút xóa khó lấy lại sẽ hỏi lại trước. Bên dưới vẫn giữ hướng dẫn «AI làm từ Link» và các tính năng 2.0."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "Codex không còn bị «approval request failed» khi chạy ngầm",
+            "summary": "Trước đây nếu Codex trên máy đang bật chế độ hỏi quyền, mọi lệnh (kể cả đọc file) bị từ chối vì chạy ngầm không có ai bấm đồng ý — nhật ký báo lỗi nhưng app vẫn hiện «Thành công». Từ bản này app tắt hỏi quyền khi gọi Codex chạy ngầm (vẫn chỉ ghi được trong thư mục HanaMedia), và nếu vẫn bị chặn thì báo lỗi rõ ràng thay vì «Thành công».",
+            "steps": [
+                "Cập nhật xong, chạy lại việc vừa bị chặn (ví dụ «Kịch bản theo sườn») bằng Codex — không cần cài đặt gì thêm.",
+                "Nhật ký không còn dòng «approval request failed» và kết quả được ghi vào output\\<tên dự án>\\.",
+                "Nếu vẫn thấy báo «Codex bị chặn quyền chạy lệnh»: mở Codex một lần, chọn chế độ Auto / tắt hỏi quyền cho thư mục HanaMedia, rồi chạy lại.",
+            ],
+            "action_page": "agents",
+            "action_label": "Mở Viết kịch bản",
+        },
         {
             "badge": "Mới",
             "title": "Chạy tự động xong → tự tách sườn theo hồi (không cần NotebookLM)",
