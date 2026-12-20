@@ -200,6 +200,21 @@ class SimplePromptWorkspaceAndReviewTests(unittest.TestCase):
         self.assertEqual(imported["scenes"][0]["prompt"], "A cinematic wide shot of a snow leopard on a misty ridge.")
         self.assertEqual(imported["scenes"][1]["images"], ["anh-tham-chieu/ref1.png"])
 
+    def test_duplicate_project_copies_latest_version_as_unapproved_review(self):
+        file = self.out / "hanamedia_demo.json"
+        file.write_text(json.dumps({"scenes": [{"prompt": "Scene one prompt."}, {"prompt": "Scene two prompt."}]}), encoding="utf-8")
+        self.review.open(file, "content")
+        self.review.approve(file, "content")
+        copy = self.review.duplicate(file, "demo copy", "content")
+        target = self.out.parent / "demo_copy" / "hanamedia_demo_copy.json"
+        self.assertTrue(target.is_file())
+        self.assertEqual(copy["state"], "Reviewing")  # bản nhân đôi chưa duyệt
+        self.assertEqual(len(copy["scenes"]), 2)
+        with self.assertRaises(ReviewError):
+            self.review.duplicate(file, "demo copy", "content")  # trùng tên
+        with self.assertRaises(ReviewError):
+            self.review.duplicate(file, "///", "content")  # tên không hợp lệ
+
     def test_missing_prompt_still_blocks_without_mentioning_duration(self):
         file = self.out / "hanamedia_demo.json"
         file.write_text(json.dumps({"scenes": [{"prompt": ""}]}), encoding="utf-8")
@@ -408,13 +423,13 @@ class SimplePromptGuiTests(unittest.TestCase):
 
     def test_script_review_gui_shows_only_prompt_and_reference_images(self):
         from PySide6.QtWidgets import QDoubleSpinBox, QLabel, QPlainTextEdit
-        from hanaqt.pages.skills import SkillsPage
+        from hanaqt.pages.script.review import ReviewPanel
 
         fake_win = mock.MagicMock()
         fake_win.api = mock.MagicMock()
         fake_win.state = {"license": {"role": "super_admin", "permissions": ["edit_script", "run_workflow"]}}
-        page = SkillsPage(fake_win)
-        page.role_info = {"role": "super_admin", "permissions": ["edit_script", "run_workflow"]}
+        page = ReviewPanel(fake_win)
+        page.info = {"allowed": ["edit_script", "run_workflow"]}
         page.ui["review"] = "/tmp/demo/hanamedia_demo.json"
         page.ui["scene"] = 0
 
@@ -436,7 +451,7 @@ class SimplePromptGuiTests(unittest.TestCase):
             },
             "missing": False,
         }
-        widget = page.build_reviews(review_payload)
+        widget = page.build(review_payload)
         # No QDoubleSpinBox (duration) in the per-scene editor
         self.assertEqual(widget.findChildren(QDoubleSpinBox), [])
         # Prompt editor is directly present with the prompt text

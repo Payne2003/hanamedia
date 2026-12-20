@@ -290,7 +290,8 @@ class BridgeBatchAndGeminiTests(unittest.TestCase):
 
     def test_skills_review_to_queue_resumes_same_batch_without_duplication(self):
         from PySide6.QtWidgets import QApplication
-        from hanaqt.pages.skills import SkillsPage
+        from hanaqt.pages.script.review import ReviewPanel
+        from hanaqt.services.studio_transfer import MemoryResume
 
         QApplication.instance() or QApplication([])
         job_posts = []
@@ -338,17 +339,18 @@ class BridgeBatchAndGeminiTests(unittest.TestCase):
             run=sync_run,
             render=lambda *a, **k: None,
             toast=lambda *a, **k: None,
-            _pending_review_batches={},
+            _resume=MemoryResume(),
+            sent_to_studio=SimpleNamespace(emit=lambda *_a: None),
         )
 
-        SkillsPage._review_to_queue(dummy_self, "/tmp/sample.txt")
+        ReviewPanel._review_to_queue(dummy_self, "/tmp/sample.txt")
         self.assertEqual(len(job_posts), 2)
         first_batch = job_posts[0]["batch"]
         self.assertEqual(len(job_posts[0]["prompts"]), 200)
         self.assertEqual(len(job_posts[1]["prompts"]), 1)
 
         # Retry after partial failure: must reuse same batch and ONLY resend chunk 2 (index 200)
-        SkillsPage._review_to_queue(dummy_self, "/tmp/sample.txt")
+        ReviewPanel._review_to_queue(dummy_self, "/tmp/sample.txt")
         self.assertEqual(len(job_posts), 3)
         self.assertEqual(job_posts[2]["batch"], first_batch)
         self.assertEqual(job_posts[2]["append"], 200)

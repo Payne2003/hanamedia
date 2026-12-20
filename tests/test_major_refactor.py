@@ -156,12 +156,12 @@ for k in ("editor", "proxy"):
 i18n.set_locale("en_US", persist=False)
 assert win.nav_buttons["agents"].text() == "Script Writing"
 assert win.nav_buttons["references"].text() == "Image Generation"
-assert win.nav_buttons["studio"].text() == "AI Video Generation"
+assert win.nav_buttons["studio"].text() == "Batch Video Production"
 
 i18n.set_locale("vi_VN", persist=False)
 assert win.nav_buttons["agents"].text() == "Viết kịch bản"
 assert win.nav_buttons["references"].text() == "Tạo hình ảnh"
-assert win.nav_buttons["studio"].text() == "Tạo video AI"
+assert win.nav_buttons["studio"].text() == "Tạo video hàng loạt"
 
 for t in win.findChildren(QTimer):
     t.stop()

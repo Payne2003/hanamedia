@@ -4,7 +4,7 @@ r"""AI Autopilot từ Link Video:
 - Ghi cấu hình `.mcp.json` kết nối AI Agent CLI (Claude Code / Codex / Gemini CLI) trực tiếp vào
   MCP Server nội bộ của HanaMedia đang chạy (`127.0.0.1`).
 - Mở cửa sổ AI Agent CLI với câu lệnh chuẩn để AI tự thực thi trọn quy trình (kiểm tra Proxy Pool,
-  tài khoản Muse, viết kịch bản & prompt chuẩn đa ngách, nạp Tạo video AI & chạy ngay, AI Voice,
+  tài khoản Muse, viết kịch bản & prompt chuẩn đa ngách, nạp Tạo video hàng loạt & chạy ngay, AI Voice,
   và ghép video theo nhịp mẫu).
 """
 from __future__ import annotations
@@ -209,7 +209,7 @@ def build_autopilot_prompt(spec: dict[str, Any]) -> str:
         "   - Nếu phát hiện tài khoản Muse chưa bật Tự xoay Pool mà đã có danh sách proxy sống, gợi ý hoặc gọi `manage_proxies` (`action='assign_pool'`).",
         "   - Nếu không có tài khoản Muse nào ở trạng thái sẵn sàng (cần đăng nhập OTP), báo rõ email cần đăng nhập để người dùng tự nhập OTP trong Chrome.",
         "2. Gọi `list_characters` và `search_prompt_memory` để giữ đồng nhất phong cách & nhân vật. Phân tích diễn biến từng hồi của video nguồn, viết kịch bản mới theo ý tưởng người dùng và bộ prompt tiếng Anh chuẩn từng cảnh (khớp nhịp cắt video nguồn, không dùng nhãn 'SCENE N |').",
-        "3. Gọi `validate_prompts` để kiểm tra toàn bộ prompt trước khi gửi sang Tạo video AI.",
+        "3. Gọi `validate_prompts` để kiểm tra toàn bộ prompt trước khi gửi sang Tạo video hàng loạt.",
     ])
     if pause_review:
         lines.append("4. DỪNG LẠI trình bày tóm tắt kịch bản và danh sách prompt để người dùng duyệt trước khi chạy Muse.")

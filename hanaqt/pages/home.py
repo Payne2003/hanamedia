@@ -81,7 +81,7 @@ class HomePage(Page):
         left_box.addWidget(self.list_scripts)
 
         right_box = QVBoxLayout()
-        self.lbl_rec_jobs = label("Tác vụ Tạo video AI gần đây" if i18n.locale == "vi_VN" else "Recent AI Video Jobs", "h3")
+        self.lbl_rec_jobs = label("Tác vụ Tạo video hàng loạt gần đây" if i18n.locale == "vi_VN" else "Recent AI Video Jobs", "h3")
         self.list_jobs = QListWidget()
         self.list_jobs.setMinimumHeight(200)
         self.list_jobs.itemDoubleClicked.connect(lambda _it: self.window.show_page("studio"))
@@ -108,7 +108,7 @@ class HomePage(Page):
         self.btn_video.setText(tr("home.quick.video"))
         self.btn_lib.setText(tr("home.quick.library"))
         self.lbl_rec_scripts.setText("Dự án kịch bản gần đây" if i18n.locale == "vi_VN" else "Recent Script Projects")
-        self.lbl_rec_jobs.setText("Tác vụ Tạo video AI gần đây" if i18n.locale == "vi_VN" else "Recent AI Video Jobs")
+        self.lbl_rec_jobs.setText("Tác vụ Tạo video hàng loạt gần đây" if i18n.locale == "vi_VN" else "Recent AI Video Jobs")
 
     def on_show(self):
         super().on_show()

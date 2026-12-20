@@ -14,9 +14,12 @@ from ..api import run_async
 from ..base import Page, scroll
 from ..settings_store import prefs
 from ..visuals import ImagePicker, SceneArt, load_pixmap
-from ..widgets import (colors, Pill, Segmented, StatCard, Switch, button, confirm, field, fill, hline, label, note,
+from ..widgets import (colors, Pill, Segmented, StatCard, Switch, button, confirm, field, fill, label, note,
                        page_header, row, section, set_icon, stat_row, switch_row, table, themed)
 
+from ..components.workflow_stepper import WorkflowStepper
+
+SECTIONS = {"input": "Nhập dữ liệu", "setup": "Thiết lập", "queue": "Hàng đợi", "results": "Kết quả"}
 STATUS = {"waiting": "Chờ", "running": "Đang chạy", "done": "Xong", "error": "Lỗi"}
 VEO_STAGES = {"waiting": "Đang chờ", "preparing": "Đang chuẩn bị", "submitted": "Đang tạo", "done": "Đã tải",
               "error": "Lỗi", "uncertain": "Chưa rõ kết quả"}
@@ -405,6 +408,13 @@ class StudioPage(Page):
         bar.addWidget(self.project_pill)
         bar.addWidget(self.engine_pill)
         root.addLayout(bar)
+        # 4 mục ngang: 01 Nhập dữ liệu → 02 Thiết lập → 03 Hàng đợi → 04 Kết quả (đổi mục không mất dữ liệu đã nhập)
+        self.section = prefs.get("hq-studio-section", "input") or "input"
+        if self.section not in SECTIONS:
+            self.section = "input"
+        self.sections = WorkflowStepper([(k, t) for k, t in SECTIONS.items()])
+        self.sections.step_clicked.connect(self.set_section)
+        root.addWidget(self.sections)
 
         self.st_total = StatCard("layers", "Tổng tác vụ", "0", "Trong hàng đợi")
         self.st_running = StatCard("zap", "Đang chạy", "0", "Tự động điều phối")
@@ -414,6 +424,7 @@ class StudioPage(Page):
 
         main = QHBoxLayout()
         main.setSpacing(16)
+        self.main_layout = main     # [đệm trái, hàng đợi, khung nhập / thiết lập, đệm phải]
         root.addLayout(main, 1)
 
         # ---- hàng đợi ----
@@ -507,7 +518,11 @@ class StudioPage(Page):
         foot.addWidget(self.prev_btn)
         foot.addWidget(self.next_btn)
         left.addLayout(foot)
-        main.addLayout(left, 1)
+        self.queue_box = QWidget()
+        left.setContentsMargins(0, 0, 0, 0)
+        self.queue_box.setLayout(left)
+        main.addStretch(1)
+        main.addWidget(self.queue_box, 1)
 
         # ---- khung tạo video ----
         panel = QFrame()
@@ -538,6 +553,13 @@ class StudioPage(Page):
         imp.setProperty("small", True)
         top.addWidget(imp)
         cl.addLayout(top)
+        self.sec_input = QWidget()
+        input_lay = QVBoxLayout(self.sec_input)
+        input_lay.setContentsMargins(0, 0, 0, 0)
+        input_lay.setSpacing(6)
+        cl.addWidget(self.sec_input)
+        cl.addStretch(1)
+        main_cl, cl = cl, input_lay
         self.mode_tabs = Segmented([("text", "Prompt → video"), ("image", "Ảnh → video")])
         self.mode_tabs.changed.connect(lambda _k: self._mode_changed())
         self.veo_tabs = Segmented([("flow", "Google Flow")])
@@ -571,7 +593,12 @@ class StudioPage(Page):
         self.separator = combo([("line", "Mỗi dòng một prompt"), ("blank", "Dòng trống"), ("custom", "---")])
         self.separator.currentIndexChanged.connect(self.count_prompts)
         cl.addWidget(field("Ký tự ngăn cách", self.separator))
-        cl.addWidget(hline())
+        self.sec_setup = QWidget()
+        setup_lay = QVBoxLayout(self.sec_setup)
+        setup_lay.setContentsMargins(0, 0, 0, 0)
+        setup_lay.setSpacing(6)
+        main_cl.insertWidget(main_cl.count() - 1, self.sec_setup)
+        cl = setup_lay
         cl.addWidget(label("THIẾT LẬP VIDEO", "groupLabel", wrap=False))
 
         # Muse
@@ -675,7 +702,6 @@ class StudioPage(Page):
         vg.addWidget(note("Kết quả chưa rõ sẽ không tự gửi lại.", "muted", "shield"), 3, 0, 1, 2)
         self.veo_box.hide()
         cl.addWidget(self.veo_box)
-        cl.addStretch(1)
         self.create_btn = button("Chạy ngay", primary=True, icon="zap", slot=lambda: self.add_jobs(True))
         self.add_btn = button("Chỉ thêm vào hàng đợi", icon="plus", slot=lambda: self.add_jobs(False))
         actions = QVBoxLayout()
@@ -685,6 +711,7 @@ class StudioPage(Page):
         actions.addWidget(self.add_btn)
         cwrap.addLayout(actions)
         main.addWidget(panel)
+        main.addStretch(1)
         for c in inner.findChildren(QComboBox):
             c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             c.setMinimumContentsLength(6)
@@ -695,6 +722,7 @@ class StudioPage(Page):
         self.set_view(self.view_mode)
         self.render_fixed()
         self.count_prompts()
+        self.set_section(self.section, remember=False)
 
     def _search_icon(self, c):
         for a in self.search.actions():
@@ -750,6 +778,49 @@ class StudioPage(Page):
     BUTTON_TEXT = None
     COMPOSE_WIDE, COMPOSE_COMPACT = 390, 350  # khung Tạo video: đủ rộng cho 2 cột (Tỉ lệ / Thời lượng…) thao tác thoải mái
 
+    def _compose_width(self):
+        wide = self.COMPOSE_COMPACT if self.compact else self.COMPOSE_WIDE
+        if getattr(self, "section", "queue") in ("input", "setup"):
+            self.compose_panel.setMinimumWidth(wide)       # mục 01 / 02: khung rộng, đọc thoải mái
+            self.compose_panel.setMaximumWidth(860)
+        else:
+            self.compose_panel.setFixedWidth(wide)
+
+    def set_section(self, key, remember=True):
+        """Chuyển mục ngang. Chỉ ẩn / hiện khung; prompt đã nhập, thiết lập và hàng đợi giữ nguyên."""
+        if key not in SECTIONS:
+            return
+        was = self.section
+        self.section = key
+        if remember:
+            prefs.set("hq-studio-section", key)
+        editing = key in ("input", "setup")
+        self.sec_input.setVisible(key == "input")
+        self.sec_setup.setVisible(key == "setup")
+        self.compose_panel.setVisible(editing)
+        self.queue_box.setVisible(not editing)
+        self.sections.set_current(key)
+        for index, weight in ((0, 1 if editing else 0), (1, 0 if editing else 1), (2, 4 if editing else 0), (3, 1 if editing else 0)):
+            self.main_layout.setStretch(index, weight)
+        self._compose_width()
+        if key == "results" and self.filter != "done":
+            self._filter_before = self.filter
+            self.set_filter("done")
+        elif was == "results" and key == "queue" and self.filter == "done":
+            self.set_filter(getattr(self, "_filter_before", "all"))
+        self.sections.set_state("setup", "done", self.compose_summary())
+
+    def compose_summary(self):
+        return (f"{self.v_aspect.currentText()} · {self.v_duration.currentText()}" if self.provider == "muse"
+                else f"{self.veo_model.currentText()} · {self.veo_aspect.currentText()}")
+
+    def _section_states(self, total, running, done, error):
+        has_text = bool(self.prompts.toPlainText().strip())
+        self.sections.set_state("input", "done" if has_text else "pending", "Đã có prompt" if has_text else "Chưa nhập prompt")
+        self.sections.set_state("queue", "running" if running else "error" if error else "done" if total else "pending",
+                                f"{total} tác vụ · {running} đang chạy" if total else "Hàng đợi trống")
+        self.sections.set_state("results", "done" if done else "pending", f"{done} video xong" if done else "Chưa có video xong")
+
     def _responsive(self):
         """Cửa sổ hẹp: thu gọn đầu hàng đợi để không chồng chữ (nút chỉ còn icon, ô tìm xuống hàng chọn, nhãn lọc ngắn)."""
         compact = self.width() < 1060
@@ -758,7 +829,7 @@ class StudioPage(Page):
         if compact == self.compact:
             return
         self.compact = compact
-        self.compose_panel.setFixedWidth(self.COMPOSE_COMPACT if compact else self.COMPOSE_WIDE)
+        self._compose_width()
         for b, text in self.BUTTON_TEXT.items():
             b.setText("" if compact else text)
             b.setToolTip(text.strip() if compact else "")
@@ -1087,6 +1158,7 @@ class StudioPage(Page):
             self.prompts.clear()
             self.prompt_images.clear()
             self.toast(f"Đã thêm {n} tác vụ{' và bật bộ chạy' if run else ''}.")
+            self.set_section("queue")
         self._submit(work, done)
 
     def _submit(self, work, done):
@@ -1200,6 +1272,7 @@ class StudioPage(Page):
         self.st_running.set(running)
         self.st_done.set(counts.get("done", 0))
         self.st_error.set(counts.get("error", 0))
+        self._section_states(total, running, counts.get("done", 0), counts.get("error", 0))
         self.delete_btn.setText(f"Xóa ({len(self.selected)})")
         self.delete_btn.setEnabled(bool(self.selected))
         selectable = [j for j in self.visible if j["id"] in self.live]

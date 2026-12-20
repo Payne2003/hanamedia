@@ -1,6 +1,6 @@
 """Bilingual PySide6 Control & Diagnostics Panel for Hybrid Automation Engine V2.0 (Sections XXII & XXIV).
 
-Mounted cleanly inside `Tạo video AI` (`StudioPage`) and `Tạo hình ảnh` (`ImageStudioTab`).
+Mounted cleanly inside `Tạo video hàng loạt` (`StudioPage`) and `Tạo hình ảnh` (`ImageStudioTab`).
 Strict GUI Threading & Honesty Rules:
 - All network/backend calls go through `page.call(...)` (`run_async`) — zero Selenium/Playwright calls on Qt GUI thread.
 - Verified Engine Selector disables engines unsupported by the active provider or absent on the machine.

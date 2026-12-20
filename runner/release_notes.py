@@ -12,19 +12,52 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-20-hoi-han-muc-muse"
+LATEST_RELEASE_ID = "2026-12-21-quy-trinh-san-xuat-thong-nhat"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
-    "headline": "Có gì mới: chạy nhiều tài khoản Muse cùng lúc hơn",
+    "headline": "Có gì mới: viết kịch bản, tạo video hàng loạt và AI Skill Center gọn hơn",
     "summary": (
-        "Tự chọn số tài khoản Muse chạy cùng lúc (tới 20) trong Cài đặt; tài khoản mới không cần bấm Đăng nhập. "
-        "Codex chạy ngầm không còn bị «approval request failed» / «blocked by policy». "
-        "Gửi video chạy tự động xong, app tự tách sườn theo từng hồi (thay bước NotebookLM làm tay) để bạn viết kịch bản mới theo sườn đó. "
-        "Workflow chỉ viết prompt, không còn tự gọi công cụ tạo ảnh tốn credit; thông báo lỗi nói rõ cách xử lý, "
-        "bấm để đóng được; các nút xóa khó lấy lại sẽ hỏi lại trước. Bên dưới vẫn giữ hướng dẫn «AI làm từ Link» và các tính năng 2.0."
+        "«Viết kịch bản» gom thành một không gian 5 bước (Sườn → Viết kịch bản → Viết Prompt → Kiểm duyệt → Xuất kết quả), chuyển bước tự do không mất dữ liệu. "
+        "«Tạo video AI» đổi tên thành «Tạo video hàng loạt» với 4 mục ngang và nhận cảnh trực tiếp từ kịch bản (không cần xuất / nhập tệp, không tự chạy). "
+        "AI Skill Center bỏ thanh bên: còn 2 mục ngang là Thư viện Skill và Cài đặt Skill & hệ thống. "
+        "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "Viết kịch bản: một không gian 5 bước, không còn nhảy sang AI Skill Center",
+            "summary": "Thanh bước ngang 01 Sườn kịch bản · 02 Viết kịch bản · 03 Viết Prompt · 04 Kiểm duyệt · 05 Xuất kết quả. Mỗi bước hiện trạng thái (xong / đang chạy / lỗi / cần duyệt), bạn bấm sang bước nào cũng được mà không mất dữ liệu. Phía trên có tên dự án, Lưu, Nhân bản, trạng thái tự lưu và nút Dừng khi AI đang chạy.",
+            "steps": [
+                "Mở Viết kịch bản → ở bước 01 chọn hoặc tạo sườn rồi bấm «Tiếp tục viết kịch bản».",
+                "Bước 03 là bảng prompt theo cảnh: sửa, khóa cảnh, nhân bản, đổi thứ tự, viết lại cảnh đã chọn hoặc cả kịch bản (cảnh đã khóa được giữ nguyên).",
+                "Bước 04 kiểm tra thiếu prompt, mã cảnh, thời lượng, ảnh tham chiếu… theo 4 mức (lỗi bắt buộc / cảnh báo / gợi ý / đạt) rồi duyệt; bước 05 xuất Prompt TXT (mỗi prompt một dòng), Thoại TXT, Kịch bản TXT, JSON hoặc chuyển thẳng sang module khác.",
+            ],
+            "action_page": "agents",
+            "action_label": "Mở Viết kịch bản",
+        },
+        {
+            "badge": "Mới",
+            "title": "Tạo video hàng loạt: 4 mục ngang và nhận cảnh trực tiếp từ kịch bản",
+            "summary": "Trang đổi tên thành «Tạo video hàng loạt» với 4 mục ngang: 01 Nhập dữ liệu · 02 Thiết lập · 03 Hàng đợi · 04 Kết quả. Bước Xuất kết quả của kịch bản chuyển cảnh sang hàng đợi, tự chia mỗi lượt tối đa 200 prompt, gửi lại sau khi gián đoạn không tạo trùng. Hàng đợi chỉ chạy khi bạn bấm bắt đầu.",
+            "steps": [
+                "Ở bước 05 của Viết kịch bản chọn phạm vi (cả dự án / chương / cảnh đã chọn / cảnh đã duyệt) → «→ Tạo video hàng loạt». Kịch bản phải được duyệt trước.",
+                "Mở Tạo video hàng loạt → mục 03 Hàng đợi để xem các cảnh vừa nhận; kiểm tra mục 02 Thiết lập rồi bấm chạy.",
+            ],
+            "action_page": "studio",
+            "action_label": "Mở Tạo video hàng loạt",
+        },
+        {
+            "badge": "Mới",
+            "title": "AI Skill Center gọn hơn: Thư viện Skill và Cài đặt Skill & hệ thống",
+            "summary": "Bỏ thanh bên trong. Thư viện Skill hiện dạng thẻ (hoặc danh sách) có tìm kiếm, lọc theo nhóm / trạng thái, sắp xếp, ghim; bấm Chi tiết để xem thông tin, phiên bản & khôi phục, kiểm thử. Các cài đặt cũ nằm trong 6 nhóm A–F ở mục Cài đặt.",
+            "steps": [
+                "Mở AI Skill Center: mục THƯ VIỆN SKILL là mặc định; bấm «Chi tiết» trên một Skill để xem phiên bản và kiểm thử.",
+                "Chuyển sang CÀI ĐẶT SKILL & HỆ THỐNG để dùng Engine, nhập Skill, GitHub & cập nhật, Agent & Workflow, Phân quyền, Chẩn đoán.",
+            ],
+            "action_page": "skills",
+            "action_label": "Mở AI Skill Center",
+        },
         {
             "badge": "Mới",
             "title": "App tự hỏi Muse hạn mức: token còn lại và số video còn tạo được hôm nay",

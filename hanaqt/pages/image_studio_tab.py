@@ -389,7 +389,7 @@ class ImageStudioTab(QWidget):
     def _send_to_video(self):
         prompt = self.prompt_edit.toPlainText().strip() or str((self._current_item or {}).get("name") or "")
         if not prompt:
-            self.window.toast("Nhập prompt hoặc chọn ảnh trước khi gửi sang Tạo video AI.", error=True)
+            self.window.toast("Nhập prompt hoặc chọn ảnh trước khi gửi sang Tạo video hàng loạt.", error=True)
             return
         ref_tok = str((self._current_item or {}).get("token") or "")
         engine = self.provider_cb.currentData() or "muse"
@@ -403,7 +403,7 @@ class ImageStudioTab(QWidget):
             lambda res: (
                 self.window.toast(
                     "Đã gửi prompt sang hàng đợi Veo 3." if (res or {}).get("engine") == "veo"
-                    else "Đã gửi ảnh tham chiếu & prompt sang Tạo video AI."
+                    else "Đã gửi ảnh tham chiếu & prompt sang Tạo video hàng loạt."
                 ),
                 self.window.show_page("studio"),
             ),

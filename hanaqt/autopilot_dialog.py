@@ -47,7 +47,7 @@ class AutopilotDialog(QDialog):
         root.addWidget(note(
             "Chỉ cần dán <b>link video</b> (YouTube, TikTok, Reels, Shorts, Facebook hoặc file .mp4): "
             "app tự tải video bằng yt-dlp, đo nhịp cắt, tự nối <b>MCP hanamedia</b> rồi mở <b>Claude Code / Codex / Gemini CLI</b> "
-            "điều khiển trực tiếp Proxy Pool, Tạo video AI, AI Voice và Ghép theo mẫu.",
+            "điều khiển trực tiếp Proxy Pool, Tạo video hàng loạt, AI Voice và Ghép theo mẫu.",
             "accent",
             "sparkles",
         ))
@@ -98,13 +98,13 @@ class AutopilotDialog(QDialog):
         l1.addLayout(cfg_row)
 
         # Tùy chọn tự động hóa
-        self.chk_studio = QCheckBox("Tự nạp prompt vào Tạo video AI & bấm Chạy ngay (Xoay vòng nick + Tự ghép video dài)")
+        self.chk_studio = QCheckBox("Tự nạp prompt vào Tạo video hàng loạt & bấm Chạy ngay (Xoay vòng nick + Tự ghép video dài)")
         self.chk_studio.setChecked(True)
         self.chk_voice = QCheckBox("Tự tạo lời thoại MP3 theo từng dòng qua AI Voice")
         self.chk_voice.setChecked(True)
         self.chk_remake = QCheckBox("Tự chạy Ghép theo nhịp Video Mẫu (video-style-remake · dừng duyệt ảnh preview)")
         self.chk_remake.setChecked(True)
-        self.chk_pause = QCheckBox("Dừng hỏi duyệt kịch bản & prompt trước khi chạy Tạo video AI")
+        self.chk_pause = QCheckBox("Dừng hỏi duyệt kịch bản & prompt trước khi chạy Tạo video hàng loạt")
         self.chk_pause.setChecked(False)
         for cb in (self.chk_studio, self.chk_voice, self.chk_remake, self.chk_pause):
             l1.addWidget(cb)
