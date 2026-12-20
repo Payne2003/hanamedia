@@ -77,6 +77,7 @@ class Engine:
         self.account_pool_failed = {}  # account_id -> set(profile_id vừa lỗi khi chạy)
         from .power import KeepAwake
         self.awake = KeepAwake()  # máy không tự ngủ khi đang tạo video (chỉ gọi từ luồng supervise)
+        self.quota_next = time.monotonic() + 120.0  # tự hỏi Muse hạn mức: chờ 2 phút sau khi mở app (đang kiểm tra phiên)
         self.network_pause = 0.0  # mất mạng (đổi VPN, rớt Wi-Fi): tạm không giao tác vụ mới tới thời điểm này  # mở Chrome / đăng nhập / mở tab của một tài khoản: mỗi lúc một luồng
         self.login_all_status = ""
         self.login_all_running = False
@@ -605,7 +606,7 @@ class Engine:
                     if self.reference_ok():
                         pair = self.claim_reference_work()
                     if not pair:
-                        if time.monotonic() >= getattr(self, "quota_next", 0.0):
+                        if time.monotonic() >= self.quota_next:
                             self.quota_next = time.monotonic() + 60.0
                             try:
                                 from . import muse_quota
