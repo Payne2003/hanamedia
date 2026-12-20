@@ -296,8 +296,9 @@ class UiTests(unittest.TestCase):
         self.assertEqual(NAV_TITLES["agents"], "Viết kịch bản")
         self.assertEqual(NAV_TITLES["skills"], "AI Skill Center")
         keys = [k for _s, ks in NAV for k in ks]
-        for page in ("home", "agents", "references", "studio", "narration", "voice", "skills"):
+        for page in ("agents", "references", "studio", "narration", "voice", "skills"):
             self.assertIn(page, keys)
+        self.assertNotIn("home", keys)          # đã bỏ trang Trang chủ
         vi = next(v for k, v in i18n.TRANSLATIONS.items() if k.lower().startswith("vi"))
         en = next(v for k, v in i18n.TRANSLATIONS.items() if k.lower().startswith("en"))
         self.assertEqual(vi["nav.studio"], "Tạo video hàng loạt")

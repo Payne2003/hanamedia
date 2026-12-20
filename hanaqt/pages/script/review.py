@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFram
 from ...api import run_async
 from ...components.skill_panel import SkillPanel, engine_combo, esc, fmt, line, rich, st, textedit, when
 from ...visuals import ImagePicker, SceneArt, load_pixmap
-from ...widgets import Pill, StatCard, button, confirm, field, label, note, row, section, set_icon, stat_row
+from ...widgets import Pill, button, confirm, field, label, note, row, section, set_icon
 from ...services.script_checks import LEVEL_TEXT, run_checks
 from ...services.studio_transfer import PrefsResume, package_from_read, transfer
 
@@ -76,10 +76,6 @@ class ReviewPanel(SkillPanel):
         if v.get("blocking"):
             to_queue.setToolTip("Còn cảnh thiếu prompt — bổ sung rồi duyệt.")
         self.set_actions(diff_btn, to_queue)
-        with_refs = sum(1 for s in scenes if s.get("images"))
-        lay.addWidget(stat_row(StatCard("film", "Số prompt", str(len(scenes))),
-                               StatCard("image", "Có ảnh tham chiếu", f"{with_refs}/{len(scenes)}"),
-                               StatCard("file", "Phiên bản", f"v{cur_v}", "Bản gốc v0 giữ nguyên")))
         lay.addWidget(self._checks_box(file, scenes, v))
         if v.get("state") == "Approved" or v.get("approved") == cur_v:
             lay.addWidget(note(f"<b>Kịch bản đã duyệt (v{v.get('approved')}).</b> Bấm «→ Chuyển sang Tạo video hàng loạt» để đưa prompt sang trang Tạo video hàng loạt (chưa tự chạy).", "ok", "check"))
