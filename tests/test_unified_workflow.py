@@ -315,7 +315,6 @@ class UiTests(unittest.TestCase):
             self.assertIs(ws.stack.currentWidget(), ws.panels[step])
             self.assertEqual(ws.project.locked(), {3})
         self.assertEqual(ws.project.project()["step"], "script")
-        self.assertFalse(ws.footer.isHidden() and False)
         with mock.patch.object(ws.window, "show_page") as show:
             ws.go("review")
             ws.go("export")
@@ -386,10 +385,135 @@ class UiTests(unittest.TestCase):
     def test_release_notes_guide_the_new_pages(self):
         from runner.release_notes import CURRENT_RELEASE, LATEST_RELEASE_ID
         self.assertEqual(CURRENT_RELEASE["id"], LATEST_RELEASE_ID)
-        first = CURRENT_RELEASE["items"][:3]
-        self.assertEqual([i["action_page"] for i in first], ["agents", "studio", "skills"])
+        first = CURRENT_RELEASE["items"][:4]
+        self.assertEqual([i["action_page"] for i in first], ["agents", "agents", "studio", "skills"])
+        self.assertIn("Chạy tự động", first[0]["title"] + first[0]["summary"])
         for item in first:
             self.assertTrue(item["steps"] and item["title"] and item["action_label"])
+
+
+class FakeApi:
+    """API giả cho không gian Viết kịch bản: không gọi Agent / Muse thật."""
+    ready = True
+
+    def __init__(self):
+        self.calls = []
+        self.running = False
+
+    def post(self, path, body=None):
+        self.calls.append((path, body or {}))
+        if path == "/api/skills/overview":
+            return {"allowed": ["view", "edit_script", "edit_outline", "run_workflow"], "workflows": []}
+        if path == "/api/skills/outlines":
+            return {"outlines": [{"slug": "dai-bang", "name": "Đại bàng", "version": 1, "acts": 3, "duration": 600}], "drafts": []}
+        if path == "/api/skills/outline":
+            return {"slug": "dai-bang", "name": "Đại bàng", "duration": 600, "hook": "", "acts": [{"title": "Hồi 1", "share": 100}]}
+        if path == "/api/skills/reviews":
+            return {"items": [{"file": "output/p/hanamedia_p.json", "name": "p", "state": "Reviewing", "updated": 1}]}
+        if path == "/api/skills/review":
+            return {"state": "Reviewing", "scenes": [{"scene": 1, "prompt": "x"}], "version": 1}
+        if path == "/api/workflows/outline-run":
+            self.running = True
+            return {"status": {"engine": (body or {}).get("engine"), "running": True}, "project": "p"}
+        if path == "/api/workflows/status":
+            return {"status": {"engine": "codex", "running": self.running, "code": None if self.running else 0}, "workflow": {"slug": "kich-ban"}}
+        return {}
+
+
+class AutoPipelineTests(unittest.TestCase):
+    """Chọn sườn → «Chạy tự động» → Agent viết kịch bản + prompt → tự mở bước Kiểm duyệt (không tự duyệt, không tự chạy video)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def workspace(self, engines):
+        from hanaqt.pages.script import workspace as wsmod
+        from hanaqt.pages import agents as agmod
+        api = FakeApi()
+        toasts = []
+        win = SimpleNamespace(api=api, pages={}, state={}, toast=lambda m, e=False: toasts.append((m, e)), show_page=mock.Mock(),
+                              open_style_remake=lambda: None, refresh=lambda: None)
+        sync = lambda work, ok, fail=None: ok(work())     # noqa: E731 - chạy đồng bộ cho test
+        patches = [mock.patch.object(wsmod, "run_async", sync), mock.patch.object(agmod, "run_async", sync)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        ws = wsmod.ScriptWorkspace(win)
+        ws.script.wf.update(owner=True, engines=engines, list=[{"slug": "kich-ban", "name": "Kịch bản theo sườn"}])
+        ws.project.close()
+        return ws, api, toasts
+
+    def test_script_page_inside_workspace_drops_duplicate_blocks(self):
+        ws, _api, _t = self.workspace({"claude": True})
+        s = ws.script
+        for w in (s.prog_card, s.summary_card, s.claude_card, s.ol_panel, s.header):
+            self.assertTrue(w.isHidden(), w)
+        self.assertFalse(hasattr(ws, "footer"))
+        self.assertFalse(hasattr(ws, "btn_save"))
+
+    def test_auto_run_uses_first_installed_engine_and_follows_the_run_to_review(self):
+        ws, api, toasts = self.workspace({"codex": True, "gemini": True})
+        ws.start_auto({"slug": "dai-bang", "topic": "Chú hổ con", "characters": "", "seconds": 120})
+        run = [c for c in api.calls if c[0] == "/api/workflows/outline-run"]
+        self.assertEqual(len(run), 1)
+        self.assertEqual((run[0][1]["engine"], run[0][1]["outline"], run[0][1]["topic"]), ("codex", "dai-bang", "Chú hổ con"))
+        self.assertEqual((ws.step, ws.auto["project"]), ("script", "p"))
+        # đang chạy → đầu trang có dòng «Bước i/n: … · %»
+        ws.script.wf["status"] = {"engine": "codex", "running": True, "progress": {"percent": 40}}
+        ws.script.step_info = {"index": 3, "total": 6, "name": "Viết kịch bản theo sườn", "pct": 40}
+        text, pct, live = ws.script.progress_line()
+        self.assertEqual((text, pct, live), ("Bước 3/6: Viết kịch bản theo sườn · 40%", 40, True))
+        # chạy xong (mã 0) → tự sang bước Kiểm duyệt của đúng dự án; chưa tự duyệt
+        api.running = False
+        ws.script.run_finished.emit(0)
+        self.assertEqual(ws.step, "review")
+        self.assertIsNone(ws.auto)
+        self.assertEqual(ws.project.current, "output/p/hanamedia_p.json")
+        self.assertFalse(any(c[0] == "/api/skills/review-approve" for c in api.calls))
+
+    def test_auto_run_failure_stays_on_the_run_page(self):
+        ws, _api, toasts = self.workspace({"claude": True})
+        ws.start_auto({"slug": "dai-bang", "topic": "x", "seconds": 60})
+        ws.script.run_finished.emit(1)
+        self.assertEqual(ws.step, "script")
+        self.assertIsNone(ws.auto)
+        self.assertTrue(toasts[-1][1])
+
+    def test_auto_run_without_any_agent_installed_says_so_and_sends_nothing(self):
+        ws, api, toasts = self.workspace({})
+        ws.start_auto({"slug": "dai-bang", "topic": "x", "seconds": 60})
+        self.assertFalse(any(c[0] == "/api/workflows/outline-run" for c in api.calls))
+        self.assertIsNone(ws.auto)
+        self.assertTrue(toasts[-1][1])
+
+    def test_outline_step_has_one_auto_button_and_requires_a_topic(self):
+        from PySide6.QtWidgets import QPlainTextEdit, QPushButton
+        ws, _api, toasts = self.workspace({"claude": True})
+        panel, got = ws.outline, []
+        panel.info = {"allowed": ["view", "edit_outline", "run_workflow"]}
+        panel.auto_requested.connect(got.append)
+        panel.ui["outline"] = "dai-bang"
+        body = panel.build(panel.load_data())
+        panel._set_body(body)
+        buttons = {b.text().strip(): b for b in body.findChildren(QPushButton)}
+        self.assertIn("Chạy tự động", buttons)
+        self.assertNotIn("Giao Agent viết", buttons)
+        self.assertTrue(buttons["Chạy tự động"].isEnabled())
+        buttons["Chạy tự động"].click()
+        self.assertEqual(got, [])                          # chưa có chủ đề → không chạy
+        self.assertTrue(toasts[-1][1])
+        topic = next(t for t in body.findChildren(QPlainTextEdit) if "Chủ đề" in t.placeholderText())
+        topic.setPlainText("Chú hổ con lạc mẹ")
+        buttons["Chạy tự động"].click()
+        self.assertEqual(got[0]["slug"], "dai-bang")
+        self.assertEqual(got[0]["topic"], "Chú hổ con lạc mẹ")
+        # đang soạn sườn mới (chưa lưu) → nút khóa
+        panel.ui["outline"] = "__new"
+        body2 = panel.build(panel.load_data())
+        none = {b.text().strip(): b for b in body2.findChildren(QPushButton)}
+        self.assertFalse(none["Chạy tự động"].isEnabled())
 
 
 if __name__ == "__main__":

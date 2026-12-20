@@ -12,11 +12,11 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-21-quy-trinh-san-xuat-thong-nhat"
+LATEST_RELEASE_ID = "2026-12-21-viet-kich-ban-tu-dong"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
-    "headline": "Có gì mới: viết kịch bản, tạo video hàng loạt và AI Skill Center gọn hơn",
+    "headline": "Có gì mới: viết kịch bản tự động từ sườn, giao diện gọn hơn",
     "summary": (
         "«Viết kịch bản» gom thành một không gian 5 bước (Sườn → Viết kịch bản → Viết Prompt → Kiểm duyệt → Xuất kết quả), chuyển bước tự do không mất dữ liệu. "
         "«Tạo video AI» đổi tên thành «Tạo video hàng loạt» với 4 mục ngang và nhận cảnh trực tiếp từ kịch bản (không cần xuất / nhập tệp, không tự chạy). "
@@ -26,10 +26,23 @@ CURRENT_RELEASE: dict[str, Any] = {
     "items": [
         {
             "badge": "Mới",
-            "title": "Viết kịch bản: một không gian 5 bước, không còn nhảy sang AI Skill Center",
-            "summary": "Thanh bước ngang 01 Sườn kịch bản · 02 Viết kịch bản · 03 Viết Prompt · 04 Kiểm duyệt · 05 Xuất kết quả. Mỗi bước hiện trạng thái (xong / đang chạy / lỗi / cần duyệt), bạn bấm sang bước nào cũng được mà không mất dữ liệu. Phía trên có tên dự án, Lưu, Nhân bản, trạng thái tự lưu và nút Dừng khi AI đang chạy.",
+            "title": "Viết kịch bản tự động từ sườn: một nút, tự chạy tới bước Kiểm duyệt",
+            "summary": "Chọn sườn trong thư viện, nhập chủ đề rồi bấm «Chạy tự động»: Agent (Claude Code, Codex hoặc Gemini CLI — app tự chọn cái đã cài) viết kịch bản kèm prompt theo từng hồi, tự kiểm theo sườn rồi app tự mở bước 04 Kiểm duyệt. Đầu trang hiện thanh phần trăm và đang ở phần nào (vd «Bước 3/6: Viết kịch bản theo sườn · 42%»). App không tự duyệt và không tự chạy video: bạn xem lại rồi bấm «Duyệt và chuyển sang Tạo video hàng loạt».",
             "steps": [
-                "Mở Viết kịch bản → ở bước 01 chọn hoặc tạo sườn rồi bấm «Tiếp tục viết kịch bản».",
+                "Mở Viết kịch bản → bước 01: bấm một sườn trong thư viện, nhập chủ đề (nhân vật và thời lượng nằm trong mục «Nhân vật và thời lượng»).",
+                "Bấm «Chạy tự động». Trang chuyển sang bước 02 để theo dõi; đầu trang có thanh % và tên phần đang chạy, bấm Dừng nếu muốn hủy.",
+                "Xong, app tự sang bước 04: xem các cảnh, sửa nếu cần rồi bấm «Duyệt và chuyển sang Tạo video hàng loạt» (hàng đợi chỉ chạy khi bạn bấm bắt đầu).",
+                "Đã bỏ: khối Tóm tắt kịch bản, thẻ phần trăm cũ, khối Workflow Claude / Codex ở cuối trang, nút Lưu và các nút lặp.",
+            ],
+            "action_page": "agents",
+            "action_label": "Mở Viết kịch bản",
+        },
+        {
+            "badge": "Mới",
+            "title": "Viết kịch bản: một không gian 5 bước, không còn nhảy sang AI Skill Center",
+            "summary": "Thanh bước ngang 01 Sườn kịch bản · 02 Viết kịch bản · 03 Viết Prompt · 04 Kiểm duyệt · 05 Xuất kết quả. Mỗi bước hiện trạng thái (xong / đang chạy / lỗi / cần duyệt), bạn bấm sang bước nào cũng được mà không mất dữ liệu. Phía trên có tên dự án, Nhân bản, trạng thái tự lưu và nút Dừng khi AI đang chạy.",
+            "steps": [
+                "Mở Viết kịch bản → bước 01 chọn sườn, nhập chủ đề rồi bấm «Chạy tự động» (xem mục trên).",
                 "Bước 03 là bảng prompt theo cảnh: sửa, khóa cảnh, nhân bản, đổi thứ tự, viết lại cảnh đã chọn hoặc cả kịch bản (cảnh đã khóa được giữ nguyên).",
                 "Bước 04 kiểm tra thiếu prompt, mã cảnh, thời lượng, ảnh tham chiếu… theo 4 mức (lỗi bắt buộc / cảnh báo / gợi ý / đạt) rồi duyệt; bước 05 xuất Prompt TXT (mỗi prompt một dòng), Thoại TXT, Kịch bản TXT, JSON hoặc chuyển thẳng sang module khác.",
             ],

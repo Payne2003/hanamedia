@@ -68,14 +68,14 @@ class ReviewPanel(SkillPanel):
         diff_btn = button("So sánh diff", icon="layers", slot=lambda: self._diff_dialog(file, versions))
         diff_btn.setEnabled(bool(cur_v))
         is_approved = v.get("state") == "Approved"
-        approve = self.pbtn("  Duyệt kịch bản", "edit_script", lambda: self.run(
-            lambda: self.c("review-approve", {"file": file}), "Đã duyệt kịch bản. Có thể bấm «→ Chuyển sang Tạo video hàng loạt» ngay.",
-            lambda _r: self.render()), primary=not is_approved, enabled=not is_approved)
-        set_icon(approve, "check", "accent_text" if not is_approved else "text")
-        to_queue = button("→ Chuyển sang Tạo video hàng loạt", primary=is_approved, icon="play",
-                          slot=lambda: self._review_to_queue(file, is_approved))
-        nxt = button("Tiếp tục xuất kết quả  →", slot=self.continue_requested.emit)
-        self.set_actions(diff_btn, approve, to_queue, nxt)
+        # Một nút chính: duyệt (nếu chưa) + chuyển sang Tạo video hàng loạt. Duyệt vẫn là bước người bấm (review_required giữ nguyên);
+        # chuyển chỉ đưa prompt vào hàng đợi, KHÔNG tự chạy.
+        to_queue = button("→ Chuyển sang Tạo video hàng loạt" if is_approved else "Duyệt và chuyển sang Tạo video hàng loạt",
+                          primary=True, icon="play", slot=lambda: self._review_to_queue(file, is_approved))
+        to_queue.setEnabled(bool(scenes) and not v.get("blocking") and (is_approved or editable))
+        if v.get("blocking"):
+            to_queue.setToolTip("Còn cảnh thiếu prompt — bổ sung rồi duyệt.")
+        self.set_actions(diff_btn, to_queue)
         with_refs = sum(1 for s in scenes if s.get("images"))
         lay.addWidget(stat_row(StatCard("film", "Số prompt", str(len(scenes))),
                                StatCard("image", "Có ảnh tham chiếu", f"{with_refs}/{len(scenes)}"),

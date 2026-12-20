@@ -7,12 +7,18 @@ Tên trang trong menu đã đổi, nhưng mã nội bộ (`agents`, `studio`, `s
 
 `hanaqt/pages/script/workspace.py` (`ScriptWorkspace`) gồm thanh bước ngang và 5 panel; bước nào cũng nhảy tới được, không mất dữ liệu.
 
+**Chạy tự động (đường chính):** bước 01 chọn sườn → nhập chủ đề → «Chạy tự động». Workspace gọi `/api/workflows/outline-run`
+(Agent viết kịch bản + prompt theo từng hồi, backend tự kiểm theo sườn và mở bản chờ duyệt), chuyển sang bước 02 để theo dõi, rồi
+khi Agent xong (mã 0) tự mở bước 04 của đúng dự án. Engine tự chọn: Claude Code → Codex → Gemini CLI (cái nào đã cài trước).
+App **không** tự duyệt và **không** tự chạy video: người dùng bấm «Duyệt và chuyển sang Tạo video hàng loạt» ở bước 04
+(`review_required` giữ nguyên). Đầu trang hiện «Bước i/n: <phần> · %» của lần chạy, kể cả khi đang ở bước khác.
+
 | Bước | Panel | Việc chính |
 |---|---|---|
-| 01 Sườn kịch bản | `outline.py` | thư viện sườn, chỉnh sườn, giao Agent viết kịch bản theo sườn |
-| 02 Viết kịch bản | `AgentsPage` (nhúng) | Agent / workflow viết kịch bản |
+| 01 Sườn kịch bản | `outline.py` | khối «Viết kịch bản tự động» + thư viện sườn, chỉnh sườn, tách sườn từ kịch bản |
+| 02 Viết kịch bản | `AgentsPage` (nhúng, `set_embedded`) | chỉ theo dõi lần chạy: trạng thái + nhật ký (đã bỏ tóm tắt kịch bản, thẻ %, khối Workflow Claude/Codex, nút chạy lặp) |
 | 03 Viết Prompt | `prompts.py` | bảng cảnh, viết/sửa prompt, ảnh tham chiếu, chọn Skill (`SkillPicker`) |
-| 04 Kiểm duyệt | `review.py` | kiểm tra tự động (`services/script_checks.py`), duyệt cả kịch bản, `review_required` giữ nguyên |
+| 04 Kiểm duyệt | `review.py` | kiểm tra tự động (`services/script_checks.py`); một nút chính «Duyệt và chuyển sang Tạo video hàng loạt» |
 | 05 Xuất kết quả | `export.py` | chuyển sang Tạo video hàng loạt / Ảnh tham chiếu / AI Voice; xuất Prompt TXT, Thoại TXT, Kịch bản TXT, Dự án JSON |
 
 - Trạng thái dự án (bước hiện tại, Skill đã chọn, cảnh khoá, cảnh đã duyệt từng phần) nằm ở `services/project_state.py`:

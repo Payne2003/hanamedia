@@ -12,7 +12,8 @@ from ...widgets import Pill, button, confirm, field, label, note, row, section, 
 class OutlinePanel(SkillPanel):
     """Thư viện sườn + trình sửa sườn. Dùng cùng API /api/skills/outline* với Skill Center."""
     outline_selected = Signal(str)   # slug sườn đang chọn (dự án dùng sườn này)
-    continue_requested = Signal()    # "Tiếp tục viết kịch bản"
+    auto_requested = Signal(dict)    # «Chạy tự động»: {slug, topic, characters, seconds}
+    engine_hint = staticmethod(lambda: "")   # không gian Viết kịch bản gắn: tên Agent sẽ chạy (Claude Code / Codex / Gemini CLI)
 
     def _task_given(self, r):
         self.ui["task"] = r.get("id")
@@ -54,7 +55,7 @@ class OutlinePanel(SkillPanel):
                 self.tile_button(t, lambda i=x.get("id"): (self.ui.__setitem__("outline", "draft:" + str(i)), self.render()))
             ll.addWidget(t)
         if not data.get("outlines") and not drafts:
-            ll.addWidget(label("Chưa có sườn. Thêm sườn mới hoặc chạy tách sườn bên dưới.", "muted"))
+            ll.addWidget(label("Chưa có sườn. Bấm «Thêm sườn mới» để tạo sườn.", "muted"))
         add = self.pbtn("  Thêm sườn mới", "edit_outline", lambda: (self.ui.__setitem__("outline", "__new"), self.render()), primary=True)
         set_icon(add, "plus", "accent_text")
         ll.addWidget(add)
@@ -80,26 +81,56 @@ class OutlinePanel(SkillPanel):
             box.setMinimumWidth(200)  # bề rộng tối thiểu tường minh: bỏ qua bề rộng tối thiểu do nội dung bên trong đòi
         lay.addWidget(self.hbox((left, 2), (right, 5)))
 
-        # Tác vụ Agent: tách sườn từ kịch bản / câu chuyện
-        box1, b1 = section("Tác vụ Agent")
-        b1.addWidget(self._tile("sparkles", "Tách sườn từ kịch bản", "Claude Code / Codex",
-                                ("Sẵn sàng", "ok") if self.can("run_workflow") else ("Không có quyền", "muted")))
-        run_ex = self.pbtn("Chạy tách sườn", "edit_outline", self._outline_extract_dialog, enabled=self.can("run_workflow"))
-        set_icon(run_ex, "play", "text")
-        b1.addWidget(run_ex)
-        box2, b2 = section("Viết kịch bản theo sườn")
-        ok_write = bool(slug) and self.can("run_workflow")
-        b2.addWidget(self._tile("pen", "Tạo kịch bản mới", "Dựa trên sườn đã chọn" if slug else "Lưu sườn vào thư viện trước",
-                                ("Sẵn sàng", "ok") if ok_write else ("Chưa sẵn sàng", "muted")))
-        go = self.pbtn("  Giao Agent viết", "run_workflow", lambda: self._outline_write_dialog(slug, o or {}), enabled=ok_write, primary=True)
-        set_icon(go, "sparkles", "accent_text")
-        b2.addWidget(go)
-        for box in (box1, box2):
-            box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            box.setMinimumWidth(200)
-        lay.addWidget(self.hbox((box1, 1), (box2, 1)))
+        lay.insertWidget(0, self._auto_card(slug, o or {}))
         lay.addStretch(1)
         return w
+
+    def _auto_card(self, slug, o):
+        """Một khối duy nhất để chạy cả quy trình: chọn sườn (bên dưới) → nhập chủ đề → Chạy tự động."""
+        frame, fl = section("Viết kịch bản tự động")
+        fl.addWidget(label("Chọn sườn trong thư viện, nhập chủ đề rồi bấm một nút: Agent viết kịch bản + prompt theo từng hồi, "
+                           "tự kiểm theo sườn và dừng ở bước Kiểm duyệt. Bạn chỉ cần xem lại và chuyển sang Tạo video hàng loạt.", "small"))
+        if not slug:
+            fl.addWidget(note("Chưa chọn sườn đã lưu. Bấm một sườn trong thư viện bên dưới (hoặc lưu sườn mới) để chạy tự động.",
+                              "warn", "alert"))
+        else:
+            fl.addWidget(label(f"Sườn: <b>{esc(o.get('name') or slug)}</b>" + (f" · {len(o.get('acts') or [])} hồi" if o.get("acts") else ""),
+                               "muted"))
+        topic = textedit(self.ui.get("topic") or "", 64)
+        topic.setFixedHeight(76)
+        topic.setPlaceholderText("Chủ đề / ý tưởng câu chuyện mới. Ví dụ: Chú hổ con lạc mẹ giữa mùa lũ, học cách tự săn mồi và tìm về đàn.")
+        topic.textChanged.connect(lambda: self.ui.__setitem__("topic", topic.toPlainText()))
+        fl.addWidget(topic)
+        chars = line(self.ui.get("chars") or "", placeholder="Để trống = Agent tự đặt nhân vật phù hợp chủ đề")
+        chars.textChanged.connect(lambda t: self.ui.__setitem__("chars", t))
+        secs = QSpinBox()
+        secs.setRange(10, 7200)
+        secs.setSingleStep(10)
+        secs.setSuffix(" giây")
+        try:
+            default = int(float(o.get("duration") or 120))
+        except (TypeError, ValueError):
+            default = 120
+        secs.setValue(int(self.ui.get("seconds") or default))
+        secs.valueChanged.connect(lambda v: self.ui.__setitem__("seconds", v))
+        more = QWidget()
+        ml = QVBoxLayout(more)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.addWidget(row(field("Nhân vật (tùy chọn)", chars), field("Thời lượng mục tiêu", secs), stretch_end=False))
+        fl.addWidget(self.collapsible("Nhân vật và thời lượng", more))
+        fl.addWidget(more)
+
+        def go():
+            text = topic.toPlainText().strip()
+            if not text:
+                topic.setFocus()
+                return self.toast("Nhập chủ đề / ý tưởng câu chuyện mới.", True)
+            self.auto_requested.emit({"slug": slug, "topic": text, "characters": chars.text().strip(), "seconds": secs.value()})
+        run = self.pbtn("  Chạy tự động", "run_workflow", go, enabled=bool(slug), primary=True)
+        set_icon(run, "play", "accent_text")
+        who = self.engine_hint()
+        fl.addWidget(row(run, label(f"Agent: {who}" if who else "", "small", wrap=False), stretch_end=True))
+        return frame
 
     def outline_editor(self, lay, o, slug, draft_id, warnings):
         if draft_id:
@@ -255,45 +286,6 @@ class OutlinePanel(SkillPanel):
         lay.addWidget(row(add, save))
         lay.addWidget(self.collapsible("Tùy chọn nâng cao", adv))
         lay.addWidget(adv)
-
-    def _outline_extract_dialog(self):
-        ex_text = textedit(height=160, placeholder="Dán kịch bản, đoạn chat, câu chuyện… Hồi 1: … Hồi 2: …")
-        ex_file, ex_engine = line(placeholder="input/cau-chuyen.txt"), engine_combo()
-        ex_chat = QCheckBox("Mở cửa sổ trò chuyện (chat tiếp với Agent)")
-
-        def extract():
-            chat = ex_chat.isChecked()
-            self.run(lambda: self.c("outline-extract", {"engine": ex_engine.currentData(), "text": ex_text.toPlainText(),
-                                                        "file": ex_file.text().strip(), "chat": chat}),
-                     lambda r: "Đã mở cửa sổ trò chuyện. Agent ghi sườn xong sẽ hiện trong Thư viện sườn (Chờ lưu)." if r.get("chat")
-                     else "Agent đang tách sườn (chạy nền). Theo dõi ở khung Tiến độ phía trên.",
-                     lambda r: self._task_given(r))
-        self.form_dialog("Tách sườn từ kịch bản", [("Văn bản", ex_text), ("Hoặc file trong input/ (txt, md, json, srt)", ex_file),
-                                                    ("Engine", ex_engine), ("", ex_chat)], "Chạy tách sườn", extract,
-                         "Thông tin xác thực trong văn bản bị che trước khi gửi cho engine.")
-
-    def _outline_write_dialog(self, slug, o):
-        topic, chars, dur = line(), line(placeholder="Linh: cô bé chăn trâu"), QSpinBox()
-        dur.setRange(10, 100000)
-        try:
-            dur.setValue(int(float(o.get("duration") or 60)))
-        except (TypeError, ValueError):
-            dur.setValue(60)
-        lang = QComboBox()
-        lang.addItem("Tiếng Việt", "vi")
-        lang.addItem("English", "en")
-        eng, note_w = engine_combo(), line()
-        chat = QCheckBox("Mở cửa sổ trò chuyện (xong bấm «Lấy kết quả» trong Nhật ký chạy)")
-
-        def write():
-            body = {"slug": slug, "engine": eng.currentData(), "topic": topic.text(), "characters": chars.text(), "duration": dur.value(),
-                    "language": lang.currentData(), "note": note_w.text(), "chat": chat.isChecked()}
-            self.run(lambda: self.c("outline-write", body), lambda r: f"Agent đang viết dự án «{r.get('project')}». Xong sẽ dừng ở bước 04 Kiểm duyệt.",
-                     lambda r: self._task_given(r))
-        self.form_dialog("Viết kịch bản theo sườn", [("Chủ đề / câu chuyện mới", topic), ("Nhân vật", chars), ("Thời lượng (giây)", dur),
-                                                     ("Ngôn ngữ", lang), ("Engine", eng), ("Ghi chú thêm", note_w), ("", chat)],
-                         "Giao Agent viết", write,
-                         "Reelix gọi Claude Code / Codex trên máy bạn với sườn + kỹ năng story-outline-writer. Kết quả dừng ở Duyệt kịch bản.")
 
     def _outline_delete(self, slug):
         if confirm(self, "Xóa sườn này? (chuyển vào outlines/_deleted, khôi phục tay được)"):
