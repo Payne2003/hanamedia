@@ -418,7 +418,8 @@ class ProviderAdapterRegistry:
         elif chosen_name == "gemini":
             cmd = [exe, "-p", "", "--output-format", "text"] + (["-m", model] if model else [])
         else:
-            cmd = [exe, "exec", "--skip-git-repo-check"] + (["-m", model] if model else []) + ["-"]
+            from .workflows import codex_safe_args
+            cmd = [exe, "exec", "--skip-git-repo-check", *codex_safe_args()] + (["-m", model] if model else []) + ["-"]
         pid = "gemini_cli" if chosen_name == "gemini" else "cli"
         try:
             proc = subprocess.run(
