@@ -2,6 +2,16 @@
 
 Mọi thay đổi quan trọng của **HanaMedia** được ghi nhận theo chuẩn [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — Quy trình sản xuất thống nhất
+
+### Changed
+- **Viết kịch bản**: một không gian 5 bước (Sườn → Viết kịch bản → Prompt → Kiểm duyệt → Xuất kết quả), nhảy bước tự do, tự lưu trạng thái dự án, nhân bản dự án. Xem `docs/PRODUCTION_WORKFLOW.md`.
+- **Tạo video AI → Tạo video hàng loạt**: 4 mục ngang (Nhập dữ liệu, Thiết lập, Hàng đợi, Kết quả); chuyển cảnh qua một dịch vụ chung (`services/studio_transfer.py`), chia nhóm ≤ 200 và tiếp tục được sau khi bị ngắt, không tạo job trùng.
+- **AI Skill Center**: bỏ thanh bên trong trang; 2 mục ngang "Thư viện Skill" và "Cài đặt Skill & Hệ thống" (nhóm A–F).
+
+### Added
+- Xuất Prompt TXT / Thoại TXT / Kịch bản TXT / Dự án JSON theo phạm vi; kiểm tra kịch bản theo mức độ; `ScriptReview.duplicate`; `tests/test_unified_workflow.py`.
+
 ## [Unreleased] — Kiểm toán & Nâng cấp toàn diện (P0, AI Voice, P1, P2, P3)
 
 ### Fixed & Hardened
