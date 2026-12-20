@@ -16,7 +16,7 @@ NICHE_GUIDES: list[dict[str, Any]] = [
         "badge": "Ngách chuẩn",
         "title": "Quy trình làm video chuẩn — Ngách Động Vật (ĐV)",
         "tagline": (
-            "Quy trình 4 phần đầy đủ: Video AI (NotebookLM → Sườn kịch bản → Viết kịch bản & Prompt → Tạo video hàng loạt Muse/Veo 3) "
+            "Quy trình 4 phần đầy đủ: Video AI (NotebookLM → Tách sườn → Chạy tự động viết kịch bản & Prompt → Tạo video hàng loạt Muse/Veo 3) "
             "→ Nguồn thật (Envato/Storyblocks) → Kịch bản hoàn chỉnh → Lời thoại (AI33 / ElevenLabs)."
         ),
         "studio_preset": [
@@ -40,16 +40,16 @@ NICHE_GUIDES: list[dict[str, Any]] = [
                 ),
                 "steps": [
                     "Vào NotebookLM → phân tích kịch bản theo từng hồi bằng câu lệnh mẫu phía trên → sao chép câu trả lời.",
-                    "Vào tool → mục «AI Skill Center» → tab «Sườn kịch bản» → bấm «Chạy tách sườn» bằng AI (Claude Code / Codex) hoặc viết bằng tay → bấm lưu và chờ lưu xong.",
-                    "Ở thanh menu bên trái ngoài cùng, vào «Viết kịch bản»:",
-                    "  • Chọn workflow: «Kịch bản theo sườn».",
-                    "  • Chọn sườn vừa lưu (hoặc sườn muốn chạy).",
-                    "  • Ghi ý tưởng mới (ví dụ: thay đổi bối cảnh, nhân vật…).",
-                    "  • Chạy bằng Codex / Claude → đọc và duyệt Kịch bản & Prompt.",
+                    "Vào «Viết kịch bản» → bước 01 «Sườn kịch bản» → bấm «Tách sườn từ kịch bản» (cửa sổ nhỏ hiện ra) → dán câu trả lời của NotebookLM → chọn Agent (Claude Code / Codex / Gemini CLI) → bấm «Chạy tách sườn». Chờ bản «Chờ lưu» hiện trong cột thư viện bên trái → bấm vào, kiểm tra từng hồi → bấm «Lưu vào thư viện» và chờ báo lưu xong. (Không có NotebookLM thì bấm «Thêm sườn mới» và tự gõ các hồi.)",
+                    "Vẫn ở bước 01, trong khối «Viết kịch bản tự động»:",
+                    "  • Bấm chọn sườn vừa lưu ở cột thư viện (tên sườn hiện trong khối là đúng).",
+                    "  • Gõ ý tưởng mới vào ô «Chủ đề» (ví dụ: đổi bối cảnh, nhân vật…). Bắt buộc, để trống sẽ không chạy.",
+                    "  • (Tùy chọn) mở «Nhân vật và thời lượng» để ghi nhân vật chính và số giây.",
+                    "  • Chọn Agent ở ô «Agent» rồi bấm «Chạy tự động». Đầu trang hiện «Bước i/n · %», để app chạy đến khi tự mở bước 04.",
+                    "Ở bước 04 «Kiểm duyệt»: đọc từng cảnh, sửa hết lỗi bắt buộc → bấm «Duyệt và chuyển sang Tạo video hàng loạt». Sang trang đó vẫn phải tự bấm chạy thì video mới tạo.",
                 ],
                 "result": "Kết quả: Bộ kịch bản hoàn chỉnh và danh sách Prompt chuẩn từng cảnh.",
                 "actions": [
-                    {"label": "Mở AI Skill Center", "page": "skills"},
                     {"label": "Mở Viết kịch bản", "page": "agents"},
                 ],
             },
@@ -149,12 +149,11 @@ NICHE_GUIDES: list[dict[str, Any]] = [
                 ),
                 "steps": [
                     "Đưa tài liệu gốc hoặc kịch bản tham khảo vào NotebookLM → chạy câu lệnh mẫu trên để tách hồi rõ ràng.",
-                    "Vào «AI Skill Center» → «Sườn kịch bản» → chạy «Chạy tách sườn» bằng AI rồi lưu vào thư viện sườn.",
-                    "Vào «Viết kịch bản» → chọn workflow «Kịch bản theo sườn» → nhập chủ đề / giai đoạn mới → chạy Codex / Claude → duyệt kịch bản & prompt.",
+                    "Vào «Viết kịch bản» → bước 01 «Sườn kịch bản» → bấm «Tách sườn từ kịch bản» (cửa sổ nhỏ hiện ra) → dán câu trả lời của NotebookLM → chọn Agent (Claude Code / Codex / Gemini CLI) → bấm «Chạy tách sườn». Chờ bản «Chờ lưu» hiện trong cột thư viện bên trái → bấm vào, kiểm tra từng hồi → bấm «Lưu vào thư viện» và chờ báo lưu xong.",
+                    "Ở bước 01: chọn sườn vừa lưu → gõ chủ đề / giai đoạn mới vào ô «Chủ đề» → chọn Agent → bấm «Chạy tự động» → chờ app tự mở bước 04 → đọc, sửa rồi bấm «Duyệt và chuyển sang Tạo video hàng loạt».",
                 ],
                 "result": "Kết quả: Bộ prompt nối cảnh liền mạch theo đúng sườn đã tách.",
                 "actions": [
-                    {"label": "Mở AI Skill Center", "page": "skills"},
                     {"label": "Mở Viết kịch bản", "page": "agents"},
                 ],
             },
@@ -220,12 +219,11 @@ NICHE_GUIDES: list[dict[str, Any]] = [
                     "và cú chốt cuối để tôi viết prompt tạo video dọc 9:16 chuẩn từng cảnh"
                 ),
                 "steps": [
-                    "Phân tích video mẫu trên NotebookLM bằng câu lệnh trên → tách thành sườn trong «AI Skill Center → Sườn kịch bản».",
-                    "Vào «Viết kịch bản» → chọn «Kịch bản theo sườn» → nhập ý tưởng mới → chạy Codex / Claude để xuất kịch bản & prompt từng cảnh ngắn.",
+                    "Phân tích video mẫu trên NotebookLM bằng câu lệnh trên → sao chép câu trả lời. Vào «Viết kịch bản» → bước 01 «Sườn kịch bản» → bấm «Tách sườn từ kịch bản» (cửa sổ nhỏ hiện ra) → dán câu trả lời của NotebookLM → chọn Agent (Claude Code / Codex / Gemini CLI) → bấm «Chạy tách sườn». Chờ bản «Chờ lưu» hiện trong cột thư viện bên trái → bấm vào, kiểm tra từng hồi → bấm «Lưu vào thư viện» và chờ báo lưu xong.",
+                    "Ở bước 01: chọn sườn → gõ ý tưởng mới vào ô «Chủ đề» → chọn Agent → bấm «Chạy tự động» → chờ app tự mở bước 04 → kiểm tra các cảnh ngắn rồi bấm «Duyệt và chuyển sang Tạo video hàng loạt».",
                 ],
                 "result": "",
                 "actions": [
-                    {"label": "Mở AI Skill Center", "page": "skills"},
                     {"label": "Mở Viết kịch bản", "page": "agents"},
                 ],
             },
@@ -267,26 +265,27 @@ NICHE_GUIDES: list[dict[str, Any]] = [
         "sections": [
             {
                 "code": "B1",
-                "title": "Chuẩn hóa sườn từ video thắng (NotebookLM → AI Skill Center)",
+                "title": "Chuẩn hóa sườn từ video thắng (NotebookLM → Tách sườn từ kịch bản)",
                 "callout": "",
                 "copy_label": "",
                 "copy_text": "",
                 "steps": [
                     "Lấy kịch bản của 1 video đang hiệu quả trong ngách → đưa vào NotebookLM phân tích chi tiết từng hồi.",
-                    "Vào «AI Skill Center → Sườn kịch bản» → chạy «Chạy tách sườn» bằng Claude Code / Codex → lưu thành mẫu sườn dùng lại nhiều lần.",
+                    "Vào «Viết kịch bản» → bước 01 «Sườn kịch bản» → bấm «Tách sườn từ kịch bản» (cửa sổ nhỏ hiện ra) → dán câu trả lời của NotebookLM → chọn Agent (Claude Code / Codex / Gemini CLI) → bấm «Chạy tách sườn». Chờ bản «Chờ lưu» hiện trong cột thư viện bên trái → bấm vào, kiểm tra từng hồi → bấm «Lưu vào thư viện» và chờ báo lưu xong. Sườn đã lưu dùng lại được nhiều lần.",
                 ],
                 "result": "",
-                "actions": [{"label": "Mở AI Skill Center", "page": "skills"}],
+                "actions": [{"label": "Mở Viết kịch bản", "page": "agents"}],
             },
             {
                 "code": "B2",
-                "title": "Nhân bản kịch bản & Prompt mới bằng «Kịch bản theo sườn»",
+                "title": "Nhân bản kịch bản & Prompt mới bằng «Chạy tự động»",
                 "callout": "",
                 "copy_label": "",
                 "copy_text": "",
                 "steps": [
-                    "Vào «Viết kịch bản» → chọn workflow «Kịch bản theo sườn» → chọn sườn vừa lưu → nhập ý tưởng / bối cảnh / nhân vật mới.",
-                    "Chạy Codex / Claude → đọc, kiểm tra và duyệt trọn bộ kịch bản + prompt.",
+                    "Vào «Viết kịch bản» → bước 01 → bấm chọn sườn vừa lưu → gõ ý tưởng / bối cảnh / nhân vật mới vào ô «Chủ đề».",
+                    "Chọn Agent → bấm «Chạy tự động» → chờ app tự mở bước 04 «Kiểm duyệt».",
+                    "Đọc, sửa hết lỗi bắt buộc rồi bấm «Duyệt và chuyển sang Tạo video hàng loạt» (app không tự duyệt, không tự chạy video).",
                 ],
                 "result": "",
                 "actions": [{"label": "Mở Viết kịch bản", "page": "agents"}],

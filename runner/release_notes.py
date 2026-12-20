@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-21-giao-dien-gon"
+LATEST_RELEASE_ID = "2026-12-21-huong-dan-ngach-moi"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,17 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Thay đổi",
+            "title": "Hướng dẫn theo ngách viết lại theo quy trình mới",
+            "summary": "Các bước trong popup hướng dẫn theo ngách (NotebookLM → sườn → kịch bản) đã viết lại cho đúng giao diện hiện tại: tách sườn bằng nút «Tách sườn từ kịch bản» ở bước 01, viết kịch bản bằng «Chạy tự động», duyệt ở bước 04. Không còn đi qua AI Skill Center.",
+            "steps": [
+                "Mở hướng dẫn ngách, đọc hết từng bước trước khi làm.",
+                "Làm đúng thứ tự: NotebookLM → «Tách sườn từ kịch bản» → lưu sườn → chọn sườn + chủ đề + Agent → «Chạy tự động» → duyệt ở bước 04.",
+            ],
+            "action_page": "agents",
+            "action_label": "Mở Viết kịch bản",
+        },
         {
             "badge": "Thay đổi",
             "title": "Giao diện gọn hơn: bỏ Trang chủ, Tạo video về bố cục cũ, bỏ ô thống kê ở bước Kiểm duyệt",
