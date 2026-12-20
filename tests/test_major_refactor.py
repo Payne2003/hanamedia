@@ -148,9 +148,9 @@ class DummyApi:
     def post(self, _p, _b=None): return {"ok": True}
 
 win = MainWindow(DummyApi())
-for k in ("home", "agents", "references", "studio", "media", "history", "settings"):
+for k in ("agents", "references", "studio", "media", "history", "settings"):
     assert k in win.pages, f"Missing page: {k}"
-for k in ("editor", "proxy"):
+for k in ("editor", "proxy", "home"):
     assert k not in win.pages, f"Removed page still exists: {k}"
 
 i18n.set_locale("en_US", persist=False)

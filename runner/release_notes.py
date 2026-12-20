@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-21-viet-kich-ban-tu-dong-v2"
+LATEST_RELEASE_ID = "2026-12-21-giao-dien-gon"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,19 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Thay đổi",
+            "title": "Giao diện gọn hơn: bỏ Trang chủ, Tạo video về bố cục cũ, bỏ ô thống kê ở bước Kiểm duyệt",
+            "summary": "Hãy đọc và làm theo từng bước để quen giao diện mới. App giờ mở thẳng vào «Viết kịch bản» (không còn Trang chủ). Trang Tạo video không còn thanh 4 mục ngang mà trở lại bố cục cũ: hàng đợi bên trái, khung tạo video bên phải. Bước 04 Kiểm duyệt bỏ hàng ô «Số prompt / Có ảnh tham chiếu / Phiên bản».",
+            "steps": [
+                "BƯỚC 1 — Mở app: bạn sẽ vào thẳng «Viết kịch bản». Muốn tới trang khác, bấm tên trang ở thanh bên trái (không còn mục Trang chủ).",
+                "BƯỚC 2 — Mở «Tạo video hàng loạt»: nhập prompt và thiết lập ở khung bên phải như trước, hàng đợi hiển thị bên trái. Kiểm tra lại các thiết lập (tỉ lệ, thời lượng, engine) trước khi bấm «Chạy ngay» hoặc «Chỉ thêm vào hàng đợi».",
+                "BƯỚC 3 — Mở Viết kịch bản → bước 04 «Kiểm duyệt»: đọc danh sách kiểm tra bên dưới (số prompt, ảnh tham chiếu vẫn xem được ở bảng cảnh), sửa lỗi bắt buộc rồi mới duyệt.",
+                "BƯỚC 4 — Nếu bạn từng bấm vào Trang chủ để xem hoạt động gần đây, hãy dùng trang «Lịch sử» thay thế.",
+            ],
+            "action_page": "agents",
+            "action_label": "Mở Viết kịch bản",
+        },
         {
             "badge": "Mới",
             "title": "Viết kịch bản tự động từ sườn: ĐỌC KỸ rồi làm đủ từng bước",

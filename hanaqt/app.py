@@ -16,12 +16,11 @@ from .settings_store import prefs
 from .widgets import Pill, Toast, button, card, label, row, set_icon, set_theme, themed
 
 NAV = [
-    ("nav.group.production", ["home", "agents", "references", "studio", "narration", "voice"]),
+    ("nav.group.production", ["agents", "references", "studio", "narration", "voice"]),
     ("nav.group.assets", ["media", "history", "accounts", "skills"]),
     ("nav.group.admin", ["license", "settings"]),
 ]
 NAV_TITLES = {
-    "home": "Trang chủ",
     "agents": "Viết kịch bản",
     "references": "Tạo hình ảnh",
     "studio": "Tạo video hàng loạt",
@@ -35,7 +34,6 @@ NAV_TITLES = {
     "settings": "Cài đặt",
 }
 NAV_ICONS = {
-    "home": "home",
     "agents": "pen",
     "references": "image",
     "studio": "film",
@@ -53,7 +51,6 @@ ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin", "manager": "Manage
 
 
 def page_classes():
-    from .pages.home import HomePage
     from .pages.script.workspace import ScriptWorkspace
     from .pages.references import ReferencesPage
     from .pages.studio import StudioPage
@@ -65,7 +62,7 @@ def page_classes():
     from .pages.skills import SkillsPage
     from .pages.license import LicensePage
     from .pages.settings import SettingsPage
-    return [HomePage, ScriptWorkspace, ReferencesPage, StudioPage, NarrationPage, VoicePage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
+    return [ScriptWorkspace, ReferencesPage, StudioPage, NarrationPage, VoicePage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
 
 
 PREFERRED = (1600, 1000)
@@ -263,7 +260,7 @@ class MainWindow(QMainWindow):
         if prefs.get("hq-sidebar-collapsed", "") == "1":
             self.set_sidebar_collapsed(True, persist=False)
         i18n.languageChanged.connect(self.retranslate_ui)
-        self.show_page("home")
+        self.show_page("agents")
 
         self.timer = QTimer(self, interval=2000, timeout=self.refresh)  # như setInterval(refresh,2000)
         self.timer.start()

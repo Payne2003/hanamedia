@@ -161,5 +161,5 @@ class HistoryPage(Page):
         it = self._selected_item()
         if not it:
             return
-        target = {"script": "agents", "image": "references", "video": "studio"}.get(it.get("kind", ""), "home")
+        target = {"script": "agents", "image": "references", "video": "studio"}.get(it.get("kind", ""), "agents")
         self.window.show_page(target)

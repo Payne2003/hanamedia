@@ -296,8 +296,9 @@ class UiTests(unittest.TestCase):
         self.assertEqual(NAV_TITLES["agents"], "Viết kịch bản")
         self.assertEqual(NAV_TITLES["skills"], "AI Skill Center")
         keys = [k for _s, ks in NAV for k in ks]
-        for page in ("home", "agents", "references", "studio", "narration", "voice", "skills"):
+        for page in ("agents", "references", "studio", "narration", "voice", "skills"):
             self.assertIn(page, keys)
+        self.assertNotIn("home", keys)          # đã bỏ trang Trang chủ
         vi = next(v for k, v in i18n.TRANSLATIONS.items() if k.lower().startswith("vi"))
         en = next(v for k, v in i18n.TRANSLATIONS.items() if k.lower().startswith("en"))
         self.assertEqual(vi["nav.studio"], "Tạo video hàng loạt")
@@ -386,9 +387,9 @@ class UiTests(unittest.TestCase):
         from runner.release_notes import CURRENT_RELEASE, LATEST_RELEASE_ID
         self.assertEqual(CURRENT_RELEASE["id"], LATEST_RELEASE_ID)
         first = CURRENT_RELEASE["items"][:4]
-        self.assertEqual([i["action_page"] for i in first], ["agents", "agents", "studio", "skills"])
-        self.assertIn("Chạy tự động", " ".join(first[0]["steps"]))
-        self.assertGreaterEqual(len(first[0]["steps"]), 8)   # hướng dẫn chi tiết từng bước
+        self.assertEqual([i["action_page"] for i in first], ["agents", "agents", "agents", "studio"])
+        self.assertIn("Chạy tự động", " ".join(first[1]["steps"]))
+        self.assertGreaterEqual(len(first[1]["steps"]), 8)   # hướng dẫn chi tiết từng bước
         for item in first:
             self.assertTrue(item["steps"] and item["title"] and item["action_label"])
 
