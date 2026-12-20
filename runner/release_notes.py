@@ -12,17 +12,31 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-19-tu-dong-tach-suon"
+LATEST_RELEASE_ID = "2026-12-20-them-tai-khoan-chay-cung-luc"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
-    "headline": "Có gì mới: chạy tự động xong là có luôn sườn theo hồi",
+    "headline": "Có gì mới: chạy nhiều tài khoản Muse cùng lúc hơn",
     "summary": (
         "Gửi video chạy tự động xong, app tự tách sườn theo từng hồi (thay bước NotebookLM làm tay) để bạn viết kịch bản mới theo sườn đó. "
         "Workflow chỉ viết prompt, không còn tự gọi công cụ tạo ảnh tốn credit; thông báo lỗi nói rõ cách xử lý, "
         "bấm để đóng được; các nút xóa khó lấy lại sẽ hỏi lại trước. Bên dưới vẫn giữ hướng dẫn «AI làm từ Link» và các tính năng 2.0."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "Tự chọn số tài khoản Muse chạy cùng lúc · Tài khoản mới không cần bấm Đăng nhập",
+            "summary": "Trước đây app tự giới hạn số tài khoản chạy cùng lúc theo RAM / CPU (nhiều máy chỉ được 5), các tài khoản còn lại phải chờ. Giờ bạn tự chọn tới 20 tài khoản trong Cài đặt, áp dụng ngay cả khi đang chạy. Tài khoản «Chưa kiểm tra» không cần bấm Đăng nhập: tới lượt, app tự mở Chrome đăng nhập.",
+            "steps": [
+                "Vào «Cài đặt» → khung «Thư mục & hiệu năng» → ô «Số tài khoản chạy cùng lúc».",
+                "Chọn số tài khoản muốn chạy (ví dụ 8 hoặc 10) rồi bấm ra ngoài ô — app báo «Đã cho … tài khoản chạy cùng lúc».",
+                "Để «Theo máy» nếu muốn app tự chọn theo RAM / CPU như cũ.",
+                "Chọn cao hơn số khuyến nghị: nếu máy chậm hoặc Chrome treo thì hạ số xuống.",
+                "Ở «Tài khoản Muse», tài khoản «Chưa kiểm tra» giờ hiện nút mờ «Đăng nhập trước» — không cần bấm, tới lượt app tự đăng nhập.",
+            ],
+            "action_page": "settings",
+            "action_label": "Mở Cài đặt",
+        },
         {
             "badge": "Mới",
             "title": "Chạy tự động xong → tự tách sườn theo hồi (không cần NotebookLM)",

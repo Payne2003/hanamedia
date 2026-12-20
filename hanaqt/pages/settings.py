@@ -113,6 +113,16 @@ class SettingsPage(Page):
             bl.addWidget(w)
         self.hardware = label("", "small")
         bl.addWidget(self.hardware)
+        # Số tài khoản Muse chạy cùng lúc: 0 = theo máy (khuyến nghị). Chọn cao hơn khuyến nghị thì máy có thể chậm.
+        self.max_accounts = QSpinBox()
+        self.max_accounts.setRange(0, 20)
+        self.max_accounts.setSpecialValueText("Theo máy")
+        self.max_accounts.setToolTip("Bao nhiêu tài khoản Muse chạy cùng lúc. «Theo máy» = số khuyến nghị theo RAM / CPU.\n"
+                                     "Chọn cao hơn khuyến nghị: chạy được nhiều hơn nhưng máy có thể chậm / Chrome dễ treo.")
+        self.max_accounts.editingFinished.connect(self.save_max_accounts)
+        bl.addWidget(row(label("Số tài khoản chạy cùng lúc", wrap=False), None, self.max_accounts, stretch_end=False))
+        self.max_accounts_note = label("", "small")
+        bl.addWidget(self.max_accounts_note)
         self.gpu = Switch()
         self.gpu.clicked.connect(lambda on: self.post("/api/settings/gpu", {"enabled": on},
                                                       ok_message="Đã bật tăng tốc GPU." if on else "Đã tắt GPU: dùng CPU."))
@@ -329,7 +339,14 @@ class SettingsPage(Page):
                                    "Không tìm thấy card đồ họa hỗ trợ mã hóa video: nâng 4K / ghép video dùng CPU."))
             self.gpu.setChecked(bool(hw.get("gpu_enabled")))
             self.kv_ram.value.setText(f"{hw.get('ram_gb')} GB" if hw.get("ram_gb") else "—")
-            self.kv_threads.value.setText(str(engine.get("max_parallel") or 1))
+            recommended = engine.get("recommended_parallel") or engine.get("max_parallel") or 1
+            self.kv_threads.value.setText(str(recommended))
+            if not self.max_accounts.hasFocus():
+                self.max_accounts.blockSignals(True)
+                self.max_accounts.setMaximum(int(engine.get("user_parallel_cap") or 20))
+                self.max_accounts.setValue(int(engine.get("max_accounts") or 0))
+                self.max_accounts.blockSignals(False)
+            self.max_accounts_note.setText(self.max_accounts_hint(int(engine.get("max_parallel") or 1), int(recommended)))
             self.kv_gpu.value.setText(str(hw.get("gpu")) if hw.get("gpu") else "Không có · dùng CPU")
             self.gpu.setEnabled(bool(hw.get("gpu")))
         theme = s.get("theme") or "dark"
@@ -387,6 +404,19 @@ class SettingsPage(Page):
             self.review_provider.setCurrentIndex(max(0, self.review_provider.findData(r.get("provider") or "cli")))
         if force or not self._keep(self.review_score):
             self.review_score.setValue(int(r.get("min_score", 70)))
+
+    @staticmethod
+    def max_accounts_hint(current, recommended):
+        text = f"Đang chạy tối đa {current} tài khoản cùng lúc (máy này khuyến nghị {recommended})."
+        if current > recommended:
+            text += " Cao hơn khuyến nghị: nếu máy chậm hoặc Chrome treo, hạ số này xuống."
+        return text
+
+    def save_max_accounts(self):
+        value = self.max_accounts.value()
+        message = ("Đã để số tài khoản chạy cùng lúc theo máy." if value == 0
+                   else f"Đã cho {value} tài khoản chạy cùng lúc — áp dụng ngay, kể cả khi bộ chạy đang bật.")
+        self.post("/api/settings/max-accounts", {"value": value}, ok_message=message)
 
     def set_theme(self, value):
         self.post("/api/settings/theme", {"theme": value})

@@ -60,8 +60,8 @@ class Engine:
         self.changed = threading.Event()
         self.enabled = False
         self.closing = False
-        self.hardware = hardware.capacity()  # RAM / CPU của máy này → số luồng tối đa
-        self.max_parallel = self.hardware["max_threads"]
+        self.hardware = hardware.capacity()  # RAM / CPU của máy này → số luồng khuyến nghị
+        self.max_parallel = self.parallel_cap()
         self.gpu_name = None  # bộ mã hóa GPU dò ở nền (không chặn lúc mở app)
         threading.Thread(target=self.detect_gpu, daemon=True).start()
         self.auto_plan = False  # app thật bật (start_runner): chia prompt cho tài khoản cả khi bộ chạy chưa bật
@@ -430,6 +430,27 @@ class Engine:
         with self.lock:
             self.threads.add(thread)
         thread.start()
+
+    def parallel_cap(self):
+        """Số tài khoản (Chrome) chạy cùng lúc: người dùng tự chọn trong Cài đặt, không chọn thì theo RAM / CPU."""
+        value = self.store.setting("max_accounts", 0)
+        if type(value) is int and 1 <= value <= hardware.USER_CAP:
+            return value
+        return self.hardware["max_threads"]
+
+    def set_max_accounts(self, value):
+        """0 = theo khuyến nghị của máy. Bộ chạy đang bật thì áp dụng ngay (thêm / bớt tài khoản chạy cùng lúc)."""
+        if type(value) is not int or not 0 <= value <= hardware.USER_CAP:
+            raise ValueError(f"Chọn từ 1 đến {hardware.USER_CAP} tài khoản (hoặc 0 = theo máy).")
+        self.store.save_setting("max_accounts", value)
+        with self.lock:
+            self.max_parallel = self.parallel_cap()
+            if self.enabled:
+                self.limit = self.max_parallel
+            else:
+                self.limit = min(self.limit, self.max_parallel)
+            self.changed.set()
+        return self.max_parallel
 
     def start(self, limit, headless, automatic=True):
         if type(limit) is not int or not 1 <= limit <= self.max_parallel or type(headless) is not bool or type(automatic) is not bool:
@@ -1516,6 +1537,8 @@ class Engine:
         dl_telemetry = get_smart_download_engine().telemetry.snapshot()
         with self.lock:
             return {"enabled": self.enabled, "parallel": self.limit, "max_parallel": self.max_parallel,
+                    "recommended_parallel": self.hardware["max_threads"], "user_parallel_cap": hardware.USER_CAP,
+                    "max_accounts": self.store.setting("max_accounts", 0) or 0,
                     "keep_awake": self.awake.on,
                     "hardware": {**self.hardware, "gpu": hardware.ENCODERS[self.gpu_name][0] if self.gpu_name else None,
                                  "gpu_enabled": self.store.setting("gpu_encode", True) is not False}, "headless": self.headless, "automatic": self.automatic,

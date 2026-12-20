@@ -2530,6 +2530,13 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply({"error": "Không có thao tác này."}, 404)
                 except ProxyError as error:
                     return self.reply({"error": str(error)}, 400)
+            elif path == "/api/settings/max-accounts":
+                try:
+                    value = int(body.get("value") or 0)
+                    applied = self.server.engine.set_max_accounts(value)
+                except (TypeError, ValueError) as error:
+                    return self.reply({"error": str(error) or "Số tài khoản không hợp lệ."}, 400)
+                return self.reply({"ok": True, "max_parallel": applied})
             elif path == "/api/settings/gpu":
                 store.save_setting("gpu_encode", body.get("enabled") is True)
             elif path == "/api/settings/startup-limit-check":
