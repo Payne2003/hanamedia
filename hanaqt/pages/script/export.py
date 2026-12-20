@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QFileDialog
 from ...components.skill_panel import SkillPanel
 from ...services import script_export as sx
 from ...services.studio_transfer import PrefsResume, package_from_read, transfer
-from ...widgets import button, card, field, label, note, row, section
+from ...widgets import button, card, field, label, note, row
 
 SCOPE_LABELS = {"project": "Cả dự án", "chapter": "Một chương", "selected": "Các cảnh đang chọn", "approved": "Các cảnh đã duyệt"}
 
@@ -81,7 +81,7 @@ class ExportPanel(SkillPanel):
 
         pick = self.chosen(v)
         card_scope, cl = card()
-        cl.addWidget(section("Phạm vi xuất"))
+        cl.addWidget(label("Phạm vi xuất", "h2", wrap=False))
         cl.addWidget(row(field("Phạm vi", scope), field("Chương", chap), num, None))
         cl.addWidget(label(f"{len(pick)}/{len(scenes)} cảnh sẽ được xuất." + ("" if pick else " Chưa có cảnh nào trong phạm vi này."),
                            "muted" if pick else "error"))
@@ -89,7 +89,7 @@ class ExportPanel(SkillPanel):
 
         # ---- chuyển đi ----
         card_go, gl = card()
-        gl.addWidget(section("Chuyển sang module khác"))
+        gl.addWidget(label("Chuyển sang module khác", "h2", wrap=False))
         if not approved:
             gl.addWidget(note("Kịch bản chưa được duyệt nên chưa chuyển sang Tạo video hàng loạt được (review_required). "
                               "Sang bước Kiểm duyệt để duyệt. Xuất tệp bên dưới vẫn dùng được.", "warn", "alert"))
@@ -105,7 +105,7 @@ class ExportPanel(SkillPanel):
 
         # ---- tệp ----
         card_file, fl = card()
-        fl.addWidget(section("Xuất tệp"))
+        fl.addWidget(label("Xuất tệp", "h2", wrap=False))
         files = [("Prompt TXT", "prompt"), ("Thoại TXT", "dialogue"), ("Kịch bản TXT", "script"), ("Dự án JSON", "project")]
         btns = []
         for text, kind in files:
