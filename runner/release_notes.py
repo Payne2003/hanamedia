@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-21-muse-han-muc-tai-video"
+LATEST_RELEASE_ID = "2026-12-21-chay-theo-luot-huan-luyen"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,25 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "ĐỌC KỸ: Chạy theo lượt — chỉ 5 tài khoản chạy, hết hạn mức thì proxy tự chuyển sang tài khoản kế tiếp",
+            "summary": "Bỏ Tự xoay Pool. Giờ bạn chọn N proxy (hoặc N tài khoản): chỉ N tài khoản chạy cùng lúc, mỗi cái giữ 1 proxy. Tài khoản nào Muse báo hết hạn mức thì NGAY LẬP TỨC nhường lượt và proxy cho tài khoản kế tiếp còn hạn mức, cứ thế tới hết danh sách (còn 1–5 tài khoản thì chỉ chừng đó cái chạy). Prompt của kịch bản đang chạy được chia lại cho tài khoản vừa vào lượt nên một kịch bản chạy liền mạch. Có thể bật Huấn luyện kịch bản: mọi tài khoản vào lượt (kể cả tài khoản vào thay) phải được Muse huấn luyện kịch bản xong mới tạo video. Bảng còn hiện số video 7 ngày qua và ước lượng video/tuần. Làm đủ từng bước bên dưới, không bỏ bước nào.",
+            "steps": [
+                "BƯỚC 1 — Mở «Tài khoản Muse». Kiểm tra mọi tài khoản cần chạy đã BẬT và đã đăng nhập (bấm «Kiểm tra tất cả», đợi cột Tình trạng hết «Đang kiểm tra»). Tài khoản cần đăng nhập sẽ không được vào lượt.",
+                "BƯỚC 2 — Thứ tự vào lượt (thuật toán chấm điểm từ dữ liệu chạy thật): tài khoản ở ĐẦU bảng vào trước, NHƯNG app tự đẩy xuống cuối hàng những tài khoản đang «Không tải được» video, đã dùng hết ước lượng video/TUẦN (vd ~15/tuần) dù Muse đã mở lại theo ngày, hoặc đã hết ước lượng video hôm nay. Nhờ vậy lượt không bị phí vào nick vừa vào đã hết hạn mức. Cột «Chờ lượt #n» là thứ tự thật sẽ vào.",
+                "BƯỚC 3 — Nếu dùng proxy: bấm «Proxy hàng loạt», dán danh sách proxy (mỗi dòng 1 proxy) → «Nhập hàng loạt» → «Kiểm tra sống/chết tất cả» → «Xóa proxy chết». Chỉ giữ proxy SỐNG. Đóng hộp thoại.",
+                "BƯỚC 4 — Bấm nút xanh «Chạy theo lượt». Tích «Bật Chạy theo lượt». Tích ĐÚNG số proxy bạn muốn dùng (tích 5 proxy = 5 tài khoản chạy cùng lúc). Không có proxy thì để trống phần proxy và nhập «Số tài khoản chạy cùng lúc» (ví dụ 5). Bấm «Lưu và chia lượt lại».",
+                "BƯỚC 5 — HUẤN LUYỆN KỊCH BẢN (để cả nhóm bám sát một kịch bản): trước đó hãy chuyển kịch bản sang «Tạo video hàng loạt» (prompt đang chờ). Trong hộp «Chạy theo lượt» bấm «Lấy từ kịch bản đang chờ» — app soạn bản huấn luyện tiếng Anh gồm lời dẫn + toàn bộ cảnh đánh số. Đọc lại, sửa nếu cần, rồi bấm «Lưu và chia lượt lại». Từ đó MỖI tài khoản vào lượt — cả 5 cái đầu lẫn tài khoản vào thay khi có cái hết hạn mức — được Muse huấn luyện kịch bản này trước (cột PROXY hiện «⏳ Đang huấn luyện kịch bản … (chưa nhận prompt)»), học xong mới nhận prompt. Tài khoản đã học rồi thì vào chạy ngay. Chạy kịch bản MỚI thì bấm «Lấy từ kịch bản đang chờ» lại và Lưu. Để trống ô = không huấn luyện.",
+                "BƯỚC 6 — Xem dòng tóm tắt phía trên bảng phải ghi «Chạy theo lượt: BẬT — 5 lượt · đang chạy 5 · chờ lượt …». Cột PROXY / IP: tài khoản đang chạy ghi «▶ Đang chạy lượt · tên proxy», các tài khoản khác ghi «Chờ lượt #1, #2, …» theo thứ tự sẽ vào.",
+                "BƯỚC 7 — Sang «Tạo video hàng loạt» chạy kịch bản như bình thường. KHÔNG cần làm gì thêm: khi một tài khoản bị Muse báo hết hạn mức, nó chuyển sang «Chờ lượt (hết hạn mức…)» và tài khoản «Chờ lượt #1» nhận proxy của nó ngay, nhận luôn các prompt còn chờ của kịch bản.",
+                "BƯỚC 8 — Làm tay khi cần: tài khoản đang chờ có nút «Vào lượt» (cho chạy ngay). Muốn nó lấy proxy của một tài khoản cụ thể thì TÍCH ô chọn của đúng 1 tài khoản đang chạy trước, rồi bấm «Vào lượt» ở tài khoản chờ. Tài khoản đang chạy có nút «Nhường lượt» để đưa về hàng chờ và giao proxy cho tài khoản kế tiếp. Tài khoản đang chạy dở 1 video thì phải đợi xong mới chuyển được.",
+                "BƯỚC 9 — Đọc số liệu: cột «Hạn mức» có «tuần: 9/~15» = 7 ngày qua tạo 9 video, ước lượng mỗi tuần làm được ~15 (học từ các lần Muse báo hết hạn mức). Dòng tóm tắt ghi tổng video 7 ngày của cả nhóm và trung bình video/tuần mỗi tài khoản. Chưa chạm hạn mức lần nào thì chỉ hiện «7 ngày: N video».",
+                "BƯỚC 10 — Muốn tắt: bấm «Chạy theo lượt», bỏ tích «Bật Chạy theo lượt», Lưu. Mọi tài khoản bật lại chạy cùng lúc như cũ. Tài khoản từng ở chế độ Tự xoay Pool nên bật Chạy theo lượt để app gán proxy lại.",
+            ],
+            "action_page": "accounts",
+            "action_label": "Mở Tài khoản Muse",
+        },
         {
             "badge": "Mới",
             "title": "Tài khoản Muse: biết mỗi nick tạo được bao nhiêu video/ngày và còn tải được video không",

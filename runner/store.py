@@ -161,7 +161,7 @@ ACCOUNT_COLUMNS = {
 }
 THREAD_CHOICES = (1, 2, 3, 4, 5)
 CHAT_MODES = ("auto", "main", "side")
-PROXY_MODES = ("default", "direct", "profile", "custom", "pool")
+PROXY_MODES = ("default", "direct", "profile", "custom", "pool", "standby", "briefing")
 DEFAULT_BUDGET = 10000  # credit dự kiến mặc định của tài khoản mới
 
 
@@ -985,7 +985,7 @@ class Store:
         scope = " AND j.batch=?" if batch else ""
         guard = (" AND j.id NOT IN (" + ",".join("?" * len(blocked)) + ")") if blocked else ""
         extra = ([batch] if batch else [])
-        idle = db.execute(f"""SELECT a.id, a.budget FROM accounts a WHERE a.enabled=1 AND a.video_blocked=0
+        idle = db.execute(f"""SELECT a.id, a.budget FROM accounts a WHERE a.enabled=1 AND a.video_blocked=0 AND a.proxy_mode NOT IN ('standby','briefing')
             AND a.state IN ('new','ready') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status='waiting'
             AND j.assigned_account_id=a.id{scope}) ORDER BY a.last_used, a.rowid""", extra).fetchall()
         for account in idle:
@@ -1021,7 +1021,7 @@ class Store:
             room = int(db.execute("SELECT count(*) FROM accounts WHERE state IN ('busy','authenticating','reviewing')")
                        .fetchone()[0] < limit)
             pick = """SELECT j.id AS job_id, a.id AS account_id FROM jobs j JOIN accounts a
-                ON a.id=j.assigned_account_id AND a.enabled=1 AND a.video_blocked=0
+                ON a.id=j.assigned_account_id AND a.enabled=1 AND a.video_blocked=0 AND a.proxy_mode NOT IN ('standby','briefing')
                 AND a.budget+0.000001>=j.cost
                 AND ((a.state IN ('new','ready') AND ?=1) OR (a.state='busy'
                      AND (SELECT count(*) FROM jobs r WHERE r.status='running' AND r.account_id=a.id) < MAX(a.threads, 1)
@@ -1067,18 +1067,147 @@ class Store:
         return self.references.claim(limit)
 
     def plan_waiting(self, fresh=None):
+        """Chạy theo lượt (nếu bật) rồi chia prompt đang chờ; báo engine tài khoản vừa đổi proxy để mở lại Chrome."""
+        self._rotated = {"activated": [], "changed": []}
+        result = self._plan_waiting(fresh)
+        changed = list(self._rotated.get("activated") or [])  # chỉ tài khoản vừa nhận proxy mới cần mở lại Chrome
+        callback = getattr(self, "on_rotate", None)
+        if changed and callable(callback):
+            try:
+                callback(changed)
+            except Exception:
+                pass
+        return result
+
+    def _rotation_apply(self, fn):
+        from . import account_rotation
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cfg = self.setting_in(db, "account_rotation", None) or {}
+            result = fn(db, cfg, account_rotation)
+        callback = getattr(self, "on_rotate", None)
+        if result.get("activated") and callable(callback):
+            try:
+                callback(list(result["activated"]))
+            except Exception:
+                pass
+        self.plan_waiting(result.get("activated") or None)
+        return result
+
+    def setup_rotation(self, on, slots=5, proxies=(), brief=None):
+        """Bật/tắt Chạy theo lượt. proxies: id proxy profile (mỗi lượt giữ 1 proxy); trống thì dùng `slots`.
+        brief: nội dung huấn luyện kịch bản — mọi tài khoản vào lượt phải học xong mới tạo video ('' = bỏ; None = giữ)."""
+        old = self.setting("account_rotation", None) or {}
+        cfg = {"on": bool(on), "slots": max(1, min(50, int(slots or 5))), "proxies": [str(p) for p in proxies or () if p],
+               "brief_id": old.get("brief_id") or "", "yielded": {}}
+        if brief is not None:
+            text = str(brief or "").strip()
+            if not text:
+                cfg["brief_id"] = ""
+            elif text != self.rotation_brief_text(cfg["brief_id"]):
+                cfg["brief_id"] = self._new_brief(text)
+        self.save_setting("account_rotation", cfg)
+
+        def run(db, _cfg, rot):
+            if cfg["on"]:
+                return rot.setup(db, cfg)
+            changed = [r[0] for r in db.execute("SELECT id FROM accounts WHERE proxy_mode='standby'")]
+            db.execute("UPDATE accounts SET proxy_mode='default' WHERE proxy_mode='standby'")
+            return {"activated": [], "changed": changed}
+        return self._rotation_apply(run)
+
+    def _new_brief(self, text):
+        from .muse_training import MAX_TEXT, SCHEMA
+        if len(text) > MAX_TEXT:
+            raise ValueError(f"Bản huấn luyện kịch bản dài quá {MAX_TEXT} ký tự.")
+        with self.connect() as db:
+            db.executescript(SCHEMA)
+            brief_id = uuid.uuid4().hex
+            db.execute("INSERT INTO muse_training(id,text,created) VALUES(?,?,?)", (brief_id, text, time.time()))
+        return brief_id
+
+    def rotation_brief_text(self, brief_id=None):
+        if brief_id is None:
+            brief_id = (self.setting("account_rotation", None) or {}).get("brief_id") or ""
+        if not brief_id:
+            return ""
+        with self.connect() as db:
+            row = db.execute("SELECT text FROM muse_training WHERE id=?", (brief_id,)).fetchone()
+        return row[0] if row else ""
+
+    def rotation_brief_draft(self):
+        """Bản nháp huấn luyện kịch bản từ prompt đang chờ của kịch bản chạy trước nhất (tiếng Anh: lời dẫn + cảnh đánh số)."""
+        with self.connect() as db:
+            row = db.execute("SELECT batch FROM jobs WHERE status IN ('waiting','running') ORDER BY created,rowid LIMIT 1").fetchone()
+            if not row:
+                raise ValueError("Chưa có kịch bản nào đang chờ chạy trong Tạo video hàng loạt.")
+            prompts = [r[0] for r in db.execute(
+                "SELECT prompt FROM jobs WHERE batch=? ORDER BY ordinal", (row[0],))]
+        from .account_rotation import brief_text
+        return brief_text(prompts)
+
+    def briefed(self, account_id, ok):
+        from .account_rotation import briefed
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            moved = briefed(db, account_id, ok)
+        if moved:
+            self.plan_waiting([account_id] if ok else None)
+        return moved
+
+    def _rotation_yield(self, account_id, on):
+        cfg = self.setting("account_rotation", None) or {}
+        yielded = {k: v for k, v in (cfg.get("yielded") or {}).items() if time.time() - float(v or 0) < 86400}
+        if on:
+            yielded[account_id] = time.time()
+        else:
+            yielded.pop(account_id, None)
+        cfg["yielded"] = yielded
+        self.save_setting("account_rotation", cfg)
+
+    def rotation_promote(self, account_id, from_id=None):
+        self._rotation_yield(account_id, False)
+        if from_id:
+            self._rotation_yield(from_id, True)
+        return self._rotation_apply(lambda db, cfg, rot: rot.promote(db, cfg, account_id, from_id))
+
+    def rotation_demote(self, account_id):
+        self._rotation_yield(account_id, True)
+        return self._rotation_apply(lambda db, cfg, rot: rot.demote(db, account_id))
+
+    def rotation_summary(self, accounts=None):
+        from .account_rotation import rank, summary
+        with self.connect() as db:
+            if accounts is None:
+                accounts = [dict(r) for r in db.execute(
+                    "SELECT id,enabled,state,video_blocked,proxy_mode FROM accounts ORDER BY rowid")]
+            result = summary(accounts, self.setting_in(db, "account_rotation", None))
+            if len(result["queue"]) > 1:  # thứ tự vào lượt thật (đã chấm điểm), để cột «Chờ lượt #n» đúng
+                cfg = self.setting_in(db, "account_rotation", None)
+                result["queue"] = [r["id"] for r in rank(db, [{"id": i} for i in result["queue"]], cfg=cfg)]
+        return result
+
+    def setting_in(self, db, key, default=None):
+        row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def _plan_waiting(self, fresh=None):
         """Balance unassigned prompts across eligible accounts and retain each assignment.
         fresh: id các tài khoản vừa sẵn sàng — được chia thêm prompt đang chờ của tài khoản khác."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            from .account_rotation import rotate
+            self._rotated = rotate(db, self.setting_in(db, "account_rotation", None))
+            if self._rotated["activated"]:
+                fresh = list(fresh or ()) + list(self._rotated["activated"])
             accounts = [dict(row) for row in db.execute(
                 """SELECT id,budget,rowid FROM accounts
-                   WHERE enabled=1 AND video_blocked=0 AND state IN ('new','ready','busy','checking') ORDER BY rowid""")]
+                   WHERE enabled=1 AND video_blocked=0 AND proxy_mode NOT IN ('standby','briefing') AND state IN ('new','ready','busy','checking') ORDER BY rowid""")]
             eligible = {account["id"] for account in accounts}
             stale = db.execute(
                 """SELECT j.id FROM jobs j LEFT JOIN accounts a ON a.id=j.assigned_account_id
                    WHERE j.status='waiting' AND j.assigned_account_id IS NOT NULL
-                   AND (a.id IS NULL OR a.enabled!=1 OR a.video_blocked=1 OR a.state NOT IN ('new','ready','busy','checking'))"""
+                   AND (a.id IS NULL OR a.enabled!=1 OR a.video_blocked=1 OR a.proxy_mode IN ('standby','briefing') OR a.state NOT IN ('new','ready','busy','checking'))"""
             ).fetchall()
             stale_ids = [row["id"] for row in stale]
             if stale_ids:
@@ -1493,7 +1622,7 @@ class Store:
             tried_set = set(tried)
             accounts = [dict(row) for row in db.execute(
                 """SELECT id,budget,rowid FROM accounts
-                   WHERE enabled=1 AND video_blocked=0 AND state IN ('new','ready','busy','checking')
+                   WHERE enabled=1 AND video_blocked=0 AND proxy_mode NOT IN ('standby','briefing') AND state IN ('new','ready','busy','checking')
                    ORDER BY rowid""")]
             candidates = [acc for acc in accounts
                           if acc["id"] not in tried_set and acc["budget"] + 0.000001 >= job["cost"]]
@@ -1557,7 +1686,7 @@ class Store:
             if account_id not in tried:
                 tried.append(account_id)
             others = db.execute(
-                """SELECT id FROM accounts WHERE id!=? AND enabled=1 AND video_blocked=0
+                """SELECT id FROM accounts WHERE id!=? AND enabled=1 AND video_blocked=0 AND proxy_mode NOT IN ('standby','briefing')
                    AND state IN ('new','ready','busy','checking') AND budget+0.000001>=? ORDER BY rowid""",
                 (account_id, job["cost"])).fetchall()
             other = next((row for row in others if row["id"] not in set(tried)), None)
@@ -1710,6 +1839,7 @@ class Store:
             result["project_queue"] = self.project_queue(db, blocked)
         result["project_sequential"] = self.sequential()
         result["character_guard"] = self.setting("character_guard", True) is not False
+        result["rotation"] = self.rotation_summary(accounts)
         return result
 
     @staticmethod

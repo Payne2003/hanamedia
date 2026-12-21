@@ -63,7 +63,7 @@ NICHE_GUIDES: list[dict[str, Any]] = [
                     "Nhập Proxy hàng loạt & bật xoay vòng Pool: Vào mục «Tài khoản Muse» (Quản lý Muse) → bấm nút «Proxy hàng loạt» ở thanh công cụ phía trên.",
                     "  • Dán danh sách nhiều dòng proxy (định dạng IP:port:user:pass, IP:port, http://… hoặc socks5://…) vào ô «Danh sách proxy cần nhập» → bấm «Nhập hàng loạt».",
                     "  • Bấm «Kiểm tra sống/chết tất cả» → bấm «Xóa proxy chết» để lọc sạch proxy lỗi.",
-                    "  • Bấm «Đặt sang Tự xoay Pool» để hệ thống tự cấp proxy sống khác nhau cho từng tài khoản Muse và tự động đổi IP khi proxy gặp lỗi mạng.",
+                    "  • Đóng hộp thoại → bấm nút xanh «Chạy theo lượt» → tích «Bật», tích đúng số proxy sống (5 proxy = 5 tài khoản chạy cùng lúc) → «Lưu và chia lượt lại». Tài khoản nào hết hạn mức tự nhường proxy cho tài khoản kế tiếp.",
                     "Đăng nhập dàn acc Muse: Sao chép danh sách mail theo định dạng 1 mail 1 dòng → thêm vào «Tài khoản Muse» → bấm «Đăng nhập» từng nick, lấy mã OTP, đợi vào hẳn trang Muse rồi mới thoát Chrome đó ra. Đăng nhập đủ toàn bộ các acc Muse.",
                     "Thiết lập phần thông số trong «Tạo video hàng loạt» đúng như bảng thông số chuẩn ở trên (Prompt → video · Mỗi dòng một prompt · 16:9 Ngang · Để Muse tự chọn · Giữ nguyên của Muse · Xoay vòng nick · BẬT Tự ghép thành video dài) → bấm «⚡ Chạy ngay».",
                 ],
@@ -160,11 +160,11 @@ NICHE_GUIDES: list[dict[str, Any]] = [
             {
                 "code": "2",
                 "title": "Tạo video hàng loạt hàng loạt (Muse / Veo 3) + Proxy Pool",
-                "callout": "Vào «Tài khoản Muse» → «Proxy hàng loạt» để nhập danh sách proxy, lọc proxy chết và bật «Đặt sang Tự xoay Pool» trước khi bấm chạy.",
+                "callout": "Vào «Tài khoản Muse» → «Proxy hàng loạt» để nhập danh sách proxy, lọc proxy chết rồi bật «Chạy theo lượt» (mỗi lượt giữ 1 proxy, hết hạn mức tự chuyển sang tài khoản kế tiếp) trước khi bấm chạy.",
                 "copy_label": "",
                 "copy_text": "",
                 "steps": [
-                    "Vào «Tài khoản Muse» → bấm «Proxy hàng loạt» → dán danh sách proxy → «Kiểm tra sống/chết tất cả» → «Xóa proxy chết» → bấm «Đặt sang Tự xoay Pool».",
+                    "Vào «Tài khoản Muse» → bấm «Proxy hàng loạt» → dán danh sách proxy → «Kiểm tra sống/chết tất cả» → «Xóa proxy chết» → đóng → bấm «Chạy theo lượt» → tích «Bật» và tích các proxy sống → «Lưu và chia lượt lại».",
                     "Đảm bảo dàn tài khoản Muse đã đăng nhập OTP vào hẳn trang Muse.",
                     "Vào «Tạo video hàng loạt» → dán danh sách prompt (Mỗi dòng một prompt) → chọn tỉ lệ 16:9 Ngang, Nick Muse «Xoay vòng nick», BẬT «Tự ghép thành video dài» → bấm «⚡ Chạy ngay».",
                 ],
@@ -230,11 +230,11 @@ NICHE_GUIDES: list[dict[str, Any]] = [
             {
                 "code": "2",
                 "title": "Chạy video dọc 9:16 (Proxy Pool) & Thu thoại nhịp nhanh",
-                "callout": "Lưu ý chọn đúng tỉ lệ khung «9:16 Dọc» trong Tạo video hàng loạt và nhập Proxy hàng loạt (Tự xoay Pool) tại Tài khoản Muse trước khi chạy.",
+                "callout": "Lưu ý chọn đúng tỉ lệ khung «9:16 Dọc» trong Tạo video hàng loạt và nhập Proxy hàng loạt rồi bật «Chạy theo lượt» tại Tài khoản Muse trước khi chạy.",
                 "copy_label": "",
                 "copy_text": "",
                 "steps": [
-                    "Vào «Tài khoản Muse» → bấm «Proxy hàng loạt» → nhập danh sách proxy → kiểm tra sống/chết → «Đặt sang Tự xoay Pool» và đăng nhập đầy đủ dàn nick Muse.",
+                    "Vào «Tài khoản Muse» → bấm «Proxy hàng loạt» → nhập danh sách proxy → kiểm tra sống/chết → «Chạy theo lượt» (tích các proxy sống) và đăng nhập đầy đủ dàn nick Muse.",
                     "Trong «Tạo video hàng loạt», chọn Prompt → video · Mỗi dòng một prompt · Tỉ lệ khung «9:16 Dọc» · Nick Muse «Xoay vòng nick» · BẬT «Tự ghép thành video dài» → bấm «⚡ Chạy ngay».",
                     "Bổ sung clip nguồn thật từ app Dashboard (Envato / Storyblocks) nếu cần, sau đó tạo lời thoại bằng AI33 / ElevenLabs (10.000 ký tự miễn phí) hoặc «AI Voice».",
                 ],
@@ -292,12 +292,12 @@ NICHE_GUIDES: list[dict[str, Any]] = [
             },
             {
                 "code": "B3",
-                "title": "Chạy video hàng loạt an toàn (Proxy hàng loạt · Tự xoay Pool + Dàn acc Muse)",
-                "callout": "Nhập danh sách Proxy tại «Tài khoản Muse → Proxy hàng loạt» và chọn «Đặt sang Tự xoay Pool» để dàn acc tự đổi IP, chạy ổn định và tải video không lỗi.",
+                "title": "Chạy video hàng loạt an toàn (Proxy hàng loạt · Chạy theo lượt + Dàn acc Muse)",
+                "callout": "Nhập danh sách Proxy tại «Tài khoản Muse → Proxy hàng loạt» rồi bật «Chạy theo lượt»: chỉ N tài khoản chạy cùng lúc, mỗi cái 1 proxy, hết hạn mức tự chuyển proxy sang tài khoản kế tiếp.",
                 "copy_label": "",
                 "copy_text": "",
                 "steps": [
-                    "Vào «Tài khoản Muse» → bấm «Proxy hàng loạt» → dán danh sách nhiều dòng proxy → «Kiểm tra sống/chết tất cả» → «Xóa proxy chết» → «Đặt sang Tự xoay Pool».",
+                    "Vào «Tài khoản Muse» → bấm «Proxy hàng loạt» → dán danh sách nhiều dòng proxy → «Kiểm tra sống/chết tất cả» → «Xóa proxy chết» → đóng → «Chạy theo lượt» → tích «Bật» và các proxy sống → «Lưu và chia lượt lại».",
                     "Đăng nhập OTP đầy đủ các acc Muse (dán 1 mail 1 dòng), sau đó vào «Tạo video hàng loạt» chọn đúng tỉ lệ khung (16:9 hoặc 9:16), «Xoay vòng nick», BẬT «Tự ghép thành video dài» → bấm «⚡ Chạy ngay».",
                 ],
                 "result": "",

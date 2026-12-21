@@ -13,6 +13,10 @@ Muse không có API báo hạn mức, câu "Muse tự báo" (muse_quota) có th�
    lượt lỗi tải là lỗi có chữ "tải"/"download". Hai lượt gần nhất đều hỏng → KHÔNG TẢI ĐƯỢC; lượt gần nhất tốt và tỉ lệ
    ≥ 80% → TẢI ĐƯỢC; còn lại → CHẬP CHỜN; không có lượt nào → CHƯA RÕ.
 
+6. Theo tuần (Muse có thể giới hạn theo tuần, vd chỉ ~15 video/tuần): đếm video tải xong trong 7 ngày gần nhất;
+   mỗi mốc chạm hạn mức cho một mẫu = số video trong 7 ngày tính tới mốc đó; ước lượng/tuần = trung vị các mẫu.
+   Chưa chạm hạn mức thì chỉ biết cận dưới "≥ N/tuần".
+
 Không gửi gì lên Muse, không tốn lượt tạo.
 """
 from __future__ import annotations
@@ -86,6 +90,31 @@ def estimate(done_times, limit_times, now=None):
             "today": made_today, "left_today": None, "hit_today": False}
 
 
+WEEK = 7 * 86400
+
+
+def weekly(done_times, limit_times, now=None):
+    """Số video 7 ngày gần nhất và ước lượng số video/tuần từ các mốc chạm hạn mức."""
+    now = now or time.time()
+    done = sorted(float(t) for t in done_times)
+    week_done = sum(1 for t in done if now - t <= WEEK)
+    hits = sorted(float(t) for t in limit_times if now - float(t) <= HISTORY_DAYS * 86400)
+    # gộp mốc cách nhau < 1 ngày (một lần hết hạn mức báo nhiều lần) — lấy mốc cuối của mỗi cụm
+    groups = []
+    for t in hits:
+        if groups and t - groups[-1] < 86400:
+            groups[-1] = t
+        else:
+            groups.append(t)
+    samples = [n for n in (sum(1 for d in done if h - WEEK < d <= h + 3600) for h in groups) if n > 0]
+    if samples:
+        est = int(round(statistics.median(samples)))
+        return {"week_done": week_done, "per_week": est, "week_exact": True, "week_samples": len(samples),
+                "week_left": max(0, est - week_done), "week_hits": sum(1 for h in groups if now - h <= WEEK)}
+    return {"week_done": week_done, "per_week": week_done, "week_exact": False, "week_samples": 0,
+            "week_left": None, "week_hits": 0}
+
+
 def download_health(attempts, now=None, exists=os.path.isfile, size=os.path.getsize):
     """attempts: [(thời điểm, 'done'|'error', output, error)] mới nhất trước. Trả {status, ok, total, last}."""
     now = now or time.time()
@@ -143,6 +172,7 @@ def analyze(db, accounts, now=None):
         hits = [r[0] for r in db.execute(
             "SELECT at FROM account_quota_events WHERE account_id=? AND at>=?", (aid, since))]
         cap = estimate(done, hits, now)
+        cap.update(weekly(done, hits, now))
         reported = _reported_left(a, now)
         if reported is not None:
             cap["reported_left"] = reported
@@ -172,6 +202,10 @@ def capacity_text(cap):
             text += f" · Muse báo còn {cap['left_today']}"
     else:
         text = "Chưa đủ dữ liệu"
+    if cap.get("week_exact"):
+        text += f" · tuần: {cap['week_done']}/~{cap['per_week']}"
+    elif cap.get("week_done"):
+        text += f" · 7 ngày: {cap['week_done']} video"
     if cap.get("after_limit"):
         text += f" · vẫn tạo được {cap['after_limit']} sau khi báo hết"
     return text

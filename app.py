@@ -935,6 +935,13 @@ class Handler(BaseHTTPRequestHandler):
                 _ep = (_acc.get("proxy_endpoint") or "").strip()
                 if _mode == "direct":
                     _acc.update(proxy_label="Trực tiếp", proxy_name="", proxy_auth=False, proxy_username="")
+                elif _mode == "standby":
+                    _acc.update(proxy_label="Chờ lượt", proxy_name="", proxy_auth=False, proxy_username="")
+                elif _mode == "briefing":
+                    _bp = _profiles.get(_pid) if _pid else None
+                    _acc.update(proxy_label="Đang huấn luyện kịch bản" + (f" · {_bp['name']}" if _bp else ""),
+                                proxy_name=(_bp or {}).get("name", ""), proxy_auth=bool((_bp or {}).get("auth")),
+                                proxy_username=(_bp or {}).get("username") or "")
                 elif _mode == "pool":
                     _pool_map = getattr(self.server.engine, "account_pool_proxy", None) or {}
                     _active_pid = _pool_map.get(_acc["id"]) or ""
@@ -2324,6 +2331,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"ok": True, "email": engine.remove_account(body["id"])})
             elif path == "/api/accounts/unblock":
                 store.set_video_blocked(str(body["id"]), False)
+            elif path == "/api/accounts/rotation":
+                pids = [str(p) for p in body.get("proxies") or [] if re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", str(p))]
+                brief = body.get("brief") if "brief" in body else None
+                res = store.setup_rotation(bool(body.get("on")), int(body.get("slots") or 5), pids,
+                                           None if brief is None else str(brief))
+                return self.reply({"ok": True, **res, "rotation": store.rotation_summary()})
+            elif path == "/api/accounts/rotation/brief":
+                return self.reply({"ok": True, "text": store.rotation_brief_text(),
+                                   "draft": store.rotation_brief_draft() if body.get("draft") else ""})
+            elif path in ("/api/accounts/rotation/promote", "/api/accounts/rotation/demote"):
+                aid = str(body.get("id", ""))
+                if not re.fullmatch(r"[a-f0-9]{32}", aid):
+                    raise ValueError("Tài khoản không hợp lệ.")
+                if path.endswith("promote"):
+                    src = str(body.get("from_id") or "")
+                    res = store.rotation_promote(aid, src if re.fullmatch(r"[a-f0-9]{32}", src) else None)
+                else:
+                    res = store.rotation_demote(aid)
+                return self.reply({"ok": True, **res, "rotation": store.rotation_summary()})
             elif path == "/api/accounts/check":
                 if not re.fullmatch(r"[a-f0-9]{32}", str(body.get("id", ""))):
                     raise ValueError("Tài khoản không hợp lệ.")

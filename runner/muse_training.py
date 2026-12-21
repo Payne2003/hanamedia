@@ -85,6 +85,20 @@ class MuseTraining:
         with self.store.connect() as db:
             db.execute("UPDATE muse_training_runs SET status='done',reply=?,error='',updated=? WHERE id=?",
                        (str(reply or "")[:4000], time.time(), run_id))
+        self._briefed(run_id, True)
+
+    def _briefed(self, run_id, ok):
+        """Chạy theo lượt: lượt huấn luyện kịch bản xong → tài khoản bắt đầu nhận prompt (lỗi chưa gửi → nhường lượt)."""
+        hook = getattr(self.store, "briefed", None)
+        if not callable(hook):
+            return
+        with self.store.connect() as db:
+            row = db.execute("SELECT account_id FROM muse_training_runs WHERE id=?", (run_id,)).fetchone()
+        if row:
+            try:
+                hook(row[0], ok)
+            except Exception:
+                pass
 
     def fail(self, run_id, message):
         """Chưa gửi → lỗi (bấm Gửi lại); đã gửi → chưa rõ (không tự gửi lại)."""
@@ -93,6 +107,7 @@ class MuseTraining:
             status = "uncertain" if sent and sent[0] else "error"
             db.execute("UPDATE muse_training_runs SET status=?,error=?,updated=? WHERE id=?",
                        (status, str(message or "Lỗi.")[:400], time.time(), run_id))
+        self._briefed(run_id, status == "uncertain")  # đã gửi bản huấn luyện thì coi như đã học
 
     def release_account(self, account_id, state="ready", detail=""):
         with self.store.connect() as db:
