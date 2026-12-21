@@ -2586,8 +2586,11 @@ return null;
             self._wait_push(0.06)
         return None
 
-    DOWNLOAD_RETRY_WAIT = 10.0
-    DOWNLOAD_MAX_CYCLES = 12
+    # Như bản đầu: bấm Tải xuống MỘT lần rồi kiên nhẫn chờ file về (tối đa 10 phút), không tải lại trang giữa chừng
+    # (tải lại trang làm Chrome hủy file đang tải dở). Không về thì mở lại trang thử thêm 1 lần.
+    DOWNLOAD_RETRY_WAIT = 600.0
+    DOWNLOAD_MAX_CYCLES = 2
+    DOWNLOAD_PLAYABLE_WAIT = 60.0  # đợi video phát được rồi mới bấm tải (bấm sớm Muse có thể chưa có file đầy đủ)
     # Chrome đang tải dở file (proxy chậm) thì cứ chờ tiếp tới mức này thay vì bấm Lưu lại — bấm lại
     # chỉ sinh thêm bản "(1)", "(2)"… và tải lại từ đầu qua proxy nên càng lâu.
     DOWNLOAD_INFLIGHT_MAX_WAIT = 900.0
@@ -2667,11 +2670,8 @@ return null;
                     # File vẫn đang về: không tải lại trang, không bấm Lưu lần nữa — vòng sau chỉ chờ file đó.
                     self.phase("Chrome vẫn đang tải video về (mạng/proxy chậm); chờ tiếp, không tải lại từ đầu")
                     continue
-                remaining = max(0.0, retry_wait - (time.monotonic() - cycle_start))
-                self.phase(
-                    f"Chưa tải xong video; tải lại trang và thử tải lại sau {int(round(retry_wait))}s "
-                    f"(lần {cycle}/{max_cycles})"
-                )
+                remaining = min(5.0, max(0.0, retry_wait - (time.monotonic() - cycle_start)))
+                self.phase(f"Chưa tải được video; mở lại trang và chuột phải → Tải xuống lần nữa (lần {cycle + 1}/{max_cycles})")
                 if remaining > 0:
                     time.sleep(remaining)
                 card = self._reload_and_relocate_card(
@@ -2685,7 +2685,7 @@ return null;
 
         t_detected = time.monotonic()
         self.phase(
-            "Đã phát hiện video; đang bắt link tải tốc độ cao"
+            "Đã có video; chuột phải vào video → Tải xuống"
             if automatic
             else "Video sẵn sàng; chuột phải vào video → Tải xuống hoặc bấm ··· → Lưu trên Muse"
         )
@@ -2707,7 +2707,7 @@ return null;
         dom_urls: list[str] = []
         blob_readable = False
         menu_labels_list = list(MENU_LABELS)
-        settle_until = time.monotonic() + 0.8
+        settle_until = time.monotonic() + (float(self.DOWNLOAD_PLAYABLE_WAIT) if automatic else 0.8)
         while True:
             self._clear_push()
             has_net = bool(self.driver.new_page_media_urls()) if (is_pw and hasattr(self.driver, "new_page_media_urls")) else False
@@ -2723,14 +2723,11 @@ return null;
                     if info.get("domUrls"):
                         dom_urls = [str(u) for u in info["domUrls"] if u]
                     blob_readable = bool(info.get("blobReadable"))
-                    if (
-                        fiber_urls
-                        or dom_urls
-                        or info.get("videoSrc")
-                        or has_net
-                        or info.get("hasMenu")
-                        or info.get("durationOk")
-                    ):
+                    # video đã phát được → bấm tải; Muse có lúc báo thời lượng NaN dù video đã có: có link/menu
+                    # sau 3 giây thì cũng bấm, không đợi đủ 1 phút.
+                    if info.get("durationOk") or (
+                            (info.get("videoSrc") or info.get("hasMenu") or fiber_urls or dom_urls)
+                            and time.monotonic() - t_detected >= 3.0):
                         break
             except Exception:
                 if marker:
@@ -2738,7 +2735,7 @@ return null;
                 break
             if time.monotonic() >= settle_until:
                 break
-            self._wait_push(0.08)
+            self._wait_push(0.5)
 
         det_latency_ms = max(0.5, (time.monotonic() - t_detected) * 1000.0)
 
@@ -2750,21 +2747,7 @@ return null;
                 return done
             skip_click = self._downloads_inflight() > 0
 
-        # TẦNG 1 — SMART MEDIA DOWNLOAD ENGINE V2 (0-CLICK DIRECT LINK PLUG-IN):
-        # Vừa thấy video là cắm thẳng vào link gốc (React Fiber HD / <video> / CDP Network / WebSocket / Blob) tải ngay!
-        if automatic and not skip_click:
-            direct_fast = self._run_smart_direct_download(
-                video_src=video_src,
-                expected_stem=expected_stem,
-                total_cards=total_cards,
-                fiber_urls=fiber_urls,
-                dom_urls=dom_urls,
-                blob_readable=blob_readable,
-                detection_latency_ms=det_latency_ms,
-                task_id=str(marker or "")[:40],
-            )
-            if direct_fast is not None:
-                return direct_fast
+        # Chỉ tải bằng giao diện như người dùng tự làm (đã bỏ tải thẳng từ link):
 
         # TẦNG 2 — DỰ PHÒNG GIAO DIỆN:
         # 2A: Chuột phải trực tiếp lên khung <video> → chọn "Tải xuống" / "Lưu"
@@ -2840,18 +2823,6 @@ return null;
                                 menu = candidates[0]
                                 break
                     if menu is None:
-                        if automatic:
-                            retry_direct = self._run_smart_direct_download(
-                                video_src=video_src,
-                                expected_stem=expected_stem,
-                                total_cards=total_cards,
-                                fiber_urls=fiber_urls,
-                                dom_urls=dom_urls,
-                                blob_readable=blob_readable,
-                                detection_latency_ms=det_latency_ms,
-                            )
-                            if retry_direct is not None:
-                                return retry_direct
                         self.write_video_debug()
                         raise MuseFailure(
                             "Đã có video nhưng chưa mở được menu Tải xuống (chuột phải hoặc ···). "
@@ -2879,18 +2850,6 @@ return null;
                     break
                 except MuseFailure as error:
                     if "Menu video không có" in str(error):
-                        if automatic:
-                            retry_direct = self._run_smart_direct_download(
-                                video_src=video_src,
-                                expected_stem=expected_stem,
-                                total_cards=total_cards,
-                                fiber_urls=fiber_urls,
-                                dom_urls=dom_urls,
-                                blob_readable=blob_readable,
-                                detection_latency_ms=det_latency_ms,
-                            )
-                            if retry_direct is not None:
-                                return retry_direct
                         raise MuseFailure(str(error) + " Tool sẽ tự mở lại cuộc trò chuyện để tải.", pending=True) from None
                     raise
                 except Exception as error:
@@ -2903,18 +2862,6 @@ return null;
                 while time.monotonic() < started and not any(p not in click_files_before for p in self.downloads.iterdir()):
                     time.sleep(0.2)
         if menu_error is not None:
-            if automatic:
-                retry_direct = self._run_smart_direct_download(
-                    video_src=video_src,
-                    expected_stem=expected_stem,
-                    total_cards=total_cards,
-                    fiber_urls=fiber_urls,
-                    dom_urls=dom_urls,
-                    blob_readable=blob_readable,
-                    detection_latency_ms=det_latency_ms,
-                )
-                if retry_direct is not None:
-                    return retry_direct
             raise MuseFailure("Muse đã có video nhưng tool không bấm được nút Lưu (giao diện Muse thay đổi giữa chừng). "
                               "Bấm ⇩ Lấy video để thử lại — không gửi lại prompt.", pending=True)
         if automatic:
@@ -2922,7 +2869,6 @@ return null;
         stable, previous = 0, None
         last_partial_size = -1
         wait_started = time.monotonic()
-        tried_post_click_direct = False
         stall_wait = max(0.05, float(wait_timeout))
         until = wait_started + stall_wait
         inflight_cap = wait_started + max(stall_wait, float(self.DOWNLOAD_INFLIGHT_MAX_WAIT))
@@ -2936,20 +2882,6 @@ return null;
                     # còn tải dở là còn chờ, tới trần DOWNLOAD_INFLIGHT_MAX_WAIT.
                     until = max(until, min(inflight_cap, time.monotonic() + stall_wait))
                     continue
-                # Nếu cú bấm Lưu vừa kích hoạt API trả về link MP4 mới trên mạng mà chưa tạo sự kiện download trình duyệt:
-                if automatic and not tried_post_click_direct and (time.monotonic() - wait_started) >= min(2.0, stall_wait * 0.5):
-                    tried_post_click_direct = True
-                    post_direct = self._run_smart_direct_download(
-                        video_src=video_src,
-                        expected_stem=expected_stem,
-                        total_cards=total_cards,
-                        fiber_urls=fiber_urls,
-                        dom_urls=dom_urls,
-                        blob_readable=blob_readable,
-                        detection_latency_ms=det_latency_ms,
-                    )
-                    if post_direct is not None:
-                        return post_direct
                 try:
                     partials = [
                         p.stat().st_size
@@ -2983,19 +2915,6 @@ return null;
                 previous = signature
                 if stable >= 1 and valid_mp4(video):
                     return video
-            elif automatic and not tried_post_click_direct and (time.monotonic() - wait_started) >= min(2.5, stall_wait * 0.5) and not new_files:
-                tried_post_click_direct = True
-                post_direct = self._run_smart_direct_download(
-                    video_src=video_src,
-                    expected_stem=expected_stem,
-                    total_cards=total_cards,
-                    fiber_urls=fiber_urls,
-                    dom_urls=dom_urls,
-                    blob_readable=blob_readable,
-                    detection_latency_ms=det_latency_ms,
-                )
-                if post_direct is not None:
-                    return post_direct
             time.sleep(min(0.15, stall_wait * 0.25))
         raise MuseFailure("Đã bấm Lưu nhưng file MP4 chưa tải hoàn tất. Bấm ⇩ Lấy video để thử lại; không gửi lại prompt.",
                           pending=True)
