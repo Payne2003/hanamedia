@@ -816,7 +816,11 @@ class AccountsPage(Page):
             self._checks[a.get("id")] = check
             today, total = int(a.get("jobs_today") or 0), int(a.get("jobs_completed") or 0)
             waiting, failed = int(a.get("jobs_assigned") or 0), int(a.get("jobs_failed") or 0)
-            runs = label(f"Hôm nay {today}", "kvValue", wrap=False)
+            cap, dl = a.get("capacity") or {}, a.get("download") or {}
+            per_day = f" / ~{cap['per_day']}" if cap.get("exact") else (f" / ≥{cap['per_day']}" if cap.get("per_day") else "")
+            runs = label(f"Hôm nay {today}{per_day}", "kvValue", wrap=False)
+            runs.setToolTip("Số video tải xong hôm nay / số video ước lượng tạo được mỗi ngày (học từ những ngày Muse báo hết "
+                            "hạn mức; «≥» là chưa từng chạm hạn mức nên mới biết cận dưới).")
             sub = label(f"Tổng {total} · chờ {waiting} · lỗi {failed}", "muted", wrap=False)
             runs_cell = QWidget()
             rl = QVBoxLayout(runs_cell)
@@ -824,8 +828,19 @@ class AccountsPage(Page):
             rl.setSpacing(0)
             rl.addWidget(runs)
             rl.addWidget(sub)
+            if dl:
+                kind = {"ok": "ok", "fail": "danger", "flaky": "warn"}.get(dl.get("status"), "muted")
+                dl_lbl = Pill(f"Tải: {dl.get('label')}" + (f" {dl.get('ok')}/{dl.get('total')}" if dl.get("total") else ""), kind)
+                dl_lbl.setToolTip("Kiểm tra trên máy, không tốn lượt: 10 lượt gần nhất (48 giờ) — video báo xong phải có tệp thật; "
+                                  "hai lượt gần nhất đều hỏng là Không tải được." + (f"\nLỗi gần nhất: {dl['reason']}" if dl.get("reason") else ""))
+                rl.addWidget(dl_lbl)
             proxy_text = str(a.get("proxy_label") or "Mặc định")
             q_text, q_tip = quota_text(a)
+            from runner.muse_capacity import capacity_text
+            c_text = capacity_text(cap)
+            if c_text:
+                q_tip = f"Theo dữ liệu chạy thật: {c_text} (độ tin cậy: {cap.get('confidence')})\n" + q_tip
+                q_text = f"{c_text}\nMuse báo: {q_text}"
             q_label = label(q_text, "muted", wrap=True)
             q_label.setToolTip(q_tip)
             rows.append([_cell(check), str(n), a.get("email", ""), runs_cell, q_label, proxy_text, _cell(pill),
