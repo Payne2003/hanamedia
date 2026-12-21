@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout,
-                               QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget)
+                               QLineEdit, QPlainTextEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from .. import icons
 from ..api import run_async
@@ -142,9 +142,10 @@ def recent_text(a):
 PROXY_MODES_UI = [
     ("default", "Mặc định (dùng proxy chung của Muse / mạng máy)"),
     ("direct", "Trực tiếp (không dùng proxy)"),
-    ("pool", "Tự động xoay từ danh sách Proxy (Proxy Pool)"),
     ("profile", "Chọn từ Proxy của tôi / Proxy đã mua"),
     ("custom", "Nhập proxy riêng cho tài khoản này"),
+    ("standby", "Chờ lượt (Chạy theo lượt tự giao proxy khi tới lượt)"),
+    ("briefing", "Đang huấn luyện kịch bản (Chạy theo lượt)"),
 ]
 
 
@@ -187,6 +188,8 @@ class AccountDialog(QDialog):
         for v, t in PROXY_MODES_UI:
             self.proxy_mode.addItem(t, v)
         cur_mode = a.get("proxy_mode") or "default"
+        if cur_mode == "pool":  # chế độ Tự xoay cũ: đã bỏ, vẫn hiện để không tự đổi khi bấm Lưu
+            self.proxy_mode.addItem("Tự xoay Pool (đã bỏ — nên chuyển sang Chạy theo lượt)", "pool")
         self.proxy_mode.setCurrentIndex(max(0, self.proxy_mode.findData(cur_mode)))
         self.proxy_profile = QComboBox()
         self._populate_profiles(getattr(page, "proxy_profiles", None) or [], a.get("proxy_profile_id") or "")
@@ -381,18 +384,18 @@ class TrainingDialog(QDialog):
 
 class BulkProxyDialog(QDialog):
     """Quản lý & nhập Proxy hàng loạt (Proxy Pool): dán nhiều dòng proxy, kiểm tra sống/chết song song,
-    xóa proxy chết và chia 1-1 hoặc bật Tự xoay Pool cho toàn bộ tài khoản Muse trong 1 cú bấm."""
+    xóa proxy chết và chia 1-1 hoặc bật Chạy theo lượt (N proxy = N tài khoản chạy cùng lúc)."""
 
     def __init__(self, page):
         super().__init__(page)
         self.page = page
         self.items = []
-        self.setWindowTitle("Proxy hàng loạt & Proxy Pool")
+        self.setWindowTitle("Proxy hàng loạt & Chạy theo lượt")
         self.setMinimumSize(720, 620)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
         lay.setSpacing(10)
-        lay.addWidget(label("Proxy hàng loạt & Tự xoay Pool", "h2", wrap=False))
+        lay.addWidget(label("Proxy hàng loạt & Chạy theo lượt", "h2", wrap=False))
         lay.addWidget(note(
             "Dán nhiều dòng proxy để nhập một lần (mỗi dòng 1 proxy: <b>IP:port:user:pass</b>, <b>IP:port</b>, "
             "<b>http://host:port</b>, <b>socks5://host:port</b> hoặc <b>Tên | IP:port:user:pass</b>). "
@@ -433,7 +436,7 @@ class BulkProxyDialog(QDialog):
         lay.addWidget(self.only_default)
         lay.addWidget(row(
             button("Chia 1-1 cho tài khoản", primary=True, icon="users", slot=lambda: self.assign_bulk("profile")),
-            button("Đặt sang Tự xoay Pool", icon="sparkles", slot=lambda: self.assign_bulk("pool")),
+            button("Chạy theo lượt bằng các proxy này", icon="sparkles", slot=self.open_rotation),
             button("Về Mặc định", icon="refresh", slot=lambda: self.assign_bulk("default")),
             None, button("Đóng", slot=self.accept), stretch_end=False,
         ))
@@ -624,11 +627,14 @@ class BulkProxyDialog(QDialog):
             )
         self.page.post("/api/proxies/delete-all", {}, done=done, refresh=False)
 
+    def open_rotation(self):
+        RotationDialog(self.page, getattr(self.page, "rotation", None),
+                       [i for i in self.items if i.get("status") != "expired"]).exec()
+
     def assign_bulk(self, mode):
         only_def = self.only_default.isChecked()
         label_map = {
             "profile": "chia 1-1 proxy từ danh sách",
-            "pool": "chuyển sang Tự xoay Proxy Pool",
             "default": "đặt về Mặc định",
         }
         if not confirm(self, f"Áp dụng {label_map.get(mode, mode)} cho các tài khoản Muse đang rảnh?"):
@@ -645,6 +651,117 @@ class BulkProxyDialog(QDialog):
             self.page.toast(msg + ".")
 
         self.page.post("/api/proxies/assign-accounts", {"mode": mode, "only_default": only_def}, done=done)
+
+
+def turn_text(a, rotation):
+    """Cột PROXY / IP khi Chạy theo lượt: «▶ Đang chạy lượt · proxy» hoặc «Chờ lượt #3»."""
+    label_ = str(a.get("proxy_label") or "Mặc định")
+    if not (rotation or {}).get("on") or not a.get("enabled"):
+        return label_
+    if a.get("proxy_mode") == "briefing":
+        return f"⏳ {label_} (chưa nhận prompt)"
+    if a.get("proxy_mode") != "standby":
+        return f"▶ Đang chạy lượt · {label_}"
+    queue = rotation.get("queue") or []
+    if a.get("id") in queue:
+        return f"Chờ lượt #{queue.index(a['id']) + 1}"
+    return "Chờ lượt (hết hạn mức / cần đăng nhập)"
+
+
+def rotation_text(rotation, accounts):
+    """Dòng tóm tắt trên bảng: lượt đang chạy, hàng chờ, đã hết hạn mức, số video 7 ngày của cả nhóm."""
+    week = sum(int((a.get("capacity") or {}).get("week_done") or 0) for a in accounts)
+    caps = [(a.get("capacity") or {}) for a in accounts if a.get("enabled")]
+    learned = [c["per_week"] for c in caps if c.get("week_exact")]
+    tail = f" · 7 ngày qua cả nhóm tạo <b>{week}</b> video"
+    if learned:
+        tail += f" · mỗi tài khoản ~<b>{round(sum(learned) / len(learned))}</b> video/tuần (học từ lần chạm hạn mức)"
+    if not (rotation or {}).get("on"):
+        return ("<b>Chạy theo lượt: TẮT</b> — mọi tài khoản bật đều chạy cùng lúc. Bấm «Chạy theo lượt» để chỉ cho chạy "
+                "5 tài khoản (hoặc số proxy bạn có), hết hạn mức thì tự đổi sang tài khoản kế tiếp." + tail)
+    proxies = len(rotation.get("proxies") or [])
+    return (f"<b>Chạy theo lượt: BẬT</b> — {rotation.get('slots')} lượt"
+            + (f" (mỗi lượt giữ 1 trong {proxies} proxy)" if proxies else " (dùng proxy Mặc định)")
+            + f" · đang chạy <b>{len(rotation.get('running') or [])}</b> · chờ lượt <b>{len(rotation.get('queue') or [])}</b>"
+            + (f" · đang huấn luyện kịch bản <b>{len(rotation.get('briefing') or [])}</b>" if rotation.get("briefing") else "")
+            + f" · đã hết hạn mức <b>{len(rotation.get('spent') or [])}</b>"
+            + (" · <b>huấn luyện kịch bản: BẬT</b>" if rotation.get("brief_id") else "") + tail)
+
+
+class RotationDialog(QDialog):
+    """Bật/tắt Chạy theo lượt: chọn số tài khoản chạy cùng lúc hoặc chọn proxy (mỗi proxy = 1 lượt)."""
+
+    def __init__(self, page, rotation, proxies):
+        super().__init__(page)
+        self.page = page
+        rotation = rotation or {}
+        self.setWindowTitle("Chạy theo lượt")
+        self.setMinimumWidth(620)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        lay.addWidget(label("Chạy theo lượt — chỉ N tài khoản chạy cùng lúc", "h2", wrap=False))
+        lay.addWidget(note(
+            "Ví dụ 20 tài khoản, 5 proxy: tài khoản 1–5 chạy, mỗi cái giữ 1 proxy. Tài khoản nào Muse báo hết hạn mức thì "
+            "<b>ngay lập tức</b> nhường lượt và proxy cho tài khoản kế tiếp còn hạn mức (6, 7, …), cứ thế tới hết danh sách; "
+            "còn 1–5 tài khoản thì chỉ chừng đó cái chạy. Prompt của kịch bản đang chạy được chia lại cho tài khoản vừa vào "
+            "lượt nên kịch bản chạy liền mạch. Tài khoản hết hạn mức được mở lại thì xếp lại vào hàng chờ.",
+            "accent", "users"))
+        self.on = QCheckBox("Bật Chạy theo lượt")
+        self.on.setChecked(bool(rotation.get("on")) or not rotation)
+        lay.addWidget(self.on)
+        self.slots = QSpinBox()
+        self.slots.setRange(1, 50)
+        self.slots.setValue(int(rotation.get("slots") or 5))
+        lay.addWidget(field("Số tài khoản chạy cùng lúc (khi không chọn proxy)", self.slots))
+        lay.addWidget(label("Proxy dùng cho các lượt (tích bao nhiêu proxy = bấy nhiêu tài khoản chạy cùng lúc):", "fieldLabel"))
+        self.checks = []
+        chosen = set(rotation.get("proxies") or [])
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        for p in proxies:
+            state = (p.get("check") or {}).get("state")
+            c = QCheckBox(f"{p.get('name')} · {p.get('endpoint')}" + (" · chết" if state == "failed" else " · sống" if state == "ok" else ""))
+            c.setChecked(p.get("id") in chosen)
+            c.setProperty("pid", p.get("id"))
+            bl.addWidget(c)
+            self.checks.append(c)
+        if not proxies:
+            bl.addWidget(label("Chưa có proxy nào. Mở «Proxy hàng loạt» để nhập; không có proxy thì các lượt dùng proxy Mặc định.", "muted"))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(box)
+        scroll.setMaximumHeight(220)
+        lay.addWidget(scroll)
+        lay.addWidget(label("Huấn luyện kịch bản (mọi tài khoản vào lượt — cả tài khoản vào thay — phải học xong mới tạo video):",
+                            "fieldLabel"))
+        self.brief = QPlainTextEdit()
+        self.brief.setPlaceholderText("Bấm «Lấy từ kịch bản đang chờ» để app soạn bản huấn luyện từ kịch bản đang chạy "
+                                      "(lời dẫn + các cảnh đánh số). Để trống = không huấn luyện, vào lượt là tạo video ngay.")
+        self.brief.setFixedHeight(130)
+        lay.addWidget(self.brief)
+        lay.addWidget(row(button("Lấy từ kịch bản đang chờ", icon="sparkles", slot=self.draft),
+                          button("Xóa bản huấn luyện", icon="trash", slot=self.brief.clear), None, stretch_end=False))
+        page.post("/api/accounts/rotation/brief", {}, done=lambda r: self.brief.setPlainText(r.get("text") or ""), refresh=False)
+        lay.addWidget(row(button("Lưu và chia lượt lại", primary=True, icon="check", slot=self.save),
+                          None, button("Đóng", slot=self.reject), stretch_end=False))
+
+    def draft(self):
+        self.page.post("/api/accounts/rotation/brief", {"draft": True},
+                       done=lambda r: self.brief.setPlainText(r.get("draft") or ""), refresh=False)
+
+    def save(self):
+        pids = [c.property("pid") for c in self.checks if c.isChecked()]
+        body = {"on": self.on.isChecked(), "slots": self.slots.value(), "proxies": pids,
+                "brief": self.brief.toPlainText().strip()}
+
+        def done(r):
+            rot = r.get("rotation") or {}
+            self.page.toast(("Đã bật Chạy theo lượt: " + f"{rot.get('slots')} tài khoản chạy cùng lúc, "
+                             f"{len(rot.get('queue') or [])} tài khoản chờ lượt.") if body["on"] else "Đã tắt Chạy theo lượt.")
+            self.accept()
+        self.page.post("/api/accounts/rotation", body, done=done, refresh=True)
 
 
 class AccountsPage(Page):
@@ -678,6 +795,7 @@ class AccountsPage(Page):
         lay.addWidget(row(self.search, button("Kiểm tra tất cả", icon="refresh", slot=self.check_all),
                           button("Kiểm tra giới hạn", icon="shield", slot=self.check_limits),
                           button("Hỏi hạn mức Muse", icon="sparkles", slot=self.ask_quota),
+                          button("Chạy theo lượt", primary=True, icon="users", slot=self.open_rotation),
                           button("Proxy hàng loạt", icon="globe", slot=self.open_bulk_proxy),
                           button("Huấn luyện Muse", primary=True, icon="sparkles", slot=self.open_training), None, stretch_end=False))
 
@@ -688,6 +806,9 @@ class AccountsPage(Page):
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.table.setMinimumHeight(240)
         self.table.cellDoubleClicked.connect(self._row_double_clicked)
+        self.rot_note = note("", "accent", "users")
+        lay.addWidget(self.rot_note)
+        self.rotation = {}
         self.sel_label = label("", "muted", wrap=False)
         lay.addWidget(self.sel_label)
         lay.addWidget(self.table)
@@ -745,6 +866,8 @@ class AccountsPage(Page):
     def on_state(self, state):
         super().on_state(state)
         accounts = self.accounts = state.get("accounts") or []
+        self.rotation = state.get("rotation") or {}
+        self.rot_note.text.setText(rotation_text(self.rotation, accounts))
         count = lambda f: sum(1 for a in accounts if f(a))
         self.st_total.set(str(len(accounts)))
         self.st_ready.set(str(count(lambda a: a.get("state") == "ready" or (a.get("state") == "new" and a.get("health") == "LIVE"))))
@@ -767,7 +890,8 @@ class AccountsPage(Page):
         sig = repr([(badge_of(a), a.get("id"), a.get("state"), a.get("health"), a.get("enabled"), a.get("budget"), a.get("chat_mode"),
                      a.get("threads"), a.get("proxy_mode"), a.get("proxy_profile_id"), a.get("proxy_endpoint"), a.get("proxy_label"),
                      a.get("last_checked"), a.get("jobs_assigned"), a.get("jobs_completed"), a.get("jobs_today"), a.get("jobs_failed"),
-                     a.get("limited_until"), a.get("video_blocked"), a.get("detail"), a.get("last_error"), a.get("quota_at")) for a in shown])
+                     a.get("limited_until"), a.get("video_blocked"), a.get("detail"), a.get("last_error"), a.get("quota_at")) for a in shown]
+                   + [self.rotation.get("on"), self.rotation.get("queue")])
         if sig == self._sig:
             return
         self._sig = sig
@@ -808,7 +932,12 @@ class AccountsPage(Page):
                 primary_btn.setToolTip("Kiểm tra lại phiên Muse của tài khoản này.")
                 act_cell = row(primary_btn, detail_btn, stretch_end=False)
             else:
-                act_cell = _cell(detail_btn)
+                act_cell = None
+            turn_btn = self._turn_button(a, free)
+            if act_cell is None:
+                act_cell = row(turn_btn, detail_btn, stretch_end=False) if turn_btn else _cell(detail_btn)
+            elif turn_btn:
+                act_cell.layout().insertWidget(0, turn_btn)
             check = QCheckBox()
             check.setToolTip("Chọn tài khoản này")
             check.setChecked(a.get("id") in self._selected)
@@ -834,7 +963,7 @@ class AccountsPage(Page):
                 dl_lbl.setToolTip("Kiểm tra trên máy, không tốn lượt: 10 lượt gần nhất (48 giờ) — video báo xong phải có tệp thật; "
                                   "hai lượt gần nhất đều hỏng là Không tải được." + (f"\nLỗi gần nhất: {dl['reason']}" if dl.get("reason") else ""))
                 rl.addWidget(dl_lbl)
-            proxy_text = str(a.get("proxy_label") or "Mặc định")
+            proxy_text = turn_text(a, self.rotation)
             q_text, q_tip = quota_text(a)
             from runner.muse_capacity import capacity_text
             c_text = capacity_text(cap)
@@ -866,6 +995,38 @@ class AccountsPage(Page):
         for i in range(len(rows)):
             self.table.setRowHeight(i, 52)
         self.table.setFixedHeight(min(560, self.table.horizontalHeader().height() + 6 + 52 * len(rows)))
+
+    def _turn_button(self, a, free):
+        """Chạy theo lượt: nút làm tay — cho vào lượt ngay (lấy proxy) hoặc nhường lượt cho tài khoản kế tiếp."""
+        if not self.rotation.get("on") or not a.get("enabled") or not free:
+            return None
+        if a.get("proxy_mode") == "standby":
+            if a.get("id") not in (self.rotation.get("queue") or []):
+                return None
+            b = button("Vào lượt", icon="zap", slot=lambda _=False, a=a: self.promote(a))
+            b.setToolTip("Cho tài khoản này chạy ngay. Hết chỗ thì lấy lượt và proxy của tài khoản đang chạy bạn đã tích chọn "
+                         "(tích đúng 1 tài khoản), không chọn thì lấy của tài khoản cuối lượt.")
+        else:
+            b = button("Nhường lượt", icon="refresh", slot=lambda _=False, a=a: self.demote(a))
+            b.setToolTip("Đưa tài khoản này về hàng chờ; lượt và proxy của nó giao ngay cho tài khoản kế tiếp còn hạn mức.")
+        b.setProperty("small", True)
+        return b
+
+    def open_rotation(self):
+        RotationDialog(self, self.rotation, [p for p in self.proxy_profiles if p.get("status") != "expired"]).exec()
+
+    def promote(self, a):
+        running = set(self.rotation.get("running") or [])
+        donors = [x["id"] for x in self.selected_accounts() if x["id"] in running]
+        body = {"id": a["id"]}
+        if len(donors) == 1:
+            body["from_id"] = donors[0]
+        self.post("/api/accounts/rotation/promote", body,
+                  ok_message=f"{a.get('email')} đã vào lượt chạy" + (" (lấy proxy của tài khoản đã chọn)." if "from_id" in body else "."))
+
+    def demote(self, a):
+        self.post("/api/accounts/rotation/demote", {"id": a["id"]},
+                  ok_message=f"{a.get('email')} đã nhường lượt; tài khoản kế tiếp nhận proxy.")
 
     def _toggle_selected(self, account_id, on):
         (self._selected.add if on else self._selected.discard)(account_id)

@@ -206,7 +206,7 @@ def build_autopilot_prompt(spec: dict[str, Any]) -> str:
         "",
         "Hãy lần lượt thực hiện bằng các công cụ MCP của `hanamedia`:",
         "1. Gọi `get_app_status` và `get_niche_guide` (niche_id=`" + niche + "`) để kiểm tra tài khoản Muse, Proxy Pool và quy trình chuẩn.",
-        "   - Nếu phát hiện tài khoản Muse chưa bật Tự xoay Pool mà đã có danh sách proxy sống, gợi ý hoặc gọi `manage_proxies` (`action='assign_pool'`).",
+        "   - Nếu có danh sách proxy sống mà chưa bật Chạy theo lượt, gợi ý người dùng bật «Chạy theo lượt» ở trang Tài khoản Muse (mỗi lượt 1 proxy, hết hạn mức tự chuyển proxy).",
         "   - Nếu không có tài khoản Muse nào ở trạng thái sẵn sàng (cần đăng nhập OTP), báo rõ email cần đăng nhập để người dùng tự nhập OTP trong Chrome.",
         "2. Gọi `list_characters` và `search_prompt_memory` để giữ đồng nhất phong cách & nhân vật. Phân tích diễn biến từng hồi của video nguồn, viết kịch bản mới theo ý tưởng người dùng và bộ prompt tiếng Anh chuẩn từng cảnh (khớp nhịp cắt video nguồn, không dùng nhãn 'SCENE N |').",
         "3. Gọi `validate_prompts` để kiểm tra toàn bộ prompt trước khi gửi sang Tạo video hàng loạt.",

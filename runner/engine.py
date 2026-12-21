@@ -43,6 +43,7 @@ class Engine:
 
     def __init__(self, store, data):
         self.store, self.data = store, Path(data)
+        store.on_rotate = self._on_rotate  # Chạy theo lượt: tài khoản vừa nhận proxy → đóng Chrome cũ để mở bằng proxy mới
         self.muse_proxy = store.setting("muse_proxy", "")
         self.muse_proxy_endpoint = self.muse_proxy
         self.muse_proxy_bridge = None
@@ -182,6 +183,8 @@ class Engine:
             account_id = str(account_or_id)
             account = self.store.account(account_id)
         mode = (account.get("proxy_mode") or "default").strip()
+        if mode == "briefing":  # Chạy theo lượt: đang huấn luyện kịch bản bằng proxy của lượt
+            mode = "profile" if (account.get("proxy_profile_id") or "").strip() else "default"
         if mode == "direct":
             self._close_account_proxy_bridge(account_id)
             return ""
@@ -261,6 +264,12 @@ class Engine:
                 pass
         self.reset_account_browser(account_id, clear_pool_history=False)
         return bool(old_pid)
+
+    def _on_rotate(self, account_ids):
+        for account_id in account_ids:
+            threading.Thread(target=self.reset_account_browser, args=(account_id,), daemon=True).start()
+        if hasattr(self, "changed"):
+            self.changed.set()
 
     def reset_account_browser(self, account_id, clear_pool_history=True):
         """Đóng Chrome đang giữ và cầu nối proxy cũ của tài khoản (khi đổi proxy) để lần mở sau dùng ngay proxy mới."""
