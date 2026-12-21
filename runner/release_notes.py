@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-21-chay-theo-luot-huan-luyen"
+LATEST_RELEASE_ID = "2026-12-21-tai-video-chuot-phai"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,20 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "ĐỌC KỸ: Tải video Muse quay về đúng cách bản đầu — chuột phải → Tải xuống, chờ file về, bỏ tải từ link",
+            "summary": "Bản trước tải bằng «công nghệ mới» (tải thẳng từ link) và cứ 10 giây chưa xong lại tải lại trang rồi bấm lại — tải lại trang làm Chrome HỦY file đang tải dở nên video chờ mãi. Bản này làm đúng như bản đầu: đợi video phát được, chuột phải vào video → «Tải xuống» (không có thì ··· → «Lưu»), bấm MỘT lần rồi kiên nhẫn chờ file về tối đa 10 phút, không tải lại trang giữa chừng. Đã BỎ HẲN tải thẳng từ link. Đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Cài bản mới và mở app. Không cần chỉnh gì: tool chỉ còn một cách tải là chuột phải vào video → Tải xuống, giống hệt bạn tự làm.",
+                "BƯỚC 2 — Kiểm tra thư mục lưu video (trang Tạo video hàng loạt) còn chỗ trống và không bị phần mềm diệt virus chặn — Chrome tải file vào đó.",
+                "BƯỚC 3 — Chạy kịch bản. Nhật ký mỗi video sẽ ghi lần lượt: «Đã có video; chuột phải vào video → Tải xuống» → «Đã chuột phải vào video → bấm Tải xuống» → «Đã bấm Lưu; đang tải MP4…». Video nặng / mạng chậm có thể mất vài phút: CỨ ĐỂ tool chờ, đừng bấm vào cửa sổ Chrome của tool.",
+                "BƯỚC 4 — Nếu sau 10 phút file vẫn chưa về, tool tự mở lại trang và chuột phải → Tải xuống thêm một lần nữa. Vẫn không được thì thẻ tác vụ báo lỗi: bấm «⇩ Lấy video» (không gửi lại prompt, không tốn lượt).",
+                "BƯỚC 5 — Nhiều video liền không về: mở «Tài khoản Muse» xem nhãn «Tải: …». Đỏ «Không tải được» thì đăng nhập lại tài khoản đó hoặc đổi proxy (proxy chậm làm Chrome tải rất lâu).",
+            ],
+            "action_page": "studio",
+            "action_label": "Mở Tạo video hàng loạt",
+        },
         {
             "badge": "Mới",
             "title": "ĐỌC KỸ: Chạy theo lượt — chỉ 5 tài khoản chạy, hết hạn mức thì proxy tự chuyển sang tài khoản kế tiếp",

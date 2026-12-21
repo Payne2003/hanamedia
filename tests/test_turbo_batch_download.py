@@ -192,67 +192,6 @@ class TurboBatchDownloadUnitTests(unittest.TestCase):
         self.assertEqual(drv_turns.visited, [])
         self.assertEqual(drv_turns.new_chat_clicks, 1)
 
-    def test_direct_https_video_fetch_fallback_when_menu_missing(self):
-        b = MuseBrowser.__new__(MuseBrowser)
-        b.phase = lambda _msg: None
-        b.downloads = self.root / "dl_direct"
-        b.downloads.mkdir(parents=True, exist_ok=True)
-        b.router = None
-        mp4_bytes = self.sample_mp4.read_bytes()
-
-        class FakeCard:
-            tag_name = "video"
-
-            def get_attribute(self, name):
-                if name == "currentSrc":
-                    return "https://cdn.muse.ai/videos/clip_fast.mp4?token=xyz"
-                return ""
-
-            def find_elements(self, *_args):
-                return []
-
-            def find_element(self, *_args):
-                raise LookupError("no parent menu")
-
-        class FakeDriver:
-            engine_id = "playwright"
-
-            def __init__(self):
-                self.fetched_urls: list[str] = []
-
-            def execute_cdp_cmd(self, *_args, **_kwargs):
-                return {}
-
-            def execute_script(self, script: str, *_args):
-                if "hasMenu" in script:
-                    return {
-                        "hasMenu": False,
-                        "videoSrc": "https://cdn.muse.ai/videos/clip_fast.mp4?token=xyz",
-                        "durationOk": False,
-                    }
-                if "c.querySelector" in script:
-                    return "https://cdn.muse.ai/videos/clip_fast.mp4?token=xyz"
-                return None
-
-            def fetch_url_to_file(self, url: str, dest: Path, **_kwargs) -> bool:
-                if not str(url).startswith("https://"):
-                    return False
-                self.fetched_urls.append(url)
-                Path(dest).write_bytes(mp4_bytes)
-                return True
-
-        b.driver = FakeDriver()
-        # Non-https URLs must always be ignored by _try_direct_video_fetch
-        self.assertIsNone(b._try_direct_video_fetch("http://insecure.example/video.mp4"))
-        self.assertIsNone(b._try_direct_video_fetch("blob:https://muse.ai/1234"))
-
-        started = time.monotonic()
-        out = b.download_card(FakeCard(), set(), automatic=True)
-        elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 1.0)
-        self.assertTrue(valid_mp4(out))
-        self.assertEqual(len(b.driver.fetched_urls), 1)
-
     def test_engine_supervise_burst_dispatches_multiple_accounts_simultaneously(self):
         store = Store(self.root / "burst.sqlite3")
         for idx in range(3):
@@ -571,21 +510,8 @@ class TurboPlaywrightBrowserDownloadTests(unittest.TestCase):
             self.assertTrue(browser.driver.wait_for_page_push(timeout_s=3.0))
             self.assertLess(time.monotonic() - t_mut, 0.6)
 
-            # End-to-end fallback generate() via GraphQL MP4 interception + MutationObserver wakeup when ··· menu is absent
-            submitted_marks: list[int] = []
-            t_gen = time.monotonic()
-            out_video = browser.generate(
-                "Golden eagle soaring over dramatic misty canyon at sunrise. Aspect ratio 16:9, duration 8 seconds.",
-                "job_push_1",
-                lambda: submitted_marks.append(1),
-                automatic=True,
-                timeout=10,
-            )
-            gen_elapsed = time.monotonic() - t_gen
-            self.assertEqual(submitted_marks, [1])
-            self.assertLess(gen_elapsed, 3.0, f"Expected fast fallback generate+download, took {gen_elapsed:.2f}s")
-            self.assertTrue(valid_mp4(out_video))
-            self.assertEqual(out_video.read_bytes(), mp4_hd, "Should prioritize HD stream URL from GraphQL response")
+            # Đã bỏ tải 0-click thẳng từ link: không có nút tải (chuột phải / ···) thì tool KHÔNG tự tải từ link nữa,
+            # mà báo để mở lại trang / bấm ⇩ Lấy video (tải như người dùng tự làm).
         finally:
             browser.close()
             httpd.shutdown()
@@ -740,7 +666,8 @@ class DownloadRetryAndReloadTests(unittest.TestCase):
     def test_defaults_use_10s_retry_and_reload_until_downloaded(self):
         from runner.muse import MuseFailure
 
-        self.assertEqual(MuseBrowser.DOWNLOAD_RETRY_WAIT, 10.0)
+        self.assertEqual(MuseBrowser.DOWNLOAD_RETRY_WAIT, 600.0)   # như bản đầu: bấm 1 lần, chờ file tới 10 phút
+        self.assertEqual(MuseBrowser.DOWNLOAD_MAX_CYCLES, 2)
         self.assertEqual(Engine.chase_wait, 10)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -796,3 +723,14 @@ class DownloadRetryAndReloadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RightClickOnlyTests(unittest.TestCase):
+    """Như bản đầu: chỉ tải bằng chuột phải → Tải xuống (hoặc ··· → Lưu); đã bỏ tải thẳng từ link."""
+
+    def test_download_never_uses_direct_link(self):
+        import inspect
+        src = inspect.getsource(MuseBrowser._download_card_once)
+        self.assertNotIn("_run_smart_direct_download", src)
+        self.assertNotIn("_try_direct_video_fetch", src)
+        self.assertIn("_find_download_via_right_click", src)
