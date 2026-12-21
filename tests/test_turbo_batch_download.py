@@ -510,21 +510,8 @@ class TurboPlaywrightBrowserDownloadTests(unittest.TestCase):
             self.assertTrue(browser.driver.wait_for_page_push(timeout_s=3.0))
             self.assertLess(time.monotonic() - t_mut, 0.6)
 
-            # End-to-end fallback generate() via GraphQL MP4 interception + MutationObserver wakeup when ··· menu is absent
-            submitted_marks: list[int] = []
-            t_gen = time.monotonic()
-            out_video = browser.generate(
-                "Golden eagle soaring over dramatic misty canyon at sunrise. Aspect ratio 16:9, duration 8 seconds.",
-                "job_push_1",
-                lambda: submitted_marks.append(1),
-                automatic=True,
-                timeout=10,
-            )
-            gen_elapsed = time.monotonic() - t_gen
-            self.assertEqual(submitted_marks, [1])
-            self.assertLess(gen_elapsed, 3.0, f"Expected fast fallback generate+download, took {gen_elapsed:.2f}s")
-            self.assertTrue(valid_mp4(out_video))
-            self.assertEqual(out_video.read_bytes(), mp4_hd, "Should prioritize HD stream URL from GraphQL response")
+            # Đã bỏ tải 0-click thẳng từ link: không có nút tải (chuột phải / ···) thì tool KHÔNG tự tải từ link nữa,
+            # mà báo để mở lại trang / bấm ⇩ Lấy video (tải như người dùng tự làm).
         finally:
             browser.close()
             httpd.shutdown()

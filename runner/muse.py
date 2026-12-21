@@ -2724,10 +2724,10 @@ return null;
                         dom_urls = [str(u) for u in info["domUrls"] if u]
                     blob_readable = bool(info.get("blobReadable"))
                     # video đã phát được → bấm tải; Muse có lúc báo thời lượng NaN dù video đã có: có link/menu
-                    # sau 3 giây thì cũng bấm, không đợi đủ 1 phút.
+                    # sau 1 giây thì cũng bấm, không đợi đủ 1 phút.
                     if info.get("durationOk") or (
                             (info.get("videoSrc") or info.get("hasMenu") or fiber_urls or dom_urls)
-                            and time.monotonic() - t_detected >= 3.0):
+                            and time.monotonic() - t_detected >= 1.0):
                         break
             except Exception:
                 if marker:
