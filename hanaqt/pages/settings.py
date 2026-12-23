@@ -278,16 +278,29 @@ class SettingsPage(Page):
         bl.addStretch(1)
         grid.addWidget(box, 3, 1)
 
-        # ---- Muse API (Meta Model API) ----
+        # ---- Muse API (KVAPI hoặc Meta Model API) ----
         self.muse_api = {}
         self.mapi_pill = Pill("", "muted")
-        box, bl = section("Muse API (Meta Model API)", self.mapi_pill)
-        bl.addWidget(label("Tạo video Muse Video 2 và ảnh Muse Image 2 bằng khóa API chính thức của Meta: không mở Chrome, "
-                           "không cần tài khoản Muse, chạy song song được. Trả phí theo Meta (khoảng $0,08 mỗi giây video, "
-                           "khoảng $0,01 mỗi ảnh) — tiền trừ vào tài khoản Meta Model API của bạn.", "muted"))
-        self.mapi_key = secret_input("Dán khóa Muse API (MODEL_API_KEY) lấy ở trang Meta Model API")
+        box, bl = section("Muse API (KVAPI / Meta)", self.mapi_pill)
+        bl.addWidget(label("Tạo video và ảnh Muse bằng khóa API: không mở Chrome, không cần tài khoản Muse, chạy song song được. "
+                           "KVAPI: mua lượt (muse-1: video 10 giây = 1 lượt, ảnh 0,5 lượt; muse-2: video 4–30 giây, "
+                           "0,2 lượt mỗi giây, ảnh 1 lượt; việc lỗi được hoàn lượt). Meta Model API: trả tiền theo Meta.",
+                           "muted"))
+        self.mapi_provider = Segmented([("kvapi", "KVAPI"), ("meta", "Meta Model API")], "kvapi")
+        self.mapi_provider.changed.connect(self.set_mapi_provider)
+        bl.addWidget(field("Nhà cung cấp API", self.mapi_provider))
+        self.mapi_key = secret_input("Dán API key (KVAPI hoặc Meta Model API)")
         bl.addWidget(field("Khóa API", self.mapi_key))
-        self.mapi_method = Segmented([("browser", "Chạy bằng tài khoản Muse (Chrome)"), ("api", "Chạy bằng Muse API")],
+        self.mapi_model = QComboBox()
+        self.mapi_model.addItem("muse-2 — video 4–30 giây theo prompt (0,2 lượt / giây, ảnh 1 lượt)", "muse-2")
+        self.mapi_model.addItem("muse-1 — chỉ video 10 giây, rẻ hơn (1 lượt, ảnh 0,5 lượt)", "muse-1")
+        self.mapi_model_field = field("Model KVAPI", self.mapi_model)
+        bl.addWidget(self.mapi_model_field)
+        self.mapi_base = QLineEdit()
+        self.mapi_base.setPlaceholderText("https://muse.careflow-demo.online")
+        self.mapi_base_field = field("Địa chỉ KVAPI (để trống = mặc định)", self.mapi_base)
+        bl.addWidget(self.mapi_base_field)
+        self.mapi_method = Segmented([("browser", "Chạy bằng tài khoản Muse (Chrome)"), ("api", "Chạy bằng API")],
                                      "browser")
         self.mapi_method.changed.connect(self.set_mapi_method)
         bl.addWidget(field("Cách tạo video & ảnh tham chiếu", self.mapi_method))
@@ -297,8 +310,8 @@ class SettingsPage(Page):
         self.mapi_threads.setSuffix(" video cùng lúc")
         bl.addWidget(field("Gửi cùng lúc (chỉ khi chạy bằng API)", self.mapi_threads))
         self.mapi_remove = button("Xóa khóa", danger=True, slot=self.remove_mapi)
-        bl.addWidget(row(button("Lưu khóa & số luồng", primary=True, icon="check", slot=self.save_mapi),
-                         button("Kiểm tra khóa (miễn phí)", icon="refresh", slot=self.test_mapi), self.mapi_remove))
+        bl.addWidget(row(button("Lưu khóa & cài đặt", primary=True, icon="check", slot=self.save_mapi),
+                         button("Kiểm tra khóa & số lượt (miễn phí)", icon="refresh", slot=self.test_mapi), self.mapi_remove))
         self.mapi_status = label("", "small")
         bl.addWidget(self.mapi_status)
         bl.addStretch(1)
@@ -410,6 +423,17 @@ class SettingsPage(Page):
         self.mapi_method.blockSignals(False)
         if not self.mapi_threads.hasFocus():
             self.mapi_threads.setValue(int(d.get("threads") or 2))
+        provider = d.get("provider") or "kvapi"
+        self.mapi_provider.blockSignals(True)
+        self.mapi_provider.set_current(provider)
+        self.mapi_provider.blockSignals(False)
+        kv = provider == "kvapi"
+        self.mapi_model_field.setVisible(kv)
+        self.mapi_base_field.setVisible(kv)
+        self.mapi_model.setCurrentIndex(max(0, self.mapi_model.findData(d.get("model") or "muse-2")))
+        if not self.mapi_base.hasFocus():
+            base = d.get("base") or ""
+            self.mapi_base.setText("" if base == d.get("default_base") else base)
         checked = d.get("checked") or {}
         self.mapi_remove.setVisible(bool(d.get("configured")) and d.get("source") != "environment")
         if not d.get("configured"):
@@ -422,7 +446,13 @@ class SettingsPage(Page):
         if d.get("configured"):
             lines.append("Đã lưu khóa (mã hóa trên máy)" if d.get("source") == "local" else "Đang dùng khóa từ biến môi trường")
             if checked.get("ok"):
-                lines.append("Kiểm tra khóa: dùng được")
+                bal = checked.get("balance") or {}
+                left = [f"{name} {bal[k]}" for k, name in (("remaining_videos", "video muse-1"),
+                                                            ("remaining_videos_muse2", "video muse-2"),
+                                                            ("remaining_images", "ảnh muse-1"),
+                                                            ("remaining_images_muse2", "ảnh muse-2")) if bal.get(k) is not None]
+                lines.append("Kiểm tra khóa: dùng được" + (" · còn " + ", ".join(left) if left else "")
+                             + (f" · gói {bal['tier_name']}" if bal.get("tier_name") else ""))
             elif checked.get("error"):
                 lines.append("Kiểm tra khóa lỗi: " + str(checked["error"]))
             else:
@@ -430,14 +460,23 @@ class SettingsPage(Page):
         else:
             lines.append("Chưa có khóa: tool vẫn chạy bằng tài khoản Muse như cũ.")
         if method == "api":
-            lines.append(f"Video: {d.get('video_model')} · Ảnh tham chiếu: {d.get('image_model')}")
+            lines.append(f"KVAPI · model {d.get('model')}" if kv else
+                         f"Meta · video {d.get('video_model')} · ảnh {d.get('image_model')}")
         self.mapi_status.setText(" · ".join(lines))
 
     def load_mapi(self):
         run_async(lambda: self.api.get("/api/muse-api"), self._got_mapi, lambda _e: None)
 
+    def set_mapi_provider(self, provider):
+        self.call(lambda: self.api.post("/api/muse-api", {"provider": provider}), self._got_mapi,
+                  "Đã chọn KVAPI." if provider == "kvapi" else "Đã chọn Meta Model API.", refresh=False,
+                  on_error=lambda e: (self.toast(e, True), self.load_mapi()))
+
     def save_mapi(self):
-        body = {"threads": self.mapi_threads.value()}
+        body = {"threads": self.mapi_threads.value(), "provider": self.mapi_provider.current()}
+        if body["provider"] == "kvapi":
+            body["model"] = self.mapi_model.currentData()
+            body["base"] = self.mapi_base.text().strip()
         key = self.mapi_key.text().strip()
         if key:
             body["key"] = key
@@ -455,8 +494,10 @@ class SettingsPage(Page):
     def set_mapi_method(self, method):
         if method == (self.muse_api.get("method") or "browser"):
             return
-        if method == "api" and not confirm(self, "Chạy bằng Muse API: mỗi video và ảnh tham chiếu bị TRỪ TIỀN thật vào tài khoản "
-                                                 "Meta Model API của bạn (khoảng $0,08 mỗi giây video, ví dụ video 10 giây ≈ $0,80). "
+        cost = ("TRỪ LƯỢT KVAPI (muse-2: 0,2 lượt mỗi giây video, ví dụ video 10 giây = 2 lượt; muse-1: 1 lượt / video 10 giây; "
+                "việc lỗi được hoàn lượt)" if (self.muse_api.get("provider") or "kvapi") == "kvapi" else
+                "TRỪ TIỀN thật vào tài khoản Meta Model API (khoảng $0,08 mỗi giây video, ví dụ video 10 giây ≈ $0,80)")
+        if method == "api" and not confirm(self, f"Chạy bằng API: mỗi video và ảnh tham chiếu bị {cost}. "
                                                  "Tài khoản Muse / Chrome sẽ không dùng cho tới khi chuyển lại. Tiếp tục?",
                                            "Chạy bằng Muse API"):
             self.mapi_method.set_current("browser")
