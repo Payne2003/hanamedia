@@ -111,15 +111,20 @@ def loads(value, default=None):
     return default if result is None else result
 
 
-SHEET = ("Create one character reference image: ONE single animal shown from several angles in the same image (full body "
-         "front, 3/4 view, side, back and face close-up), every angle is the same individual (same fur color, pattern, size, "
-         "age), plain light gray background, realistic like a BBC photo. No text.")
+# Theo hướng dẫn chính thức của Meta cho Muse Video 2 / Muse Image 2 (dev.meta.ai/docs/muse-video, meta-model-cookbook):
+# ảnh tham chiếu tốt là SHEET NHÂN VẬT nhiều góc, ẢNH BỐI CẢNH và KHUNG HÌNH ĐẦU TIÊN; mỗi ảnh gọi tên @Image1, @Image2…
+# theo đúng thứ tự đính kèm và nói rõ ảnh đó dùng để làm gì. Ảnh lưới nhiều khung không nằm trong các loại đó.
+SHEET = ("Character sheet of ONE single animal, photographed like a BBC wildlife studio shot. Show the same individual "
+         "several times side by side on one sheet, evenly spaced, at the same scale and in the same soft, even light: "
+         "a full-body front view, a full-body 3/4 view, a full-body side view in profile facing left, a full-body back view "
+         "and a close-up of the face. Every view is the same individual with the same fur or feather color, markings, "
+         "size and age. Plain light gray seamless background. No text or labels.")
 
 
 def character_prompt(row):
-    """Prompt ảnh Master: MỘT ảnh sheet nhiều góc (trước, 3/4, nghiêng, sau, cận mặt) của cùng một cá thể."""
+    """Prompt ảnh Master: MỘT sheet nhiều góc (trước, 3/4, nghiêng, sau, cận mặt) của cùng một cá thể, cùng tỉ lệ, cùng ánh sáng."""
     subject = text(row["image_prompt"]) or f"{row['name']}: {text(row['description']) or row['name']}"
-    return f"{SHEET} Subject: {subject}"
+    return f"{SHEET} The animal: {subject}"
 
 
 def _scene_action(scene):
@@ -127,47 +132,76 @@ def _scene_action(scene):
 
 
 def panel_count(scene):
-    """Số khung hành động trong ảnh cảnh: prompt có tình tiết «1 là … 2 là …» → đúng số tình tiết (2–4); không có thì cảnh
-    ngắn (≤ 4 giây) 2 khung, còn lại 4 khung (lưới 2×2)."""
-    try:
-        steps = simple_prompt.beats(_scene_action(scene))
-    except (IndexError, KeyError, TypeError):
-        steps = []
-    if steps:
-        return len(steps)
-    try:
-        duration = float(scene["duration"] or 0)
-    except (TypeError, ValueError, IndexError, KeyError):
-        duration = 0
-    return 2 if 0 < duration <= 4 else 4
-
-
-LAYOUTS = {2: "2 panels side by side", 3: "3 panels side by side", 4: "a 2x2 grid of 4 panels"}
+    """Ảnh cảnh giờ là MỘT khung hình mở đầu (không còn lưới nhiều khung): luôn 1."""
+    return 1
 
 
 def scene_prompt(scene, characters):
-    """Prompt ảnh tham chiếu cảnh (tiếng Anh) theo KIỂU ĐƠN GIẢN: MỘT ảnh gộp các tình tiết «1. … 2. …» của cảnh,
-    trung cảnh, chân thực như BBC, màu tự nhiên."""
+    """Prompt ảnh tham chiếu cảnh (tiếng Anh): KHUNG HÌNH ĐẦU TIÊN của clip — một ảnh duy nhất, đúng bối cảnh, ánh sáng, vị trí
+    nhân vật lúc clip bắt đầu. Video sau đó «mở ra từ @Image1» nên giống ảnh này nhất."""
     action = _scene_action(scene)
     steps = simple_prompt.beats(action)
-    panels = len(steps) if steps else panel_count(scene)
-    lines = [f"Create one single reference image for this scene, combining {panels} beats in the same image "
-             f"({LAYOUTS.get(panels, f'{panels} panels')}, read left to right, top to bottom), medium shot, realistic like BBC, "
-             "natural colors with no color cast, softly blurred background, every panel in the same setting and light."]
-    if steps:
-        start = simple_prompt.intro(action)
-        lines.append(((start.rstrip(". ") + ". ") if start else "")
-                     + " ".join(f"{n}. {step.rstrip('. ')}." for n, step in enumerate(steps, 1)))
-    else:
-        lines.append(f"Split the scene into {panels} consecutive beats in time order, one beat per panel: " + action)
+    start = simple_prompt.intro(action) if steps else action
+    first = steps[0].rstrip(". ") if steps else ""
+    lines = ["Create the opening frame of a video clip: one single full-frame photograph showing one moment. "
+             "Realistic like a BBC wildlife documentary, natural colors with no color cast, medium shot, the whole setting "
+             "clearly visible."]
+    if start:
+        lines.append("The scene: " + start.rstrip(". ") + ".")
+    if first:
+        lines.append("The moment shown is the very start of the clip, just before this happens: " + first + ".")
     if characters:
-        names = "; ".join(f"attached image {n} = {c['code']} ({c['name']})" for n, c in enumerate(characters, 1))
-        lines.append("Keep the characters exactly as in the attached images (" + names + "): same species, size, age, fur color "
-                     "and pattern in every panel. Only these characters, no other animals or people.")
+        names = "; ".join(f"@Image{n} is the character sheet of {c['code']} ({c['name']})" for n, c in enumerate(characters, 1))
+        lines.append(names + ". Keep each character exactly as in its sheet: same species, size, age, fur color and markings. "
+                     "Give each character its own place in the frame. Only these characters, no other animals or people.")
     else:
         lines.append("Setting only, no animals or people unless the scene needs them.")
     lines.append("No text, no numbers, no logos.")
     return " ".join(lines)
+
+
+def video_legend(images, roles=None, characters=None):
+    """Câu tiếng Anh gắn CUỐI prompt video, theo hướng dẫn Muse Video 2: gọi tên từng ảnh đính kèm @Image1… (phân biệt hoa/thường,
+    đánh số theo thứ tự đính kèm, chỉ thẻ của ảnh thật sự gửi) và nói ảnh đó để làm gì — «The clip opens on @ImageN» cho khung
+    mở đầu, «The whole scene takes place in @ImageN» cho bối cảnh, «Tên from @ImageN» cho sheet nhân vật. Viết câu khẳng định
+    (tả điều muốn thấy), không viết câu cấm. Rỗng nếu không có ảnh."""
+    images = [t for t in (images or []) if t]
+    if not images:
+        return ""
+    roles = roles or {}
+    characters = characters or {}
+    if not roles:
+        if len(images) == 1:
+            return ("References: @Image1 is the opening frame. The clip opens on @Image1, matching its subject, setting, "
+                    "framing, light and colors, and the action continues from there. Everything shown in @Image1 keeps "
+                    "the same look, colors, markings and size for the whole clip, in the same light as @Image1.")
+        tags = ", ".join(f"@Image{n}" for n in range(1, len(images) + 1))
+        return (f"References, in the order attached: {tags}. The clip opens on @Image1, matching its setting, framing, light "
+                f"and colors. Every character, product and place keeps exactly the look it has in {tags}: the same shape, "
+                "colors, markings and size in every shot.")
+    lines, sheets, opening = [], [], ""
+    for n, token in enumerate(images, 1):
+        role = roles.get(token, "")
+        if role == "scene":
+            opening = f"@Image{n}"
+            lines.append(f"@Image{n}: the opening frame and the setting of this clip.")
+        elif role.startswith("character:"):
+            code = role.split(":", 1)[1]
+            info = characters.get(token) or {}
+            name = text(info.get("name")) or code
+            look = text(info.get("description"), 300).rstrip(". ")
+            lines.append(f"@Image{n}: character sheet of {name}" + (f", {look}" if look else "") + ".")
+            sheets.append(f"{name} from @Image{n}")
+        else:
+            lines.append(f"@Image{n}: extra reference; what it shows keeps exactly this look.")
+    out = []
+    if opening:
+        out.append(f"The clip opens on {opening}, matching its framing, light and colors, and the whole scene takes place in "
+                   f"the place shown in {opening}.")
+    if sheets:
+        out.append(("; ".join(sheets)) + ": each character keeps exactly the look of its own sheet in every shot, with the "
+                   "same species, body size, age, fur color and markings as in the sheet, each one a separate individual.")
+    return " ".join(out) + " References: " + " ".join(lines)
 
 
 class ReferenceStudio:
@@ -252,6 +286,38 @@ class ReferenceStudio:
                 reasons.append("Có ảnh đã mất khỏi thư viện")
         return {"ready": not reasons, "reason": "; ".join(reasons), "tokens": need["tokens"], "own": own,
                 "roles": need["roles"]}
+
+    def legend_for(self, job):
+        """Câu gọi tên ảnh đính kèm (@Image1…) cho prompt video của tác vụ: ảnh cảnh = khung mở đầu, Master = sheet nhân vật,
+        ảnh tự gắn = tham chiếu riêng. Lỗi đọc dữ liệu thì vẫn trả câu chung theo số ảnh (không chặn việc tạo video)."""
+        images = job.get("images") if isinstance(job, dict) else None
+        images = loads(images, []) if isinstance(images, str) else list(images or [])
+        if not images:
+            return ""
+        roles, characters = {}, {}
+        try:
+            with self.store.connect() as db:
+                row = db.execute("SELECT * FROM jobs WHERE id=?", (job.get("id"),)).fetchone()
+                tokens = loads(row["images"], []) if row else []
+                # lúc chạy jobs.images đã thành đường dẫn tệp; vai trò tra theo mã ảnh trong CSDL (cùng thứ tự đính kèm)
+                if len(tokens) == len(images):
+                    images = tokens
+                check = self.job_check(db, row) if row and images == tokens else None
+                if check:
+                    roles = {t: r for t, r in check["roles"].items() if t in images}
+                    codes = [r.split(":", 1)[1] for r in roles.values() if r.startswith("character:")]
+                    if codes:
+                        found = {c["code"]: dict(c) for c in db.execute(
+                            f"""SELECT c.code,c.name,c.description FROM characters c JOIN scenes s ON s.project_id=c.project_id
+                                WHERE s.id=? AND c.code IN ({','.join('?' * len(codes))})""", [row["scene_id"], *codes])}
+                        for token, role in roles.items():
+                            if role.startswith("character:") and role.split(":", 1)[1] in found:
+                                characters[token] = found[role.split(":", 1)[1]]
+        except Exception:
+            roles, characters = {}, {}
+        if roles:
+            roles = {t: roles.get(t, "own") for t in images}
+        return video_legend(images, roles, characters)
 
     def blocked(self, db):
         """{job_id: lý do} của prompt đang chờ thuộc dự án bật Reference Studio mà CHƯA đủ ảnh thật trong jobs.images.

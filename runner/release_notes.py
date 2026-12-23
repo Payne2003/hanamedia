@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-21-tai-video-chuot-phai"
+LATEST_RELEASE_ID = "2026-12-23-anh-tham-chieu-muse-video-2"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,22 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Nâng cấp",
+            "title": "ĐỌC KỸ: Video bám sát ảnh tham chiếu theo hướng dẫn chính thức Muse Video 2 — gọi tên @Image1, @Image2… và ảnh cảnh là khung mở đầu",
+            "summary": "Trước đây tool gửi ảnh kèm prompt nhưng KHÔNG nói ảnh nào để làm gì, nên Muse đoán và video lệch ảnh; ảnh cảnh lại là lưới 2–4 khung — loại ảnh Meta không khuyên dùng. Bản này làm đúng hướng dẫn Muse Video 2: cuối mỗi prompt có câu «References» gọi tên từng ảnh theo đúng thứ tự đính kèm (@Image1 = khung mở đầu và bối cảnh, @Image2… = sheet nhân vật «Tên from @ImageN»), clip «opens on @Image1»; ảnh cảnh mới là MỘT khung hình mở đầu (không còn lưới); sheet nhân vật có đủ trước / 3/4 / nghiêng / sau / cận mặt, cùng tỉ lệ, cùng ánh sáng. Ảnh tự gắn vào prompt (không qua Tạo hình ảnh) cũng được gọi tên: 1 ảnh thì clip mở ra đúng từ ảnh đó. Bắt buộc đọc và làm theo các bước, nhất là BƯỚC 2.",
+            "steps": [
+                "BƯỚC 1 — Cài bản mới và mở app. Không cần bật gì: mọi prompt có ảnh đính kèm sẽ tự có thêm câu «References: @Image1: … @Image2: …» ở CUỐI prompt khi gửi Muse (phần đầu prompt giữ nguyên chữ của bạn).",
+                "BƯỚC 2 — QUAN TRỌNG: ảnh cảnh đã duyệt từ bản cũ là ảnh LƯỚI nhiều khung, vẫn dùng được nhưng KÉM giống. Mở trang «Tạo hình ảnh», chọn dự án, ở từng cảnh bấm «Tạo lại» để Muse vẽ lại thành MỘT khung hình mở đầu, xem ảnh rồi duyệt. Cảnh nào quan trọng thì làm trước.",
+                "BƯỚC 3 — Kiểm tra ảnh Master (sheet nhân vật) trước: mỗi sheet phải là CÙNG một con ở nhiều góc, rõ màu lông, hoa văn, tỉ lệ. Hướng dẫn của Meta ghi rõ: ảnh có sức nặng hơn chữ — một ảnh sai sẽ kéo cả video sai. Sheet nào lệch thì «Tạo lại» trước khi tạo ảnh cảnh.",
+                "BƯỚC 4 — Ở mục «Gán ảnh vào Prompt» bấm «Gán lại ngay». Thứ tự ảnh gửi Muse luôn là: ảnh cảnh (@Image1) → các sheet nhân vật (@Image2, @Image3…) → ảnh bạn tự gắn thêm. Đừng thay đổi thứ tự bằng tay.",
+                "BƯỚC 5 — Mỗi cảnh nên khoảng 10 giây và một hành động chính (Meta: khoảng 10 giây cho chất lượng và độ bám prompt tốt nhất). Cảnh nhiều tình tiết hãy tách làm 2 cảnh. Cảnh nhiều con vật: ghi rõ con nào ở bên trái / phải / làm gì, nếu không chúng sẽ đứng thành hàng.",
+                "BƯỚC 6 — Cảnh tối / ngược sáng: Muse hay tự thêm đèn. Cách giữ đúng là ảnh cảnh (khung mở đầu) phải tối sẵn — viết rõ «at night» / «backlit» trong prompt cảnh rồi tạo lại ảnh cảnh.",
+                "BƯỚC 7 — Kết quả mỗi lần tạo có thể khác nhau. Một video chưa giống thì bấm tạo lại 1–2 lần trước khi kết luận prompt sai. Chưa kiểm chứng trên Muse thật — chạy thử 2–3 cảnh và báo lại.",
+            ],
+            "action_page": "references",
+            "action_label": "Mở Tạo hình ảnh",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "ĐỌC KỸ: Tải video Muse quay về đúng cách bản đầu — chuột phải → Tải xuống, chờ file về, bỏ tải từ link",
