@@ -577,11 +577,30 @@ class MainWindow(QMainWindow):
         self._render_license(state.get("license") or {})
         self._render_update(state)
         self._maybe_show_whats_new(state)
+        self._show_ref_notices(state.get("ref_notices") or [])
         for page in self.pages.values():
             try:
                 page.on_state(state)
             except Exception as error:  # một trang lỗi không được làm hỏng cả cửa sổ
                 print("render", page.key, error, file=sys.stderr)
+
+    def _show_ref_notices(self, notices):
+        """Kịch bản mới trong output: báo cần tạo ảnh nhân vật nào (tên file) — tool đang tự tạo, tự duyệt và tự gán."""
+        shown = self.__dict__.setdefault("_ref_notices_shown", set())
+        for n in notices:
+            if n.get("id") in shown:
+                continue
+            shown.add(n.get("id"))
+            missing = n.get("missing") or []
+            if missing:
+                names = ", ".join(missing[:6]) + (f" và {n.get('total', len(missing)) - 6} ảnh khác" if len(missing) > 6 else "")
+                text = (f"Kịch bản mới «{n.get('name')}»: cần tạo {n.get('total', len(missing))} ảnh nhân vật — {names}. "
+                        "Tool đang tự tạo, tự duyệt và tự gán vào prompt (xem ở trang Tạo hình ảnh).")
+            else:
+                text = f"Kịch bản mới «{n.get('name')}»: nhân vật đã có ảnh, tool đã tự gán vào prompt."
+            self.toast(text)
+            run_async(lambda nid=n.get("id"): self.api.post("/api/claude/notice-seen", {"id": nid}), lambda _r: None,
+                      lambda _e: None)
 
     def _maybe_show_whats_new(self, state):
         lic_state = (state.get("license") or {}).get("state")

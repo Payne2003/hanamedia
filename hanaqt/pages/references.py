@@ -300,7 +300,7 @@ class ReferencesPage(Page):
         bl.addWidget(opts)
         self.estimate = label("", "muted")
         bl.addWidget(self.estimate)
-        self.auto_new = Switch("Tự bật cho kịch bản nhập sau này")
+        self.auto_new = Switch("Kịch bản mới trong output: tự tạo ảnh nhân vật, tự duyệt và tự gán vào prompt")
         self.auto_new.clicked.connect(self.toggle_auto_new)
         bl.addWidget(self.auto_new)
         bl.addWidget(note("Mỗi ảnh tạo qua Muse / Veo 3 tốn một lượt (hoặc tín dụng Google). Tác vụ đã gửi mà chưa rõ kết quả "
@@ -1004,7 +1004,7 @@ class ReferencesPage(Page):
     def toggle_auto_new(self):
         on = self.auto_new.isChecked()
         self.call(lambda: self.api.post("/api/references/auto", {"enabled": on, "options": self.options()}),
-                  ok_message="Đã lưu: kịch bản nhập sau sẽ tự tạo & gán ảnh." if on else "Đã tắt tự tạo cho kịch bản mới.",
+                  ok_message="Đã bật: kịch bản mới trong output sẽ tự tạo ảnh nhân vật, tự duyệt và tự gán." if on else "Đã tắt: kịch bản mới chỉ được nạp, không tự tạo ảnh.",
                   refresh=False)
 
     def map_apply(self):

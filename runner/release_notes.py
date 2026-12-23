@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-23-muse-api"
+LATEST_RELEASE_ID = "2026-12-23-tu-tao-anh-nhan-vat"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,22 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Tự động",
+            "title": "ĐỌC KỸ: Có kịch bản mới là tool TỰ báo cần ảnh nhân vật nào → tự tạo → tự đặt tên → tự duyệt → tự gán vào prompt",
+            "summary": "Bạn không phải mở trang Tạo hình ảnh hay bấm gì nữa. Tool tự canh thư mục output (khoảng 20 giây một lần). Khi Claude / Codex viết xong kịch bản prompt mới, tool: (1) nạp thành dự án; (2) hiện thông báo «Kịch bản mới …: cần tạo N ảnh nhân vật — BAO_ME - Báo mẹ.png, …»; (3) tạo ảnh Master cho từng nhân vật còn thiếu (mỗi con một ảnh, theo cách viết prompt Muse Video 2: sheet nhiều góc); (4) đặt tên file theo nhân vật; (5) tự duyệt và tự gán vào đúng prompt có nhân vật đó, kèm câu «Báo mẹ from @Image1…». Kịch bản CŨ đã có trong output chỉ được nạp, không tự tạo ảnh để không tốn lượt. Đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Cài bản mới và mở app như bình thường. Tính năng tự động BẬT sẵn. Muốn tắt: trang «Tạo hình ảnh» → tắt công tắc «Kịch bản mới trong output: tự tạo ảnh nhân vật, tự duyệt và tự gán vào prompt».",
+                "BƯỚC 2 — Đảm bảo tool có thứ để tạo ảnh: hoặc có tài khoản Muse sẵn sàng ở trang Tài khoản, hoặc đã chọn «Chạy bằng Muse API» ở Cài đặt (trả phí), hoặc chọn Veo 3 ở trang Tạo hình ảnh.",
+                "BƯỚC 3 — Cho Claude / Codex viết kịch bản như mọi khi. Khi file kết quả xuất hiện trong output, trong khoảng 20 giây app hiện thông báo kèm danh sách tên ảnh cần tạo (ví dụ «A - Báo mẹ.png, B - Báo con.png»).",
+                "BƯỚC 4 — Không cần làm gì thêm: tool tự tạo ảnh từng nhân vật, tự duyệt, rồi tự gán vào mọi prompt có nhân vật đó. Muốn xem thì mở «Tạo hình ảnh» → chọn dự án → tab Nhân vật. Ảnh nào sai thì bấm «Tạo lại» — tool gán lại ảnh mới.",
+                "BƯỚC 5 — Gửi prompt sang «Tạo video hàng loạt» và bấm Chạy như bình thường: prompt nào có nhân vật sẽ đính kèm đúng ảnh nhân vật đó; nhân vật chưa có ảnh thì prompt chờ cho tới khi có ảnh.",
+                "BƯỚC 6 — Kịch bản đã có từ trước khi cài bản này KHÔNG tự tạo ảnh (tránh tốn lượt hàng loạt). Muốn tạo cho dự án cũ: mở «Tạo hình ảnh», chọn dự án, bật «Tự động tạo & gán».",
+                "BƯỚC 7 — Chưa kiểm chứng trên Muse / Windows thật: chạy thử một kịch bản ngắn, xem ảnh và prompt đã gán rồi báo lại.",
+            ],
+            "action_page": "references",
+            "action_label": "Mở Tạo hình ảnh",
+        },
         {
             "badge": "Mới",
             "title": "ĐỌC KỸ: Thêm Muse API chính thức của Meta — tạo video & ảnh tham chiếu không cần Chrome, không cần tài khoản Muse (TRẢ PHÍ)",
