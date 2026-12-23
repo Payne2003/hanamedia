@@ -91,6 +91,9 @@ class Engine:
         self.license_ok = lambda: True  # AppServer thay bằng kiểm tra bản quyền
         self.reference_ok = lambda: True  # AppServer: chỉ tài khoản có chức năng Reference Studio mới tạo ảnh / QC
         self.google_key = lambda: ""  # AppServer: khóa Google API (Veo 3) để tạo ảnh tham chiếu bằng Google API
+        self.muse_key = lambda: ""  # AppServer: khóa Muse API (Meta Model API) — chạy video / ảnh không cần Chrome
+        self.api_pause = 0.0  # Muse API báo giới hạn tốc độ: tạm không gửi prompt mới tới lúc này
+        self.api_resumed = False
         self.ref_flow_pause = 0.0  # Flow cần đăng nhập / CAPTCHA / hết tín dụng: tạm không mở lại Chrome tới lúc này
         self.flow_busy = False
         self.flow_status = ("Sẵn sàng mở Flow · hồ sơ Chrome riêng của tool" if (self.flow_profile.parent / "Local State").exists()
@@ -633,6 +636,18 @@ class Engine:
                             enabled, limit = self.enabled, self.limit
                         if not (enabled and self.license_ok() and time.monotonic() >= self.network_pause):
                             break
+                        if self.api_mode():
+                            # Muse API: không cần tài khoản / Chrome; số video gửi cùng lúc theo cài đặt Muse API
+                            if time.monotonic() < self.api_pause:
+                                break
+                            self.resume_api_jobs()
+                            claimed = self.store.claim_api(self.api_threads())
+                            if not claimed:
+                                break
+                            pair = claimed
+                            with self.lock:
+                                self.launch(self.work_api, claimed, self.store.setting("output_folder"))
+                            continue
                         claimed = self.store.claim(limit)
                         if not claimed:
                             break
@@ -889,6 +904,72 @@ class Engine:
             raise
         return browser
 
+    # ---- Muse API (Meta Model API): video Muse Video 2 không cần Chrome / tài khoản Muse -------------------------------
+    def api_mode(self):
+        return self.store.setting("muse_method", "browser") == "api" and bool(self.muse_key())
+
+    def api_threads(self):
+        value = self.store.setting("muse_api_threads", 2)
+        return value if isinstance(value, int) and 1 <= value <= 8 else 2
+
+    def resume_api_jobs(self):
+        """Một lần sau khi mở app: video Muse API đã gửi trước khi tắt app thì chỉ hỏi tiếp và tải về, không gửi lại."""
+        if self.api_resumed:
+            return
+        self.api_resumed = True
+        for job in self.store.api_resumable():
+            with self.lock:
+                self.launch(self.work_api, job, self.store.setting("output_folder"),
+                            job["source_url"][len(self.store.API_SOURCE):])
+
+    def work_api(self, job, folder=None, video_id=""):
+        from . import muse_api
+        from .muse import compose_request
+        store = self.store
+        try:
+            key = self.muse_key()
+            if not key:
+                raise muse_api.MuseAPIError("Chưa có khóa Muse API. Lưu khóa ở Cài đặt › Muse API.", "auth", unsent=True)
+            if not video_id:
+                legend = self.reference_legend(job) if job.get("images") else ""
+                prompt = compose_request(job["prompt"], refs=legend)
+                store.phase(job["id"], "Muse API: gửi prompt" + (f" kèm {len(job['images'])} ảnh" if job.get("images") else ""))
+                store.submitting(job["id"])  # ghi TRƯỚC khi gửi: lỗi mạng giữa chừng cũng không tự gửi lại
+                try:
+                    created = muse_api.create_video(key, prompt, job.get("images") or [], job.get("duration") or 10,
+                                                    job.get("aspect") or "16:9")
+                except muse_api.MuseAPIError as error:
+                    if error.unsent:
+                        with store.connect() as db:
+                            db.execute("UPDATE jobs SET submitted=0 WHERE id=? AND status='running'", (job["id"],))
+                    raise
+                video_id = str(created["id"])
+                store.api_started(job["id"], video_id)
+            def progress(value, status):
+                store.phase(job["id"], f"Muse API đang tạo video ({value}%)" if status == "in_progress"
+                            else "Muse API: đang xếp hàng tạo video")
+            muse_api.wait_video(key, video_id, progress=progress, stop=lambda: self.closing)
+            store.phase(job["id"], "Muse API: tải video")
+            target = self.download_dir(job, folder)
+            file = muse_api.download_video(key, video_id, Path(target) / f"muse-api-{job['id'][:8]}.mp4")
+            self.complete(job, target, file, folder)
+        except muse_api.MuseAPIError as error:
+            if self.closing and not error.unsent:
+                return  # tắt app khi đang chờ: lần mở sau tự chạy tiếp (api_resumable)
+            if error.unsent and error.kind in ("quota", "server", "network"):
+                self.api_pause = time.monotonic() + (90 if error.kind == "quota" else 30)
+                store.api_requeue(job["id"], str(error)[:160])
+                return
+            if error.kind == "auth":
+                self.api_pause = time.monotonic() + 300
+            sent = not error.unsent
+            store.finish(job["id"], error=str(error) + (" Việc đã gửi Meta, không tự gửi lại." if sent else ""))
+        except Exception as error:
+            technical = self.log_error(job, {"id": "muse-api", "label": "Muse API"}, error)
+            store.finish(job["id"], error=f"Lỗi khi chạy Muse API ({technical}). Chi tiết trong data/logs/runner.log.")
+        finally:
+            self.changed.set()
+
     def reference_legend(self, job):
         try:
             return self.store.references.legend_for(job)
@@ -1044,6 +1125,14 @@ class Engine:
         hoặc Veo 3 — Google API (luồng riêng) hay Google Flow trong Chrome (luồng Flow, chạy lần lượt trong một cửa sổ)."""
         refs = self.store.references
         engine = refs.engine()
+        if engine == "muse" and self.api_mode():
+            if time.monotonic() < self.api_pause:
+                return None
+            claimed = refs.claim(self.reference_limit(), "muse-api")
+            if claimed:
+                with self.lock:
+                    self.launch(self.work_reference_muse_api, claimed[0])
+            return claimed
         if engine == "muse":
             reference = self.store.claim_reference(self.reference_limit())
             if reference:
@@ -1082,6 +1171,31 @@ class Engine:
             refs.fail(task["id"], str(error), uncertain=True)
         except Exception as error:  # Google trả lời rõ là không tạo / ảnh hỏng: lỗi, bấm Tạo lại được
             refs.fail(task["id"], str(error)[:500] or "Google API lỗi.")
+        finally:
+            self.changed.set()
+
+    def work_reference_muse_api(self, task):
+        """Một ảnh tham chiếu (Master / ảnh cảnh) bằng Muse Image 2 qua API, gửi kèm ảnh Master. Không tự gửi lại."""
+        from . import muse_api
+        refs = self.store.references
+        try:
+            key = self.muse_key()
+            if not key:
+                raise muse_api.MuseAPIError("Chưa có khóa Muse API. Lưu khóa ở Cài đặt › Muse API.", "auth", unsent=True)
+            refs.phase(task["id"], "Gửi Muse API (Muse Image 2)", 20)
+            refs.submitting(task["id"], "Muse API")
+            data = muse_api.generate_image(key, task["prompt"], task.get("input_files") or [], task.get("aspect") or "16:9")
+            refs.complete(task["id"], data, f"{task['kind']}-{task['id'][:8]}.png")
+            self.qc_wake.set()
+        except muse_api.MuseAPIError as error:
+            if error.kind in ("quota", "auth"):
+                self.api_pause = time.monotonic() + (90 if error.kind == "quota" else 300)
+            if error.unsent:  # Meta báo rõ chưa nhận việc: không tính là đã gửi
+                refs.unsubmit(task["id"])
+            refs.fail(task["id"], str(error)[:500], unsent=error.unsent and error.kind in ("quota", "server", "network"),
+                      uncertain=not error.unsent and error.kind in ("network", "server"))
+        except Exception as error:
+            refs.fail(task["id"], str(error)[:500] or "Muse API lỗi.")
         finally:
             self.changed.set()
 

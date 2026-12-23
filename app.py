@@ -407,6 +407,11 @@ class AppServer(ThreadingHTTPServer):
             engine.google_key = lambda: self.key_vault.credential("gemini")[0]
         except AttributeError:
             pass
+        from runner import muse_api
+        try:  # Muse API (Meta Model API): video Muse Video 2 + ảnh Muse Image 2 không cần Chrome / tài khoản Muse
+            engine.muse_key = lambda: muse_api.credential(self.key_vault)[0]
+        except AttributeError:
+            pass
         from runner.proxy_profiles import ProxyProfiles
         self.proxy_profiles = ProxyProfiles(store, self.key_vault)  # Cấu hình Network Proxy cục bộ (mật khẩu trong KeyVault)
         self.gemini_web.api_session = lambda: self.api_session("gemini")
@@ -884,6 +889,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return self.reply({"error": "Yêu cầu phải đến từ giao diện cục bộ."}, 403)
         path = urlsplit(self.path).path
+        if path == "/api/muse-api":
+            return self.reply(self.muse_api_status())
         if path == "/api/veo":
             status = self.server.veo.status()
             key, source = self.server.key_vault.credential("gemini")
@@ -1275,6 +1282,60 @@ class Handler(BaseHTTPRequestHandler):
                 if row and row["folder_key"]:
                     dismissed[row["folder_key"]] = int(time.time())
         store.save_setting("reference_dismissed", dict(sorted(dismissed.items(), key=lambda kv: kv[1])[-500:]))
+
+    def muse_api_status(self):
+        from runner import muse_api
+        store = self.server.store
+        key, source = muse_api.credential(self.server.key_vault)
+        threads = store.setting("muse_api_threads", 2)
+        return {"configured": bool(key), "source": source if key else "missing",
+                "method": "api" if store.setting("muse_method", "browser") == "api" else "browser",
+                "threads": threads if isinstance(threads, int) and 1 <= threads <= 8 else 2,
+                "video_model": muse_api.VIDEO_MODEL, "image_model": muse_api.IMAGE_MODEL,
+                "checked": store.setting("muse_api_checked", {})}
+
+    def muse_api_settings(self, body):
+        """Lưu / xóa / kiểm tra khóa Muse API, chọn cách chạy (trình duyệt hay API) và số video gửi cùng lúc.
+        Khóa chỉ ghi vào KeyVault (mã hóa), không bao giờ trả lại giao diện."""
+        from runner import muse_api
+        store, vault = self.server.store, self.server.key_vault
+        key = body.get("key", "")
+        if not isinstance(key, str) or (key and not muse_api.key_ok(key.strip())):
+            raise ValueError("Khóa Muse API không hợp lệ (dán đúng khóa lấy ở trang Meta Model API, không có khoảng trắng).")
+        key = key.strip()
+        if body.get("remove") is True:
+            vault.save_private_record(muse_api.VAULT_RECORD, None)
+            store.save_setting("muse_api_checked", {})
+            if store.setting("muse_method", "browser") == "api":
+                store.save_setting("muse_method", "browser")  # hết khóa thì quay về chạy bằng tài khoản Muse
+        elif key:
+            vault.save_private_record(muse_api.VAULT_RECORD, {"key": key, "saved": int(time.time())})
+            store.save_setting("muse_api_checked", {})
+        method = body.get("method")
+        if method is not None:
+            if method not in ("browser", "api"):
+                raise ValueError("Chọn chạy bằng tài khoản Muse hoặc Muse API.")
+            if method == "api" and not muse_api.credential(vault)[0]:
+                raise ValueError("Lưu khóa Muse API trước khi chọn chạy bằng API.")
+            store.save_setting("muse_method", method)
+        threads = body.get("threads")
+        if threads is not None:
+            if type(threads) is not int or not 1 <= threads <= 8:
+                raise ValueError("Số video gửi cùng lúc từ 1 đến 8.")
+            store.save_setting("muse_api_threads", threads)
+        if body.get("test") is True:
+            current = muse_api.credential(vault)[0]
+            if not current:
+                raise ValueError("Chưa có khóa Muse API để kiểm tra.")
+            try:
+                result = muse_api.check_key(current)
+            except muse_api.MuseAPIError as error:
+                store.save_setting("muse_api_checked", {"ok": False, "at": int(time.time()), "error": str(error)[:300]})
+                raise ValueError(str(error)) from None
+            store.save_setting("muse_api_checked", {"ok": True, "at": int(time.time()), "video": result["video"],
+                                                    "image": result["image"]})
+        self.server.engine.changed.set()
+        return self.muse_api_status()
 
     def import_output_projects(self, limit=40):
         """Nạp mọi kết quả trong output/ của thư mục chung vào trang Tạo hình ảnh (một dự án mỗi kết quả, theo folder_key),
@@ -2777,6 +2838,8 @@ class Handler(BaseHTTPRequestHandler):
                 provider = body.get("provider", "chrome")
                 flow_url = flow_home_url(body.get("flow_url")) if provider == "chrome" else FLOW_URL
                 self.server.veo.start(flow_url, provider)
+            elif path == "/api/muse-api":
+                return self.reply(self.muse_api_settings(body))
             elif path == "/api/veo/settings":
                 method = body.get("method")
                 if method not in ("chrome", "api"):

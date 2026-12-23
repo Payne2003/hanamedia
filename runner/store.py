@@ -310,6 +310,11 @@ class Store:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             for job in db.execute("SELECT * FROM jobs WHERE status='running'").fetchall():
+                url = str(job["source_url"] or "")
+                if job["submitted"] and url.startswith(self.API_SOURCE) and len(url) > len(self.API_SOURCE):
+                    db.execute("UPDATE jobs SET phase='Muse API: mở lại app, tiếp tục chờ video (không gửi lại)' WHERE id=?",
+                               (job["id"],))
+                    continue  # việc đã nằm bên Meta: engine hỏi tiếp và tải video (api_resumable)
                 if not job["submitted"]:
                     db.execute("UPDATE accounts SET budget=budget+? WHERE id=?", (job["cost"], job["account_id"]))
                 detail = ("Bộ chạy bị tắt sau khi bắt đầu gửi. Kiểm tra Muse; không tự gửi lại."
@@ -1060,6 +1065,71 @@ class Store:
             job["account_id"] = account["id"]
             job["progress"] = 3
             return job, account
+
+    API_SOURCE = "muse-api:"  # jobs.source_url của prompt chạy bằng Muse API: "muse-api:<video_id>" (rỗng sau dấu : = chưa gửi)
+
+    def claim_api(self, limit):
+        """Nhận MỘT prompt đang chờ để chạy bằng Muse API (không cần tài khoản Muse / Chrome). Giữ đúng các chặn của claim:
+        thiếu ảnh nhân vật, Reference Studio chưa đủ ảnh, chạy lần lượt từng dự án. limit = số video API chạy cùng lúc."""
+        self.plan_waiting()
+        blocked = self.guard_jobs()
+        sequential = self.sequential()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            references = self.references.blocked(db)
+            if references:
+                blocked = {**blocked, **references}
+            db.executemany("UPDATE jobs SET phase=? WHERE id=? AND status='waiting' AND phase!=?",
+                           [(REF_PHASE + reason, job_id, REF_PHASE + reason) for job_id, reason in references.items()])
+            running = db.execute("SELECT count(*) FROM jobs WHERE status='running' AND source_url LIKE ?",
+                                 (self.API_SOURCE + "%",)).fetchone()[0]
+            if running >= max(1, limit):
+                return None
+            pick = "SELECT id FROM jobs j WHERE j.status='waiting' {guard} ORDER BY j.created,j.rowid LIMIT 1".replace(
+                "{guard}", ("AND j.id NOT IN (" + ",".join("?" * len(blocked)) + ")") if blocked else "")
+            params = list(blocked)
+            if sequential:  # dự án cũ nhất còn prompt đang chạy / đang chờ (không cần tài khoản như claim)
+                guard = ("AND j.id NOT IN (" + ",".join("?" * len(blocked)) + ")") if blocked else ""
+                current = db.execute(f"""SELECT j.batch FROM jobs j WHERE j.status='running' OR (j.status='waiting' {guard})
+                    GROUP BY j.batch ORDER BY (SELECT MIN(x.created) FROM jobs x WHERE x.batch=j.batch), MIN(j.rowid)
+                    LIMIT 1""", tuple(blocked)).fetchone()
+                if current is None:
+                    return None
+                pick = pick.replace("ORDER BY", "AND j.batch=? ORDER BY", 1)
+                params.append(current["batch"])
+            row = db.execute(pick, params).fetchone()
+            if not row:
+                return None
+            job = dict(db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone())
+            image_files = [self.image_file(token) for token in json.loads(job["images"] or "[]")]
+            if any(not image for image in image_files):
+                db.execute("UPDATE jobs SET status='error',phase='Thiếu ảnh tham chiếu',error=?,updated=? WHERE id=?",
+                           ("Ảnh tham chiếu không còn trong thư mục dữ liệu. Gắn lại ảnh bằng một prompt mới.",
+                            time.time(), job["id"]))
+                return None
+            job["images"] = [str(image[0]) for image in image_files]
+            db.execute("""UPDATE jobs SET status='running',phase='Muse API: chuẩn bị gửi',progress=3,account_id=NULL,
+                          source_url=?,updated=? WHERE id=?""", (self.API_SOURCE, time.time(), job["id"]))
+            job.update(account_id=None, progress=3, source_url=self.API_SOURCE)
+            return job
+
+    def api_started(self, job_id, video_id):
+        with self.connect() as db:
+            db.execute("UPDATE jobs SET source_url=?,phase='Muse API đã nhận việc; chờ video',updated=? WHERE id=?",
+                       (self.API_SOURCE + str(video_id)[:200], time.time(), job_id))
+
+    def api_requeue(self, job_id, reason):
+        """Muse API báo rõ là CHƯA nhận việc (giới hạn tốc độ, máy chủ bận): trả prompt về hàng chờ, không tính lỗi."""
+        with self.connect() as db:
+            db.execute("""UPDATE jobs SET status='waiting',phase=?,progress=0,account_id=NULL,submitted=0,source_url='',
+                          updated=? WHERE id=? AND status='running'""", (f"Đợi Muse API: {reason}"[:200], time.time(), job_id))
+
+    def api_resumable(self):
+        """Prompt Muse API đã gửi xong nhưng app tắt khi đang chờ: chạy tiếp (chỉ hỏi và tải video, không gửi lại)."""
+        with self.connect() as db:
+            return [dict(r) for r in db.execute(
+                "SELECT * FROM jobs WHERE status='running' AND submitted=1 AND source_url LIKE ? AND length(source_url)>?",
+                (self.API_SOURCE + "%", len(self.API_SOURCE)))]
 
     def claim_reference(self, limit=1):
         """Tác vụ tạo ảnh tham chiếu (Master / ảnh cảnh) + tài khoản Muse rảnh, hoặc None."""

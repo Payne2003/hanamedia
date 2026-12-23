@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-23-chi-gan-nhan-vat"
+LATEST_RELEASE_ID = "2026-12-23-muse-api"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,22 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "ĐỌC KỸ: Thêm Muse API chính thức của Meta — tạo video & ảnh tham chiếu không cần Chrome, không cần tài khoản Muse (TRẢ PHÍ)",
+            "summary": "Cài đặt có thêm mục «Muse API (Meta Model API)». Dán khóa API của Meta rồi chọn «Chạy bằng Muse API»: tool gửi prompt thẳng lên Muse Video 2 (video có tiếng, 4–30 giây) và tạo ảnh Master bằng Muse Image 2 — không mở Chrome, không đăng nhập, gửi nhiều video cùng lúc. Ảnh nhân vật vẫn tự đính kèm và gọi tên @Image1… như trước. LƯU Ý: Meta tính tiền thật vào tài khoản Meta Model API của bạn (khoảng $0,08 mỗi giây video — video 10 giây ≈ $0,80; khoảng $0,01 mỗi ảnh). Không có khóa thì tool vẫn chạy bằng tài khoản Muse như cũ. Đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Lấy khóa: đăng nhập trang Meta Model API (dev.meta.ai), vào phần API keys, tạo một khóa mới và nạp tiền / bật thanh toán cho dự án. Sao chép khóa (chuỗi dài, không có khoảng trắng). KHÔNG gửi khóa cho ai.",
+                "BƯỚC 2 — Mở «Cài đặt», kéo xuống mục «Muse API (Meta Model API)». Dán khóa vào ô «Khóa API», bấm «Lưu khóa & số luồng». Khóa được mã hóa trên máy, giao diện không hiện lại khóa.",
+                "BƯỚC 3 — Bấm «Kiểm tra khóa (miễn phí)». Thấy dòng «Kiểm tra khóa: dùng được» là khóa đúng. Báo lỗi khóa sai / chưa bật Muse thì kiểm tra lại trang Meta.",
+                "BƯỚC 4 — Chọn «Gửi cùng lúc» (mặc định 2 video). Số càng lớn chạy càng nhanh nhưng tốn tiền nhanh hơn và dễ bị Meta giới hạn tốc độ; bị giới hạn thì tool tự đợi rồi gửi lại prompt chưa gửi.",
+                "BƯỚC 5 — Ở ô «Cách tạo video & ảnh tham chiếu» chọn «Chạy bằng Muse API» → đọc kỹ thông báo trừ tiền → đồng ý. Từ lúc này nút Chạy ở «Tạo video hàng loạt» và «Tự động tạo & gán» ở trang Tạo hình ảnh đều dùng API, tài khoản Muse / Chrome để nghỉ.",
+                "BƯỚC 6 — Bấm Chạy như bình thường. Mỗi prompt hiện «Muse API đang tạo video (x%)», xong là tự tải MP4 về đúng thư mục dự án (Cảnh 01, Cảnh 02…). Prompt đã gửi mà mất mạng / tắt app thì tool KHÔNG gửi lại (tránh mất tiền 2 lần) — mở lại app là tự chờ tiếp và tải video về.",
+                "BƯỚC 7 — Muốn quay lại cách cũ: chọn «Chạy bằng tài khoản Muse (Chrome)» hoặc bấm «Xóa khóa». Chưa thử với khóa Meta thật — chạy thử 1–2 prompt ngắn trước, xem video và số tiền bị trừ rồi mới chạy cả dự án.",
+            ],
+            "action_page": "settings",
+            "action_label": "Mở Cài đặt › Muse API",
+        },
         {
             "badge": "Nâng cấp",
             "title": "ĐỌC KỸ: Trang Tạo hình ảnh giờ mặc định CHỈ GÁN NHÂN VẬT — không tạo hàng trăm ảnh cảnh nữa; tự nạp dự án trong output",
