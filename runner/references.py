@@ -950,12 +950,13 @@ class ReferenceStudio:
                         db.execute("UPDATE reference_tasks SET status='error',error=?,updated=? WHERE id=?",
                                    ("Ảnh Master đầu vào đã mất khỏi thư viện. Chưa gửi Muse.", time.time(), task["id"]))
                         continue
-                if engine == "veo":
+                if engine in ("veo", "muse-api"):  # Veo 3 (Google) / Muse API: không cần tài khoản Muse
                     now = time.time()
-                    db.execute("""UPDATE reference_tasks SET status='running',phase='Chuẩn bị Veo 3',progress=5,attempts=attempts+1,
-                                  account_id=NULL,engine='veo',error='',updated=? WHERE id=? AND status='waiting'""", (now, task["id"]))
+                    db.execute("""UPDATE reference_tasks SET status='running',phase=?,progress=5,attempts=attempts+1,
+                                  account_id=NULL,engine=?,error='',updated=? WHERE id=? AND status='waiting'""",
+                               ("Chuẩn bị Veo 3" if engine == "veo" else "Chuẩn bị Muse API", engine, now, task["id"]))
                     task = dict(task)
-                    task["engine"] = "veo"
+                    task["engine"] = engine
                     task["input_files"] = [str(self.store.image_file(t)[0]) for t in loads(task["inputs"], [])]
                     task["aspect"] = self.run(db, task["project_id"])["aspect"]
                     return task, None
@@ -1121,7 +1122,7 @@ class ReferenceStudio:
                 raise ValueError("Chỉ chạy lại tác vụ lỗi, chưa rõ kết quả hoặc đã hủy.")
             if task["submitted"] and not confirmed:
                 from .characters import NeedsConfirm
-                where = "Veo 3 (Google)" if task["engine"] == "veo" else "Muse"
+                where = {"veo": "Veo 3 (Google)", "muse-api": "Muse API"}.get(task["engine"], "Muse")
                 raise NeedsConfirm(f"Tác vụ này đã gửi lên {where} (có thể đã tạo ảnh và tốn lượt). Kiểm tra "
                                    f"{'dự án Google Flow' if task['engine'] == 'veo' else 'cuộc trò chuyện Muse'} trước. Vẫn tạo lại?")
             db.execute("""UPDATE reference_tasks SET status='waiting',submitted=0,phase='Chờ chạy lại',progress=0,error='',
