@@ -196,6 +196,100 @@ class AppServer(ThreadingHTTPServer):
             return Path(profile)
         return self.shared.dir / "Default" if self.shared.enabled else default_chrome_profile(self.data_dir)
 
+    def reference_auto(self):
+        """Tự tạo ảnh nhân vật cho kịch bản mới (mặc định BẬT; người dùng tắt ở trang Tạo hình ảnh)."""
+        if self.store.setting("reference_auto", True) is False:
+            return False
+        context = self.license.issuer_context()
+        return bool(context and context["mode"] == "root") or self.license.allows("reference_studio")
+
+    def output_scan_loop(self):
+        """Kịch bản (prompt) mới xuất hiện trong output/: tự nạp dự án, báo cần tạo ảnh nhân vật nào, tự tạo + duyệt + gán."""
+        while not self._stop.wait(20):
+            try:
+                if self.reference_auto():
+                    self.scan_output_projects()
+            except Exception as exc:
+                _LOG.warning("Lỗi quét output cho ảnh nhân vật: %s", exc)
+
+    def scan_output_projects(self, limit=40, force=False):
+        """Nạp mọi kết quả trong output/ của thư mục chung vào trang Tạo hình ảnh (một dự án mỗi kết quả, theo folder_key),
+        kể cả kết quả chưa bấm gửi sang Tạo video. Kết quả MỚI (ghi sau khi bật tự động) thì tự bắt đầu tạo ảnh Master còn
+        thiếu (đặt tên theo nhân vật), tự duyệt và gán vào prompt; báo lên giao diện cần tạo ảnh nào. Kết quả cũ chỉ nạp, không
+        tạo ảnh (không tự tốn lượt). Kết quả lỗi / chưa duyệt kịch bản thì bỏ qua. Trả về số dự án mới."""
+        from runner import claude_bridge as bridge
+        from runner.references import master_filename
+        if not hasattr(self, "output_lock"):
+            self.output_lock = threading.Lock()
+        with self.output_lock:
+            now = time.monotonic()
+            if not force and now - getattr(self, "output_scan_at", -999.0) < 15:
+                return 0  # trang tự làm mới liên tục: quét output tối đa 15 giây một lần
+            self.output_scan_at = now
+            store = self.store
+            since = store.setting("reference_auto_since", 0)
+            if not isinstance(since, (int, float)) or since <= 0:
+                since = time.time()  # lần đầu: chỉ kịch bản ghi SAU lúc này mới tự tạo ảnh
+                store.save_setting("reference_auto_since", since)
+            folder = Path(store.setting("claude_folder") or bridge.default_folder())
+            try:
+                items = bridge.results(folder, store.setting("claude_imported") or {})
+            except OSError:
+                return 0
+            with store.connect() as db:
+                have = {r[0] for r in db.execute("SELECT folder_key FROM projects WHERE folder_key!=''")}
+            dismissed = store.setting("reference_dismissed", {})
+            have |= set(dismissed) if isinstance(dismissed, dict) else set()  # dự án người dùng đã xóa
+            known = store.setting("claude_char_projects", {})
+            auto = self.reference_auto()
+            added = 0
+            for item in items[:limit]:
+                key, file = item.get("folder_key"), item.get("path")
+                if not key or key in have or item.get("error") or not item.get("scenes") or not bridge.inside(folder, file):
+                    continue
+                try:
+                    data = self.skills.review.import_data(file, self.skills.review_required())
+                    record = store.references.sync_workflow(data["name"], data, key, Path(file).parent)
+                    store.characters.import_reference_images(
+                        bridge.reference_files(file, data["characters"], folder), record["project_id"])
+                except Exception as error:  # một kết quả hỏng không được làm hỏng cả trang
+                    _LOG.info("Bỏ qua kết quả %s: %s", file, error)
+                    continue
+                known[key] = {"project_id": record["project_id"], "scene_ids": record["scene_ids"],
+                              "characters": record["characters"], "file": file}
+                have.add(key)
+                added += 1
+                try:
+                    fresh = Path(file).stat().st_mtime >= since
+                except OSError:
+                    fresh = False
+                if auto and fresh:
+                    self.auto_reference(record["project_id"], data.get("name") or key, master_filename)
+            if added:
+                store.save_setting("claude_char_projects", dict(list(known.items())[-40:]))
+            return added
+
+    def auto_reference(self, project_id, name, master_filename):
+        """Kịch bản mới: tạo ảnh Master còn thiếu (chế độ chỉ gán nhân vật), tự duyệt và tự gán vào prompt; báo giao diện."""
+        store = self.store
+        with store.connect() as db:
+            missing = [master_filename(r["code"], r["name"], "x.png") for r in db.execute(
+                "SELECT code,name FROM characters WHERE project_id=? AND approved_asset_id IS NULL ORDER BY rowid",
+                (project_id,))]
+        options = store.setting("reference_options", {})
+        options = dict(options) if isinstance(options, dict) else {}
+        options["auto_approve"] = True  # tự động hoàn toàn: ảnh tạo xong là duyệt và gán vào prompt
+        try:
+            store.references.start(project_id, options)
+        except ValueError:
+            store.references.start(project_id, {"auto_approve": True})
+        try:
+            self.engine.changed.set()
+        except AttributeError:
+            pass
+        self.notify("reference_project", name=str(name)[:120], project_id=project_id, missing=missing[:30],
+                    total=len(missing))
+
     def notify(self, kind, **data):
         import uuid
         self.notices = (self.notices + [dict(data, id=uuid.uuid4().hex[:10], kind=kind, at=time.time(), seen=False)])[-20:]
@@ -443,6 +537,7 @@ class AppServer(ThreadingHTTPServer):
         self.image_assistant = ImagePromptAssistant(ai_providers=self.ai_providers)
         self.automation = BatchGenerationOrchestrator(store, self.data_dir)
         threading.Thread(target=self.narration_auto_loop, name="narration-auto", daemon=True).start()
+        threading.Thread(target=self.output_scan_loop, name="reference-output", daemon=True).start()
         threading.Thread(target=self.review_loop, name="scene-review", daemon=True).start()
         self._skill_refresh_thread = threading.Thread(
             target=self.refresh_skills, args=(self.workflows.home, self._stop), name="skill-refresh", daemon=True
@@ -928,6 +1023,7 @@ class Handler(BaseHTTPRequestHandler):
             data = self.server.store.snapshot()
             data["engine"] = self.server.engine.snapshot()
             data["startup_limit_check"] = self.server.store.setting("startup_limit_check", True) is not False
+            data["ref_notices"] = [n for n in self.server.notices if n["kind"] == "reference_project" and not n["seen"]][-5:]
             data["muse_proxy"] = self.server.store.setting("muse_proxy", "")
             data["muse_proxy_active"] = getattr(self.server.engine, "muse_proxy_endpoint", "")
             data["muse_proxy_auth"] = bool(self.server.key_vault.muse_proxy())
@@ -1175,7 +1271,7 @@ class Handler(BaseHTTPRequestHandler):
                 accounts = [dict(r) for r in db.execute(
                     "SELECT id,email,enabled,state,video_blocked FROM accounts ORDER BY rowid")]
                 chosen = store.references.chosen_accounts(db)
-            return self.reply({"projects": store.characters.projects(), "auto": store.setting("reference_auto", False) is True,
+            return self.reply({"projects": store.characters.projects(), "auto": store.setting("reference_auto", True) is not False,
                                "accounts": accounts, "chosen_accounts": chosen,
                                "options": store.setting("reference_options", {}), "threads": store.setting("reference_threads", 1),
                                "queue": store.references.queue(), **self.reference_engine_info()})
@@ -1338,45 +1434,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.muse_api_status()
 
     def import_output_projects(self, limit=40):
-        """Nạp mọi kết quả trong output/ của thư mục chung vào trang Tạo hình ảnh (một dự án mỗi kết quả, theo folder_key),
-        kể cả kết quả chưa bấm gửi sang Tạo video. Chỉ tạo dự án + nhân vật + cảnh, nhập ảnh nhân vật có sẵn; không tạo ảnh.
-        Kết quả lỗi / chưa duyệt kịch bản thì bỏ qua. Trả về số dự án mới."""
-        from runner import claude_bridge as bridge
-        now = time.monotonic()
-        if now - getattr(self.server, "output_scan_at", -999.0) < 15:
-            return 0  # trang tự làm mới liên tục: quét output tối đa 15 giây một lần
-        self.server.output_scan_at = now
-        store = self.server.store
-        folder = Path(store.setting("claude_folder") or bridge.default_folder())
-        try:
-            items = bridge.results(folder, store.setting("claude_imported") or {})
-        except OSError:
-            return 0
-        with store.connect() as db:
-            have = {r[0] for r in db.execute("SELECT folder_key FROM projects WHERE folder_key!=''")}
-        dismissed = store.setting("reference_dismissed", {})
-        have |= set(dismissed) if isinstance(dismissed, dict) else set()  # dự án người dùng đã xóa
-        known = store.setting("claude_char_projects", {})
-        added = 0
-        for item in items[:limit]:
-            key, file = item.get("folder_key"), item.get("path")
-            if not key or key in have or item.get("error") or not item.get("scenes") or not bridge.inside(folder, file):
-                continue
-            try:
-                data = self.server.skills.review.import_data(file, self.server.skills.review_required())
-                record = store.references.sync_workflow(data["name"], data, key, Path(file).parent)
-                store.characters.import_reference_images(
-                    bridge.reference_files(file, data["characters"], folder), record["project_id"])
-            except Exception as error:  # một kết quả hỏng không được làm hỏng cả trang
-                logging.getLogger(__name__).info("Bỏ qua kết quả %s: %s", file, error)
-                continue
-            known[key] = {"project_id": record["project_id"], "scene_ids": record["scene_ids"],
-                          "characters": record["characters"], "file": file}
-            have.add(key)
-            added += 1
-        if added:
-            store.save_setting("claude_char_projects", dict(list(known.items())[-40:]))
-        return added
+        return self.server.scan_output_projects(limit)
 
     def can_workflow(self, slug):
         return (slug in ("wildlife", "kich-ban") or self.is_owner() or (slug == "thoai-phim" and self.can("narration"))
@@ -2366,7 +2424,7 @@ class Handler(BaseHTTPRequestHandler):
                 with store.connect() as db:  # dự án tạo bởi bản trước (chưa có folder_key): nhập tiếp vào chính dự án đó
                     db.execute("UPDATE projects SET folder_key=? WHERE id=? AND folder_key=''", (key, legacy))
             record = store.references.sync_workflow(data["name"], data, key, Path(file).parent)
-            if store.setting("reference_auto", False) is True and self.can("reference_studio"):
+            if store.setting("reference_auto", True) is not False and self.can("reference_studio"):
                 # Người dùng bật "Tự tạo ảnh tham chiếu khi nhập kịch bản": bắt đầu lượt tạo Master + ảnh cảnh (chỉ ảnh)
                 options = store.setting("reference_options", {})
                 try:

@@ -9,6 +9,7 @@ import struct
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import zlib
 from pathlib import Path
 from unittest.mock import patch
@@ -841,6 +842,41 @@ class ReferenceHTTPTests(Base):
         self.request("POST", "/api/references/delete-project", {"project_id": new["id"]})
         names = [p["name"] for p in self.request("GET", "/api/references/projects?scan=1")[1]["projects"]]
         self.assertNotIn("phim_moi", names)  # đã xóa thì không tự nạp lại
+
+    def test_new_script_in_output_auto_creates_masters_and_reports_names(self):
+        import os
+        home = self.root / "HanaMedia"
+        for name in ("cu", "moi"):
+            out = home / "output" / name
+            out.mkdir(parents=True)
+            (out / f"hanamedia_{name}.json").write_text(json.dumps(script()), encoding="utf-8")
+        old = home / "output" / "cu" / "hanamedia_cu.json"
+        os.utime(old, (1000, 1000))  # kịch bản cũ: chỉ nạp, không tự tạo ảnh (không tự tốn lượt)
+        self.store.save_setting("claude_folder", str(home))
+        self.store.save_setting("reference_auto_since", 5000)
+        review = self.server.skills.review
+        if self.server.skills.review_required():
+            for name in ("cu", "moi"):
+                file = str(home / "output" / name / f"hanamedia_{name}.json")
+                review.open(file, "tester")
+                review.approve(file, "tester")
+        with mock.patch.object(type(self.server), "reference_auto", lambda server: True):
+            self.assertEqual(self.server.scan_output_projects(force=True), 2)
+        with self.store.connect() as db:
+            runs = {r["name"]: (r["state"], r["auto_approve"]) for r in db.execute(
+                "SELECT p.name,r.state,r.auto_approve FROM projects p LEFT JOIN reference_runs r ON r.project_id=p.id "
+                "WHERE p.name IN ('cu','moi')")}
+        self.assertEqual(runs["moi"], ("running", 1))
+        self.assertIsNone(runs["cu"][0])
+        status, state = self.request("GET", "/api/state")
+        notice = [n for n in state["ref_notices"] if n["name"] == "moi"][0]
+        self.assertEqual(notice["missing"], ["A - Báo mẹ.png", "B - Báo con.png", "C - Linh dương.png"])
+        self.request("POST", "/api/claude/notice-seen", {"id": notice["id"]})
+        self.assertEqual(self.request("GET", "/api/state")[1]["ref_notices"], [])
+        with self.store.connect() as db:
+            tasks = db.execute("""SELECT count(*) FROM reference_tasks t JOIN projects p ON p.id=t.project_id
+                                  WHERE p.name='moi' AND t.kind='character'""").fetchone()[0]
+        self.assertEqual(tasks, 3)  # chỉ ảnh nhân vật, không có ảnh từng cảnh
 
     def test_customer_without_reference_feature_is_refused(self):
         allows = self.server.license.allows
