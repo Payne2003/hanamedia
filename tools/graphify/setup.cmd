@@ -8,7 +8,7 @@ cd /d "%~dp0\..\.."
 
 where uv >nul 2>nul
 if errorlevel 1 (
-  echo Chua co uv. Cai bang:  winget install astral-sh.uv
+  echo Chua co uv. Cai bang:  winget install --id astral-sh.uv --exact --source winget --accept-package-agreements --accept-source-agreements
   echo roi mo cua so lenh moi va chay lai file nay.
   exit /b 1
 )

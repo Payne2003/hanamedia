@@ -21,7 +21,7 @@ NEEDS = {
     "board": "view", "tests": "view", "errors": "view", "permissions": "view", "outlines": "view", "outline": "view",
     "reviews": "view", "review": "view", "script-summary": "view", "review-diff": "view", "version-diff": "view", "conflicts": "view", "verify": "view",
     "logs": "view_logs", "task": "view_logs",
-    "install": "install_engine", "login": "install_engine", "models": "view", "models-save": "install_engine",
+    "install": "install_engine", "install-status": "install_engine", "login": "install_engine", "models": "view", "models-save": "install_engine",
     "import": "import_skill",
     "candidate-new": "edit_draft", "candidate-save": "edit_draft", "candidate-adopt": "edit_draft", "learning-ai": "edit_draft",
     "candidate-test": "test_skill", "approve": "approve", "reject": "approve", "publish": "publish",
@@ -151,9 +151,15 @@ class SkillCenter:
     def do_install(self, body, role):
         from .. import agent_cli
         what = str(body.get("what") or "")
-        agent_cli.install(what)  # mở cửa sổ cài đặt chính thức: chủ máy tự theo dõi
+        started = agent_cli.install(what, str(body.get("lang") or "vi"))  # Git/Node/Python: cài nền; còn lại mở cửa sổ cài
         self.registry.audit(role, "install", what)
+        if started.get("job"):
+            return {"ok": True, "job": started["job"], "note": started["job"].get("step") or "Đang cài…"}
         return {"ok": True, "note": "Đã mở cửa sổ cài đặt. Cài xong bấm Kiểm tra lại."}
+
+    def do_install_status(self, body, role):
+        from .. import agent_cli
+        return {"ok": True, "job": agent_cli.install_status(str(body.get("id") or ""))}
 
     def do_login(self, body, role):
         from .. import agent_cli

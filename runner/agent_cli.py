@@ -173,12 +173,16 @@ INSTALL = {
                "posix": "curl -fsSL https://claude.ai/install.sh | bash"},
     "codex": {"nt": "npm install -g @openai/codex", "posix": "npm install -g @openai/codex"},
     "gemini": {"nt": "npm install -g @google/gemini-cli", "posix": "npm install -g @google/gemini-cli"},
-    "python": {"nt": "winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements",
+    # Python / Node.js / Git: trên Windows cài nền qua runner/tool_installer.py (chỉ nguồn winget, không msstore; Git có
+    # phương án dự phòng tải bộ cài chính thức + kiểm tra chữ ký). Chuỗi dưới đây là lệnh tương đương để chạy tay.
+    "python": {"nt": "winget install --id Python.Python.3.12 --exact --source winget --accept-package-agreements "
+                     "--accept-source-agreements --disable-interactivity",
                "posix": "echo Cai Python 3 tu python.org"},
-    # Node.js (để cài Codex / Gemini CLI bằng npm) và Git: gói chính thức qua winget trên Windows; Mac / Linux tự cài theo trang chủ
-    "node": {"nt": "winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements",
+    "node": {"nt": "winget install --id OpenJS.NodeJS.LTS --exact --source winget --accept-package-agreements "
+                   "--accept-source-agreements --disable-interactivity",
              "posix": "echo Cai Node.js LTS tu https://nodejs.org"},
-    "git": {"nt": "winget install -e --id Git.Git --accept-source-agreements --accept-package-agreements",
+    "git": {"nt": "winget install --id Git.Git --exact --source winget --accept-package-agreements "
+                  "--accept-source-agreements --disable-interactivity",
             "posix": "echo Cai Git tu https://git-scm.com"},
 }
 
@@ -206,10 +210,27 @@ def open_terminal(command, title="HanaMedia"):
         raise OSError("Không mở được cửa sổ dòng lệnh. Chạy tay: " + command)
 
 
-def install(what):
+BACKGROUND = ("git", "node", "python")
+
+
+def install(what, lang="vi"):
+    """Claude Code / Codex / Gemini CLI: mở cửa sổ cài chính thức. Git / Node.js / Python trên Windows: cài nền, trả job
+    để giao diện theo dõi tiến trình (xem runner/tool_installer.py)."""
     if what not in INSTALL:
         raise ValueError("Không có mục cài này.")
+    if what in BACKGROUND and WINDOWS:
+        from .tool_installer import INSTALLER
+        return {"job": INSTALLER.start(what, lang)}
     open_terminal(INSTALL[what]["nt" if WINDOWS else "posix"], f"HanaMedia - cai {what}")
+    return {}
+
+
+def install_status(job_id):
+    from .tool_installer import INSTALLER
+    job = INSTALLER.status(job_id)
+    if not job:
+        raise ValueError("Không tìm thấy lượt cài này.")
+    return job
 
 
 def login(name):

@@ -1051,8 +1051,7 @@ class SkillsPage(SkillPanelMixin, Page):
                 set_icon(b, "link", "text")
                 b.setText("  Đăng nhập")
             elif c.get("install"):
-                b = self.pbtn("Cài", "install_engine", lambda _=False, wh=c["install"]: self.run(
-                    lambda: self.c("install", {"what": wh}), lambda r: r.get("note") or "Đã mở trình cài."))
+                b = self.pbtn("Cài", "install_engine", lambda _=False, wh=c["install"]: self.install_tool(wh))
                 set_icon(b, "download", "text")
                 b.setText("  Cài")
             else:
@@ -1070,8 +1069,7 @@ class SkillsPage(SkillPanelMixin, Page):
             bl.addWidget(self._tile("monitor", f"{c.get('name')}" + (" · bắt buộc" if c.get("required") else ""),
                                     str(c.get("note") or "Chưa có trên máy"), ("Chưa có", "danger" if c.get("required") else "muted")))
             if c.get("install"):
-                b = self.pbtn("  Cài", "install_engine", lambda _=False, wh=c["install"]: self.run(
-                    lambda: self.c("install", {"what": wh}), lambda r: r.get("note") or "Đã mở trình cài."))
+                b = self.pbtn("  Cài", "install_engine", lambda _=False, wh=c["install"]: self.install_tool(wh))
                 set_icon(b, "download", "text")
                 b.setProperty("small", True)
                 bl.addWidget(row(b))

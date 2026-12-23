@@ -126,6 +126,24 @@ class SkillPanelMixin:
             self.toast(e, True)
         run_async(fn, ok, fail)
 
+    def install_tool(self, what):
+        """Cài công cụ: Git / Node.js / Python cài nền (hiện từng bước + lỗi); Claude / Codex / Gemini mở cửa sổ cài."""
+        from ..services.install_watch import ui_lang, watch_install
+
+        def started(r):
+            job = r.get("job")
+            if not job:
+                return self.toast(r.get("note") or "Đã mở trình cài.")
+
+            def done(j):
+                self.toast(str(j.get("message") or ""), j.get("state") == "error")
+                if j.get("state") == "error" and j.get("log"):
+                    from PySide6.QtWidgets import QMessageBox
+                    QMessageBox.warning(self, str(j.get("name") or what), "\n".join(map(str, j["log"][-15:])))
+                self.run(lambda: self.c("env", {"refresh": True}), None, lambda _r: self.render())
+            watch_install(self, self.api, job, lambda j: self.toast(str(j.get("step") or "")), done)
+        self.run(lambda: self.c("install", {"what": what, "lang": ui_lang()}), None, started)
+
     def wf_combo(self, value, short=False):
         cb = QComboBox()
         for w in (self.info or {}).get("workflows") or []:

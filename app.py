@@ -2395,8 +2395,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(dict(agent_cli.status(), folder=str(folder)))
         if path == "/api/claude/install":
             from runner import agent_cli
-            agent_cli.install(str(body.get("what") or ""))
-            return self.reply({"ok": True})
+            return self.reply(dict(agent_cli.install(str(body.get("what") or ""), str(body.get("lang") or "vi")), ok=True))
+        if path == "/api/claude/install-status":
+            from runner import agent_cli
+            return self.reply({"ok": True, "job": agent_cli.install_status(str(body.get("id") or ""))})
         if path == "/api/claude/login":
             from runner import agent_cli
             agent_cli.login(str(body.get("engine") or ""))
