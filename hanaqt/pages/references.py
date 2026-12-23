@@ -241,8 +241,18 @@ class ReferencesPage(Page):
             card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.kpi_cols = 0
         v.addWidget(self.kpis)
-        box, bl = section("Tự động tạo & gán", subtitle="Tạo Master còn thiếu → tạo ảnh mở đầu từng cảnh (đính kèm Master) → "
-                          "gán vào prompt và chuyển sang Ảnh → Video. Prompt chưa đủ ảnh sẽ không được gửi đi.")
+        box, bl = section("Tự động tạo & gán", subtitle="Mặc định CHỈ GÁN NHÂN VẬT: tạo ảnh Master còn thiếu (đặt tên theo nhân vật) "
+                          "→ tự gán vào mọi prompt có nhân vật đó. Chọn «Cả ảnh từng cảnh» nếu muốn tạo thêm ảnh mở đầu cho "
+                          "từng cảnh (chậm: mấy trăm cảnh là mấy trăm ảnh).")
+        # Chế độ: chỉ gán nhân vật (nhanh, mặc định) hoặc tạo thêm ảnh từng cảnh (chậm)
+        self.mode_seg = Segmented([("characters", "Chỉ gán nhân vật (nhanh)"), ("full", "Cả ảnh từng cảnh (chậm)")], "characters")
+        self.mode_seg.changed.connect(self.set_mode)
+        mrow = QHBoxLayout()
+        mrow.setSpacing(10)
+        mrow.addWidget(label("Chế độ", "fieldLabel", wrap=False))
+        mrow.addWidget(self.mode_seg)
+        mrow.addStretch(1)
+        bl.addLayout(mrow)
         self.run_switch = Switch()
         self.run_switch.clicked.connect(self.toggle_run)
         self.run_state = label("", "muted")
@@ -425,7 +435,8 @@ class ReferencesPage(Page):
             if manual:
                 n = len(self.projects)
                 self.toast(f"Đã làm mới ({n} dự án)." if n else "Đã làm mới — hiện không còn dự án nào.")
-        run_async(lambda: self.api.get("/api/references/projects"), done, lambda e: self.toast(e, True))
+        url = "/api/references/projects" + ("?scan=1" if manual else "")
+        run_async(lambda: self.api.get(url), done, lambda e: self.toast(e, True))
 
     def delete_current_project(self):
         if not self.project_id:
@@ -567,6 +578,11 @@ class ReferencesPage(Page):
         self.k_refs.set(f"{k['scene_refs_ready']}/{k['scenes']}", "Ảnh mở đầu cho từng cảnh")
         self.k_prompts.set(f"{k['prompts_ready']}/{k['prompts_ready'] + k['prompts_blocked']}",
                            f"{k['prompts_blocked']} prompt đang chờ ảnh" if k["prompts_blocked"] else "Prompt chờ chạy")
+        mode = d.get("refs_mode") or "characters"
+        if self.mode_seg.current() != mode:
+            self.mode_seg.set_current(mode)
+        if mode == "characters":
+            self.k_refs.set("Không cần", "Chỉ gán nhân vật: không tạo ảnh từng cảnh")
         run = d.get("run") or {}
         running = run.get("state") == "running"
         self.run_switch.setChecked(running)
@@ -750,6 +766,15 @@ class ReferencesPage(Page):
         self.map_info.setText(f"{ready} prompt sẵn sàng · {blocked} prompt đang chờ ảnh" if rows else
                               "Dự án chưa có prompt trong hàng đợi. Đưa prompt vào Studio, ảnh sẽ được gán tự động.")
         fill(self.map_table, rows)
+
+    def set_mode(self, mode):
+        if not self.project_id or not self.data or (self.data.get("refs_mode") or "characters") == mode:
+            return
+        if mode == "full" and not confirm(self, "Tạo thêm ảnh mở đầu cho TỪNG cảnh? Mỗi cảnh tốn một lượt tạo ảnh Muse, "
+                                          "dự án nhiều cảnh sẽ chạy rất lâu.", "Cả ảnh từng cảnh"):
+            self.mode_seg.set_current("characters")
+            return
+        self.act("mode", mode=mode)
 
     # ---------- thao tác ----------
     def act(self, action, **body):

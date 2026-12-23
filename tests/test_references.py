@@ -61,6 +61,8 @@ class Base(unittest.TestCase):
                            (f"{n:032x}", f"acc{n}@example.com", "m", 1000))
         self.made = self.refs.sync_workflow("Phim thử", script(), "dtest0000000000000000")
         self.project = self.made["project_id"]
+        with self.store.connect() as db:  # các test cũ kiểm tra chế độ đầy đủ (có ảnh từng cảnh)
+            db.execute("UPDATE projects SET refs_mode='full'")
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
@@ -813,6 +815,33 @@ class ReferenceHTTPTests(Base):
         self.assertEqual((status, data["ok"]), (200, False))
         self.assertIn("tốn một lượt", data["confirm"])
 
+    def test_projects_in_output_folder_load_without_sending_to_studio(self):
+        home = self.root / "HanaMedia"
+        out = home / "output" / "phim_moi"
+        out.mkdir(parents=True)
+        file = out / "hanamedia_phim_moi.json"
+        file.write_text(json.dumps(script()), encoding="utf-8")
+        self.store.save_setting("claude_folder", str(home))
+        review = self.server.skills.review
+        if self.server.skills.review_required():
+            review.open(str(file), "tester")
+            review.approve(str(file), "tester")
+        before = len(self.store.characters.projects())
+        status, data = self.request("GET", "/api/references/projects")
+        self.assertEqual(status, 200)
+        names = [p["name"] for p in data["projects"]]
+        self.assertEqual(len(names), before + 1)
+        self.assertIn("phim_moi", names)
+        new = next(p for p in data["projects"] if p["name"] == "phim_moi")
+        overview = self.refs.overview(new["id"])
+        self.assertEqual((overview["refs_mode"], len(overview["characters"])), ("characters", 3))
+        self.assertEqual(len(self.request("GET", "/api/references/projects")[1]["projects"]), before + 1)  # không nạp trùng
+        status, data = self.request("POST", "/api/references/mode", {"project_id": new["id"], "mode": "full"})
+        self.assertEqual((status, data["mode"]), (200, "full"))
+        self.request("POST", "/api/references/delete-project", {"project_id": new["id"]})
+        names = [p["name"] for p in self.request("GET", "/api/references/projects?scan=1")[1]["projects"]]
+        self.assertNotIn("phim_moi", names)  # đã xóa thì không tự nạp lại
+
     def test_customer_without_reference_feature_is_refused(self):
         allows = self.server.license.allows
         self.server.license.allows = lambda p: p != "reference_studio" and allows(p)
@@ -867,3 +896,66 @@ class ReferenceHTTPTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CharactersOnlyModeTests(Base):
+    def setUp(self):
+        super().setUp()
+        with self.store.connect() as db:
+            db.execute("UPDATE projects SET refs_mode='characters'")
+
+    def test_new_project_defaults_to_characters_only(self):
+        made = self.refs.sync_workflow("Phim mới", script(), "dnew00000000000000000")
+        self.assertEqual(self.refs.overview(made["project_id"])["refs_mode"], "characters")
+
+    def test_plan_makes_only_masters_and_prompts_get_master_images(self):
+        jobs = self.enqueue()
+        self.refs.set_enabled(self.project, True)
+        self.refs.start(self.project)
+        with self.store.connect() as db:
+            kinds = [r[0] for r in db.execute("SELECT kind FROM reference_tasks WHERE project_id=?", (self.project,))]
+        self.assertIn("character", kinds)
+        self.assertNotIn("scene", kinds)
+        self.drain()
+        self.assertEqual(self.refs.plan(self.project)["scenes"], 0)
+        self.assertEqual(self.refs.estimate(self.project)["scenes"], 0)
+        self.refs.map_apply(self.project)
+        with self.store.connect() as db:
+            masters = {r["id"]: r["master_token"] for r in db.execute(
+                """SELECT c.id,a.image_token AS master_token FROM characters c JOIN character_assets a ON a.id=c.approved_asset_id
+                   WHERE c.project_id=?""", (self.project,))}
+            chars_of = {}
+            for r in db.execute("SELECT scene_id,character_id FROM scene_characters ORDER BY rowid"):
+                chars_of.setdefault(r["scene_id"], []).append(r["character_id"])
+        for scene_id, job_id in jobs.items():
+            row = self.job(job_id)
+            self.assertEqual(row["ref_state"], "ready")
+            self.assertEqual(json.loads(row["images"]), [masters[c] for c in chars_of.get(scene_id, [])])
+        legend = self.refs.legend_for({"id": jobs[self.made["scene_ids"][1]],
+                                       "images": json.loads(self.job(jobs[self.made["scene_ids"][1]])["images"])})
+        self.assertIn("from @Image1", legend)
+        self.assertNotIn("opens on", legend)
+
+    def test_master_file_is_named_after_character(self):
+        self.refs.start(self.project)
+        self.drain(approve=False)
+        names = [i["name"] for i in self.store.media.list_images()] if hasattr(self.store.media, "list_images") else None
+        with self.store.connect() as db:
+            code, name = db.execute("SELECT code,name FROM characters WHERE project_id=? ORDER BY created LIMIT 1",
+                                    (self.project,)).fetchone()
+        from runner.references import master_filename
+        self.assertEqual(master_filename(code, name), f"{code} - {name}.png")
+        if names is not None:
+            self.assertIn(f"{code} - {name}.png", names)
+
+    def test_switching_to_full_then_back_cancels_unsent_scene_tasks(self):
+        self.refs.start(self.project)
+        self.drain()
+        self.refs.set_mode(self.project, "full")
+        self.assertGreater(self.refs.plan(self.project)["scenes"], 0)
+        self.refs.set_mode(self.project, "characters")
+        with self.store.connect() as db:
+            waiting = db.execute("SELECT count(*) FROM reference_tasks WHERE kind='scene' AND status='waiting'").fetchone()[0]
+        self.assertEqual(waiting, 0)
+        with self.assertRaises(ValueError):
+            self.refs.set_mode(self.project, "abc")
