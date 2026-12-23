@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-23-tu-tao-anh-nhan-vat"
+LATEST_RELEASE_ID = "2026-12-23-hang-doi-muse-api"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,20 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "ĐỌC KỸ: Hàng đợi báo đúng khi chạy bằng Muse API — không còn báo «tài khoản Muse tạm dừng»",
+            "summary": "Trước đây dòng cảnh báo vàng trên hàng đợi luôn kiểm tra tài khoản Muse, kể cả khi bạn đã chọn Muse API, nên báo «Các tài khoản Muse đều đang tạm dừng». Bản này: chạy bằng API thì hàng đợi báo đúng tình trạng API (chưa bấm Chạy, chưa có khóa, khóa sai, Meta đang giới hạn tốc độ); thẻ prompt ghi «Muse API» thay vì «Chưa có TK». Nếu bạn ĐÃ lưu khóa nhưng vẫn để chạy bằng tài khoản Muse, dòng cảnh báo nhắc bạn chuyển sang API. Đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Có khóa API chưa đủ: phải CHỌN chạy bằng API. Mở «Cài đặt» → mục «Muse API (Meta Model API)» → ô «Cách tạo video & ảnh tham chiếu» chọn «Chạy bằng Muse API» → đồng ý thông báo trừ tiền.",
+                "BƯỚC 2 — Thấy nhãn mục đó ghi «Đang chạy bằng API» là đúng. Nếu ghi «Đã có khóa» nghĩa là vẫn đang chạy bằng tài khoản Muse.",
+                "BƯỚC 3 — Về «Tạo video hàng loạt», bấm «Chạy». Dòng cảnh báo vàng về tài khoản Muse phải biến mất; thẻ prompt ghi «Muse API» và lần lượt chuyển sang «Muse API đang tạo video (x%)».",
+                "BƯỚC 4 — Nếu dòng vàng ghi «Muse API tạm dừng gửi: …» thì đọc lý do: khóa sai → kiểm tra lại khóa ở Cài đặt (bấm «Kiểm tra khóa»); giới hạn tốc độ / hết tiền → đợi hoặc nạp tiền ở trang Meta, tool tự gửi lại prompt chưa gửi.",
+                "BƯỚC 5 — Prompt nào còn chờ ảnh nhân vật (Tạo hình ảnh chưa xong) thì vẫn đứng ở «Chờ» cho tới khi có ảnh — đó không phải lỗi.",
+            ],
+            "action_page": "settings",
+            "action_label": "Mở Cài đặt › Muse API",
+        },
         {
             "badge": "Tự động",
             "title": "ĐỌC KỸ: Có kịch bản mới là tool TỰ báo cần ảnh nhân vật nào → tự tạo → tự đặt tên → tự duyệt → tự gán vào prompt",

@@ -1023,6 +1023,7 @@ class Handler(BaseHTTPRequestHandler):
             data = self.server.store.snapshot()
             data["engine"] = self.server.engine.snapshot()
             data["startup_limit_check"] = self.server.store.setting("startup_limit_check", True) is not False
+            data.update(self.muse_api_hint(data))
             data["ref_notices"] = [n for n in self.server.notices if n["kind"] == "reference_project" and not n["seen"]][-5:]
             data["muse_proxy"] = self.server.store.setting("muse_proxy", "")
             data["muse_proxy_active"] = getattr(self.server.engine, "muse_proxy_endpoint", "")
@@ -1378,6 +1379,33 @@ class Handler(BaseHTTPRequestHandler):
                 if row and row["folder_key"]:
                     dismissed[row["folder_key"]] = int(time.time())
         store.save_setting("reference_dismissed", dict(sorted(dismissed.items(), key=lambda kv: kv[1])[-500:]))
+
+    def muse_api_hint(self, data):
+        """Hàng đợi Studio: đang chạy bằng Muse API thì không báo lỗi tài khoản Muse; báo đúng lý do API chưa gửi."""
+        from runner import muse_api
+        store, engine = self.server.store, self.server.engine
+        method = "api" if store.setting("muse_method", "browser") == "api" else "browser"
+        has_key = bool(muse_api.credential(self.server.key_vault)[0])
+        waiting = int((data.get("totals") or {}).get("waiting") or 0)
+        if method != "api":
+            hint = data.get("assign_hint") or ""
+            if hint and has_key:
+                hint += " Hoặc dùng Muse API (đã có khóa): Cài đặt › Muse API → chọn «Chạy bằng Muse API»."
+            return {"muse_method": method, "assign_hint": hint}
+        if not has_key:
+            hint = "Đang chọn chạy bằng Muse API nhưng chưa có khóa. Vào Cài đặt › Muse API dán khóa."
+        else:
+            note = str(getattr(engine, "api_note", "") or "")
+            paused = time.monotonic() < float(getattr(engine, "api_pause", 0) or 0)
+            snap = data.get("engine") or {}
+            if paused and note:
+                hint = f"Muse API tạm dừng gửi: {note}"
+            elif waiting and not snap.get("enabled"):
+                hint = "Đang chạy bằng Muse API (không dùng tài khoản Muse). Bấm «Chạy» để bắt đầu gửi prompt."
+            else:
+                hint = ""
+        return {"muse_method": "api", "assign_hint": hint,
+                "api_threads": store.setting("muse_api_threads", 2)}
 
     def muse_api_status(self):
         from runner import muse_api

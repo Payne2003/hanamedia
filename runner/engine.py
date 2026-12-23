@@ -93,6 +93,7 @@ class Engine:
         self.google_key = lambda: ""  # AppServer: khóa Google API (Veo 3) để tạo ảnh tham chiếu bằng Google API
         self.muse_key = lambda: ""  # AppServer: khóa Muse API (Meta Model API) — chạy video / ảnh không cần Chrome
         self.api_pause = 0.0  # Muse API báo giới hạn tốc độ: tạm không gửi prompt mới tới lúc này
+        self.api_note = ""  # lý do tạm dừng Muse API (hiện trên hàng đợi Studio)
         self.api_resumed = False
         self.ref_flow_pause = 0.0  # Flow cần đăng nhập / CAPTCHA / hết tín dụng: tạm không mở lại Chrome tới lúc này
         self.flow_busy = False
@@ -958,10 +959,12 @@ class Engine:
                 return  # tắt app khi đang chờ: lần mở sau tự chạy tiếp (api_resumable)
             if error.unsent and error.kind in ("quota", "server", "network"):
                 self.api_pause = time.monotonic() + (90 if error.kind == "quota" else 30)
+                self.api_note = str(error)[:300]
                 store.api_requeue(job["id"], str(error)[:160])
                 return
             if error.kind == "auth":
                 self.api_pause = time.monotonic() + 300
+                self.api_note = str(error)[:300]
             sent = not error.unsent
             store.finish(job["id"], error=str(error) + (" Việc đã gửi Meta, không tự gửi lại." if sent else ""))
         except Exception as error:

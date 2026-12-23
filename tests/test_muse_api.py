@@ -269,6 +269,9 @@ class MuseApiSettingsHTTPTests(Base):
             self.assertEqual((status, data["method"], data["checked"]["ok"]), (200, "api", True))
             status, data = self.request("GET", "/api/muse-api")
             self.assertNotIn(secret, json.dumps(data))
+            state = self.request("GET", "/api/state")[1]
+            self.assertEqual(state["muse_method"], "api")
+            self.assertNotIn("tài khoản Muse đều", state["assign_hint"])  # chạy API: không báo lỗi tài khoản Muse
             status, data = self.request("POST", "/api/muse-api", {"remove": True})
             self.assertEqual((data["configured"], data["method"]), (False, "browser"))  # xóa khóa: về tài khoản Muse
 

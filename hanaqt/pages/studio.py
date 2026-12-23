@@ -1301,6 +1301,7 @@ class StudioPage(Page):
                 bar.setValue(job_progress(j))
                 assigned = j.get("account_id") or j.get("assigned_account_id")
                 account = accounts.get(assigned) or ("TK đã xóa" if assigned and j.get("status") != "waiting" else
+                                                     "Muse API" if self.state.get("muse_method") == "api" else
                                                      "⚠ Chưa có TK" if self.state.get("assign_hint") else "Chờ tài khoản")
                 refs = f"{j['image_count']} ảnh tham chiếu" if j.get("image_count") else ""
                 spec = " · ".join(x for x in (j.get("aspect"), f"{j['duration']:g}s" if j.get("duration") else "", j.get("resolution"), refs) if x)
