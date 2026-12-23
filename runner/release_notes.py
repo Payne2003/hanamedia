@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-23-cai-git-winget"
+LATEST_RELEASE_ID = "2026-12-23-kvapi"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,23 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "ĐỌC KỸ: Chạy video & ảnh bằng KVAPI (API Muse mua theo lượt) — không cần tài khoản Muse",
+            "summary": "Bản này thêm nhà cung cấp KVAPI (muse.careflow-demo.online). Dán API key KVAPI là tool tạo video và ảnh nhân vật qua API: không mở Chrome, không cần nick Muse, chạy song song nhiều video. Tính phí bằng lượt KVAPI: muse-2 (mặc định) 0,2 lượt mỗi giây video (10 giây = 2 lượt), ảnh 1 lượt; muse-1 chỉ video 10 giây = 1 lượt, ảnh 0,5 lượt. Việc lỗi được KVAPI hoàn lượt. Khóa lưu mã hóa trên máy. Đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Mở «Cài đặt» → mục «Muse API (KVAPI / Meta)». Ở «Nhà cung cấp API» chọn «KVAPI».",
+                "BƯỚC 2 — Dán API key KVAPI vào ô «Khóa API». Chọn model: muse-2 (video 4–30 giây theo prompt) hoặc muse-1 (chỉ 10 giây, rẻ hơn). Ô «Địa chỉ KVAPI» để trống (chỉ điền khi bên bán đổi tên miền).",
+                "BƯỚC 3 — Bấm «Lưu khóa & cài đặt», rồi bấm «Kiểm tra khóa & số lượt (miễn phí)». Dòng trạng thái hiện số lượt video / ảnh còn lại là khóa dùng được.",
+                "BƯỚC 4 — Ở «Cách tạo video & ảnh tham chiếu» chọn «Chạy bằng API» → đồng ý thông báo trừ lượt. Đặt số video gửi cùng lúc (1–8).",
+                "BƯỚC 5 — Vào «Tạo video hàng loạt» bấm «Chạy». Thẻ prompt ghi «KVAPI đang tạo video»; video thường xong sau 60–90 giây và tự tải về thư mục kết quả.",
+                "BƯỚC 6 — KVAPI chỉ nhận tối đa 5 ảnh tham chiếu mỗi prompt: prompt có hơn 5 nhân vật sẽ báo lỗi (không bị trừ lượt) — tách prompt cho ít nhân vật hơn. Video chỉ có tỉ lệ 16:9 hoặc 9:16.",
+                "BƯỚC 7 — Hết lượt: app báo «KVAPI báo hết lượt» và tạm dừng gửi; nạp thêm lượt rồi bấm Chạy lại. Hàng chờ KVAPI đầy: tool tự gửi lại sau.",
+                "BƯỚC 8 — Chưa kiểm chứng với khóa KVAPI thật: chạy thử 1–2 prompt ngắn trước khi chạy hàng loạt và báo lại.",
+            ],
+            "action_page": "settings",
+            "action_label": "Mở Cài đặt › Muse API",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "ĐỌC KỸ: Sửa lỗi tự cài Git «msstore / 0x8a15005e» — cài nền, hiện từng bước, có phương án dự phòng",

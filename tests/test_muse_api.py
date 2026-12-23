@@ -120,6 +120,7 @@ class MuseApiEngineTests(unittest.TestCase):
         self.out = self.root / "out"
         self.out.mkdir()
         self.store.save_setting("output_folder", str(self.out))
+        self.store.save_setting("muse_api_provider", "meta")  # file này kiểm tra Meta Model API; KVAPI ở test_kvapi.py
         with self.store.connect() as db:
             db.execute("DELETE FROM accounts")  # Muse API không cần tài khoản Muse
         self.store.enqueue(["Leopard walks at dawn.", "Leopard rests."], 1, "a" * 32)
@@ -200,6 +201,7 @@ class MuseApiEngineTests(unittest.TestCase):
 class MuseApiReferenceTests(Base):
     def setUp(self):
         super().setUp()
+        self.store.save_setting("muse_api_provider", "meta")
         with self.store.connect() as db:
             db.execute("DELETE FROM accounts")
         self.refs.start(self.project)
@@ -260,7 +262,7 @@ class MuseApiSettingsHTTPTests(Base):
             status, data = self.request("POST", "/api/muse-api", {"key": "bad key with spaces"})
             self.assertEqual(status, 400)
             secret = "MK-" + "x1" * 20
-            status, data = self.request("POST", "/api/muse-api", {"key": secret, "threads": 3})
+            status, data = self.request("POST", "/api/muse-api", {"key": secret, "threads": 3, "provider": "meta"})
             self.assertEqual((status, data["configured"], data["threads"]), (200, True, 3))
             self.assertNotIn(secret, json.dumps(data))
             self.assertNotIn(secret.encode(), (self.store.path and Path(self.store.path).read_bytes()))

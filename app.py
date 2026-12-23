@@ -1408,7 +1408,7 @@ class Handler(BaseHTTPRequestHandler):
                 "api_threads": store.setting("muse_api_threads", 2)}
 
     def muse_api_status(self):
-        from runner import muse_api
+        from runner import kvapi, muse_api
         store = self.server.store
         key, source = muse_api.credential(self.server.key_vault)
         threads = store.setting("muse_api_threads", 2)
@@ -1416,6 +1416,10 @@ class Handler(BaseHTTPRequestHandler):
                 "method": "api" if store.setting("muse_method", "browser") == "api" else "browser",
                 "threads": threads if isinstance(threads, int) and 1 <= threads <= 8 else 2,
                 "video_model": muse_api.VIDEO_MODEL, "image_model": muse_api.IMAGE_MODEL,
+                "provider": muse_api.provider_for(store.setting("muse_api_provider", "kvapi")),
+                "providers": [{"id": p, "name": muse_api.PROVIDER_NAMES[p]} for p in muse_api.PROVIDERS],
+                "model": kvapi.model_for(store.setting("muse_api_model", "muse-2")), "models": list(kvapi.MODELS),
+                "base": kvapi.clean_base(store.setting("muse_api_base", "")), "default_base": kvapi.BASE_URL,
                 "checked": store.setting("muse_api_checked", {})}
 
     def muse_api_settings(self, body):
@@ -1423,9 +1427,28 @@ class Handler(BaseHTTPRequestHandler):
         Khóa chỉ ghi vào KeyVault (mã hóa), không bao giờ trả lại giao diện."""
         from runner import muse_api
         store, vault = self.server.store, self.server.key_vault
+        from runner import kvapi
         key = body.get("key", "")
         if not isinstance(key, str) or (key and not muse_api.key_ok(key.strip())):
-            raise ValueError("Khóa Muse API không hợp lệ (dán đúng khóa lấy ở trang Meta Model API, không có khoảng trắng).")
+            raise ValueError("Khóa API không hợp lệ (dán đúng khóa nhà cung cấp đưa, không có khoảng trắng).")
+        provider = body.get("provider")
+        if provider is not None:
+            if provider not in muse_api.PROVIDERS:
+                raise ValueError("Chọn nhà cung cấp KVAPI hoặc Meta Model API.")
+            if provider != muse_api.provider_for(store.setting("muse_api_provider", "kvapi")):
+                store.save_setting("muse_api_checked", {})
+            store.save_setting("muse_api_provider", provider)
+        model = body.get("model")
+        if model is not None:
+            if model not in kvapi.MODELS:
+                raise ValueError("Model KVAPI là muse-1 hoặc muse-2.")
+            store.save_setting("muse_api_model", model)
+        base = body.get("base")
+        if base is not None:
+            base = str(base).strip().rstrip("/")
+            if base and not kvapi.base_ok(base):
+                raise ValueError("Địa chỉ API phải dạng https://tên-miền (không có đường dẫn).")
+            store.save_setting("muse_api_base", base if base != kvapi.BASE_URL else "")
         key = key.strip()
         if body.get("remove") is True:
             vault.save_private_record(muse_api.VAULT_RECORD, None)
@@ -1452,12 +1475,12 @@ class Handler(BaseHTTPRequestHandler):
             if not current:
                 raise ValueError("Chưa có khóa Muse API để kiểm tra.")
             try:
-                result = muse_api.check_key(current)
+                result = muse_api.client_from(store).check_key(current)
             except muse_api.MuseAPIError as error:
                 store.save_setting("muse_api_checked", {"ok": False, "at": int(time.time()), "error": str(error)[:300]})
                 raise ValueError(str(error)) from None
             store.save_setting("muse_api_checked", {"ok": True, "at": int(time.time()), "video": result["video"],
-                                                    "image": result["image"]})
+                                                    "image": result["image"], "balance": result.get("balance") or {}})
         self.server.engine.changed.set()
         return self.muse_api_status()
 

@@ -38,7 +38,7 @@ class MuseAPIError(Exception):
 
 
 def key_ok(key):
-    return isinstance(key, str) and bool(re.fullmatch(r"[A-Za-z0-9._:\-]{16,400}", key))
+    return isinstance(key, str) and bool(re.fullmatch(r"[A-Za-z0-9._:\-+/=]{8,400}", key))
 
 
 def credential(vault):
@@ -232,3 +232,36 @@ def generate_image(key, prompt, images=(), aspect="16:9", opener=None, safety_id
         return base64.b64decode(encoded)
     except ValueError:
         raise MuseAPIError("Ảnh Muse API trả về bị hỏng.", "server") from None
+
+
+# ---------- chọn nhà cung cấp: KVAPI (mua theo lượt) hoặc Meta Model API chính thức ----------
+PROVIDERS = ("kvapi", "meta")
+PROVIDER_NAMES = {"kvapi": "KVAPI", "meta": "Meta Model API"}
+
+
+def provider_for(value):
+    return value if value in PROVIDERS else "kvapi"
+
+
+class Client:
+    """Cùng bộ hàm (check_key, create_video, wait_video, download_video, generate_image) cho mọi nhà cung cấp."""
+
+    def __init__(self, module, name, **extra):
+        self.module, self.name, self.extra = module, name, extra
+
+    def __getattr__(self, attr):
+        func = getattr(self.module, attr)
+        return lambda *a, **kw: func(*a, **{**self.extra, **kw})
+
+
+def client(provider="kvapi", model="muse-2", base=""):
+    import sys
+    if provider_for(provider) == "meta":
+        return Client(sys.modules[__name__], PROVIDER_NAMES["meta"])
+    from . import kvapi
+    return Client(kvapi, PROVIDER_NAMES["kvapi"], model=kvapi.model_for(model), base=kvapi.clean_base(base))
+
+
+def client_from(store):
+    return client(store.setting("muse_api_provider", "kvapi"), store.setting("muse_api_model", "muse-2"),
+                  store.setting("muse_api_base", ""))

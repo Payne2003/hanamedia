@@ -927,6 +927,7 @@ class Engine:
         from . import muse_api
         from .muse import compose_request
         store = self.store
+        api = muse_api.client_from(store)
         try:
             key = self.muse_key()
             if not key:
@@ -937,7 +938,7 @@ class Engine:
                 store.phase(job["id"], "Muse API: gửi prompt" + (f" kèm {len(job['images'])} ảnh" if job.get("images") else ""))
                 store.submitting(job["id"])  # ghi TRƯỚC khi gửi: lỗi mạng giữa chừng cũng không tự gửi lại
                 try:
-                    created = muse_api.create_video(key, prompt, job.get("images") or [], job.get("duration") or 10,
+                    created = api.create_video(key, prompt, job.get("images") or [], job.get("duration") or 10,
                                                     job.get("aspect") or "16:9")
                 except muse_api.MuseAPIError as error:
                     if error.unsent:
@@ -947,12 +948,12 @@ class Engine:
                 video_id = str(created["id"])
                 store.api_started(job["id"], video_id)
             def progress(value, status):
-                store.phase(job["id"], f"Muse API đang tạo video ({value}%)" if status == "in_progress"
-                            else "Muse API: đang xếp hàng tạo video")
-            muse_api.wait_video(key, video_id, progress=progress, stop=lambda: self.closing)
+                store.phase(job["id"], f"{api.name} đang tạo video (~{value}%)" if status == "in_progress"
+                            else f"{api.name}: đang xếp hàng tạo video")
+            api.wait_video(key, video_id, progress=progress, stop=lambda: self.closing)
             store.phase(job["id"], "Muse API: tải video")
             target = self.download_dir(job, folder)
-            file = muse_api.download_video(key, video_id, Path(target) / f"muse-api-{job['id'][:8]}.mp4")
+            file = api.download_video(key, video_id, Path(target) / f"muse-api-{job['id'][:8]}.mp4")
             self.complete(job, target, file, folder)
         except muse_api.MuseAPIError as error:
             if self.closing and not error.unsent:
@@ -966,7 +967,7 @@ class Engine:
                 self.api_pause = time.monotonic() + 300
                 self.api_note = str(error)[:300]
             sent = not error.unsent
-            store.finish(job["id"], error=str(error) + (" Việc đã gửi Meta, không tự gửi lại." if sent else ""))
+            store.finish(job["id"], error=str(error) + (f" Việc đã gửi {api.name}, không tự gửi lại." if sent else ""))
         except Exception as error:
             technical = self.log_error(job, {"id": "muse-api", "label": "Muse API"}, error)
             store.finish(job["id"], error=f"Lỗi khi chạy Muse API ({technical}). Chi tiết trong data/logs/runner.log.")
@@ -1181,13 +1182,14 @@ class Engine:
         """Một ảnh tham chiếu (Master / ảnh cảnh) bằng Muse Image 2 qua API, gửi kèm ảnh Master. Không tự gửi lại."""
         from . import muse_api
         refs = self.store.references
+        api = muse_api.client_from(self.store)
         try:
             key = self.muse_key()
             if not key:
                 raise muse_api.MuseAPIError("Chưa có khóa Muse API. Lưu khóa ở Cài đặt › Muse API.", "auth", unsent=True)
-            refs.phase(task["id"], "Gửi Muse API (Muse Image 2)", 20)
+            refs.phase(task["id"], f"Gửi {api.name} (Muse Image)", 20)
             refs.submitting(task["id"], "Muse API")
-            data = muse_api.generate_image(key, task["prompt"], task.get("input_files") or [], task.get("aspect") or "16:9")
+            data = api.generate_image(key, task["prompt"], task.get("input_files") or [], task.get("aspect") or "16:9")
             refs.complete(task["id"], data, f"{task['kind']}-{task['id'][:8]}.png")
             self.qc_wake.set()
         except muse_api.MuseAPIError as error:
