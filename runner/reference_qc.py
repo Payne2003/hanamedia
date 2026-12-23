@@ -109,8 +109,12 @@ def build_prompt(kind, target, generation_prompt, characters, panels):
                      "vẽ ở nhiều góc (trước, 3/4, nghiêng, sau, cận mặt); mọi góc phải là CÙNG một con: cùng màu, hoa văn, "
                      "tỉ lệ, tuổi. Nền trung tính, không chữ. Góc nào là con khác / sai giải phẫu là lỗi.")
     else:
-        lines.append(f"ẢNH 1 là ảnh tham chiếu cảnh {target}: MỘT ảnh ghép {panels} khung hành động liên tiếp của cảnh "
-                     "(đọc trái→phải, trên→dưới). Mọi khung phải cùng bối cảnh, ánh sáng, cùng các nhân vật.")
+        if panels and panels > 1:
+            lines.append(f"ẢNH 1 là ảnh tham chiếu cảnh {target}: MỘT ảnh ghép {panels} khung hành động liên tiếp của cảnh "
+                         "(đọc trái→phải, trên→dưới). Mọi khung phải cùng bối cảnh, ánh sáng, cùng các nhân vật.")
+        else:
+            lines.append(f"ẢNH 1 là KHUNG HÌNH MỞ ĐẦU của cảnh {target}: MỘT ảnh duy nhất (không lưới, không ghép nhiều khung), "
+                         "đúng bối cảnh, ánh sáng và vị trí nhân vật lúc clip bắt đầu. Ảnh bị chia khung / ghép nhiều ảnh là lỗi.")
         if characters:
             refs = "; ".join(f"ẢNH {n} = Master của {c}" for n, c in enumerate(characters, 2))
             lines.append(f"Ảnh tham chiếu đúng của nhân vật: {refs}. Nhân vật trong ẢNH 1 phải giống hệt Master.")

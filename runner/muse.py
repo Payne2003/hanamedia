@@ -158,14 +158,19 @@ def prompt_marker(prompt):
     return re.sub(r"\s+", " ", str(prompt or "")).strip()[:MARKER_CHARS].strip()
 
 
-def compose_request(prompt, job_id="", use_images=False, spec=""):
+def compose_request(prompt, job_id="", use_images=False, spec="", refs=""):
     """Tin nhắn gửi Muse: prompt + một câu dặn tiếng Anh (ảnh nhân vật đính kèm riêng). Không thêm thông số hay mã tác vụ.
     Phần đầu kỹ thuật «SCENE 001 | Duration 8 seconds |» (tool dùng để quản lý số giây) bị bỏ: Muse làm tốt hơn với câu tự nhiên.
     job_id/use_images/spec giữ để tương thích lời gọi cũ."""
     from .simple_prompt import apply_style, english, strip_header, unfield
     # bỏ cả trường có nhãn (ENVIRONMENT / CAMERA / RENDERING RULES…) của prompt cũ; thêm nhịp độ đúng kiểu của CHÍNH prompt này
     # (đánh nhau / săn mồi / rượt đuổi); luôn dặn video nói tiếng Anh
-    return english(apply_style(unfield(strip_header(prompt))))
+    request = english(apply_style(unfield(strip_header(prompt))))
+    # refs: câu gọi tên ảnh đính kèm @Image1… (khung mở đầu / sheet nhân vật) — đặt CUỐI để dấu nhận dạng đầu prompt không đổi
+    refs = str(refs or "").strip()
+    if refs and request and refs not in request:
+        request = request + ("" if request.endswith((".", "!", "?")) else ".") + " " + refs
+    return request
 
 
 # Muse trả lời bằng chữ thay vì tạo video. Chỉ đọc câu trả lời NẰM SAU mã tác vụ của chính prompt vừa gửi.
@@ -1537,7 +1542,7 @@ const keys = cards.map(cardKey).filter(Boolean);
 return [alerts, quotaText, hasStop, attCount, keys, composer];
 """
 
-    def generate(self, prompt, job_id, before_submit, automatic=True, timeout=1800, images=None, spec=""):
+    def generate(self, prompt, job_id, before_submit, automatic=True, timeout=1800, images=None, spec="", refs=""):
         fast_preflight = self._is_playwright_driver() and not any(
             k in self.__dict__ for k in ("guard", "quota_notice", "named", "composer", "clear_attachments", "video_cards")
         )
@@ -1608,7 +1613,7 @@ return [alerts, quotaText, hasStop, attCount, keys, composer];
             self.driver.mark_page_media_baseline()
         # Dấu nhận dạng + kiểm tra ô nhập theo ĐÚNG chữ gửi đi: phần đầu «SCENE … | Duration …» đã bị bỏ khỏi tin nhắn,
         # so với prompt gốc thì không bao giờ khớp → tool tưởng Muse gõ thiếu và không bấm gửi.
-        request = compose_request(prompt)
+        request = compose_request(prompt, refs=refs if images else "")
         marker = prompt_marker(request)
         with self.exclusive():  # tab khác không được chen vào giữa lúc gõ và gửi prompt
             self.type_and_send(box, request, request, marker, images, before_submit, automatic)

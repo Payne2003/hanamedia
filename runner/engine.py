@@ -889,6 +889,12 @@ class Engine:
             raise
         return browser
 
+    def reference_legend(self, job):
+        try:
+            return self.store.references.legend_for(job)
+        except Exception:
+            return ""
+
     def work(self, job, account, headless, folder, automatic):
         browser = file = None
         try:
@@ -904,6 +910,10 @@ class Engine:
                 self.store.submitting(job["id"])
                 self.changed.set()  # đánh thức điều phối mở ngay tab song song kế tiếp (nếu tài khoản đặt >1 tab)
 
+            # Gọi tên ảnh đính kèm @Image1… (khung mở đầu / sheet nhân vật) theo hướng dẫn Muse Video 2: video bám sát ảnh hơn
+            legend = self.reference_legend(job) if job.get("images") else ""
+            if legend and isinstance(browser, MuseBrowser):
+                extra["refs"] = legend
             try:
                 file = browser.generate(job["prompt"], job["id"], mark_submitting,
                                         automatic=automatic, images=job["images"], **extra)

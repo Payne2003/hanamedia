@@ -295,33 +295,56 @@ FAIL = json.dumps({"verdict": "warn", "score": 88, "panels_found": 4, "summary":
 
 
 class PromptAndQCTests(Base):
-    def test_master_is_multi_angle_sheet_and_scene_is_action_grid(self):
-        from runner.references import character_prompt, scene_prompt
+    def test_master_is_multi_angle_sheet_and_scene_is_opening_frame(self):
+        from runner.references import character_prompt, panel_count, scene_prompt
         with self.store.connect() as db:
             char = db.execute("SELECT * FROM characters WHERE project_id=? ORDER BY created LIMIT 1", (self.project,)).fetchone()
             scene = dict(db.execute("SELECT * FROM scenes WHERE id=?", (self.made["scene_ids"][1],)).fetchone())
         sheet = character_prompt(char)
-        for words in ("one character reference image", "ONE single animal", "3/4 view", "back", "face close-up", "same individual"):
+        for words in ("Character sheet of ONE single animal", "front view", "3/4 view", "side view", "back view",
+                      "close-up of the face", "same scale", "same individual", "No text or labels"):
             self.assertIn(words, sheet)
-        grid = scene_prompt(scene, [{"code": "A", "name": "Báo mẹ"}])
-        self.assertIn("combining 4 beats in the same image", grid)
-        self.assertIn("2x2 grid", grid)
-        self.assertIn("attached image 1 = A", grid)
-        self.assertNotIn("SCENE", grid)  # chữ kỹ thuật của prompt video không lọt vào prompt ảnh
-        self.assertNotIn("Duration", grid)
-        scene["duration"] = 4
-        self.assertIn("2 panels side by side", scene_prompt(scene, []))
+        frame = scene_prompt(scene, [{"code": "A", "name": "Báo mẹ"}])
+        self.assertTrue(frame.startswith("Create the opening frame of a video clip: one single full-frame photograph"))
+        self.assertIn("@Image1 is the character sheet of A (Báo mẹ)", frame)
+        self.assertIn("its own place in the frame", frame)
+        for word in ("grid", "panels", "SCENE", "Duration"):
+            self.assertNotIn(word, frame)
+        self.assertEqual(panel_count(scene), 1)
 
-    def test_scene_image_follows_numbered_beats_like_manual_muse_prompt(self):
-        from runner.references import panel_count, scene_prompt
+    def test_scene_frame_shows_start_of_first_beat(self):
+        from runner.references import scene_prompt
         scene = {"ref_prompt": "", "duration": 8, "prompt": "SCENE 004 | Duration 8 seconds | Goat mother and kid on a slope. "
                  "1. They look ahead, startled. 2. They turn in fear. 3. They rush down the slope."}
-        self.assertEqual(panel_count(scene), 3)
         text = scene_prompt(scene, [])
-        self.assertTrue(text.startswith("Create one single reference image for this scene, combining 3 beats in the same image"))
-        self.assertIn("Goat mother and kid on a slope. 1. They look ahead, startled. 2. They turn in fear. "
-                      "3. They rush down the slope.", text)
+        self.assertIn("The scene: Goat mother and kid on a slope.", text)
+        self.assertIn("just before this happens: They look ahead, startled.", text)
+        self.assertNotIn("rush down", text)
         self.assertNotIn("SCENE", text)
+
+    def test_video_legend_names_each_attached_image_by_tag_and_role(self):
+        from runner.references import video_legend
+        self.assertEqual(video_legend([]), "")
+        one = video_legend(["x"])
+        self.assertIn("The clip opens on @Image1", one)
+        self.assertNotIn("@Image2", one)
+        many = video_legend(["s", "a", "o"], {"s": "scene", "a": "character:A", "o": "own"},
+                            {"a": {"name": "Báo mẹ", "description": "adult female leopard, 60 cm at the shoulder"}})
+        self.assertIn("The clip opens on @Image1", many)
+        self.assertIn("the whole scene takes place in the place shown in @Image1", many)
+        self.assertIn("Báo mẹ from @Image2", many)
+        self.assertIn("@Image2: character sheet of Báo mẹ, adult female leopard, 60 cm at the shoulder.", many)
+        self.assertIn("@Image3: extra reference", many)
+        self.assertNotIn("@Image4", many)
+        for word in ("Do not", "don't", "never", "No "):
+            self.assertNotIn(word, many)
+
+    def test_compose_request_appends_legend_and_keeps_marker(self):
+        from runner.muse import compose_request, prompt_marker
+        base = compose_request("A leopard walks on a branch. 1. It stops. 2. It looks down.")
+        with_refs = compose_request("A leopard walks on a branch. 1. It stops. 2. It looks down.", refs="References: @Image1: x.")
+        self.assertTrue(with_refs.endswith("References: @Image1: x."))
+        self.assertEqual(prompt_marker(base), prompt_marker(with_refs))
 
     def test_report_is_normalised_critical_means_fail(self):
         from runner.reference_qc import parse_report
@@ -505,6 +528,20 @@ class AccountChoiceTests(Base):
 
 
 class MapperAndGuardTests(Base):
+    def test_running_job_gets_legend_from_its_mapped_images(self):
+        jobs = self.enqueue()
+        self.ready_project()
+        scene_id = self.made["scene_ids"][1]
+        row = self.job(jobs[scene_id])
+        tokens = json.loads(row["images"])
+        self.assertGreaterEqual(len(tokens), 2)
+        paths = [str(self.store.image_file(t)[0]) for t in tokens]  # lúc chạy jobs.images là đường dẫn tệp
+        legend = self.refs.legend_for({"id": row["id"], "images": paths})
+        self.assertIn("The clip opens on @Image1", legend)
+        self.assertIn("from @Image2", legend)
+        self.assertIn(f"@Image{len(tokens)}:", legend)
+        self.assertNotIn(f"@Image{len(tokens) + 1}", legend)
+
     def ready_project(self):
         self.refs.start(self.project)
         self.drain()
