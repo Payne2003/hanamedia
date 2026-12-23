@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-23-anh-tham-chieu-muse-video-2"
+LATEST_RELEASE_ID = "2026-12-23-chi-gan-nhan-vat"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,22 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Nâng cấp",
+            "title": "ĐỌC KỸ: Trang Tạo hình ảnh giờ mặc định CHỈ GÁN NHÂN VẬT — không tạo hàng trăm ảnh cảnh nữa; tự nạp dự án trong output",
+            "summary": "Trước đây mỗi cảnh phải có một ảnh riêng nên dự án mấy trăm cảnh tạo ảnh rất lâu, và trang chỉ thấy dự án đã bấm gửi sang Tạo video. Bản này: (1) mặc định «Chỉ gán nhân vật (nhanh)» — tool chỉ tạo ảnh Master cho mỗi nhân vật (mỗi con một ảnh), rồi TỰ GÁN vào mọi prompt có con đó; cảnh không có nhân vật chạy bằng chữ ngay; (2) ảnh Master tự đặt tên theo nhân vật, ví dụ «BAO_ME - Báo mẹ.png»; (3) mọi kết quả trong thư mục output tự hiện thành dự án trên trang Tạo hình ảnh, không cần gửi sang Tạo video trước. Đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Cài bản mới, mở trang «Tạo hình ảnh». Danh sách dự án tự có mọi kết quả trong thư mục output (tên dự án = tên thư mục kết quả). Chưa thấy thì bấm «Làm mới» để quét output ngay. Kết quả chưa duyệt kịch bản (nếu bạn bật bắt buộc duyệt) hoặc file lỗi sẽ không hiện — duyệt / sửa xong bấm «Làm mới».",
+                "BƯỚC 2 — Chọn dự án. Ở mục «Tự động tạo & gán», ô «Chế độ» đang là «Chỉ gán nhân vật (nhanh)» — để nguyên. Dự án cũ đang chạy kiểu cũ cũng được đổi sang chế độ này; các tác vụ ảnh cảnh CHƯA GỬI sẽ tự hủy để không tốn lượt Muse.",
+                "BƯỚC 3 — Bật công tắc tạo ảnh: tool chỉ tạo ảnh Master còn thiếu (mỗi nhân vật một ảnh sheet nhiều góc). Dự án 300 cảnh mà 4 nhân vật thì chỉ tạo 4 ảnh thay vì 304 ảnh.",
+                "BƯỚC 4 — Xem từng ảnh Master ở tab Nhân vật, duyệt ảnh đúng (sai thì «Tạo lại»). Ảnh trong Thư viện tự mang tên «MÃ - Tên nhân vật» nên dễ nhận ra.",
+                "BƯỚC 5 — Duyệt xong là tool TỰ GÁN: mỗi prompt nhận đúng ảnh Master của các con có trong cảnh, theo thứ tự, và cuối prompt tự có câu «Báo mẹ from @Image1…» để Muse biết ảnh nào là con nào. Muốn chắc thì bấm «Gán lại ngay» ở mục «Gán ảnh vào Prompt».",
+                "BƯỚC 6 — Chỉ khi cần video giống hệt một khung hình cụ thể mới chọn «Cả ảnh từng cảnh (chậm)» — tool hỏi xác nhận vì mỗi cảnh tốn thêm một lượt tạo ảnh.",
+                "BƯỚC 7 — Xóa một dự án trên trang này thì tool nhớ và không tự nạp lại từ output nữa. Chưa kiểm chứng trên Muse/Windows thật — chạy thử một dự án và báo lại.",
+            ],
+            "action_page": "references",
+            "action_label": "Mở Tạo hình ảnh",
+        },
         {
             "badge": "Nâng cấp",
             "title": "ĐỌC KỸ: Video bám sát ảnh tham chiếu theo hướng dẫn chính thức Muse Video 2 — gọi tên @Image1, @Image2… và ảnh cảnh là khung mở đầu",

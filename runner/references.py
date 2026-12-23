@@ -19,6 +19,7 @@ import json
 import re
 import time
 import uuid
+from pathlib import Path
 
 from . import simple_prompt
 from .simple_prompt import strip_header
@@ -68,7 +69,11 @@ RUN_COLUMNS = {
 PROJECT_COLUMNS = {
     "refs_enabled": "INTEGER NOT NULL DEFAULT 0",
     "folder_key": "TEXT NOT NULL DEFAULT ''",
+    # characters (mặc định): chỉ dùng ảnh Master của nhân vật, KHÔNG tạo ảnh từng cảnh — nhanh, đủ để gán nhân vật vào prompt.
+    # full: tạo thêm ảnh mở đầu cho TỪNG cảnh (chậm: mấy trăm cảnh là mấy trăm ảnh).
+    "refs_mode": "TEXT NOT NULL DEFAULT 'characters'",
 }
+REFS_MODES = ("characters", "full")
 # Cột thêm vào jobs (qua migration của Store).
 JOB_REF_COLUMNS = {
     "ref_images": "TEXT NOT NULL DEFAULT '[]'",  # ảnh Auto Mapper đã gắn (ảnh cảnh + Master); phần còn lại là ảnh riêng
@@ -160,6 +165,16 @@ def scene_prompt(scene, characters):
     return " ".join(lines)
 
 
+def master_filename(code, name, original="muse-image.png"):
+    """Tên tệp ảnh Master theo nhân vật: «MÃ - Tên.png» (bỏ ký tự không hợp lệ trong tên tệp)."""
+    suffix = Path(str(original or "")).suffix.lower() if "." in str(original or "") else ".png"
+    if suffix not in (".png", ".jpg", ".jpeg", ".webp"):
+        suffix = ".png"
+    label = " - ".join(x for x in (text(code, 40), text(name, 80)) if x)
+    label = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", label).strip(" .") or "nhan-vat"
+    return label + suffix
+
+
 def video_legend(images, roles=None, characters=None):
     """Câu tiếng Anh gắn CUỐI prompt video, theo hướng dẫn Muse Video 2: gọi tên từng ảnh đính kèm @Image1… (phân biệt hoa/thường,
     đánh số theo thứ tự đính kèm, chỉ thẻ của ảnh thật sự gửi) và nói ảnh đó để làm gì — «The clip opens on @ImageN» cho khung
@@ -226,6 +241,25 @@ class ReferenceStudio:
                          (scene_id,)).fetchone()
         return dict(row) if row else None
 
+    def mode(self, db, project_id):
+        row = db.execute("SELECT refs_mode FROM projects WHERE id=?", (project_id,)).fetchone()
+        return row["refs_mode"] if row and row["refs_mode"] in REFS_MODES else "characters"
+
+    def set_mode(self, project_id, mode):
+        """characters = chỉ gán ảnh nhân vật (không tạo ảnh cảnh); full = tạo thêm ảnh từng cảnh. Gán lại prompt ngay."""
+        check_id(project_id, "Dự án")
+        if mode not in REFS_MODES:
+            raise ValueError("Chế độ ảnh tham chiếu không hợp lệ.")
+        now = time.time()
+        with self.store.connect() as db:
+            if db.execute("UPDATE projects SET refs_mode=?,updated=? WHERE id=?", (mode, now, project_id)).rowcount != 1:
+                raise ValueError("Không tìm thấy dự án.")
+            if mode == "characters":  # bỏ các tác vụ ảnh cảnh chưa gửi: không tốn lượt Muse cho ảnh không dùng
+                db.execute("""UPDATE reference_tasks SET status='cancelled',phase='Chỉ gán nhân vật: không tạo ảnh cảnh',updated=?
+                              WHERE project_id=? AND kind='scene' AND status='waiting'""", (now, project_id))
+        self.map_apply(project_id)
+        return mode
+
     def token_ok(self, token):
         return bool(token) and bool(self.store.image_file(token))
 
@@ -244,7 +278,9 @@ class ReferenceStudio:
         reasons, tokens, roles = [], [], {}
         ref = self.approved_ref(db, scene_id)
         fingerprint = self.scene_fingerprint(db, scene, self.scene_characters(db, scene_id))
-        if not ref:
+        if self.mode(db, scene["project_id"]) == "characters":
+            pass  # chỉ gán nhân vật: cảnh không cần ảnh riêng
+        elif not ref:
             reasons.append("Chờ ảnh cảnh")
         elif ref["fingerprint"] != fingerprint:
             reasons.append("Ảnh cảnh cũ (Master hoặc prompt ảnh đã đổi)")
@@ -779,8 +815,9 @@ class ReferenceStudio:
                     continue
                 prompt = character_prompt(char)
                 add("character", char["id"], prompt, [], digest(prompt))
-            for scene in db.execute("SELECT * FROM scenes WHERE project_id=? AND removed=0 ORDER BY ordinal,rowid",
-                                    (project_id,)).fetchall():
+            scene_rows = [] if self.mode(db, project_id) == "characters" else db.execute(
+                "SELECT * FROM scenes WHERE project_id=? AND removed=0 ORDER BY ordinal,rowid", (project_id,)).fetchall()
+            for scene in scene_rows:
                 characters = self.scene_characters(db, scene["id"])
                 fingerprint = self.scene_fingerprint(db, scene, characters)
                 ref = self.approved_ref(db, scene["id"])
@@ -808,7 +845,9 @@ class ReferenceStudio:
             masters = db.execute("SELECT count(*) FROM characters WHERE project_id=? AND approved_asset_id IS NULL",
                                  (project_id,)).fetchone()[0]
             scenes = 0
-            for scene in db.execute("SELECT * FROM scenes WHERE project_id=? AND removed=0", (project_id,)).fetchall():
+            rows = [] if self.mode(db, project_id) == "characters" else db.execute(
+                "SELECT * FROM scenes WHERE project_id=? AND removed=0", (project_id,)).fetchall()
+            for scene in rows:
                 ref = self.approved_ref(db, scene["id"])
                 if not (ref and ref["fingerprint"] == self.scene_fingerprint(db, scene) and self.token_ok(ref["image_token"])):
                     scenes += 1
@@ -972,6 +1011,11 @@ class ReferenceStudio:
             if not task or task["status"] not in ("running", "uncertain"):
                 raise ValueError("Tác vụ ảnh không còn chờ kết quả.")
             auto = self.run(db, task["project_id"])["auto_approve"]
+        if task["kind"] == "character":  # ảnh Master tự đặt tên theo nhân vật: «BAO_ME - Báo mẹ.png»
+            with self.store.connect() as db:
+                char = db.execute("SELECT code,name FROM characters WHERE id=?", (task["target_id"],)).fetchone()
+            if char:
+                filename = master_filename(char["code"], char["name"], filename)
         item, _ = self.store.media.add_image(data, filename, source="generated", category="reference")
         token = item["id"]
         registry = self.store.characters
@@ -1138,7 +1182,7 @@ class ReferenceStudio:
     def overview(self, project_id):
         project = self.store.characters.project(project_id)
         with self.store.connect() as db:
-            proj = db.execute("SELECT refs_enabled,folder_key FROM projects WHERE id=?", (project_id,)).fetchone()
+            proj = db.execute("SELECT refs_enabled,folder_key,refs_mode FROM projects WHERE id=?", (project_id,)).fetchone()
             run = self.run(db, project_id)
             tasks = [dict(r) for r in db.execute(
                 """SELECT id,kind,target_id,status,phase,progress,attempts,submitted,error,result_token,source_url,engine,created,updated
@@ -1190,7 +1234,8 @@ class ReferenceStudio:
             qc = self.qc.latest(db, tokens)
         return {"qc": qc, "qc_settings": self.qc.settings(),
                 "project": {k: project[k] for k in ("id", "name", "created", "updated")},
-                "refs_enabled": bool(proj["refs_enabled"]), "run": run, "characters": characters, "scenes": scenes,
+                "refs_enabled": bool(proj["refs_enabled"]), "refs_mode": proj["refs_mode"] if proj["refs_mode"] in REFS_MODES
+                else "characters", "run": run, "characters": characters, "scenes": scenes,
                 "tasks": tasks, "mapping": preview, "estimate": self.estimate(project_id),
                 "kpi": {"scenes": len(scenes),
                         "masters_ready": sum(1 for c in characters if c["master_token"]),

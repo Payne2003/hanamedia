@@ -1161,6 +1161,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": self.REFERENCE_DENIED}, 403)
         if path == "/api/references/projects":
             store = self.server.store
+            if "scan=1" in (urlsplit(self.path).query or ""):
+                self.server.output_scan_at = -999.0  # bấm «Làm mới»: quét output ngay
+            self.import_output_projects()  # kết quả trong output/ chưa có dự án ảnh: tự nạp (không tạo ảnh, không tốn lượt)
             with store.connect() as db:
                 accounts = [dict(r) for r in db.execute(
                     "SELECT id,email,enabled,state,video_blocked FROM accounts ORDER BY rowid")]
@@ -1261,6 +1264,58 @@ class Handler(BaseHTTPRequestHandler):
     def can(self, feature):
         """Chức năng riêng (AI Voice, Thoại phim): máy Super Admin, hoặc tài khoản được tick quyền đó trong bản quyền."""
         return self.is_owner() or self.server.license.allows(feature)
+
+    def dismiss_output_projects(self, project_ids):
+        store = self.server.store
+        dismissed = store.setting("reference_dismissed", {})
+        dismissed = dismissed if isinstance(dismissed, dict) else {}
+        with store.connect() as db:
+            for pid in project_ids:
+                row = db.execute("SELECT folder_key FROM projects WHERE id=?", (pid,)).fetchone()
+                if row and row["folder_key"]:
+                    dismissed[row["folder_key"]] = int(time.time())
+        store.save_setting("reference_dismissed", dict(sorted(dismissed.items(), key=lambda kv: kv[1])[-500:]))
+
+    def import_output_projects(self, limit=40):
+        """Nạp mọi kết quả trong output/ của thư mục chung vào trang Tạo hình ảnh (một dự án mỗi kết quả, theo folder_key),
+        kể cả kết quả chưa bấm gửi sang Tạo video. Chỉ tạo dự án + nhân vật + cảnh, nhập ảnh nhân vật có sẵn; không tạo ảnh.
+        Kết quả lỗi / chưa duyệt kịch bản thì bỏ qua. Trả về số dự án mới."""
+        from runner import claude_bridge as bridge
+        now = time.monotonic()
+        if now - getattr(self.server, "output_scan_at", -999.0) < 15:
+            return 0  # trang tự làm mới liên tục: quét output tối đa 15 giây một lần
+        self.server.output_scan_at = now
+        store = self.server.store
+        folder = Path(store.setting("claude_folder") or bridge.default_folder())
+        try:
+            items = bridge.results(folder, store.setting("claude_imported") or {})
+        except OSError:
+            return 0
+        with store.connect() as db:
+            have = {r[0] for r in db.execute("SELECT folder_key FROM projects WHERE folder_key!=''")}
+        dismissed = store.setting("reference_dismissed", {})
+        have |= set(dismissed) if isinstance(dismissed, dict) else set()  # dự án người dùng đã xóa
+        known = store.setting("claude_char_projects", {})
+        added = 0
+        for item in items[:limit]:
+            key, file = item.get("folder_key"), item.get("path")
+            if not key or key in have or item.get("error") or not item.get("scenes") or not bridge.inside(folder, file):
+                continue
+            try:
+                data = self.server.skills.review.import_data(file, self.server.skills.review_required())
+                record = store.references.sync_workflow(data["name"], data, key, Path(file).parent)
+                store.characters.import_reference_images(
+                    bridge.reference_files(file, data["characters"], folder), record["project_id"])
+            except Exception as error:  # một kết quả hỏng không được làm hỏng cả trang
+                logging.getLogger(__name__).info("Bỏ qua kết quả %s: %s", file, error)
+                continue
+            known[key] = {"project_id": record["project_id"], "scene_ids": record["scene_ids"],
+                          "characters": record["characters"], "file": file}
+            have.add(key)
+            added += 1
+        if added:
+            store.save_setting("claude_char_projects", dict(list(known.items())[-40:]))
+        return added
 
     def can_workflow(self, slug):
         return (slug in ("wildlife", "kich-ban") or self.is_owner() or (slug == "thoai-phim" and self.can("narration"))
@@ -1960,6 +2015,8 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "enabled":
                 refs.set_enabled(project, body.get("enabled") is True)
                 result = {}
+            elif action == "mode":
+                result = {"mode": refs.set_mode(project, str(body.get("mode") or ""))}
             elif action == "estimate":
                 result = refs.estimate(project)
             elif action == "qc-settings":
@@ -2018,9 +2075,12 @@ class Handler(BaseHTTPRequestHandler):
                 refs.map_apply()
                 result = {}
             elif action == "delete-project":
+                self.dismiss_output_projects([project])  # đã xóa thì không tự nạp lại từ output/
                 store.characters.delete_project(project)
                 result = {"deleted": project, "projects": store.characters.projects()}
             elif action == "clear-projects":
+                with store.connect() as db:
+                    self.dismiss_output_projects([r[0] for r in db.execute("SELECT id FROM projects")])
                 refs.stop_all()
                 summary = store.characters.delete_all_projects()
                 result = {**summary, "projects": store.characters.projects()}
