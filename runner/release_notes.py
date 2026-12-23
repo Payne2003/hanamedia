@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-23-hang-doi-muse-api"
+LATEST_RELEASE_ID = "2026-12-23-cai-git-winget"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,22 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "ĐỌC KỸ: Sửa lỗi tự cài Git «msstore / 0x8a15005e» — cài nền, hiện từng bước, có phương án dự phòng",
+            "summary": "Trước đây nút «Cài Git / Node.js / Python» mở cửa sổ chạy winget không chỉ định nguồn, nên trên máy có Microsoft Store lỗi chứng chỉ thì báo «Failed when searching source: msstore — 0x8a15005e» và không cài được. Bản này: chỉ dùng nguồn winget (không hỏi msstore); kiểm tra đã có chưa trước khi cài; kiểm tra WinGet chạy được; cài nền và hiện từng bước ngay trong app; cài xong tự nạp lại PATH và chạy «git --version» để xác minh. Nếu WinGet hỏng, Git được tải từ bản phát hành chính thức Git for Windows, kiểm tra SHA-256 và chữ ký số trước khi cài. Không tắt kiểm tra chứng chỉ SSL. Đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Mở «Viết kịch bản» → «Kiểm tra máy», hoặc «AI Skill Center» → mục «Cài đặt Engine». Dòng Git / Node.js / Python chưa có thì bấm «Cài».",
+                "BƯỚC 2 — App không mở cửa sổ đen nữa: dòng trạng thái ngay dưới (hoặc thông báo góc màn hình) hiện từng bước: kiểm tra đã có chưa → kiểm tra WinGet → đang cài → cập nhật PATH → xác minh «git --version».",
+                "BƯỚC 3 — Windows hiện hộp hỏi quyền Administrator (UAC) thì bấm «Yes». Bấm «No» thì app báo «Cần quyền Administrator…» và không cài.",
+                "BƯỚC 4 — Cài xong app báo «Đã cài xong Git: git version …» và tự kiểm tra máy lại. Không cần khởi động lại máy.",
+                "BƯỚC 5 — Nếu WinGet trên máy hỏng (lỗi msstore / chứng chỉ / không có App Installer), app tự chuyển sang tải bộ cài Git for Windows chính thức, kiểm tra SHA-256 và chữ ký số «Johannes Schindelin» (người ký chính thức), sai thì xóa file và không cài.",
+                "BƯỚC 6 — Lỗi thì app hiện hộp ghi 15 dòng nhật ký cuối (mã thoát, thông báo của winget / bộ cài). Chụp hộp đó gửi hỗ trợ. Node.js và Python lỗi thì làm theo đường dẫn trang chính thức trong thông báo.",
+                "BƯỚC 7 — Chưa kiểm chứng trên Windows thật: thử bấm «Cài Git» trên máy đang bị lỗi msstore rồi báo lại kết quả.",
+            ],
+            "action_page": "agents",
+            "action_label": "Mở Viết kịch bản › Kiểm tra máy",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "ĐỌC KỸ: Hàng đợi báo đúng khi chạy bằng Muse API — không còn báo «tài khoản Muse tạm dừng»",

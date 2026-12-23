@@ -10,7 +10,7 @@ import uuid
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLineEdit,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLineEdit, QMessageBox,
                                QPlainTextEdit, QProgressBar, QSpinBox, QVBoxLayout)
 
 from ..api import run_async
@@ -741,9 +741,30 @@ class AgentsPage(Page):
         self._async(lambda: self.api.post("/api/claude/machine", {}), ok, fail)
 
     def machine_action(self, kind, what):
-        path, body = ("/api/claude/install", {"what": what}) if kind == "install" else ("/api/claude/login", {"engine": what})
-        self._async(lambda: self.api.post(path, body),
-                    lambda _r: self.toast("Đã mở cửa sổ dòng lệnh. Làm theo hướng dẫn trong đó rồi bấm Kiểm tra máy lại."))
+        from ..services.install_watch import ui_lang, watch_install
+        path, body = (("/api/claude/install", {"what": what, "lang": ui_lang()}) if kind == "install"
+                      else ("/api/claude/login", {"engine": what}))
+
+        def started(r):
+            job = r.get("job")
+            if not job:
+                return self.toast("Đã mở cửa sổ dòng lệnh. Làm theo hướng dẫn trong đó rồi bấm Kiểm tra máy lại.")
+            status = label(job.get("step") or "", "muted")
+            self.machine_box.addWidget(status)
+
+            def step(j):
+                try:
+                    status.setText(str(j.get("step") or ""))
+                except RuntimeError:  # khung đã vẽ lại
+                    pass
+
+            def done(j):
+                self.toast(str(j.get("message") or ""), j.get("state") == "error")
+                if j.get("state") == "error" and j.get("log"):
+                    QMessageBox.warning(self, str(j.get("name") or what), "\n".join(map(str, j["log"][-15:])))
+                self.check_machine()
+            watch_install(self, self.api, job, step, done)
+        self._async(lambda: self.api.post(path, body), started)
 
     @staticmethod
     def _clear(box):
