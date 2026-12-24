@@ -277,6 +277,23 @@ class MuseApiSettingsHTTPTests(Base):
             status, data = self.request("POST", "/api/muse-api", {"remove": True})
             self.assertEqual((data["configured"], data["method"]), (False, "browser"))  # xóa khóa: về tài khoản Muse
 
+    def test_grok_provider_keeps_its_own_key_and_settings(self):
+        with patch.dict("os.environ", {"MODEL_API_KEY": "", "HANAMEDIA_MUSE_API_KEY": "", "XAI_API_KEY": ""}):
+            kv = "KV-" + "k1" * 10
+            self.request("POST", "/api/muse-api", {"key": kv, "provider": "kvapi"})
+            grok = "xai-" + "g1" * 20
+            status, data = self.request("POST", "/api/muse-api", {"provider": "grok", "key": grok,
+                                                                 "grok_model": "grok-imagine-video-1.5-lite",
+                                                                 "grok_resolution": "1080p"})
+            self.assertEqual((status, data["provider"], data["configured"]), (200, "grok", True))
+            self.assertEqual((data["grok_model"], data["grok_resolution"]), ("grok-imagine-video-1.5-lite", "1080p"))
+            self.assertNotIn(grok, json.dumps(data))
+            self.assertEqual(muse_api.credential_for(self.store, self.server.key_vault)[0], grok)
+            status, _ = self.request("POST", "/api/muse-api", {"grok_model": "grok-9"})
+            self.assertEqual(status, 400)
+            status, data = self.request("POST", "/api/muse-api", {"provider": "kvapi"})
+            self.assertEqual(muse_api.credential_for(self.store, self.server.key_vault)[0], kv)  # khóa KVAPI vẫn còn
+
 
 if __name__ == "__main__":
     unittest.main()

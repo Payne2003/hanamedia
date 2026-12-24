@@ -503,7 +503,7 @@ class AppServer(ThreadingHTTPServer):
             pass
         from runner import muse_api
         try:  # Muse API (Meta Model API): video Muse Video 2 + ảnh Muse Image 2 không cần Chrome / tài khoản Muse
-            engine.muse_key = lambda: muse_api.credential(self.key_vault)[0]
+            engine.muse_key = lambda: muse_api.credential_for(store, self.key_vault)[0]
         except AttributeError:
             pass
         from runner.proxy_profiles import ProxyProfiles
@@ -1385,7 +1385,7 @@ class Handler(BaseHTTPRequestHandler):
         from runner import muse_api
         store, engine = self.server.store, self.server.engine
         method = "api" if store.setting("muse_method", "browser") == "api" else "browser"
-        has_key = bool(muse_api.credential(self.server.key_vault)[0])
+        has_key = bool(muse_api.credential_for(store, self.server.key_vault)[0])
         waiting = int((data.get("totals") or {}).get("waiting") or 0)
         if method != "api":
             hint = data.get("assign_hint") or ""
@@ -1408,9 +1408,9 @@ class Handler(BaseHTTPRequestHandler):
                 "api_threads": store.setting("muse_api_threads", 2)}
 
     def muse_api_status(self):
-        from runner import kvapi, muse_api
+        from runner import grok_api, kvapi, muse_api
         store = self.server.store
-        key, source = muse_api.credential(self.server.key_vault)
+        key, source = muse_api.credential_for(store, self.server.key_vault)
         threads = store.setting("muse_api_threads", 2)
         return {"configured": bool(key), "source": source if key else "missing",
                 "method": "api" if store.setting("muse_method", "browser") == "api" else "browser",
@@ -1420,6 +1420,10 @@ class Handler(BaseHTTPRequestHandler):
                 "providers": [{"id": p, "name": muse_api.PROVIDER_NAMES[p]} for p in muse_api.PROVIDERS],
                 "model": kvapi.model_for(store.setting("muse_api_model", "muse-2")), "models": list(kvapi.MODELS),
                 "base": kvapi.clean_base(store.setting("muse_api_base", "")), "default_base": kvapi.BASE_URL,
+                "grok_model": grok_api.model_for(store.setting("grok_api_model", "")),
+                "grok_models": [{"id": m, "price": grok_api.PRICES[m]} for m in grok_api.VIDEO_MODELS],
+                "grok_resolution": grok_api.resolution_for(store.setting("grok_api_resolution", "720p")),
+                "grok_resolutions": list(grok_api.RESOLUTIONS), "grok_image_price": grok_api.IMAGE_PRICE,
                 "checked": store.setting("muse_api_checked", {})}
 
     def muse_api_settings(self, body):
@@ -1427,14 +1431,14 @@ class Handler(BaseHTTPRequestHandler):
         Khóa chỉ ghi vào KeyVault (mã hóa), không bao giờ trả lại giao diện."""
         from runner import muse_api
         store, vault = self.server.store, self.server.key_vault
-        from runner import kvapi
+        from runner import grok_api, kvapi
         key = body.get("key", "")
         if not isinstance(key, str) or (key and not muse_api.key_ok(key.strip())):
             raise ValueError("Khóa API không hợp lệ (dán đúng khóa nhà cung cấp đưa, không có khoảng trắng).")
         provider = body.get("provider")
         if provider is not None:
             if provider not in muse_api.PROVIDERS:
-                raise ValueError("Chọn nhà cung cấp KVAPI hoặc Meta Model API.")
+                raise ValueError("Chọn nhà cung cấp KVAPI, Grok API hoặc Meta Model API.")
             if provider != muse_api.provider_for(store.setting("muse_api_provider", "kvapi")):
                 store.save_setting("muse_api_checked", {})
             store.save_setting("muse_api_provider", provider)
@@ -1443,6 +1447,16 @@ class Handler(BaseHTTPRequestHandler):
             if model not in kvapi.MODELS:
                 raise ValueError("Model KVAPI là muse-1 hoặc muse-2.")
             store.save_setting("muse_api_model", model)
+        grok_model = body.get("grok_model")
+        if grok_model is not None:
+            if grok_model not in grok_api.VIDEO_MODELS:
+                raise ValueError("Mô hình Grok không hợp lệ.")
+            store.save_setting("grok_api_model", grok_model)
+        grok_resolution = body.get("grok_resolution")
+        if grok_resolution is not None:
+            if grok_resolution not in grok_api.RESOLUTIONS:
+                raise ValueError("Độ phân giải Grok là 480p, 720p hoặc 1080p.")
+            store.save_setting("grok_api_resolution", grok_resolution)
         base = body.get("base")
         if base is not None:
             base = str(base).strip().rstrip("/")
@@ -1451,18 +1465,19 @@ class Handler(BaseHTTPRequestHandler):
             store.save_setting("muse_api_base", base if base != kvapi.BASE_URL else "")
         key = key.strip()
         if body.get("remove") is True:
-            vault.save_private_record(muse_api.VAULT_RECORD, None)
+            vault.save_private_record(muse_api.record_for(store.setting("muse_api_provider", "kvapi")), None)
             store.save_setting("muse_api_checked", {})
             if store.setting("muse_method", "browser") == "api":
                 store.save_setting("muse_method", "browser")  # hết khóa thì quay về chạy bằng tài khoản Muse
         elif key:
-            vault.save_private_record(muse_api.VAULT_RECORD, {"key": key, "saved": int(time.time())})
+            vault.save_private_record(muse_api.record_for(store.setting("muse_api_provider", "kvapi")),
+                                      {"key": key, "saved": int(time.time())})
             store.save_setting("muse_api_checked", {})
         method = body.get("method")
         if method is not None:
             if method not in ("browser", "api"):
                 raise ValueError("Chọn chạy bằng tài khoản Muse hoặc Muse API.")
-            if method == "api" and not muse_api.credential(vault)[0]:
+            if method == "api" and not muse_api.credential_for(store, vault)[0]:
                 raise ValueError("Lưu khóa Muse API trước khi chọn chạy bằng API.")
             store.save_setting("muse_method", method)
         threads = body.get("threads")
@@ -1471,7 +1486,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Số video gửi cùng lúc từ 1 đến 8.")
             store.save_setting("muse_api_threads", threads)
         if body.get("test") is True:
-            current = muse_api.credential(vault)[0]
+            current = muse_api.credential_for(store, vault)[0]
             if not current:
                 raise ValueError("Chưa có khóa Muse API để kiểm tra.")
             try:

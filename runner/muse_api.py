@@ -235,12 +235,33 @@ def generate_image(key, prompt, images=(), aspect="16:9", opener=None, safety_id
 
 
 # ---------- chọn nhà cung cấp: KVAPI (mua theo lượt) hoặc Meta Model API chính thức ----------
-PROVIDERS = ("kvapi", "meta")
-PROVIDER_NAMES = {"kvapi": "KVAPI", "meta": "Meta Model API"}
+PROVIDERS = ("kvapi", "grok", "meta")
+PROVIDER_NAMES = {"kvapi": "KVAPI", "grok": "Grok API (xAI)", "meta": "Meta Model API"}
+GROK_RECORD = "_grok_api"
+GROK_ENV_KEYS = ("XAI_API_KEY",)
 
 
 def provider_for(value):
     return value if value in PROVIDERS else "kvapi"
+
+
+def record_for(provider):
+    """Mỗi nhà cung cấp một ô khóa riêng trong KeyVault: đổi qua lại không phải dán lại khóa."""
+    return GROK_RECORD if provider_for(provider) == "grok" else VAULT_RECORD
+
+
+def credential_for(store, vault):
+    """(khóa, nguồn) của nhà cung cấp đang chọn."""
+    provider = provider_for(store.setting("muse_api_provider", "kvapi"))
+    if provider != "grok":
+        return credential(vault)
+    for name in GROK_ENV_KEYS:
+        if os.environ.get(name):
+            return os.environ[name], "environment"
+    try:
+        return str((vault.private_record(GROK_RECORD) or {}).get("key") or ""), "local"
+    except Exception:
+        return "", "local"
 
 
 class Client:
@@ -254,14 +275,21 @@ class Client:
         return lambda *a, **kw: func(*a, **{**self.extra, **kw})
 
 
-def client(provider="kvapi", model="muse-2", base=""):
+def client(provider="kvapi", model="muse-2", base="", resolution="720p"):
     import sys
-    if provider_for(provider) == "meta":
+    provider = provider_for(provider)
+    if provider == "meta":
         return Client(sys.modules[__name__], PROVIDER_NAMES["meta"])
+    if provider == "grok":
+        from . import grok_api
+        return Client(grok_api, grok_api.NAME, model=grok_api.model_for(model),
+                      resolution=grok_api.resolution_for(resolution))
     from . import kvapi
     return Client(kvapi, PROVIDER_NAMES["kvapi"], model=kvapi.model_for(model), base=kvapi.clean_base(base))
 
 
 def client_from(store):
-    return client(store.setting("muse_api_provider", "kvapi"), store.setting("muse_api_model", "muse-2"),
-                  store.setting("muse_api_base", ""))
+    provider = provider_for(store.setting("muse_api_provider", "kvapi"))
+    if provider == "grok":
+        return client("grok", store.setting("grok_api_model", ""), resolution=store.setting("grok_api_resolution", "720p"))
+    return client(provider, store.setting("muse_api_model", "muse-2"), store.setting("muse_api_base", ""))
