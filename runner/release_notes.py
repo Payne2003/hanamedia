@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-24-flow-giao-dien-moi"
+LATEST_RELEASE_ID = "2026-12-24-grok-api"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,24 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "ĐỌC KỸ: Tạo video & ảnh hàng loạt bằng Grok API chính hãng (xAI) — không cần tài khoản Grok mua lại",
+            "summary": "Bản này thêm nhà cung cấp «Grok API (xAI)» cạnh KVAPI và Meta. Dùng khóa API của chính bạn lấy ở console.x.ai: tool gửi prompt, chờ, tải video MP4 về và tạo ảnh nhân vật (Grok Imagine) song song, không mở Chrome, không CAPTCHA. Trả tiền thẳng cho xAI: grok-imagine-video-1.5 $0,08 mỗi giây (video 10 giây = $0,80), bản lite $0,02 mỗi giây (nhưng không nhận ảnh nhân vật), ảnh $0,04. Video dài 1–15 giây. Khóa Grok lưu mã hóa, riêng với khóa KVAPI. Đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Vào console.x.ai bằng tài khoản của CHÍNH BẠN → Billing → nạp tiền → API Keys → Create API key → sao chép khóa (bắt đầu bằng xai-). Không dùng tài khoản Grok mua lại dạng email|pass.",
+                "BƯỚC 2 — Mở «Cài đặt» → mục «Video & ảnh bằng API (KVAPI / Grok / Meta)» → «Nhà cung cấp API» chọn «Grok API (xAI)».",
+                "BƯỚC 3 — Dán khóa vào ô «Khóa API». Chọn «Mô hình video Grok»: grok-imagine-video-1.5 (giữ nhân vật theo ảnh, nên dùng) hoặc bản lite (rẻ, chỉ prompt chữ). Chọn độ phân giải 720p.",
+                "BƯỚC 4 — Bấm «Lưu khóa & cài đặt» → bấm «Kiểm tra khóa». Thấy «dùng được» là khóa đúng. Số dư tiền xem ở console.x.ai › Billing.",
+                "BƯỚC 5 — Ở «Cách tạo video & ảnh tham chiếu» chọn «Chạy bằng API» → đọc thông báo trừ tiền → đồng ý. Đặt số video gửi cùng lúc (1–8).",
+                "BƯỚC 6 — Vào «Tạo video hàng loạt» bấm «Chạy». Thẻ prompt ghi «Grok API đang tạo video»; thường xong sau 1–3 phút và tự tải về. Thời lượng lấy theo prompt, tối đa 15 giây.",
+                "BƯỚC 7 — Ảnh nhân vật: prompt video kèm tối đa 14 ảnh (mô hình 1.5); tạo ảnh ở Reference Studio kèm tối đa 5 ảnh mẫu. Prompt bị Grok chặn kiểm duyệt VẪN bị tính tiền: tránh nội dung bạo lực, người thật nổi tiếng.",
+                "BƯỚC 8 — Hết tiền: app báo «Grok API báo hết tiền» và tạm dừng; nạp thêm rồi bấm Chạy lại. Đổi về KVAPI chỉ cần chọn lại KVAPI, khóa KVAPI vẫn còn.",
+                "BƯỚC 9 — Chưa thử với khóa Grok thật: chạy thử 1 prompt ngắn (lite, 480p) trước khi chạy hàng loạt.",
+            ],
+            "action_page": "settings",
+            "action_label": "Mở Cài đặt › Video & ảnh bằng API",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "ĐỌC KỸ: Veo 3 tự động chạy lại với giao diện Google Flow mới (tab Dự án, menu mô hình, thanh Độ dài)",

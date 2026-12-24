@@ -281,21 +281,33 @@ class SettingsPage(Page):
         # ---- Muse API (KVAPI hoặc Meta Model API) ----
         self.muse_api = {}
         self.mapi_pill = Pill("", "muted")
-        box, bl = section("Muse API (KVAPI / Meta)", self.mapi_pill)
+        box, bl = section("Video & ảnh bằng API (KVAPI / Grok / Meta)", self.mapi_pill)
         bl.addWidget(label("Tạo video và ảnh Muse bằng khóa API: không mở Chrome, không cần tài khoản Muse, chạy song song được. "
                            "KVAPI: mua lượt (muse-1: video 10 giây = 1 lượt, ảnh 0,5 lượt; muse-2: video 4–30 giây, "
-                           "0,2 lượt mỗi giây, ảnh 1 lượt; việc lỗi được hoàn lượt). Meta Model API: trả tiền theo Meta.",
+                           "0,2 lượt mỗi giây, ảnh 1 lượt; việc lỗi được hoàn lượt). Grok API (xAI, khóa lấy ở console.x.ai): "
+                           "video 1–15 giây, grok-imagine-video-1.5 $0,08/giây, bản lite $0,02/giây, ảnh $0,04. "
+                           "Meta Model API: trả tiền theo Meta.",
                            "muted"))
-        self.mapi_provider = Segmented([("kvapi", "KVAPI"), ("meta", "Meta Model API")], "kvapi")
+        self.mapi_provider = Segmented([("kvapi", "KVAPI"), ("grok", "Grok API (xAI)"), ("meta", "Meta Model API")], "kvapi")
         self.mapi_provider.changed.connect(self.set_mapi_provider)
         bl.addWidget(field("Nhà cung cấp API", self.mapi_provider))
-        self.mapi_key = secret_input("Dán API key (KVAPI hoặc Meta Model API)")
+        self.mapi_key = secret_input("Dán API key của nhà cung cấp đang chọn")
         bl.addWidget(field("Khóa API", self.mapi_key))
         self.mapi_model = QComboBox()
         self.mapi_model.addItem("muse-2 — video 4–30 giây theo prompt (0,2 lượt / giây, ảnh 1 lượt)", "muse-2")
         self.mapi_model.addItem("muse-1 — chỉ video 10 giây, rẻ hơn (1 lượt, ảnh 0,5 lượt)", "muse-1")
         self.mapi_model_field = field("Model KVAPI", self.mapi_model)
         bl.addWidget(self.mapi_model_field)
+        self.grok_model = QComboBox()
+        self.grok_model.addItem("grok-imagine-video-1.5 — đẹp nhất, giữ nhân vật theo ảnh ($0,08 / giây)", "grok-imagine-video-1.5")
+        self.grok_model.addItem("grok-imagine-video-1.5-lite — rẻ nhất, KHÔNG nhận ảnh nhân vật ($0,02 / giây)",
+                                "grok-imagine-video-1.5-lite")
+        self.grok_model.addItem("grok-imagine-video — đời cũ, tối đa 720p ($0,05 / giây)", "grok-imagine-video")
+        self.grok_res = QComboBox()
+        for res in ("480p", "720p", "1080p"):
+            self.grok_res.addItem(res, res)
+        self.grok_fields = row(field("Mô hình video Grok", self.grok_model), field("Độ phân giải", self.grok_res))
+        bl.addWidget(self.grok_fields)
         self.mapi_base = QLineEdit()
         self.mapi_base.setPlaceholderText("https://muse.careflow-demo.online")
         self.mapi_base_field = field("Địa chỉ KVAPI (để trống = mặc định)", self.mapi_base)
@@ -430,6 +442,9 @@ class SettingsPage(Page):
         kv = provider == "kvapi"
         self.mapi_model_field.setVisible(kv)
         self.mapi_base_field.setVisible(kv)
+        self.grok_fields.setVisible(provider == "grok")
+        self.grok_model.setCurrentIndex(max(0, self.grok_model.findData(d.get("grok_model") or "grok-imagine-video-1.5")))
+        self.grok_res.setCurrentIndex(max(0, self.grok_res.findData(d.get("grok_resolution") or "720p")))
         self.mapi_model.setCurrentIndex(max(0, self.mapi_model.findData(d.get("model") or "muse-2")))
         if not self.mapi_base.hasFocus():
             base = d.get("base") or ""
@@ -451,7 +466,9 @@ class SettingsPage(Page):
                                                             ("remaining_videos_muse2", "video muse-2"),
                                                             ("remaining_images", "ảnh muse-1"),
                                                             ("remaining_images_muse2", "ảnh muse-2")) if bal.get(k) is not None]
-                lines.append("Kiểm tra khóa: dùng được" + (" · còn " + ", ".join(left) if left else "")
+                if bal.get("name") or bal.get("redacted_api_key"):
+                    left.append(f"khóa {bal.get('name') or bal.get('redacted_api_key')} (xem số dư ở console.x.ai › Billing)")
+                lines.append("Kiểm tra khóa: dùng được" + (" · " + ", ".join(left) if left else "")
                              + (f" · gói {bal['tier_name']}" if bal.get("tier_name") else ""))
             elif checked.get("error"):
                 lines.append("Kiểm tra khóa lỗi: " + str(checked["error"]))
@@ -461,6 +478,7 @@ class SettingsPage(Page):
             lines.append("Chưa có khóa: tool vẫn chạy bằng tài khoản Muse như cũ.")
         if method == "api":
             lines.append(f"KVAPI · model {d.get('model')}" if kv else
+                         f"Grok · {d.get('grok_model')} · {d.get('grok_resolution')}" if provider == "grok" else
                          f"Meta · video {d.get('video_model')} · ảnh {d.get('image_model')}")
         self.mapi_status.setText(" · ".join(lines))
 
@@ -469,7 +487,8 @@ class SettingsPage(Page):
 
     def set_mapi_provider(self, provider):
         self.call(lambda: self.api.post("/api/muse-api", {"provider": provider}), self._got_mapi,
-                  "Đã chọn KVAPI." if provider == "kvapi" else "Đã chọn Meta Model API.", refresh=False,
+                  {"kvapi": "Đã chọn KVAPI.", "grok": "Đã chọn Grok API (xAI) — dán khóa xai-… rồi bấm Lưu."}.get(
+                      provider, "Đã chọn Meta Model API."), refresh=False,
                   on_error=lambda e: (self.toast(e, True), self.load_mapi()))
 
     def save_mapi(self):
@@ -477,6 +496,9 @@ class SettingsPage(Page):
         if body["provider"] == "kvapi":
             body["model"] = self.mapi_model.currentData()
             body["base"] = self.mapi_base.text().strip()
+        elif body["provider"] == "grok":
+            body["grok_model"] = self.grok_model.currentData()
+            body["grok_resolution"] = self.grok_res.currentData()
         key = self.mapi_key.text().strip()
         if key:
             body["key"] = key
@@ -494,8 +516,11 @@ class SettingsPage(Page):
     def set_mapi_method(self, method):
         if method == (self.muse_api.get("method") or "browser"):
             return
+        provider = self.muse_api.get("provider") or "kvapi"
         cost = ("TRỪ LƯỢT KVAPI (muse-2: 0,2 lượt mỗi giây video, ví dụ video 10 giây = 2 lượt; muse-1: 1 lượt / video 10 giây; "
-                "việc lỗi được hoàn lượt)" if (self.muse_api.get("provider") or "kvapi") == "kvapi" else
+                "việc lỗi được hoàn lượt)" if provider == "kvapi" else
+                "TRỪ TIỀN thật vào tài khoản xAI (grok-imagine-video-1.5: $0,08 mỗi giây, video 10 giây = $0,80; bản lite "
+                "$0,02 mỗi giây; ảnh $0,04; prompt bị chặn kiểm duyệt vẫn bị tính tiền)" if provider == "grok" else
                 "TRỪ TIỀN thật vào tài khoản Meta Model API (khoảng $0,08 mỗi giây video, ví dụ video 10 giây ≈ $0,80)")
         if method == "api" and not confirm(self, f"Chạy bằng API: mỗi video và ảnh tham chiếu bị {cost}. "
                                                  "Tài khoản Muse / Chrome sẽ không dùng cho tới khi chuyển lại. Tiếp tục?",
