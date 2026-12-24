@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-24-grok-api"
+LATEST_RELEASE_ID = "2026-12-24-sangtaoai-grok"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,24 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "ĐỌC KỸ: Chạy Grok Video hàng loạt bằng API key của SangTaoAI (sangtaoai.pro) — trả Credit hoặc gói Grok vô hạn",
+            "summary": "Bản này thêm nhà cung cấp «SangTaoAI (Grok)». Dán API key của sangtaoai.pro là tool tự gửi prompt, chờ và tải video Grok Imagine Video 1.5 về, chạy song song, không mở Chrome. Trả bằng Credit trong ví sangtaoai (khoảng 257 Credit video 480p, 308 Credit 720p, 360 Credit 1080p; đơn lỗi tự hoàn), hoặc 0 Credit cho video 720p nếu tài khoản có «Gói Grok vô hạn». Video 6/8/10/15 giây, tối đa 5 ảnh nhân vật mỗi prompt. Khóa SangTaoAI lưu mã hóa, riêng với khóa KVAPI và Grok xAI. Đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Vào sangtaoai.pro › API cho nhà phát triển → tạo API key → sao chép. Nạp Credit, hoặc mua «Gói Grok vô hạn» nếu chạy nhiều.",
+                "BƯỚC 2 — Mở «Cài đặt» → mục «Video & ảnh bằng API» → «Nhà cung cấp API» chọn «SangTaoAI (Grok)».",
+                "BƯỚC 3 — Dán khóa vào ô «Khóa API». Độ phân giải chọn 720p. Có gói vô hạn thì TÍCH «Dùng gói Grok vô hạn» (0 Credit cho 720p; chọn 1080p sẽ bị tính phí nâng nét).",
+                "BƯỚC 4 — Bấm «Lưu khóa & cài đặt» → bấm «Kiểm tra khóa». Dòng trạng thái hiện số Credit còn lại và gói Grok vô hạn (số luồng, số giờ còn). Không hiện là khóa sai.",
+                "BƯỚC 5 — Ở «Cách tạo video & ảnh tham chiếu» chọn «Chạy bằng API» → đọc thông báo trừ Credit → đồng ý. «Gửi cùng lúc» đặt bằng số luồng gói của bạn (gói 2 luồng → 2).",
+                "BƯỚC 6 — Vào «Tạo video hàng loạt» bấm «Chạy». Thời lượng lấy theo prompt rồi làm tròn lên mốc 6/8/10/15 giây. Video tự tải về thư mục xuất.",
+                "BƯỚC 7 — Ảnh nhân vật: mỗi prompt tối đa 5 ảnh (gọi @Image1…@Image5 như cũ, tool tự đổi sang cách Grok hiểu). Có ảnh nhân vật thì tối đa 720p. Ảnh tham chiếu ở Reference Studio tạo bằng nano-banana-pro (trả Credit).",
+                "BƯỚC 8 — Hết Credit hoặc quá số luồng: app báo rõ và tự gửi lại sau / tạm dừng; nạp thêm rồi bấm Chạy lại. Không dán API key vào chat hay gửi cho người khác — lộ khóa thì vào sangtaoai.pro xóa khóa cũ, tạo khóa mới.",
+                "BƯỚC 9 — Chưa thử với khóa SangTaoAI thật: chạy thử 1 prompt ngắn 480p trước khi chạy hàng loạt.",
+            ],
+            "action_page": "settings",
+            "action_label": "Mở Cài đặt › Video & ảnh bằng API",
+        },
         {
             "badge": "Mới",
             "title": "ĐỌC KỸ: Tạo video & ảnh hàng loạt bằng Grok API chính hãng (xAI) — không cần tài khoản Grok mua lại",
