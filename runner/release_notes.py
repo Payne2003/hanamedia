@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-23-kvapi"
+LATEST_RELEASE_ID = "2026-12-24-flow-giao-dien-moi"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,23 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "ĐỌC KỸ: Veo 3 tự động chạy lại với giao diện Google Flow mới (tab Dự án, menu mô hình, thanh Độ dài)",
+            "summary": "Google Flow vừa đổi giao diện: màn hình đầu có tab «Quy trình nhanh / Dự án / Học viện», bảng cài đặt có menu mô hình (Omni, Veo 3.1…), nút 360p/720p, thanh kéo «Độ dài» và menu tỉ lệ cho ảnh. Bản này cập nhật bộ điều khiển Flow: tự mở tab Dự án → «Dự án mới», chọn đúng mô hình Veo 3.1 trong menu, kéo Độ dài về 8 giây, chọn tỉ lệ 16:9 / 9:16, x1, rồi gửi prompt và tải video về như trước. Mô hình không có trong Flow thì app báo rõ danh sách mô hình Flow đang có. Đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Mở «Cài đặt» → mục «Veo 3 & Google Flow» → bấm «Đăng nhập Google». Đăng nhập trong cửa sổ Chrome của tool, thấy màn hình «Xin chào… Bạn muốn tạo gì?» thì ĐÓNG HẲN cửa sổ đó.",
+                "BƯỚC 2 — Vào «Studio» → chọn tab «Veo 3». Chọn mô hình «Veo 3.1 - Fast» (rẻ nhất), «Quality» hoặc «Lite», chọn tỉ lệ 16:9 hoặc 9:16.",
+                "BƯỚC 3 — Dán prompt (mỗi dòng 1 video) → bấm «Thêm vào hàng chờ» → bấm «Chạy». Không bấm chuột vào cửa sổ Chrome Flow khi tool đang chạy.",
+                "BƯỚC 4 — Tool tự làm: mở tab «Dự án» → «Dự án mới» → mở bảng cài đặt → Video → chọn mô hình → tỉ lệ → Độ dài 8 giây → x1 → dán prompt → bấm Tạo → chờ → tải MP4 về thư mục kết quả.",
+                "BƯỚC 5 — Mỗi video Veo 3.1 tốn tín dụng Google Flow (bảng cài đặt Flow ghi «Quá trình tạo sẽ tốn … tín dụng»). Hết tín dụng: tool dừng và báo, không gửi lại.",
+                "BƯỚC 6 — Nếu thẻ prompt báo «Flow không có mô hình … (đang có: …)»: chọn một mô hình trong danh sách đó ở bước 2 rồi chạy lại.",
+                "BƯỚC 7 — Nếu báo «Không thấy tab Dự án / nút Dự án mới» hoặc lỗi bảng cài đặt: chụp màn hình cửa sổ Flow và gửi kèm file profiles/flow-debug.txt (trong thư mục dữ liệu của app) để sửa tiếp.",
+                "BƯỚC 8 — Bản sửa đã thử trên trang giả lập theo ảnh giao diện mới, CHƯA thử trên Google Flow thật: chạy thử 1 prompt trước khi chạy hàng loạt.",
+            ],
+            "action_page": "studio",
+            "action_label": "Mở Studio › Veo 3",
+        },
         {
             "badge": "Mới",
             "title": "ĐỌC KỸ: Chạy video & ảnh bằng KVAPI (API Muse mua theo lượt) — không cần tài khoản Muse",
