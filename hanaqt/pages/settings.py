@@ -505,6 +505,9 @@ class SettingsPage(Page):
                          f"Meta · video {d.get('video_model')} · ảnh {d.get('image_model')}")
         self.mapi_status.setText(" · ".join(lines))
 
+    def _pname(self):
+        return self.muse_api.get("provider_name") or "nhà cung cấp API"
+
     def load_mapi(self):
         run_async(lambda: self.api.get("/api/muse-api"), self._got_mapi, lambda _e: None)
 
@@ -531,7 +534,7 @@ class SettingsPage(Page):
         if key:
             body["key"] = key
         self.call(lambda: self.api.post("/api/muse-api", body), lambda d: (self.mapi_key.clear(), self._got_mapi(d)),
-                  "Đã lưu khóa Muse API." if key else "Đã lưu số video gửi cùng lúc.", refresh=False)
+                  f"Đã lưu khóa {self._pname()}." if key else "Đã lưu số video gửi cùng lúc.", refresh=False)
 
     def test_mapi(self):
         body = {"test": True}
@@ -539,7 +542,7 @@ class SettingsPage(Page):
         if key:
             body["key"] = key
         self.call(lambda: self.api.post("/api/muse-api", body), lambda d: (self.mapi_key.clear(), self._got_mapi(d)),
-                  "Khóa Muse API dùng được.", refresh=False)
+                  f"Khóa {self._pname()} dùng được.", refresh=False)
 
     def set_mapi_method(self, method):
         if method == (self.muse_api.get("method") or "browser"):
@@ -554,20 +557,20 @@ class SettingsPage(Page):
                 "TRỪ TIỀN thật vào tài khoản Meta Model API (khoảng $0,08 mỗi giây video, ví dụ video 10 giây ≈ $0,80)")
         if method == "api" and not confirm(self, f"Chạy bằng API: mỗi video và ảnh tham chiếu bị {cost}. "
                                                  "Tài khoản Muse / Chrome sẽ không dùng cho tới khi chuyển lại. Tiếp tục?",
-                                           "Chạy bằng Muse API"):
+                                           "Chạy bằng API"):
             self.mapi_method.set_current("browser")
             return
         def failed(err):
             self.toast(err, True)
             self.load_mapi()  # không chuyển được (vd chưa có khóa): trả nút về đúng trạng thái
         self.call(lambda: self.api.post("/api/muse-api", {"method": method}), self._got_mapi,
-                  "Đã chuyển sang chạy bằng Muse API." if method == "api" else "Đã chuyển về chạy bằng tài khoản Muse.",
+                  f"Đã chuyển sang chạy bằng {self._pname()}." if method == "api" else "Đã chuyển về chạy bằng tài khoản Muse.",
                   refresh=False, on_error=failed)
 
     def remove_mapi(self):
-        if not confirm(self, "Xóa khóa Muse API đã lưu trên máy này? Tool sẽ quay về chạy bằng tài khoản Muse."):
+        if not confirm(self, f"Xóa khóa {self._pname()} đã lưu trên máy này? Tool sẽ quay về chạy bằng tài khoản Muse."):
             return
-        self.call(lambda: self.api.post("/api/muse-api", {"remove": True}), self._got_mapi, "Đã xóa khóa Muse API.",
+        self.call(lambda: self.api.post("/api/muse-api", {"remove": True}), self._got_mapi, f"Đã xóa khóa {self._pname()}.",
                   refresh=False)
 
     # ---- Veo ----

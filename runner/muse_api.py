@@ -248,6 +248,11 @@ def provider_for(value):
     return value if value in PROVIDERS else "kvapi"
 
 
+def provider_name(store):
+    """Tên nhà cung cấp đang chọn để hiện lên giao diện / hàng đợi (vd «SangTaoAI (Grok)»)."""
+    return PROVIDER_NAMES[provider_for(store.setting("muse_api_provider", "kvapi"))]
+
+
 def record_for(provider):
     """Mỗi nhà cung cấp một ô khóa riêng trong KeyVault: đổi qua lại không phải dán lại khóa."""
     return OWN_KEYS.get(provider_for(provider), (VAULT_RECORD,))[0]
