@@ -29,7 +29,7 @@ CURRENT_RELEASE: dict[str, Any] = {
             "title": "ĐỌC KỸ: Veo 3 tự động chạy lại với giao diện Google Flow mới (tab Dự án, menu mô hình, thanh Độ dài)",
             "summary": "Google Flow vừa đổi giao diện: màn hình đầu có tab «Quy trình nhanh / Dự án / Học viện», bảng cài đặt có menu mô hình (Omni, Veo 3.1…), nút 360p/720p, thanh kéo «Độ dài» và menu tỉ lệ cho ảnh. Bản này cập nhật bộ điều khiển Flow: tự mở tab Dự án → «Dự án mới», chọn đúng mô hình Veo 3.1 trong menu, kéo Độ dài về 8 giây, chọn tỉ lệ 16:9 / 9:16, x1, rồi gửi prompt và tải video về như trước. Mô hình không có trong Flow thì app báo rõ danh sách mô hình Flow đang có. Đọc và làm theo các bước.",
             "steps": [
-                "BƯỚC 1 — Mở «Cài đặt» → mục «Veo 3 / Google Flow» → bấm «Đăng nhập Google». Đăng nhập trong cửa sổ Chrome của tool, thấy màn hình «Xin chào… Bạn muốn tạo gì?» thì ĐÓNG HẲN cửa sổ đó.",
+                "BƯỚC 1 — Mở «Cài đặt» → mục «Veo 3 & Google Flow» → bấm «Đăng nhập Google». Đăng nhập trong cửa sổ Chrome của tool, thấy màn hình «Xin chào… Bạn muốn tạo gì?» thì ĐÓNG HẲN cửa sổ đó.",
                 "BƯỚC 2 — Vào «Studio» → chọn tab «Veo 3». Chọn mô hình «Veo 3.1 - Fast» (rẻ nhất), «Quality» hoặc «Lite», chọn tỉ lệ 16:9 hoặc 9:16.",
                 "BƯỚC 3 — Dán prompt (mỗi dòng 1 video) → bấm «Thêm vào hàng chờ» → bấm «Chạy». Không bấm chuột vào cửa sổ Chrome Flow khi tool đang chạy.",
                 "BƯỚC 4 — Tool tự làm: mở tab «Dự án» → «Dự án mới» → mở bảng cài đặt → Video → chọn mô hình → tỉ lệ → Độ dài 8 giây → x1 → dán prompt → bấm Tạo → chờ → tải MP4 về thư mục kết quả.",
