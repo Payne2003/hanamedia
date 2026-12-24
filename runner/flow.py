@@ -12,10 +12,17 @@ FLOW_URL = "https://flow.google.com"  # địa chỉ cũ labs.google/fx/tools/fl
 JS_NEW_PROJECT = r"""
 const clean = t => (t || '').replace(/\s+/g, ' ').trim();
 const visible = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-const wanted = /(^|\s)(dự án mới|new project|tạo dự án|create (a )?project)$/i;
+const wanted = /(^|\s)(\+\s*)?(dự án mới|new project|tạo dự án|create (a )?project)$/i;
 const hits = [...document.querySelectorAll('button,[role="button"],a,div,span')]
   .filter(e => visible(e) && clean(e.innerText).length < 40 && wanted.test(clean(e.innerText)));
-if (!hits.length) return '';
+if (!hits.length) {
+  // Giao diện 12/2026: màn hình đầu mở tab "Quy trình nhanh"; nút "Dự án mới" nằm trong tab "Dự án".
+  const icon = /^(grid_view|dashboard|folder|view_module)\s*/;
+  const tab = [...document.querySelectorAll('button,[role="tab"],[role="button"],a')]
+    .find(e => visible(e) && /^(dự án|projects)$/i.test(clean(e.innerText).replace(icon, '')));
+  if (tab) { tab.click(); return 'tab'; }
+  return '';
+}
 const target = hits.map(e => e.closest('button,[role="button"],a') || e)
   .sort((a, b) => a.getBoundingClientRect().width * a.getBoundingClientRect().height - b.getBoundingClientRect().width * b.getBoundingClientRect().height)[0];
 target.scrollIntoView({block: 'center'});
@@ -158,7 +165,10 @@ class FlowImageSession:
             # Chưa có ô prompt và trang đã tải xong: bấm "Dự án mới" (tối đa 3 lần, cách nhau 10 giây).
             if not page.get("loading") and clicks < 3 and time.monotonic() - last_click > 10:
                 try:
-                    if self.driver.execute_script(JS_NEW_PROJECT):
+                    clicked = self.driver.execute_script(JS_NEW_PROJECT)
+                    if clicked == "tab":  # vừa mở tab "Dự án": 2 giây sau bấm "Dự án mới"
+                        last_click = time.monotonic() - 8
+                    elif clicked:
                         clicks, last_click = clicks + 1, time.monotonic()
                 except Exception:
                     pass

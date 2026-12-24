@@ -1,0 +1,42 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body>
+<div id="home">
+ <button role="tab" id="tabQuick" aria-selected="true">auto_awesome Quy trình nhanh</button>
+ <button role="tab" id="tabProj">grid_view Dự án</button>
+ <button role="tab">school Học viện</button>
+ <div id="projects" style="display:none"><div class="card" role="button" id="newp" style="width:300px;height:180px">add Dự án mới</div></div>
+</div>
+<div id="proj" style="display:none">
+ <flow-prompt-box><div role="textbox" contenteditable="true" class="ProseMirror" style="width:400px;height:40px"></div>
+ <button class="settings-trigger-button" id="trig">Video crop_16_9 x1</button></flow-prompt-box>
+</div>
+<div id="ov" class="cdk-overlay-pane" style="display:none;width:260px">
+ <div><button role="radio" aria-checked="false" data-k="kind">image Hình ảnh</button><button role="radio" aria-checked="true" data-k="kind">videocam Video</button></div>
+ <div id="vidopts">
+ <div><button role="radio" aria-checked="false" data-k="mode">crop_free Khung hình</button><button role="radio" aria-checked="true" data-k="mode">chrome_extension Thành phần</button></div>
+ <div><button role="radio" aria-checked="true" data-k="ar">crop_16_9 16:9</button><button role="radio" aria-checked="false" data-k="ar">crop_9_16 9:16</button></div>
+ <button id="model" aria-haspopup="menu">Omni 1.2 Flash arrow_drop_down</button>
+ <div><button role="radio" aria-checked="false" data-k="res">360p info</button><button role="radio" aria-checked="true" data-k="res">720p</button></div>
+ <div>Độ dài <span id="dl">8 giây</span><input type="range" id="sl" min="4" max="8" step="2" value="8"></div>
+ </div>
+ <div id="imgopts" style="display:none"><button id="imgar" aria-haspopup="listbox">crop_9_16 9:16 arrow_drop_down</button><button id="imgmodel" aria-haspopup="menu">Nano Banana 2.1 arrow_drop_down</button></div>
+ <div><button role="radio" aria-checked="true" data-k="out">x1</button><button role="radio" aria-checked="false" data-k="out">x2</button></div>
+ <div>Quá trình tạo sẽ tốn <u>24 tín dụng</u></div>
+</div>
+<div id="menu" role="menu" style="display:none"></div>
+<script>
+const $=s=>document.querySelector(s);
+$('#tabProj').onclick=()=>{$('#projects').style.display='block'};
+$('#newp').onclick=()=>{history.pushState({},'', '/project/abc'); $('#home').style.display='none'; $('#proj').style.display='block'};
+$('#trig').onclick=()=>{$('#ov').style.display='block'};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('#ov').style.display='none';$('#menu').style.display='none'; upd();}});
+function upd(){const k=[...document.querySelectorAll('[data-k=kind]')].find(b=>b.getAttribute('aria-checked')==='true').innerText.includes('Video');
+ const ar=[...document.querySelectorAll('[data-k=ar]')].find(b=>b.getAttribute('aria-checked')==='true').innerText.split(' ').pop();
+ $('#trig').innerText=(k?'Video ':'Hình ảnh ')+(ar==='9:16'?'crop_9_16':'crop_16_9')+' x1';
+ $('#vidopts').style.display=k?'block':'none'; $('#imgopts').style.display=k?'none':'block';}
+document.querySelectorAll('[role=radio]').forEach(b=>b.onclick=()=>{document.querySelectorAll(`[data-k=${b.dataset.k}]`).forEach(x=>x.setAttribute('aria-checked','false'));b.setAttribute('aria-checked','true');upd();});
+$('#sl').addEventListener('input',()=>{$('#dl').innerText=$('#sl').value+' giây'});
+function menu(btn,items){btn.onclick=()=>{const m=$('#menu');m.innerHTML='';items.forEach(n=>{const i=document.createElement('div');i.setAttribute('role','menuitem');i.innerText=n;i.onclick=()=>{btn.innerText=n+' arrow_drop_down';m.style.display='none'};m.appendChild(i)});m.style.display='block'}}
+menu($('#model'),['Omni 1.2 Flash','Veo 3.1 - Fast','Veo 3.1 - Quality','Veo 3.1 - Lite']);
+menu($('#imgmodel'),['Nano Banana 2.1','Imagen 4']);
+menu($('#imgar'),['16:9','9:16','1:1','4:3','3:4']);
+</script></body></html>
