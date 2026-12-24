@@ -150,6 +150,15 @@ class SangTaoEngineTests(unittest.TestCase):
         self.assertEqual((row["status"], row["source_url"]), ("done", "muse-api:e1"), row["error"])
         self.assertTrue(op.requests[0][2]["use_pass"])
 
+class ProviderLabelTests(unittest.TestCase):
+    def test_labels_follow_saved_provider(self):
+        store = Store(Path(tempfile.mkdtemp()) / "q.db")
+        self.assertEqual(muse_api.provider_name(store), "KVAPI")
+        store.save_setting("muse_api_provider", "sangtao")
+        self.assertEqual(muse_api.provider_name(store), "SangTaoAI (Grok)")
+        store.save_setting("muse_api_provider", "grok")
+        self.assertEqual(muse_api.provider_name(store), "Grok API (xAI)")
+
 
 if __name__ == "__main__":
     unittest.main()

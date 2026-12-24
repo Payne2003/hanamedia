@@ -1385,26 +1385,27 @@ class Handler(BaseHTTPRequestHandler):
         from runner import muse_api
         store, engine = self.server.store, self.server.engine
         method = "api" if store.setting("muse_method", "browser") == "api" else "browser"
+        name = muse_api.provider_name(store)
         has_key = bool(muse_api.credential_for(store, self.server.key_vault)[0])
         waiting = int((data.get("totals") or {}).get("waiting") or 0)
         if method != "api":
             hint = data.get("assign_hint") or ""
             if hint and has_key:
                 hint += " Hoặc dùng Muse API (đã có khóa): Cài đặt › Muse API → chọn «Chạy bằng Muse API»."
-            return {"muse_method": method, "assign_hint": hint}
+            return {"muse_method": method, "assign_hint": hint, "api_provider_name": name}
         if not has_key:
-            hint = "Đang chọn chạy bằng Muse API nhưng chưa có khóa. Vào Cài đặt › Muse API dán khóa."
+            hint = f"Đang chọn chạy bằng {name} nhưng chưa có khóa. Vào Cài đặt › Video & ảnh bằng API dán khóa."
         else:
             note = str(getattr(engine, "api_note", "") or "")
             paused = time.monotonic() < float(getattr(engine, "api_pause", 0) or 0)
             snap = data.get("engine") or {}
             if paused and note:
-                hint = f"Muse API tạm dừng gửi: {note}"
+                hint = f"{name} tạm dừng gửi: {note}"
             elif waiting and not snap.get("enabled"):
-                hint = "Đang chạy bằng Muse API (không dùng tài khoản Muse). Bấm «Chạy» để bắt đầu gửi prompt."
+                hint = f"Đang chạy bằng {name} (không dùng tài khoản Muse). Bấm «Chạy» để bắt đầu gửi prompt."
             else:
                 hint = ""
-        return {"muse_method": "api", "assign_hint": hint,
+        return {"muse_method": "api", "assign_hint": hint, "api_provider_name": name,
                 "api_threads": store.setting("muse_api_threads", 2)}
 
     def muse_api_status(self):
@@ -1417,6 +1418,7 @@ class Handler(BaseHTTPRequestHandler):
                 "threads": threads if isinstance(threads, int) and 1 <= threads <= 8 else 2,
                 "video_model": muse_api.VIDEO_MODEL, "image_model": muse_api.IMAGE_MODEL,
                 "provider": muse_api.provider_for(store.setting("muse_api_provider", "kvapi")),
+                "provider_name": muse_api.provider_name(store),
                 "providers": [{"id": p, "name": muse_api.PROVIDER_NAMES[p]} for p in muse_api.PROVIDERS],
                 "model": kvapi.model_for(store.setting("muse_api_model", "muse-2")), "models": list(kvapi.MODELS),
                 "base": kvapi.clean_base(store.setting("muse_api_base", "")), "default_base": kvapi.BASE_URL,
@@ -1490,9 +1492,9 @@ class Handler(BaseHTTPRequestHandler):
         method = body.get("method")
         if method is not None:
             if method not in ("browser", "api"):
-                raise ValueError("Chọn chạy bằng tài khoản Muse hoặc Muse API.")
+                raise ValueError("Chọn chạy bằng tài khoản Muse hoặc chạy bằng API.")
             if method == "api" and not muse_api.credential_for(store, vault)[0]:
-                raise ValueError("Lưu khóa Muse API trước khi chọn chạy bằng API.")
+                raise ValueError(f"Lưu khóa {muse_api.provider_name(store)} trước khi chọn chạy bằng API.")
             store.save_setting("muse_method", method)
         threads = body.get("threads")
         if threads is not None:
@@ -1502,7 +1504,7 @@ class Handler(BaseHTTPRequestHandler):
         if body.get("test") is True:
             current = muse_api.credential_for(store, vault)[0]
             if not current:
-                raise ValueError("Chưa có khóa Muse API để kiểm tra.")
+                raise ValueError(f"Chưa có khóa {muse_api.provider_name(store)} để kiểm tra.")
             try:
                 result = muse_api.client_from(store).check_key(current)
             except muse_api.MuseAPIError as error:

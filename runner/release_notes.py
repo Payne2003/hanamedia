@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-24-sangtaoai-grok"
+LATEST_RELEASE_ID = "2026-12-24-sua-nhan-api"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,21 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "ĐỌC KỸ: Đã chọn SangTaoAI / Grok nhưng thông báo và hàng đợi vẫn ghi «Muse API» — đã sửa",
+            "summary": "Nhà cung cấp bạn chọn vẫn được dùng đúng (KVAPI, Grok xAI, SangTaoAI hay Meta). Lỗi chỉ là nhãn: thông báo lưu khóa, dòng trạng thái, nhãn «Muse API» ở hàng đợi và lỗi khi chạy vẫn ghi chữ Muse. Bản này hiện đúng tên nhà cung cấp đang chọn. Đọc và kiểm tra theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Mở «Cài đặt» → «Video & ảnh bằng API». Ở «Nhà cung cấp API» chọn đúng nhà cung cấp bạn muốn (ví dụ «SangTaoAI (Grok)»).",
+                "BƯỚC 2 — Dán khóa của nhà cung cấp đó → bấm «Lưu khóa & cài đặt». Thông báo phải ghi đúng tên, ví dụ «Đã lưu khóa SangTaoAI (Grok)». Nếu còn ghi «Muse API» nghĩa là bạn chưa cập nhật bản này.",
+                "BƯỚC 3 — Dòng trạng thái ngay dưới nút phải có dạng «SangTaoAI · grok-imagine-video-1.5 · 720p». Bấm «Kiểm tra khóa» để xem số Credit hoặc số lượt còn lại.",
+                "BƯỚC 4 — Chọn «Chạy bằng API» (nếu chưa chọn). Sang «Studio» bấm «Chạy» — ở cột tài khoản của hàng đợi, các video phải ghi đúng tên nhà cung cấp, không ghi «Muse API».",
+                "BƯỚC 5 — Muốn đổi nhà cung cấp: chọn nhà cung cấp khác ở bước 1, lưu lại. Khóa của từng nhà cung cấp được giữ riêng, không phải dán lại.",
+                "BƯỚC 6 — Nếu vẫn thấy sai tên hoặc nhà cung cấp không đổi: tắt app, mở lại, rồi làm lại bước 1 đến 3 và gửi ảnh chụp màn hình Cài đặt cho nhóm hỗ trợ.",
+            ],
+            "action_page": "settings",
+            "action_label": "Mở Cài đặt › Video & ảnh bằng API",
+        },
         {
             "badge": "Mới",
             "title": "ĐỌC KỸ: Chạy Grok Video hàng loạt bằng API key của SangTaoAI (sangtaoai.pro) — trả Credit hoặc gói Grok vô hạn",
