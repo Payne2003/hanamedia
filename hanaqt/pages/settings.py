@@ -3,7 +3,7 @@
 Ô API key là kiểu mật khẩu; key KHÔNG BAO GIỜ được đọc lại từ backend (backend chỉ trả configured/source).
 """
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QSpinBox, QVBoxLayout)
 
 from runner.paths import DISPLAY_NAME
@@ -281,14 +281,16 @@ class SettingsPage(Page):
         # ---- Muse API (KVAPI hoặc Meta Model API) ----
         self.muse_api = {}
         self.mapi_pill = Pill("", "muted")
-        box, bl = section("Video & ảnh bằng API (KVAPI / Grok / Meta)", self.mapi_pill)
+        box, bl = section("Video & ảnh bằng API (KVAPI / Grok / SangTaoAI / Meta)", self.mapi_pill)
         bl.addWidget(label("Tạo video và ảnh Muse bằng khóa API: không mở Chrome, không cần tài khoản Muse, chạy song song được. "
                            "KVAPI: mua lượt (muse-1: video 10 giây = 1 lượt, ảnh 0,5 lượt; muse-2: video 4–30 giây, "
                            "0,2 lượt mỗi giây, ảnh 1 lượt; việc lỗi được hoàn lượt). Grok API (xAI, khóa lấy ở console.x.ai): "
                            "video 1–15 giây, grok-imagine-video-1.5 $0,08/giây, bản lite $0,02/giây, ảnh $0,04. "
+                           "SangTaoAI (sangtaoai.pro): Grok Video 1.5 trả bằng Credit, hoặc 0 Credit nếu có gói Grok vô hạn (720p). "
                            "Meta Model API: trả tiền theo Meta.",
                            "muted"))
-        self.mapi_provider = Segmented([("kvapi", "KVAPI"), ("grok", "Grok API (xAI)"), ("meta", "Meta Model API")], "kvapi")
+        self.mapi_provider = Segmented([("kvapi", "KVAPI"), ("grok", "Grok API (xAI)"), ("sangtao", "SangTaoAI (Grok)"),
+                                        ("meta", "Meta Model API")], "kvapi")
         self.mapi_provider.changed.connect(self.set_mapi_provider)
         bl.addWidget(field("Nhà cung cấp API", self.mapi_provider))
         self.mapi_key = secret_input("Dán API key của nhà cung cấp đang chọn")
@@ -308,6 +310,17 @@ class SettingsPage(Page):
             self.grok_res.addItem(res, res)
         self.grok_fields = row(field("Mô hình video Grok", self.grok_model), field("Độ phân giải", self.grok_res))
         bl.addWidget(self.grok_fields)
+        self.st_res = QComboBox()
+        self.st_res.addItem("720p — 0 Credit khi có gói Grok vô hạn", "720p")
+        self.st_res.addItem("480p — rẻ nhất khi trả Credit", "480p")
+        self.st_res.addItem("1080p — tính thêm phí nâng nét (không nhận ảnh nhân vật)", "1080p")
+        self.st_image = QComboBox()
+        self.st_image.addItem("nano-banana-pro — ảnh nhân vật / cảnh", "nano-banana-pro")
+        self.st_image.addItem("gpt-image-2", "gpt-image-2")
+        self.st_pass = QCheckBox("Dùng gói Grok vô hạn (0 Credit cho video 720p)")
+        self.st_fields = row(field("Độ phân giải video", self.st_res), field("Model ảnh tham chiếu", self.st_image),
+                             self.st_pass)
+        bl.addWidget(self.st_fields)
         self.mapi_base = QLineEdit()
         self.mapi_base.setPlaceholderText("https://muse.careflow-demo.online")
         self.mapi_base_field = field("Địa chỉ KVAPI (để trống = mặc định)", self.mapi_base)
@@ -443,6 +456,10 @@ class SettingsPage(Page):
         self.mapi_model_field.setVisible(kv)
         self.mapi_base_field.setVisible(kv)
         self.grok_fields.setVisible(provider == "grok")
+        self.st_fields.setVisible(provider == "sangtao")
+        self.st_res.setCurrentIndex(max(0, self.st_res.findData(d.get("sangtao_resolution") or "720p")))
+        self.st_image.setCurrentIndex(max(0, self.st_image.findData(d.get("sangtao_image_model") or "nano-banana-pro")))
+        self.st_pass.setChecked(bool(d.get("sangtao_use_pass")))
         self.grok_model.setCurrentIndex(max(0, self.grok_model.findData(d.get("grok_model") or "grok-imagine-video-1.5")))
         self.grok_res.setCurrentIndex(max(0, self.grok_res.findData(d.get("grok_resolution") or "720p")))
         self.mapi_model.setCurrentIndex(max(0, self.mapi_model.findData(d.get("model") or "muse-2")))
@@ -466,6 +483,10 @@ class SettingsPage(Page):
                                                             ("remaining_videos_muse2", "video muse-2"),
                                                             ("remaining_images", "ảnh muse-1"),
                                                             ("remaining_images_muse2", "ảnh muse-2")) if bal.get(k) is not None]
+                if bal.get("credits") is not None:
+                    left.append(f"còn {bal['credits']:,} Credit".replace(",", "."))
+                if bal.get("pass_threads"):
+                    left.append(f"gói Grok vô hạn {bal['pass_threads']} luồng, còn {bal.get('pass_hours')} giờ")
                 if bal.get("name") or bal.get("redacted_api_key"):
                     left.append(f"khóa {bal.get('name') or bal.get('redacted_api_key')} (xem số dư ở console.x.ai › Billing)")
                 lines.append("Kiểm tra khóa: dùng được" + (" · " + ", ".join(left) if left else "")
@@ -479,6 +500,8 @@ class SettingsPage(Page):
         if method == "api":
             lines.append(f"KVAPI · model {d.get('model')}" if kv else
                          f"Grok · {d.get('grok_model')} · {d.get('grok_resolution')}" if provider == "grok" else
+                         f"SangTaoAI · grok-imagine-video-1.5 · {d.get('sangtao_resolution')}"
+                         + (" · gói vô hạn" if d.get("sangtao_use_pass") else " · trả Credit") if provider == "sangtao" else
                          f"Meta · video {d.get('video_model')} · ảnh {d.get('image_model')}")
         self.mapi_status.setText(" · ".join(lines))
 
@@ -487,7 +510,8 @@ class SettingsPage(Page):
 
     def set_mapi_provider(self, provider):
         self.call(lambda: self.api.post("/api/muse-api", {"provider": provider}), self._got_mapi,
-                  {"kvapi": "Đã chọn KVAPI.", "grok": "Đã chọn Grok API (xAI) — dán khóa xai-… rồi bấm Lưu."}.get(
+                  {"kvapi": "Đã chọn KVAPI.", "grok": "Đã chọn Grok API (xAI) — dán khóa xai-… rồi bấm Lưu.",
+                   "sangtao": "Đã chọn SangTaoAI — dán API key của sangtaoai.pro rồi bấm Lưu."}.get(
                       provider, "Đã chọn Meta Model API."), refresh=False,
                   on_error=lambda e: (self.toast(e, True), self.load_mapi()))
 
@@ -499,6 +523,10 @@ class SettingsPage(Page):
         elif body["provider"] == "grok":
             body["grok_model"] = self.grok_model.currentData()
             body["grok_resolution"] = self.grok_res.currentData()
+        elif body["provider"] == "sangtao":
+            body["sangtao_resolution"] = self.st_res.currentData()
+            body["sangtao_image_model"] = self.st_image.currentData()
+            body["sangtao_use_pass"] = self.st_pass.isChecked()
         key = self.mapi_key.text().strip()
         if key:
             body["key"] = key
@@ -521,6 +549,8 @@ class SettingsPage(Page):
                 "việc lỗi được hoàn lượt)" if provider == "kvapi" else
                 "TRỪ TIỀN thật vào tài khoản xAI (grok-imagine-video-1.5: $0,08 mỗi giây, video 10 giây = $0,80; bản lite "
                 "$0,02 mỗi giây; ảnh $0,04; prompt bị chặn kiểm duyệt vẫn bị tính tiền)" if provider == "grok" else
+                "TRỪ CREDIT ở sangtaoai.pro (Grok Video 1.5 khoảng 257–360 Credit / video tùy độ phân giải; 0 Credit cho 720p nếu "
+                "bật gói Grok vô hạn; đơn lỗi được hoàn tiền)" if provider == "sangtao" else
                 "TRỪ TIỀN thật vào tài khoản Meta Model API (khoảng $0,08 mỗi giây video, ví dụ video 10 giây ≈ $0,80)")
         if method == "api" and not confirm(self, f"Chạy bằng API: mỗi video và ảnh tham chiếu bị {cost}. "
                                                  "Tài khoản Muse / Chrome sẽ không dùng cho tới khi chuyển lại. Tiếp tục?",

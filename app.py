@@ -1408,7 +1408,7 @@ class Handler(BaseHTTPRequestHandler):
                 "api_threads": store.setting("muse_api_threads", 2)}
 
     def muse_api_status(self):
-        from runner import grok_api, kvapi, muse_api
+        from runner import grok_api, kvapi, muse_api, sangtao_api
         store = self.server.store
         key, source = muse_api.credential_for(store, self.server.key_vault)
         threads = store.setting("muse_api_threads", 2)
@@ -1424,6 +1424,10 @@ class Handler(BaseHTTPRequestHandler):
                 "grok_models": [{"id": m, "price": grok_api.PRICES[m]} for m in grok_api.VIDEO_MODELS],
                 "grok_resolution": grok_api.resolution_for(store.setting("grok_api_resolution", "720p")),
                 "grok_resolutions": list(grok_api.RESOLUTIONS), "grok_image_price": grok_api.IMAGE_PRICE,
+                "sangtao_resolution": sangtao_api.resolution_for(store.setting("sangtao_resolution", "720p")),
+                "sangtao_use_pass": bool(store.setting("sangtao_use_pass", False)),
+                "sangtao_image_model": sangtao_api.image_model_for(store.setting("sangtao_image_model", "")),
+                "sangtao_image_models": list(sangtao_api.IMAGE_MODELS),
                 "checked": store.setting("muse_api_checked", {})}
 
     def muse_api_settings(self, body):
@@ -1431,14 +1435,14 @@ class Handler(BaseHTTPRequestHandler):
         Khóa chỉ ghi vào KeyVault (mã hóa), không bao giờ trả lại giao diện."""
         from runner import muse_api
         store, vault = self.server.store, self.server.key_vault
-        from runner import grok_api, kvapi
+        from runner import grok_api, kvapi, sangtao_api
         key = body.get("key", "")
         if not isinstance(key, str) or (key and not muse_api.key_ok(key.strip())):
             raise ValueError("Khóa API không hợp lệ (dán đúng khóa nhà cung cấp đưa, không có khoảng trắng).")
         provider = body.get("provider")
         if provider is not None:
             if provider not in muse_api.PROVIDERS:
-                raise ValueError("Chọn nhà cung cấp KVAPI, Grok API hoặc Meta Model API.")
+                raise ValueError("Chọn nhà cung cấp KVAPI, Grok API, SangTaoAI hoặc Meta Model API.")
             if provider != muse_api.provider_for(store.setting("muse_api_provider", "kvapi")):
                 store.save_setting("muse_api_checked", {})
             store.save_setting("muse_api_provider", provider)
@@ -1457,6 +1461,16 @@ class Handler(BaseHTTPRequestHandler):
             if grok_resolution not in grok_api.RESOLUTIONS:
                 raise ValueError("Độ phân giải Grok là 480p, 720p hoặc 1080p.")
             store.save_setting("grok_api_resolution", grok_resolution)
+        if body.get("sangtao_resolution") is not None:
+            if body["sangtao_resolution"] not in sangtao_api.RESOLUTIONS:
+                raise ValueError("Độ phân giải SangTaoAI là 480p, 720p hoặc 1080p.")
+            store.save_setting("sangtao_resolution", body["sangtao_resolution"])
+        if body.get("sangtao_image_model") is not None:
+            if body["sangtao_image_model"] not in sangtao_api.IMAGE_MODELS:
+                raise ValueError("Model ảnh SangTaoAI không hợp lệ.")
+            store.save_setting("sangtao_image_model", body["sangtao_image_model"])
+        if body.get("sangtao_use_pass") is not None:
+            store.save_setting("sangtao_use_pass", bool(body["sangtao_use_pass"]))
         base = body.get("base")
         if base is not None:
             base = str(base).strip().rstrip("/")

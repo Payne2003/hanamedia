@@ -235,10 +235,13 @@ def generate_image(key, prompt, images=(), aspect="16:9", opener=None, safety_id
 
 
 # ---------- chọn nhà cung cấp: KVAPI (mua theo lượt) hoặc Meta Model API chính thức ----------
-PROVIDERS = ("kvapi", "grok", "meta")
-PROVIDER_NAMES = {"kvapi": "KVAPI", "grok": "Grok API (xAI)", "meta": "Meta Model API"}
+PROVIDERS = ("kvapi", "grok", "sangtao", "meta")
+PROVIDER_NAMES = {"kvapi": "KVAPI", "grok": "Grok API (xAI)", "sangtao": "SangTaoAI (Grok)", "meta": "Meta Model API"}
 GROK_RECORD = "_grok_api"
 GROK_ENV_KEYS = ("XAI_API_KEY",)
+SANGTAO_RECORD = "_sangtao_api"
+SANGTAO_ENV_KEYS = ("SANGTAOAI_API_KEY",)
+OWN_KEYS = {"grok": (GROK_RECORD, GROK_ENV_KEYS), "sangtao": (SANGTAO_RECORD, SANGTAO_ENV_KEYS)}
 
 
 def provider_for(value):
@@ -247,19 +250,20 @@ def provider_for(value):
 
 def record_for(provider):
     """Mỗi nhà cung cấp một ô khóa riêng trong KeyVault: đổi qua lại không phải dán lại khóa."""
-    return GROK_RECORD if provider_for(provider) == "grok" else VAULT_RECORD
+    return OWN_KEYS.get(provider_for(provider), (VAULT_RECORD,))[0]
 
 
 def credential_for(store, vault):
     """(khóa, nguồn) của nhà cung cấp đang chọn."""
     provider = provider_for(store.setting("muse_api_provider", "kvapi"))
-    if provider != "grok":
+    if provider not in OWN_KEYS:
         return credential(vault)
-    for name in GROK_ENV_KEYS:
+    record, env_keys = OWN_KEYS[provider]
+    for name in env_keys:
         if os.environ.get(name):
             return os.environ[name], "environment"
     try:
-        return str((vault.private_record(GROK_RECORD) or {}).get("key") or ""), "local"
+        return str((vault.private_record(record) or {}).get("key") or ""), "local"
     except Exception:
         return "", "local"
 
@@ -275,11 +279,16 @@ class Client:
         return lambda *a, **kw: func(*a, **{**self.extra, **kw})
 
 
-def client(provider="kvapi", model="muse-2", base="", resolution="720p"):
+def client(provider="kvapi", model="muse-2", base="", resolution="720p", use_pass=False, image_model=""):
     import sys
     provider = provider_for(provider)
     if provider == "meta":
         return Client(sys.modules[__name__], PROVIDER_NAMES["meta"])
+    if provider == "sangtao":
+        from . import sangtao_api
+        return Client(sangtao_api, sangtao_api.NAME, model=sangtao_api.model_for(model),
+                      resolution=sangtao_api.resolution_for(resolution), use_pass=bool(use_pass),
+                      image_model=sangtao_api.image_model_for(image_model))
     if provider == "grok":
         from . import grok_api
         return Client(grok_api, grok_api.NAME, model=grok_api.model_for(model),
@@ -292,4 +301,7 @@ def client_from(store):
     provider = provider_for(store.setting("muse_api_provider", "kvapi"))
     if provider == "grok":
         return client("grok", store.setting("grok_api_model", ""), resolution=store.setting("grok_api_resolution", "720p"))
+    if provider == "sangtao":
+        return client("sangtao", resolution=store.setting("sangtao_resolution", "720p"),
+                      use_pass=store.setting("sangtao_use_pass", False), image_model=store.setting("sangtao_image_model", ""))
     return client(provider, store.setting("muse_api_model", "muse-2"), store.setting("muse_api_base", ""))
