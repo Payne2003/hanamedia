@@ -397,10 +397,16 @@ class StudioPage(Page):
         root.addWidget(self.header)
         self.provider_tabs = Segmented([("muse", "Muse"), ("veo", "Veo 3")])
         self.provider_tabs.changed.connect(self.set_provider)
+        self.api_choice = QComboBox()  # nguồn API cho tab Muse: Muse 2 / Muse Video 2 / Grok ...
+        self.api_choice.setMinimumWidth(300)
+        self.api_choice.setToolTip("Chọn nguồn video khi chạy bằng API (đổi ở đây cũng đổi trong Cài đặt)")
+        self._choice_ids = []
+        self.api_choice.currentIndexChanged.connect(self._choose_api)
         self.project_pill = Pill("", "accent")
         self.engine_pill = Pill("", "ok")
         bar = QHBoxLayout()
         bar.addWidget(self.provider_tabs)
+        bar.addWidget(self.api_choice)
         bar.addStretch(1)
         bar.addWidget(self.project_pill)
         bar.addWidget(self.engine_pill)
@@ -699,6 +705,7 @@ class StudioPage(Page):
     # ---- trạng thái ----
     def on_state(self, state):
         super().on_state(state)
+        self._sync_choice(state)
         engine = state.get("engine") or {}
         self.folder_btn.setToolTip(engine.get("output_folder") or "Chưa chọn thư mục lưu")
         self._hardware(engine)
@@ -766,6 +773,30 @@ class StudioPage(Page):
         self.render()
 
     # ---- điều khiển ----
+    def _sync_choice(self, state):
+        choices = state.get("api_choices") or []
+        ids = [c["id"] for c in choices]
+        if ids != self._choice_ids:
+            self.api_choice.blockSignals(True)
+            self.api_choice.clear()
+            for c in choices:
+                self.api_choice.addItem(c["label"], c["id"])
+            self.api_choice.blockSignals(False)
+            self._choice_ids = ids
+        current = state.get("api_choice")
+        idx = self.api_choice.findData(current)
+        if idx >= 0 and idx != self.api_choice.currentIndex():
+            self.api_choice.blockSignals(True)
+            self.api_choice.setCurrentIndex(idx)
+            self.api_choice.blockSignals(False)
+
+    def _choose_api(self, index):
+        cid = self.api_choice.itemData(index)
+        if not cid or cid == (self.state or {}).get("api_choice"):
+            return
+        label = self.api_choice.itemText(index)
+        self.call(lambda: self.api.post("/api/muse-api", {"choice": cid}), None, f"Đã chọn nguồn: {label}", refresh=True)
+
     def set_provider(self, provider):
         self.provider = provider
         self.provider_tabs.set_current(provider)
@@ -777,6 +808,7 @@ class StudioPage(Page):
                                      "Tạo video từ prompt & ảnh tham chiếu, tự động quản lý từng cảnh.")
         self.veo_box.setVisible(veo)
         self.veo_tabs.setVisible(veo)
+        self.api_choice.setVisible(not veo)
         self.muse_box.setVisible(not veo)
         self.mode_tabs.setVisible(not veo)
         self._mode_changed()

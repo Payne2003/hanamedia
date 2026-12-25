@@ -31,7 +31,10 @@ class FakeOpener:
 
     def __call__(self, req, timeout=None):
         path = req.full_url.replace(sangtao_api.BASE_URL, "")
-        body = json.loads(req.data) if req.data else None
+        try:
+            body = json.loads(req.data) if req.data else None
+        except (ValueError, UnicodeDecodeError):  # body multipart (tải ảnh lên)
+            body = req.data
         self.requests.append((req.get_method(), path, body, dict(req.header_items())))
         answer = self.routes[(req.get_method(), path)]
         if isinstance(answer, list):
@@ -149,6 +152,55 @@ class SangTaoEngineTests(unittest.TestCase):
             row = db.execute("SELECT status,source_url,error FROM jobs WHERE id=?", (job["id"],)).fetchone()
         self.assertEqual((row["status"], row["source_url"]), ("done", "muse-api:e1"), row["error"])
         self.assertTrue(op.requests[0][2]["use_pass"])
+
+class MuseVideoTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.a = self.dir / "1.jpg"
+        self.b = self.dir / "2.png"
+        self.a.write_bytes(b"\xff\xd8JPG" + b"0" * 2000)
+        self.b.write_bytes(PNG)
+
+    def test_create_uploads_in_order_then_posts_generation(self):
+        op = FakeOpener({("POST", "/account/ai/uploads"): [{"url": "https://sangtaoai.pro/u/1.jpg"},
+                                                           {"url": "https://sangtaoai.pro/u/2.png"}],
+                         ("POST", "/v1/generations"): {"id": "m1", "status": "queued"}})
+        job = sangtao_api.create_video("nov_KEY123", "Giữ @Image1 và thay áo @Image2", [self.a, self.b], 3, "9:16",
+                                       opener=op, model="muse-video", resolution="1080p")
+        self.assertEqual(job["id"], "m1")
+        uploads = [r for r in op.requests if r[1] == "/account/ai/uploads"]
+        self.assertEqual(len(uploads), 2)
+        self.assertIn(b'filename="image1.jpg"', uploads[0][2])  # tên ASCII, giữ đúng thứ tự
+        self.assertIn("multipart/form-data", uploads[0][3]["Content-type"])
+        method, path, body, headers = [r for r in op.requests if r[1] == "/v1/generations"][0]
+        self.assertEqual((body["model"], body["server"], body["ref_type"]), ("muse-video", "sv59", "image"))
+        self.assertEqual((body["duration"], body["aspect_ratio"], body["upscale4k"]), (3, "9:16", "2k"))
+        self.assertEqual(body["image_urls"], ["https://sangtaoai.pro/u/1.jpg", "https://sangtaoai.pro/u/2.png"])
+        self.assertIn("@Ảnh 1", body["prompt"])
+        self.assertIn("Idempotency-key", headers)
+
+    def test_poll_and_download_use_generations_endpoint(self):
+        done = {"id": "m1", "status": "succeeded", "output": {"files": [{"url": "https://sangtaoai.pro/o/m1.mp4"}]}}
+        op = FakeOpener({("GET", "/v1/generations/m1"): [{"status": "processing", "progress": 50}, done, done],
+                         ("GET", "https://sangtaoai.pro/o/m1.mp4"): b"V" * 3000})
+        seen = []
+        sangtao_api.wait_video("nov_KEY123", "m1", opener=op, progress=lambda p, s: seen.append((p, s)),
+                               sleep=lambda _: 0, model="muse-video")
+        self.assertEqual(seen[0], (50, "in_progress"))
+        out = sangtao_api.download_video("nov_KEY123", "m1", self.dir / "m.mp4", opener=op, model="muse-video")
+        self.assertEqual(out.read_bytes(), b"V" * 3000)
+
+    def test_choice_roundtrip(self):
+        store = Store(Path(tempfile.mkdtemp()) / "q.db")
+        self.assertEqual(muse_api.choice_of(store), "kvapi-muse-2")
+        self.assertTrue(muse_api.apply_choice(store, "sangtao-muse"))
+        self.assertEqual((muse_api.choice_of(store), store.setting("sangtao_video_model")), ("sangtao-muse", "muse-video"))
+        muse_api.apply_choice(store, "sangtao-grok")
+        self.assertEqual(muse_api.choice_of(store), "sangtao-grok")
+        self.assertFalse(muse_api.apply_choice(store, "bogus"))
+        muse_api.apply_choice(store, "kvapi-muse-1")
+        self.assertEqual((muse_api.choice_of(store), store.setting("muse_api_model")), ("kvapi-muse-1", "muse-1"))
+
 
 class ProviderLabelTests(unittest.TestCase):
     def test_labels_follow_saved_provider(self):

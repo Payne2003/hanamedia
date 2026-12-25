@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-24-sua-nhan-api"
+LATEST_RELEASE_ID = "2026-12-24-muse-video-8-chon-api"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,24 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "ĐỌC KỸ: Thêm Muse Video 2 (muse-video) qua SangTaoAI và ô chọn nguồn API ngay trong Studio",
+            "summary": "Tab Muse ở Studio có thêm ô «Nguồn API»: chọn Muse 2 / Muse 1 (KVAPI), Muse Video 2 (SangTaoAI, 138 Credit mỗi video), Grok Video 1.5 (SangTaoAI hoặc xAI), hoặc Meta. Đổi ở Studio cũng đổi trong Cài đặt, không phải dán lại khóa. Muse Video 2 nhận tối đa 20 ảnh nhân vật/bối cảnh, video dài 3–30 giây, tỉ lệ 16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9. Đọc và làm theo các bước.",
+            "steps": [
+                "BƯỚC 1 — Mở Studio → tab «Muse». Ngay bên phải ô «Muse / Veo 3» có ô «Nguồn API». Bấm vào và chọn «Muse Video 2 · SangTaoAI (138 Credit/video)».",
+                "BƯỚC 2 — Nếu chưa có khóa SangTaoAI: vào Cài đặt › «Video & ảnh bằng API», chọn «SangTaoAI (Grok)», dán API key của sangtaoai.pro, bấm «Lưu khóa & cài đặt». Khóa lưu mã hóa trên máy.",
+                "BƯỚC 3 — Quay lại Studio, xác nhận ô «Nguồn API» hiện đúng «Muse Video 2». Dòng trạng thái trong Cài đặt phải ghi «SangTaoAI · muse-video · …».",
+                "BƯỚC 4 — Chọn «Chạy bằng API» trong Cài đặt (nếu chưa chọn). Tên trên hàng đợi sẽ là «SangTaoAI (Grok)».",
+                "BƯỚC 5 — Ảnh nhân vật: thêm tối đa 20 ảnh vào prompt, gọi bằng @Image1, @Image2… (tool đổi sang @Ảnh 1, @Ảnh 2 cho Muse). Thứ tự ảnh được giữ đúng khi gửi.",
+                "BƯỚC 6 — Thời lượng 3–30 giây, chọn độ phân giải: 1080p sẽ nâng lên 2K (tốn thêm phí và thêm vài phút). Các mức khác giữ bản gốc.",
+                "BƯỚC 7 — Bấm «Chạy» ở Studio. Video Muse thường mất vài phút, tool tự tải về khi xong. Gói Grok vô hạn KHÔNG áp dụng cho Muse Video 2 — Muse trả Credit.",
+                "BƯỚC 8 — Muốn quay về Grok hoặc KVAPI: chọn lại trong ô «Nguồn API». Không cần dán khóa lại.",
+                "BƯỚC 9 — Chưa thử với khóa SangTaoAI thật: chạy thử 1 prompt ngắn 3 giây trước khi chạy hàng loạt.",
+            ],
+            "action_page": "studio",
+            "action_label": "Mở Studio · Muse",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "ĐỌC KỸ: Đã chọn SangTaoAI / Grok nhưng thông báo và hàng đợi vẫn ghi «Muse API» — đã sửa",

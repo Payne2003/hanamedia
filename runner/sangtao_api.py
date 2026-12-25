@@ -8,13 +8,20 @@
   POST /v1/images/generations | /v1/images/edits {model, prompt, aspect_ratio, response_format b64_json, images [{image_url}]}
        (chờ ảnh xong mới trả)
   GET  /account/credits → {credits, concurrency}; GET /account/ai/grok-pass → gói vô hạn (active, threads)
+Muse Video 2 (model muse-video, server sv59, 138 Credit/video): POST /v1/generations {model, server, prompt, ref_type,
+  image_urls [url…] (≤20, tải trước qua POST /account/ai/uploads), aspect_ratio, duration 3–30, upscale4k goc|2k|4k}
+  → {id}; GET /v1/generations/{id} → queued | processing | succeeded (output.files[0].url) | failed | cancelled.
+  Gói Grok vô hạn (use_pass) chỉ áp dụng cho model Grok.
 Gói Grok vô hạn: gửi use_pass true → 0 Credit với 720p (1080p tính thêm phí nâng nét).
 Lỗi: 400 sai tham số / hết số dư, 401 khóa sai, 403 bị khóa, 409 quá số luồng / SV bảo trì, 429 gọi quá nhanh."""
 import base64
 import json
+import mimetypes
+import re
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 from . import grok_api
@@ -22,7 +29,12 @@ from .muse_api import MuseAPIError, _message
 
 BASE_URL = "https://sangtaoai.pro/api"
 NAME = "SangTaoAI"
-VIDEO_MODELS = ("grok-imagine-video-1.5",)
+VIDEO_MODELS = ("grok-imagine-video-1.5", "muse-video")
+MUSE_MODEL = "muse-video"
+MUSE_SERVER = "sv59"
+MUSE_RATIOS = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
+MUSE_MAX_REFS = 20
+MUSE_MAX_BYTES = 50 * 1024 * 1024
 IMAGE_MODELS = ("nano-banana-pro", "gpt-image-2")
 SECONDS = (6, 8, 10, 15)
 RESOLUTIONS = ("480p", "720p", "1080p")
@@ -32,6 +44,24 @@ MAX_EDIT_IMAGES = 5
 
 def model_for(value):
     return value if value in VIDEO_MODELS else VIDEO_MODELS[0]
+
+
+def is_muse(model):
+    return model == MUSE_MODEL
+
+
+def muse_tokens(prompt):
+    """@ImageN của tool → @Ảnh N (cách gọi ảnh tham chiếu của Muse)."""
+    return re.sub(r"@Image\s?(\d+)", lambda m: f"@Ảnh {m[1]}", str(prompt), flags=re.IGNORECASE)
+
+
+def muse_duration(duration):
+    match = re.search(r"\d+", str(duration or ""))
+    return max(3, min(30, int(match[0]) if match else 3))
+
+
+def muse_upscale(resolution):
+    return "2k" if resolution == "1080p" else "goc"
 
 
 def image_model_for(value):
@@ -78,11 +108,16 @@ def _error_text(raw, status):
     return _message(raw, status)
 
 
-def request(method, path, key, body=None, timeout=120, opener=None):
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(BASE_URL + path, data=data, method=method, headers={
-        "Authorization": f"Bearer {key}", "Accept": "application/json", "User-Agent": "HanaMedia",
-        **({"Content-Type": "application/json"} if data is not None else {})})
+def request(method, path, key, body=None, timeout=120, opener=None, raw=None, content_type="application/json", headers=None):
+    if raw is not None:
+        data = raw
+    else:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+    req_headers = {"Authorization": f"Bearer {key}", "Accept": "application/json", "User-Agent": "HanaMedia",
+                   **(headers or {})}
+    if data is not None:
+        req_headers["Content-Type"] = content_type
+    req = urllib.request.Request(BASE_URL + path, data=data, method=method, headers=req_headers)
     try:
         with (opener or urllib.request.urlopen)(req, timeout=timeout) as response:
             content = response.read()
@@ -113,9 +148,52 @@ def check_key(key, opener=None, **_):
             "balance": {k: v for k, v in balance.items() if v is not None}}
 
 
+def upload(key, path, index=1, opener=None):
+    """Tải 1 ảnh lên sangtaoai (POST /account/ai/uploads) → URL công khai dùng làm ảnh tham chiếu Muse."""
+    file = Path(path)
+    data = file.read_bytes()
+    if len(data) > MUSE_MAX_BYTES:
+        raise MuseAPIError(f"Ảnh {file.name} lớn quá 50 MB, {NAME} không nhận.", "rejected", unsent=True)
+    boundary = "HanaMedia" + uuid.uuid4().hex
+    mime = mimetypes.guess_type(file.name)[0] or "image/png"
+    ext = file.suffix.lower() if file.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else ".png"
+    name = f"image{index}{ext}"  # tên ASCII: tránh lỗi header với tên tiếng Việt
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n"
+            f"Content-Type: {mime}\r\n\r\n").encode("utf-8") + data + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    result = request("POST", "/account/ai/uploads", key, raw=body, timeout=300, opener=opener,
+                     content_type=f"multipart/form-data; boundary={boundary}")
+    if not result.get("url"):
+        raise MuseAPIError(f"{NAME} không trả link ảnh sau khi tải lên.", "server")
+    return result["url"]
+
+
+def _create_muse(key, prompt, images, duration, ratio, opener, resolution):
+    if len(images) > MUSE_MAX_REFS:
+        raise MuseAPIError(f"{NAME} (Muse Video 2) nhận tối đa {MUSE_MAX_REFS} ảnh tham chiếu, prompt này có {len(images)} ảnh.",
+                           "rejected", unsent=True)
+    urls = [upload(key, p, i, opener) for i, p in enumerate(images, 1)]
+    body = {"model": MUSE_MODEL, "server": MUSE_SERVER, "prompt": muse_tokens(prompt)[:8000], "ref_type": "image",
+            "aspect_ratio": grok_api.ratio_for(ratio, MUSE_RATIOS), "duration": muse_duration(duration),
+            "upscale4k": muse_upscale(resolution)}
+    if urls:
+        body["image_urls"] = urls
+    try:
+        gen = request("POST", "/v1/generations", key, body, timeout=180, opener=opener,
+                      headers={"Idempotency-Key": uuid.uuid4().hex})
+    except MuseAPIError as error:
+        if error.kind == "network":
+            error.unsent = False
+        raise
+    if not gen.get("id"):
+        raise MuseAPIError(f"{NAME} không trả mã đơn.", "server")
+    return {"id": gen["id"], "status": gen.get("status", "")}
+
+
 def create_video(key, prompt, images=(), duration=8, ratio="16:9", opener=None, model="", resolution="720p",
                  use_pass=False, **_):
     images = [p for p in (images or []) if p]
+    if is_muse(model):
+        return _create_muse(key, prompt, images, duration, ratio, opener, resolution)
     if len(images) > MAX_REFS:
         raise MuseAPIError(f"{NAME} (Grok Video 1.5) nhận tối đa {MAX_REFS} ảnh tham chiếu, prompt này có {len(images)} ảnh.",
                            "rejected", unsent=True)
@@ -140,11 +218,16 @@ def create_video(key, prompt, images=(), duration=8, ratio="16:9", opener=None, 
     return job
 
 
-def wait_video(key, video_id, opener=None, progress=None, stop=None, sleep=time.sleep, timeout=1200, interval=8, **_):
+def _poll_path(model, video_id):
+    return f"/v1/generations/{video_id}" if is_muse(model) else f"/v1/videos/{video_id}"
+
+
+def wait_video(key, video_id, opener=None, progress=None, stop=None, sleep=time.sleep, timeout=1200, interval=8,
+               model="", **_):
     started, misses = time.monotonic(), 0
     while True:
         try:
-            job = request("GET", f"/v1/videos/{video_id}", key, timeout=60, opener=opener)
+            job = request("GET", _poll_path(model, video_id), key, timeout=60, opener=opener)
             misses = 0
         except MuseAPIError as error:
             if error.kind not in ("network", "server", "quota") or misses >= 8:
@@ -180,8 +263,8 @@ def _video_url(job):
     return url
 
 
-def download_video(key, video_id, target, opener=None, **_):
-    job = request("GET", f"/v1/videos/{video_id}", key, timeout=60, opener=opener)
+def download_video(key, video_id, target, opener=None, model="", **_):
+    job = request("GET", _poll_path(model, video_id), key, timeout=60, opener=opener)
     if job.get("status") not in ("completed", "succeeded"):
         raise MuseAPIError(f"Video trên {NAME} chưa xong.", "server")
     content = grok_api.fetch(_video_url(job), opener=opener)  # link file: không gửi khóa API kèm

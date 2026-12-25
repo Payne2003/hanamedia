@@ -500,7 +500,7 @@ class SettingsPage(Page):
         if method == "api":
             lines.append(f"KVAPI · model {d.get('model')}" if kv else
                          f"Grok · {d.get('grok_model')} · {d.get('grok_resolution')}" if provider == "grok" else
-                         f"SangTaoAI · grok-imagine-video-1.5 · {d.get('sangtao_resolution')}"
+                         f"SangTaoAI · {d.get('sangtao_video_model') or 'grok-imagine-video-1.5'} · {d.get('sangtao_resolution')}"
                          + (" · gói vô hạn" if d.get("sangtao_use_pass") else " · trả Credit") if provider == "sangtao" else
                          f"Meta · video {d.get('video_model')} · ảnh {d.get('image_model')}")
         self.mapi_status.setText(" · ".join(lines))

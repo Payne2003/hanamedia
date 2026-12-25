@@ -258,6 +258,43 @@ def record_for(provider):
     return OWN_KEYS.get(provider_for(provider), (VAULT_RECORD,))[0]
 
 
+# ---- ô chọn nguồn API trong Studio: mỗi lựa chọn = (nhà cung cấp, model) ----
+CHOICES = (
+    ("kvapi-muse-2", "Muse 2 · KVAPI (video 4–30 giây)"),
+    ("kvapi-muse-1", "Muse 1 · KVAPI (video 10 giây, rẻ)"),
+    ("sangtao-muse", "Muse Video 2 · SangTaoAI (138 Credit/video)"),
+    ("sangtao-grok", "Grok Video 1.5 · SangTaoAI"),
+    ("grok", "Grok Video 1.5 · xAI chính hãng"),
+    ("meta", "Meta Model API"),
+)
+
+
+def choice_of(store):
+    provider = provider_for(store.setting("muse_api_provider", "kvapi"))
+    if provider == "kvapi":
+        return "kvapi-muse-1" if store.setting("muse_api_model", "muse-2") == "muse-1" else "kvapi-muse-2"
+    if provider == "sangtao":
+        return "sangtao-muse" if store.setting("sangtao_video_model", "") == "muse-video" else "sangtao-grok"
+    return provider
+
+
+def apply_choice(store, choice):
+    """Đổi nguồn theo lựa chọn trong Studio; trả về True nếu hợp lệ."""
+    ids = dict(CHOICES)
+    if choice not in ids:
+        return False
+    if choice.startswith("kvapi-"):
+        store.save_setting("muse_api_provider", "kvapi")
+        store.save_setting("muse_api_model", "muse-1" if choice.endswith("1") else "muse-2")
+    elif choice.startswith("sangtao-"):
+        store.save_setting("muse_api_provider", "sangtao")
+        store.save_setting("sangtao_video_model", "muse-video" if choice == "sangtao-muse" else "grok-imagine-video-1.5")
+    else:
+        store.save_setting("muse_api_provider", choice)
+    store.save_setting("muse_api_checked", {})
+    return True
+
+
 def credential_for(store, vault):
     """(khóa, nguồn) của nhà cung cấp đang chọn."""
     provider = provider_for(store.setting("muse_api_provider", "kvapi"))
@@ -284,14 +321,14 @@ class Client:
         return lambda *a, **kw: func(*a, **{**self.extra, **kw})
 
 
-def client(provider="kvapi", model="muse-2", base="", resolution="720p", use_pass=False, image_model=""):
+def client(provider="kvapi", model="muse-2", base="", resolution="720p", use_pass=False, image_model="", video_model=""):
     import sys
     provider = provider_for(provider)
     if provider == "meta":
         return Client(sys.modules[__name__], PROVIDER_NAMES["meta"])
     if provider == "sangtao":
         from . import sangtao_api
-        return Client(sangtao_api, sangtao_api.NAME, model=sangtao_api.model_for(model),
+        return Client(sangtao_api, sangtao_api.NAME, model=sangtao_api.model_for(video_model or model),
                       resolution=sangtao_api.resolution_for(resolution), use_pass=bool(use_pass),
                       image_model=sangtao_api.image_model_for(image_model))
     if provider == "grok":
@@ -308,5 +345,6 @@ def client_from(store):
         return client("grok", store.setting("grok_api_model", ""), resolution=store.setting("grok_api_resolution", "720p"))
     if provider == "sangtao":
         return client("sangtao", resolution=store.setting("sangtao_resolution", "720p"),
-                      use_pass=store.setting("sangtao_use_pass", False), image_model=store.setting("sangtao_image_model", ""))
+                      use_pass=store.setting("sangtao_use_pass", False), image_model=store.setting("sangtao_image_model", ""),
+                      video_model=store.setting("sangtao_video_model", "grok-imagine-video-1.5"))
     return client(provider, store.setting("muse_api_model", "muse-2"), store.setting("muse_api_base", ""))
