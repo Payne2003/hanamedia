@@ -1392,7 +1392,8 @@ class Handler(BaseHTTPRequestHandler):
             hint = data.get("assign_hint") or ""
             if hint and has_key:
                 hint += " Hoặc dùng Muse API (đã có khóa): Cài đặt › Muse API → chọn «Chạy bằng Muse API»."
-            return {"muse_method": method, "assign_hint": hint, "api_provider_name": name}
+            return {"muse_method": method, "assign_hint": hint, "api_provider_name": name, **self._api_choices(store)}
+
         if not has_key:
             hint = f"Đang chọn chạy bằng {name} nhưng chưa có khóa. Vào Cài đặt › Video & ảnh bằng API dán khóa."
         else:
@@ -1406,7 +1407,12 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 hint = ""
         return {"muse_method": "api", "assign_hint": hint, "api_provider_name": name,
-                "api_threads": store.setting("muse_api_threads", 2)}
+                "api_threads": store.setting("muse_api_threads", 2), **self._api_choices(store)}
+
+    def _api_choices(self, store):
+        from runner import muse_api
+        return {"api_choice": muse_api.choice_of(store),
+                "api_choices": [{"id": i, "label": label} for i, label in muse_api.CHOICES]}
 
     def muse_api_status(self):
         from runner import grok_api, kvapi, muse_api, sangtao_api
@@ -1419,6 +1425,8 @@ class Handler(BaseHTTPRequestHandler):
                 "video_model": muse_api.VIDEO_MODEL, "image_model": muse_api.IMAGE_MODEL,
                 "provider": muse_api.provider_for(store.setting("muse_api_provider", "kvapi")),
                 "provider_name": muse_api.provider_name(store),
+                "choice": muse_api.choice_of(store),
+                "sangtao_video_model": store.setting("sangtao_video_model", "grok-imagine-video-1.5"),
                 "providers": [{"id": p, "name": muse_api.PROVIDER_NAMES[p]} for p in muse_api.PROVIDERS],
                 "model": kvapi.model_for(store.setting("muse_api_model", "muse-2")), "models": list(kvapi.MODELS),
                 "base": kvapi.clean_base(store.setting("muse_api_base", "")), "default_base": kvapi.BASE_URL,
@@ -1441,6 +1449,9 @@ class Handler(BaseHTTPRequestHandler):
         key = body.get("key", "")
         if not isinstance(key, str) or (key and not muse_api.key_ok(key.strip())):
             raise ValueError("Khóa API không hợp lệ (dán đúng khóa nhà cung cấp đưa, không có khoảng trắng).")
+        choice = body.get("choice")
+        if choice is not None and not muse_api.apply_choice(store, str(choice)):
+            raise ValueError("Nguồn API không hợp lệ.")
         provider = body.get("provider")
         if provider is not None:
             if provider not in muse_api.PROVIDERS:
