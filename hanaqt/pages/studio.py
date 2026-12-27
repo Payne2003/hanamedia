@@ -583,6 +583,12 @@ class StudioPage(Page):
         self.network_duration.setMinimumContentsLength(8)
         self.network_duration.setToolTip("Thời lượng video Muse Network (30 giây chỉ dành cho Muse Network)")
         net_top.addWidget(self.network_duration)
+        self.network_queue = QCheckBox("Xếp hàng theo đệ")
+        self.network_queue.setToolTip(
+            "Mặc định TẮT: cả đợt N video xong và tải đủ mới nhập đợt mới. "
+            "BẬT: đệ nào xong và tải xong thì được giao ngay cảnh kế tiếp trong cùng đoạn chat."
+        )
+        net_top.addWidget(self.network_queue)
         net_top.addStretch(1)
         self.network_status_pill = Pill("", "ok")
         net_top.addWidget(self.network_status_pill)
@@ -607,6 +613,7 @@ class StudioPage(Page):
         self.network_stop_btn.hide()
         self.network_agents.valueChanged.connect(self._on_network_agents_changed)
         self.network_duration.currentIndexChanged.connect(self._on_network_duration_changed)
+        self.network_queue.toggled.connect(self._on_network_queue_changed)
         frow = QHBoxLayout()
         self.filters = Segmented([("all", "Tất cả"), ("waiting", "Chờ"), ("running", "Đang chạy"), ("done", "Xong"), ("error", "Lỗi")])
         self.filters.changed.connect(self.set_filter)
@@ -1117,6 +1124,10 @@ class StudioPage(Page):
         prefs.set("hana-muse-network-duration", dur)
         self.save_network_settings()
 
+    def _on_network_queue_changed(self, _checked=False):
+        self._network_user_edited = True
+        self.save_network_settings()
+
     def save_network_settings(self):
         n = max(1, min(50, int(self.network_agents.value())))
         dur = int(self.network_duration.currentData() or 5)
@@ -1124,11 +1135,15 @@ class StudioPage(Page):
         prefs.set("hana-muse-network-duration", str(dur))
         if self.api is None:
             return
-        body = {"agent_count": n, "duration": dur}
+        body = {"agent_count": n, "duration": dur, "queue_per_worker": bool(self.network_queue.isChecked())}
         run_async(lambda: self.api.post("/api/settings/muse-network", body), lambda _r: None, lambda _e: None)
 
     def _sync_muse_network(self, state):
         net = (state or {}).get("muse_network") or {}
+        if "queue_per_worker" in net and not self._network_user_edited:
+            self.network_queue.blockSignals(True)
+            self.network_queue.setChecked(bool(net.get("queue_per_worker")))
+            self.network_queue.blockSignals(False)
         if (not self._network_synced and not self._network_user_edited
                 and not self.network_agents.hasFocus() and not self.network_duration.hasFocus()):
             changed = False

@@ -11,6 +11,7 @@ from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -668,6 +669,13 @@ class BatchImagesPage(Page):
         self.aspect_combo.setMinimumContentsLength(5)
         lay.addWidget(field("Tỉ lệ khung hình", self.aspect_combo))
 
+        self.queue_check = QCheckBox("Xếp hàng theo đệ: đệ nào xong và tải xong thì nhận ảnh kế tiếp")
+        self.queue_check.setToolTip(
+            "Mặc định TẮT: cả đợt N ảnh xong và tải đủ mới nhập đợt mới. "
+            "BẬT: mỗi đệ xong → tải → được giao ngay ảnh kế tiếp trong cùng đoạn chat."
+        )
+        lay.addWidget(self.queue_check)
+
         lay.addWidget(hline())
 
         self.folder_edit = QLineEdit()
@@ -688,6 +696,7 @@ class BatchImagesPage(Page):
         self.account_combo.currentIndexChanged.connect(self._on_setting_changed)
         self.agent_spin.valueChanged.connect(self._on_agent_count_changed)
         self.aspect_combo.currentIndexChanged.connect(self._on_setting_changed)
+        self.queue_check.toggled.connect(self._on_setting_changed)
 
         pl.addWidget(_panel_scroll(inner), 1)
         return panel
@@ -845,6 +854,11 @@ class BatchImagesPage(Page):
         if not isinstance(state, dict) or not self._alive():
             return
         self._sync_accounts(state.get("accounts") or [])
+        bi_state = state.get("batch_images") or {}
+        if "queue_per_worker" in bi_state and not self._saving_settings:
+            self.queue_check.blockSignals(True)
+            self.queue_check.setChecked(bool(bi_state.get("queue_per_worker")))
+            self.queue_check.blockSignals(False)
         engine_folder = str(((state.get("engine") or {}).get("output_folder")) or "").strip()
         if engine_folder and not self.folder_edit.text().strip():
             self.folder_edit.setText(engine_folder)
@@ -936,6 +950,7 @@ class BatchImagesPage(Page):
         return {
             "account_id": str(self.account_combo.currentData() or ""),
             "agent_count": int(self.agent_spin.value()),
+            "queue_per_worker": bool(self.queue_check.isChecked()),
             "aspect": str(self.aspect_combo.currentData() or self.aspect_combo.currentText() or "16:9"),
             "save_dir": folder,
             "output_folder": folder,

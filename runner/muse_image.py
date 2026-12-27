@@ -810,8 +810,15 @@ def generate_image_batch(
     timeout=1800,
     stop_event=None,
     on_sent=None,
+    next_item=None,
+    on_follow_result=None,
 ) -> dict:
-    """Chạy 1 wave tạo nhiều ảnh đồng thời trên Đoạn chat phụ (side chat) theo chế độ Muse Network."""
+    """Chạy 1 wave tạo nhiều ảnh đồng thời trên Đoạn chat phụ (side chat) theo chế độ Muse Network.
+
+    `next_item(entry)` (tùy chọn, chế độ xếp hàng theo đệ): khi một ảnh vừa tải xong, trả `(số_ảnh, prompt)`
+    của tác vụ kế tiếp hoặc None. Tác vụ đó được gửi thêm vào CÙNG đoạn chat cho đệ vừa rảnh.
+    `on_follow_result(số_ảnh, "sent"|"unsent"|"uncertain", lỗi)` báo kết quả gửi để engine ghi nhận.
+    """
     from . import muse_network
 
     normalized_items = [(int(idx), str(prompt or "")) for idx, prompt in (items or [])]
@@ -957,6 +964,53 @@ def generate_image_batch(
     # chỉ thoát khi đủ N ảnh đã tải, hoặc người dùng bấm Dừng, hoặc đủ >= N ảnh thật đã dừng hẳn, hoặc hết timeout 30 phút.
     timeout = max(1, int(timeout or 1800))
     until = time.monotonic() + timeout
+    followup_blocked = False
+
+    def _report_follow(idx, status, err=""):
+        if callable(on_follow_result):
+            try:
+                on_follow_result(idx, status, err)
+            except Exception:
+                pass
+
+    def _send_followup(entry):
+        """Giao tác vụ kế tiếp cho đệ vừa xong (cùng đoạn chat). Lỗi trước khi gửi → trả về hàng đợi."""
+        nonlocal until, followup_blocked
+        if followup_blocked or (stop_event is not None and stop_event.is_set()):
+            return
+        got = next_item(entry)
+        if not got:
+            return
+        f_idx, f_prompt = got
+        worker = str(entry.get("worker") or "") if isinstance(entry, dict) else ""
+        if not worker and isinstance(entry, dict):
+            worker = muse_network.extract_worker_name(f"{entry.get('label', '')}\n{entry.get('context', '')}")
+        req = muse_network.build_followup_prompt("image", (f_idx, f_prompt), worker, aspect)
+        box_f = browser.composer()
+        if not box_f:
+            _report_follow(f_idx, "unsent", "Không thấy ô nhập Muse để giao việc tiếp.")
+            return
+        f_marker = prompt_marker(req)
+        sent_f = {"v": False}
+
+        def _mark_sent_f():
+            sent_f["v"] = True
+
+        try:
+            with browser.exclusive():
+                browser.type_and_send(box_f, req, req, f_marker, [], _mark_sent_f, True)
+        except Exception as err:
+            if sent_f["v"]:
+                # Đã bấm Gửi nhưng chưa rõ: KHÔNG tự gửi lại, đánh dấu cần kiểm tra và dừng xếp hàng.
+                followup_blocked = True
+                _report_follow(f_idx, "uncertain", str(err)[:300])
+            else:
+                _report_follow(f_idx, "unsent", str(err)[:300])
+            return
+        expected_indices.append(f_idx)
+        until = max(until, time.monotonic() + timeout)
+        _report_follow(f_idx, "sent", "")
+
     seen_url = None
     dispatched = set()
     subagent_notes = []
@@ -1039,6 +1093,8 @@ def generate_image_batch(
                     on_image_ready(idx, entry, chat_url)
                 except Exception:
                     pass
+            if callable(next_item):
+                _send_followup(entry)
         if len(dispatched) > dispatched_before:
             last_activity = time.monotonic()
 

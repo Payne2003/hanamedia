@@ -227,6 +227,7 @@ class BatchImageStore:
             "agent_count": agent_count,
             "aspect": aspect,
             "save_dir": save_dir,
+            "queue_per_worker": bool(saved.get("queue_per_worker", False)),
         }
 
     def save_settings(self, data: dict) -> dict:
@@ -265,11 +266,17 @@ class BatchImageStore:
         else:
             save_dir = str(existing.get("save_dir") or "").strip()
 
+        if "queue_per_worker" in data:
+            queue_per_worker = bool(data.get("queue_per_worker"))
+        else:
+            queue_per_worker = bool(existing.get("queue_per_worker", False))
+
         payload = {
             "account_id": account_id,
             "agent_count": agent_count,
             "aspect": aspect,
             "save_dir": save_dir,
+            "queue_per_worker": queue_per_worker,
         }
         self.store.save_setting(SETTINGS_KEY, payload)
         return self.settings()
@@ -564,6 +571,42 @@ class BatchImageStore:
             item["updated"] = now
             claimed.append(item)
         return claimed
+
+    def claim_follow(self, like_job_id: str, account_id: str = "") -> dict | None:
+        """Nhận đúng 1 tác vụ `waiting` cùng `aspect` & `ref_images` với tác vụ `like_job_id` của đợt đang chạy (xếp hàng theo đệ)."""
+        acc = str(account_id or "").strip().lower()
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            ref = db.execute(
+                "SELECT aspect, ref_images FROM batch_image_jobs WHERE id = ?", (str(like_job_id),)
+            ).fetchone()
+            if ref is None:
+                return None
+            aspect, ref_images = ref["aspect"], ref["ref_images"]
+            row = db.execute(
+                """
+                SELECT * FROM batch_image_jobs
+                WHERE status = 'waiting'
+                  AND send_state = 'unsent'
+                  AND account_id IN ('', ?)
+                  AND aspect = ?
+                  AND ref_images = ?
+                ORDER BY ordinal ASC, created ASC
+                LIMIT 1
+                """,
+                (acc, aspect, ref_images),
+            ).fetchone()
+            if row is None:
+                return None
+            db.execute(
+                "UPDATE batch_image_jobs SET status = 'running', phase = ?, error = '', updated = ? WHERE id = ?",
+                ("Xếp hàng: giao cho đệ vừa rảnh...", now, row["id"]),
+            )
+        item = self._row_to_dict(row)
+        item["status"] = "running"
+        item["updated"] = now
+        return item
 
     def mark_sending(self, job_ids: list[str]) -> int:
         """Đánh dấu `sending` + `send_state='uncertain'` ngay trước khi bấm Enter."""
