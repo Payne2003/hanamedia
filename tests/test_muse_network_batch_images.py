@@ -233,7 +233,7 @@ class MuseNetworkImageParsingTests(unittest.TestCase):
         self.assertEqual(parsed["matched"][10]["src"], "https://cdn.muse.test/img_10.png")
 
     def test_generate_image_batch_reads_more_than_six_images_in_single_reply(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             items = [(i, f"Prompt ảnh số {i}") for i in range(1, 11)]
             ten_images = [
                 {
@@ -287,7 +287,7 @@ class MuseNetworkImageParsingTests(unittest.TestCase):
             self.assertIn("cần kiểm tra", item["reason"].lower())
 
         # Kiểm tra end-to-end qua BatchImageEngine -> job thiếu số bị đánh dấu needs_review
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
             save_dir = root / "save"
             store = Store(root / "studio.sqlite3")
@@ -327,7 +327,7 @@ class AutoDownloadAndRetryTests(unittest.TestCase):
     """3. Tự động tải vào <save_dir>/Anh/, chống ghi đè, cổng Pillow, retry 3 lần & tự tải tiếp khi mở lại."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.tmp.name)
         self.save_dir = self.root / "ket_qua"
         self.store = Store(self.root / "studio.sqlite3")
@@ -869,7 +869,7 @@ class WaveBatchingUncertaintyAndIsolationTests(unittest.TestCase):
     """4. Chia đợt 2-2-1 qua open_side_chat, bảo vệ send-uncertainty & cách ly video_engine."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.tmp.name)
         self.save_dir = self.root / "save"
         self.store = Store(self.root / "studio.sqlite3")
@@ -1058,7 +1058,7 @@ class BatchImagesHTTPAndQtTests(unittest.TestCase):
     """5. Kiểm thử HTTP API (AppServer) và giao diện Qt offscreen (`BatchImagesPage` trong `MainWindow`)."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.tmp.name).resolve()
         self.save_dir = self.root / "outputs"
         self.save_dir.mkdir(parents=True, exist_ok=True)
@@ -1075,10 +1075,22 @@ class BatchImagesHTTPAndQtTests(unittest.TestCase):
         self._server_thread.start()
 
     def tearDown(self):
+        stop_ev = getattr(self.server, "_stop", None)
+        if stop_ev is not None:
+            stop_ev.set()
         self.server.shutdown()
-        batch_eng = getattr(self.server, "batch_images", None) or getattr(self.server, "batch_image_engine", None)
-        if batch_eng is not None and hasattr(batch_eng, "shutdown"):
-            batch_eng.shutdown()
+        for attr, method in (
+            ("batch_images", "shutdown"),
+            ("batch_image_engine", "shutdown"),
+            ("muse_video_network", "shutdown"),
+            ("automation", "shutdown"),
+            ("veo", "stop"),
+            ("autorun", "stop"),
+            ("voice", "stop"),
+        ):
+            svc = getattr(self.server, attr, None)
+            if svc is not None and hasattr(svc, method):
+                getattr(svc, method)()
         self.engine.shutdown()
         self.engine.close_browsers()
         self.server.server_close()
