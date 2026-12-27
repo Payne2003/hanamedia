@@ -1310,6 +1310,12 @@ return false;
         except Exception:
             return None
         if QUOTA.search(text):
+            try:
+                from . import muse_network
+                if muse_network.classify_network_quota_text(text) != "main_quota":
+                    return None
+            except Exception:
+                pass
             until = quota_reset(text)
             when = time.strftime("%d/%m", time.localtime(until)) if until else ""
             return MuseFailure(f"Tài khoản Muse hết hạn mức tạo video{f' (đặt lại {when})' if when else ''}. Tool chuyển prompt "
@@ -1629,18 +1635,28 @@ const vis = e => {
 };
 for (const b of document.querySelectorAll("button,[role='button']")) {
   if (!vis(b)) continue;
-  const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')).replace(/\s+/g, ' ').trim();
-  if (/^(dừng|stop|dừng tạo|stop generating)$/i.test(lbl)) return true;
+  const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).replace(/\s+/g, ' ').trim();
+  if (/(?:^|\b)(dừng|dừng tạo|dừng phản hồi|stop|stop generating|stop response)(?:\b|$)/i.test(lbl)) return true;
 }
 if (shortMarker) {
   for (const log of document.querySelectorAll('[role="log"]')) {
     const logTxt = (log.innerText || log.textContent || '').replace(/\s+/g, ' ');
     if (logTxt.includes(shortMarker)) return true;
   }
+  const mainEl = document.querySelector('main');
+  if (mainEl) {
+    for (const turn of mainEl.querySelectorAll('[data-message-turn-id],[data-message-role],article,p')) {
+      if (box && (turn === box || turn.contains(box) || box.contains(turn))) continue;
+      if (turn.closest && turn.closest('form')) continue;
+      const t = (turn.innerText || turn.textContent || '').replace(/\s+/g, ' ');
+      if (t.includes(shortMarker)) return true;
+    }
+  }
 }
 if (!box || !box.isConnected) return true;
 const boxTxt = ([box.value, box.innerText, box.textContent].filter(Boolean).join(' ')).replace(/\s+/g, ' ').trim();
 if (!boxTxt) return true;
+if (shortMarker && boxTxt.length < Math.min(32, shortMarker.length)) return true;
 if (shortMarker && !boxTxt.includes(shortMarker)) return true;
 return false;
 """
@@ -1659,11 +1675,18 @@ const partsOf = b => {
   return [clean(b.getAttribute('aria-label')), clean(b.getAttribute('title')), ...svgArias, clean(b.innerText), clean(b.textContent)].filter(Boolean);
 };
 const labelOf = b => [...new Set(partsOf(b))].join(' ');
-const isExcluded = lbl => /đính kèm|attach|upload|tải lên|tải ảnh|thêm ảnh|thêm tệp|add (photo|image|file)|mic|thoại|voice|audio|emoji|biểu cảm|dừng|stop|mới|new chat|xóa|xoá|remove|clear|tạo ảnh|imagine/i.test(lbl);
+const isStopIcon = b => {
+  const svg = b.querySelector && b.querySelector('svg');
+  if (!svg) return false;
+  const rects = [...svg.querySelectorAll('rect')];
+  const paths = [...svg.querySelectorAll('path,polygon,polyline,line')];
+  return rects.length === 1 && paths.length === 0;
+};
+const isExcluded = (lbl, b) => /đính kèm|attach|upload|tải lên|tải ảnh|thêm ảnh|thêm tệp|add (photo|image|file)|mic|thoại|voice|audio|emoji|biểu cảm|dừng|stop|hủy|huỷ|cancel|mới|new chat|xóa|xoá|remove|clear|tạo ảnh|imagine/i.test(lbl) || (b && isStopIcon(b));
 const isSendPart = s => /^(gửi|gửi tin nhắn|send|send message|submit|enter)$/i.test(s) || /\b(gửi tin nhắn|send message)\b/i.test(s);
 const isSendButton = b => {
   const full = labelOf(b);
-  if (isExcluded(full)) return false;
+  if (isExcluded(full, b)) return false;
   return partsOf(b).some(isSendPart) || /\b(gửi|send|submit)\b/i.test(full);
 };
 
@@ -1682,7 +1705,7 @@ const roots = [box.closest('form'), host, host && host.parentElement].filter(Boo
 for (const root of roots) {
   if (root.getAttribute && root.getAttribute('role') === 'log') continue;
   const btns = [...root.querySelectorAll("button,[role='button']")].filter(b => vis(b) && b !== box && !box.contains(b));
-  const byType = btns.find(b => (b.getAttribute('type') || '').toLowerCase() === 'submit' && !isExcluded(labelOf(b)));
+  const byType = btns.find(b => (b.getAttribute('type') || '').toLowerCase() === 'submit' && !isExcluded(labelOf(b), b));
   if (byType) return byType;
   const byName = btns.find(isSendButton);
   if (byName) return byName;
@@ -1690,7 +1713,7 @@ for (const root of roots) {
 if (host && (!host.getAttribute || host.getAttribute('role') !== 'log')) {
   const boxRect = box.getBoundingClientRect();
   const cands = [...host.querySelectorAll("button,[role='button']")]
-    .filter(b => vis(b) && b !== box && !box.contains(b) && !isExcluded(labelOf(b)))
+    .filter(b => vis(b) && b !== box && !box.contains(b) && !isExcluded(labelOf(b), b))
     .filter(b => {
       const br = b.getBoundingClientRect();
       return br.left >= boxRect.left + Math.min(40, boxRect.width * 0.25) || br.top >= boxRect.bottom - 8;
@@ -1790,10 +1813,10 @@ return null;
         before_submit()
         if automatic:
             box.send_keys(Keys.ENTER)
-            if is_pw and not self._verify_prompt_submitted(box, marker, timeout_s=0.45):
+            if is_pw and not self._verify_prompt_submitted(box, marker, timeout_s=2.5):
                 # Dự phòng 1: bấm trực tiếp nút Gửi (Send) cạnh ô Nhắn tin nếu phím Enter bị chặn hoặc Lexical chưa gửi.
                 self._click_composer_send_button(box)
-                if not self._verify_prompt_submitted(box, marker, timeout_s=0.55):
+                if not self._verify_prompt_submitted(box, marker, timeout_s=2.5):
                     # Dự phòng 2: focus lại đúng ô nhập hiện tại rồi gửi Enter + nút Gửi thêm một lần.
                     fresh_box = self.composer() or box
                     try:
@@ -1801,9 +1824,9 @@ return null;
                         fresh_box.send_keys(Keys.ENTER)
                     except Exception:
                         pass
-                    if not self._verify_prompt_submitted(fresh_box, marker, timeout_s=0.35):
+                    if not self._verify_prompt_submitted(fresh_box, marker, timeout_s=2.0):
                         self._click_composer_send_button(fresh_box)
-                        if not self._verify_prompt_submitted(fresh_box, marker, timeout_s=0.6):
+                        if not self._verify_prompt_submitted(fresh_box, marker, timeout_s=3.0):
                             raise MuseFailure(
                                 "Muse chưa nhận lệnh gửi prompt (ô nhập vẫn còn nguyên nội dung). Tool tự đưa lại hàng đợi để gửi lại.",
                                 unsent=True,

@@ -68,6 +68,7 @@ _WORKER_RE = re.compile(
 JS_RESULT_VIDEOS_LABELED = r"""
 const marker = String(arguments[0] || '');
 const replyTag = String(arguments[1] || '');
+const itemMarker = String(arguments[2] || '');
 const flat = t => String(t || '').replace(/\s+/g, ' ').trim();
 const vis = e => {
   if (!e || !e.getBoundingClientRect) return false;
@@ -86,7 +87,7 @@ let working = false;
 for (const b of document.querySelectorAll("button,[role='button']")) {
   if (!vis(b)) continue;
   const lbl = accName(b);
-  if (/^(dừng|stop|dừng tạo|stop generating)$/i.test(lbl)) {
+  if (/^(dừng|dừng tạo|dừng phản hồi|stop|stop generating|stop response)$/i.test(lbl)) {
     working = true;
     break;
   }
@@ -111,6 +112,7 @@ const root = document.querySelector('[role="log"][aria-label="Tin nhắn chat"]'
 
 const normMarker = flat(marker);
 const shortMarker = normMarker.slice(0, 48);
+const normItem = flat(itemMarker);
 const hasVideo = el => Boolean(
   el && el.querySelector && el.querySelector("video,[data-testid='hatch-chat-attachment-presentation-video']")
 );
@@ -118,27 +120,45 @@ const inVideoTurn = el => {
   const turn = el && el.closest ? el.closest('[data-message-turn-id]') : null;
   return Boolean(turn && hasVideo(turn));
 };
+const lastOf = arr => (arr && arr.length ? arr[arr.length - 1] : null);
+const matchPair = txt => (txt.includes(normMarker) || (shortMarker && txt.includes(shortMarker)))
+  && normItem.length >= 6 && txt.includes(normItem);
 let own = null;
 if (root && normMarker) {
   const nonVideoTurns = [...root.querySelectorAll('[data-message-turn-id]')]
     .filter(t => !hasVideo(t));
-  let matches = nonVideoTurns.filter(t => flat(t.innerText || t.textContent).includes(normMarker));
-  if (!matches.length && shortMarker) {
-    matches = nonVideoTurns.filter(t => flat(t.innerText || t.textContent).includes(shortMarker));
+  if (normItem.length >= 6) {
+    const pairTurns = nonVideoTurns.filter(t => matchPair(flat(t.innerText || t.textContent)));
+    if (pairTurns.length) {
+      const userPair = pairTurns.filter(t => String(t.getAttribute('data-message-role') || '').toLowerCase() === 'user');
+      own = lastOf(userPair) || lastOf(pairTurns);
+    }
+    if (!own) {
+      const pairAny = [...root.querySelectorAll('p,div,span')]
+        .filter(e => !inVideoTurn(e) && !hasVideo(e) && matchPair(flat(e.innerText || e.textContent)));
+      const deepestPair = pairAny.filter((el, _, arr) => !arr.some(other => other !== el && el.contains(other)));
+      own = lastOf(deepestPair) || lastOf(pairAny);
+    }
   }
-  if (matches.length) {
-    const userMatches = matches.filter(t => String(t.getAttribute('data-message-role') || '').toLowerCase() === 'user');
-    own = userMatches[0] || matches[0] || null;
+  if (!own) {
+    let matches = nonVideoTurns.filter(t => flat(t.innerText || t.textContent).includes(normMarker));
+    if (!matches.length && shortMarker) {
+      matches = nonVideoTurns.filter(t => flat(t.innerText || t.textContent).includes(shortMarker));
+    }
+    if (matches.length) {
+      const userMatches = matches.filter(t => String(t.getAttribute('data-message-role') || '').toLowerCase() === 'user');
+      own = lastOf(userMatches) || lastOf(matches);
+    }
   }
   if (!own) {
     const leafMatches = [...root.querySelectorAll('p,div,span')]
       .filter(e => e.childElementCount === 0 && !inVideoTurn(e) && flat(e.innerText || e.textContent).includes(normMarker));
-    own = leafMatches[0] || null;
+    own = lastOf(leafMatches);
   }
   if (!own && shortMarker) {
     const shortMatches = [...root.querySelectorAll('p,div,span')]
       .filter(e => e.childElementCount === 0 && !inVideoTurn(e) && flat(e.innerText || e.textContent).includes(shortMarker));
-    own = shortMatches[0] || null;
+    own = lastOf(shortMatches);
   }
   if (!own) {
     const anyMatches = [...root.querySelectorAll('p,div,span')]
@@ -148,7 +168,7 @@ if (root && normMarker) {
         return txt.includes(normMarker) || (shortMarker && txt.includes(shortMarker));
       });
     const deepest = anyMatches.filter((el, _, arr) => !arr.some(other => other !== el && el.contains(other)));
-    own = deepest[0] || anyMatches[0] || null;
+    own = lastOf(deepest) || lastOf(anyMatches);
   }
 }
 
@@ -912,7 +932,7 @@ class MuseVideoNetworkRunner:
 
     POLL_INTERVAL_SECONDS = 2.0
     DOWNLOAD_RETRY_DELAY = 0.5
-    STABLE_TICKS_DONE = 2
+    STABLE_TICKS_DONE = 6
     WAVE_TIMEOUT_SECONDS = 1800
     WAVE_TIMEOUT_30S_SECONDS = 2700
 
@@ -1491,6 +1511,7 @@ class MuseVideoNetworkRunner:
             scenes_spec, agent_count, eff_duration or DEFAULT_DURATION, eff_aspect
         )
         marker = prompt_marker(batch_prompt)
+        item_marker = re.sub(r"\s+", " ", str(scenes_spec[0][1] if scenes_spec else "")).strip()[:40]
 
         scene_to_job = {scene_num: j for scene_num, j in wave_scenes}
         expected_scene_nums = [scene_num for scene_num, _ in wave_scenes]
@@ -1718,7 +1739,7 @@ class MuseVideoNetworkRunner:
                     interacted = True
                     _LOG.info("Muse Network tự bấm Chấp nhận (%d thẻ video)", clicked_approvals)
 
-                polled = self._poll_video_wave(browser, marker)
+                polled = self._poll_video_wave(browser, marker, item_marker)
                 videos = [v for v in (polled.get("videos") or []) if isinstance(v, dict)]
                 tail = str(polled.get("tail") or "")
                 working = bool(polled.get("working", False))
@@ -1824,11 +1845,18 @@ class MuseVideoNetworkRunner:
                     reply_finished = True
                     break
 
-                # 4b. Kiểm tra hạn mức CHỈ từ nội dung phản hồi thực tế (`tail`) của Muse:
-                # phân biệt rạch ròi `subagent_quota` vs `main_quota`; KHÔNG dùng banner/quota_notice của trình duyệt!
+                # 4b. Kiểm tra hạn mức CHỈ khi Muse khẳng định RÕ RÀNG tài khoản chính hoặc toàn bộ đệ đã hết lượt
+                # (`is_explicit_main_quota_text`) và không còn đang chạy / chờ xác nhận đổi đệ; KHÔNG dùng banner/quota_notice!
                 tail_quota = _normalize_quota_kind(muse_network.classify_network_quota_text(tail))
+                explicit_main_quota = (
+                    tail_quota == "main_quota"
+                    and not working
+                    and not async_active
+                    and not handoff_wait
+                    and muse_network.is_explicit_main_quota_text(tail)
+                )
 
-                if tail_quota == "main_quota":
+                if explicit_main_quota:
                     q_until = float(quota_reset(tail) or 0.0)
                     when = time.strftime("%d/%m", time.localtime(q_until)) if q_until else ""
                     q_msg = (
@@ -1899,16 +1927,15 @@ class MuseVideoNetworkRunner:
                             self._set_network_fields(j["id"], phase=wait_phase)
                     self._notify_changed()
 
-                # 4c. KHÔNG thoát sớm khi chưa thấy đủ N thẻ video (`len(ready_entries) < len(expected_scene_nums)`).
-                # Chỉ kết thúc trước khi đủ `resolved_scenes` trong 2 trường hợp ổn định sau:
-                # (1) Đã xuất hiện đủ >= N thẻ video (`ready_entries`) nhưng có thẻ thiếu/trùng nhãn và đã dừng ổn định, HOẶC
-                # (2) Muse từ chối rõ ràng / chặn khu vực khi chưa có video nào, không còn chạy bất đồng bộ hay chờ đổi đệ.
-                all_cards_appeared = len(ready_entries) >= len(expected_scene_nums)
-                explicit_refusal = (
-                    not ready_entries
+                # 4c. TUYỆT ĐỐI KHÔNG thoát sớm khi chưa thấy đủ N thẻ video (`len(ready_entries) < len(expected_scene_nums)`),
+                # kể cả khi chữ Muse nhắc "chưa tạo được video" / "lỗi đệ lẻ" — giữ nguyên phiên chờ các đệ sản xuất xong!
+                # Chỉ kết thúc trước khi đủ `resolved_scenes` khi ĐÃ xuất hiện đủ >= N thẻ video thật trên DOM,
+                # không còn đang chạy/chờ duyệt/chờ đổi đệ, và đứng yên đủ `STABLE_TICKS_DONE` nhịp liên tiếp.
+                all_cards_appeared = (
+                    len(ready_entries) >= len(expected_scene_nums)
                     and not async_active
                     and not handoff_wait
-                    and self._is_explicit_refusal(tail)
+                    and not approval_wait
                 )
                 sig = (
                     len(videos),
@@ -1918,7 +1945,7 @@ class MuseVideoNetworkRunner:
                 if interacted or working:
                     stable_ticks = 0
                     last_sig = None if interacted else sig
-                elif all_cards_appeared or explicit_refusal:
+                elif all_cards_appeared:
                     if sig == last_sig:
                         stable_ticks += 1
                     else:
@@ -1928,7 +1955,7 @@ class MuseVideoNetworkRunner:
                         reply_finished = True
                         break
                 else:
-                    # Chưa đủ N video và không có từ chối rõ ràng -> tiếp tục kiên nhẫn chờ trên cùng đoạn chat!
+                    # Chưa đủ N thẻ video thật trên DOM -> tiếp tục kiên nhẫn chờ trên cùng đoạn chat!
                     stable_ticks = 0
                     last_sig = sig
 
@@ -2404,13 +2431,16 @@ class MuseVideoNetworkRunner:
 
     # ---- Truy vấn DOM & trình duyệt ---------------------------------------------------------------------------------
 
-    def _poll_video_wave(self, browser: Any, marker: str) -> dict[str, Any]:
+    def _poll_video_wave(self, browser: Any, marker: str, item_marker: str = "") -> dict[str, Any]:
         """Hàm đọc trạng thái đợt video từ DOM Muse (tách riêng để dễ kiểm thử/mock)."""
         driver = getattr(browser, "driver", None)
         if driver is None:
             return {"found": False, "videos": [], "tail": "", "working": False, "quotaText": "", "alerts": ""}
         try:
-            raw = driver.execute_script(JS_RESULT_VIDEOS_LABELED, marker, "") or {}
+            if item_marker:
+                raw = driver.execute_script(JS_RESULT_VIDEOS_LABELED, marker, "", item_marker) or {}
+            else:
+                raw = driver.execute_script(JS_RESULT_VIDEOS_LABELED, marker, "") or {}
         except Exception as exc:
             _LOG.debug("JS_RESULT_VIDEOS_LABELED failed: %s", exc)
             return {"found": False, "videos": [], "tail": "", "working": False, "quotaText": "", "alerts": ""}

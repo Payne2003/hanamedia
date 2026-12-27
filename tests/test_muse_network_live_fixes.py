@@ -1369,6 +1369,235 @@ class NoFalseLimitAndQuotaUnlockTests(unittest.TestCase):
                 thread.join(timeout=5)
 
 
+class NeverExitEarlyRegressionTests(unittest.TestCase):
+    """Kiểm thử hồi quy: TUYỆT ĐỐI không thoát sớm khi Muse đang tạo ảnh/video hay còn lịch sử đợt cũ trên chat chính."""
+
+    def test_image_batch_never_exits_after_10s_on_rule_echo_refusal_or_named_error(self) -> None:
+        data_url_1 = _make_png_data_url(color=(40, 120, 210))
+        data_url_2 = _make_png_data_url(color=(210, 120, 40))
+        # Giả lập đồng hồ tăng +20s mỗi poll để chứng minh KHÔNG còn nhánh thoát sau 10s hay 90s!
+        clock = [1000.0]
+
+        def fake_monotonic() -> float:
+            clock[0] += 20.0
+            return clock[0]
+
+        responses = [
+            {"found": False, "images": [], "videos": 0, "tail": ""},
+            {
+                "found": True,
+                "images": [],
+                "videos": 0,
+                "tail": "Ok duy, mình giao 8 đệ tạo ảnh cùng lúc ngay (16:9). Đệ nào hết lượt hoặc lỗi mình chuyển ảnh đó cho đệ khác, không làm lại ảnh đã xong.",
+            },
+            {
+                "found": True,
+                "images": [],
+                "videos": 0,
+                "tail": "Đệ 1 chưa tạo được ảnh, đang chuyển sang đệ 4 làm lại.",
+            },
+            {
+                "found": True,
+                "images": [],
+                "videos": 0,
+                "tail": "Đệ 3 báo lỗi. Đã hết lượt hôm nay nên mình chuyển sang bạn khác.",
+            },
+            {
+                "found": True,
+                "images": [
+                    {"src": data_url_1, "alt": "Ảnh số 1", "context": "Đệ 1 | Ảnh số 1 xong rồi", "done": True},
+                    {"src": data_url_2, "alt": "Ảnh số 2", "context": "Đệ 2 | Ảnh số 2 xong rồi", "done": True},
+                ],
+                "videos": 0,
+                "tail": "Ảnh số 1 xong rồi.\nẢnh số 2 xong rồi.",
+            },
+        ]
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            browser = _FakeAsyncSideChatBrowser(Path(tmp) / "dl", responses)
+            named_calls = [0]
+
+            def flaky_named(*_args, **_kwargs):
+                named_calls[0] += 1
+                if named_calls[0] == 2:
+                    raise RuntimeError("stale element during DOM redraw")
+                return []
+
+            browser.named = flaky_named
+            with (
+                mock.patch.object(muse_image.time, "sleep", return_value=None),
+                mock.patch.object(muse_image.time, "monotonic", side_effect=fake_monotonic),
+            ):
+                res = muse_image.generate_image_batch(
+                    browser,
+                    [(1, "Prompt ảnh một"), (2, "Prompt ảnh hai")],
+                    agent_count=2,
+                    aspect="16:9",
+                    timeout=1800,
+                )
+
+        self.assertFalse(res["main_quota"])
+        self.assertEqual(set(res["matched"].keys()), {1, 2})
+        self.assertEqual(res["missing"], [])
+
+    def test_video_wave_never_exits_on_subagent_refusal_or_ambiguous_quota(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            save_dir = root / "save"
+            save_dir.mkdir(parents=True, exist_ok=True)
+            mp4_bytes = _make_valid_mp4(root / "seed.mp4").read_bytes()
+
+            store = Store(root / "studio.sqlite3")
+            store.save_setting("output_folder", str(save_dir))
+            store.add_account("vid-noexit@tuan89.site", "", 100)
+            acc_id = store.snapshot()["accounts"][0]["id"]
+            store.set_account(acc_id, "ready", "")
+            store.enqueue(["Scene alpha", "Scene beta"], 1, uuid.uuid4().hex)
+            jobs = sorted(store.snapshot()["jobs"], key=lambda j: j["ordinal"])
+
+            polls = [
+                {
+                    "found": True,
+                    "videos": [],
+                    "tail": "Đệ 1 chưa tạo được video, đang chuyển sang đệ 4 làm lại.",
+                    "working": False,
+                    "quotaText": "",
+                    "alerts": "",
+                },
+            ] * 4 + [
+                {
+                    "found": True,
+                    "videos": [],
+                    "tail": "Đệ 3 báo lỗi. Đã hết lượt hôm nay nên mình chuyển sang bạn khác.",
+                    "working": False,
+                    "quotaText": "",
+                    "alerts": "",
+                },
+            ] * 3 + [
+                {
+                    "found": True,
+                    "videos": [
+                        {
+                            "index": 0,
+                            "key": "v1",
+                            "src": "https://cdn.muse.test/v1.mp4",
+                            "videoSrc": "https://cdn.muse.test/v1.mp4",
+                            "fiberUrls": [],
+                            "domUrls": [],
+                            "ready": True,
+                            "label": "scene_001.mp4",
+                            "context": "Đệ 4 | Cảnh số 1 xong rồi",
+                        },
+                        {
+                            "index": 1,
+                            "key": "v2",
+                            "src": "https://cdn.muse.test/v2.mp4",
+                            "videoSrc": "https://cdn.muse.test/v2.mp4",
+                            "fiberUrls": [],
+                            "domUrls": [],
+                            "ready": True,
+                            "label": "scene_002.mp4",
+                            "context": "Đệ 2 | Cảnh số 2 xong rồi",
+                        },
+                    ],
+                    "tail": "Cảnh số 1 xong. Cảnh số 2 xong.",
+                    "working": False,
+                    "quotaText": "",
+                    "alerts": "",
+                }
+            ]
+            browser = _FakeAsyncMainVideoBrowser(polls)
+            runner = MuseVideoNetworkRunner(store, engine=None, data_dir=root, browser_factory=lambda _a: browser)
+            runner.POLL_INTERVAL_SECONDS = 0.005
+            runner.STABLE_TICKS_DONE = 2
+            try:
+                with mock.patch.object(muse_network, "fetch_url_bytes", return_value=(mp4_bytes, ".mp4")):
+                    outcome = runner._run_wave(jobs, agent_count=2, duration=30, aspect="9:16")
+                self.assertEqual(outcome["status"], "done", outcome)
+                self.assertEqual(len(outcome["done"]), 2, outcome)
+                acc = next(a for a in store.snapshot()["accounts"] if a["id"] == acc_id)
+                self.assertNotEqual(acc["state"], "limited")
+            finally:
+                runner.shutdown()
+
+    def test_persistent_main_chat_picks_newest_wave_and_send_finder_skips_stop_square(self) -> None:
+        if sync_playwright is None:
+            self.skipTest("Chưa cài Playwright")
+        exe = _find_chromium_executable()
+        if not exe:
+            self.skipTest("Không tìm thấy Chromium Playwright")
+        from runner.muse import MuseBrowser
+
+        header = (
+            "Bạn có 8 đệ trong Muse Network. Giao cả 8 đệ tạo video CÙNG MỘT LÚC, "
+            "mỗi video 30 giây, tỉ lệ 9:16. Mỗi dòng là 1 video, giữ nguyên prompt."
+        )
+        marker = prompt_marker(header)
+        html = f"""<!doctype html><html><body>
+        <main>
+          <div role="log" aria-label="Tin nhắn chat">
+            <div data-message-turn-id="t1" data-message-role="user">
+              <p>{header}\n\n1. Old wave tiger running in forest\n2. Old wave eagle flying</p>
+            </div>
+            <div data-message-turn-id="t2" data-message-role="assistant">
+              <p>Cảnh số 1 xong rồi</p>
+              <div data-testid="hatch-chat-attachment-presentation-video">
+                <video src="https://cdn.muse.test/old_wave_1.mp4"></video>
+              </div>
+              <p>Cảnh số 2 xong rồi</p>
+              <div data-testid="hatch-chat-attachment-presentation-video">
+                <video src="https://cdn.muse.test/old_wave_2.mp4"></video>
+              </div>
+            </div>
+            <div data-message-turn-id="t3" data-message-role="user">
+              <p>{header}\n\n1. New wave ocean sunset waves\n2. New wave snowy mountain</p>
+            </div>
+            <div data-message-turn-id="t4" data-message-role="assistant">
+              <p>Đang giao 8 đệ tạo video cho đợt mới nhé.</p>
+            </div>
+          </div>
+          <form>
+            <div id="composer" contenteditable="true" role="textbox" aria-label="Nhắn tin"></div>
+            <button id="stop-btn" type="button"><svg width="16" height="16"><rect x="4" y="4" width="8" height="8"/></svg></button>
+          </form>
+        </main>
+        </body></html>"""
+
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(executable_path=exe, headless=True)
+            try:
+                page = br.new_page(viewport={"width": 1280, "height": 720})
+                page.set_content(html)
+
+                # 1. JS_RESULT_VIDEOS_LABELED với itemMarker đợt 2 -> chỉ thấy đợt 2 (0 video cũ bị rò!)
+                res_pair = page.evaluate(
+                    "([m, rt, im]) => { const arguments = [m, rt, im]; " + JS_RESULT_VIDEOS_LABELED + " }",
+                    [marker, "", "New wave ocean sunset waves"],
+                )
+                self.assertTrue(res_pair["found"])
+                self.assertEqual(res_pair["videos"], [])
+                self.assertIn("đợt mới", res_pair["tail"])
+
+                # 2. JS_RESULT_VIDEOS_LABELED kể cả không truyền itemMarker vẫn phải chọn lượt MỚI NHẤT (t3), không chọn t1!
+                res_last = page.evaluate(
+                    "([m, rt]) => { const arguments = [m, rt]; " + JS_RESULT_VIDEOS_LABELED + " }",
+                    [marker, ""],
+                )
+                self.assertTrue(res_last["found"])
+                self.assertEqual(res_last["videos"], [])
+                self.assertIn("đợt mới", res_last["tail"])
+
+                # 3. JS_FIND_SEND_BUTTON tuyệt đối không được chọn nút hình vuông Dừng (<svg><rect/></svg>)!
+                found_send = page.evaluate(
+                    "() => { const composerEl = document.getElementById('composer'); const arguments = [composerEl]; "
+                    + MuseBrowser.JS_FIND_SEND_BUTTON
+                    + " }"
+                )
+                self.assertIsNone(found_send)
+            finally:
+                br.close()
+
+
 if __name__ == "__main__":
     unittest.main()
+
 

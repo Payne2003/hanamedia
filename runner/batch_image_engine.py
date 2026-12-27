@@ -169,6 +169,7 @@ class BatchImageEngine:
         self._closing = False
         self._active_wave: list[str] = []
         self._last_error = ""
+        self._phase = ""
 
         self._preferred_account_id = ""
         self._preferred_agent_count: int | None = None
@@ -177,6 +178,10 @@ class BatchImageEngine:
         self._worker_exiting = False
         self._restart_pending = False
         self._bg_threads: set[threading.Thread] = set()
+
+    def _set_phase(self, value: str) -> None:
+        with self._lock:
+            self._phase = str(value or "").strip()[:300]
 
     # ── Chọn tài khoản & mượn tab Đoạn chat phụ ──────────────────────────────
 
@@ -261,7 +266,7 @@ class BatchImageEngine:
                 tab.side_chat = True
                 tab.downloads = dl_dir
                 tab._batch_dl_dir = dl_dir
-                tab.phase = lambda value: None
+                tab.phase = self._set_phase
                 tab.url_seen = url_seen_cb
                 return tab
 
@@ -273,7 +278,7 @@ class BatchImageEngine:
             )
 
             tab = copy.copy(root)
-            tab.phase = lambda value: None
+            tab.phase = self._set_phase
             tab.url_seen = url_seen_cb
             tab.root = root
             tab.owns_tab = True
@@ -957,6 +962,7 @@ class BatchImageEngine:
 
             self._stop.clear()
             self._last_error = ""
+            self._phase = ""
             self._running = True
             self._wake.set()
 
@@ -988,6 +994,7 @@ class BatchImageEngine:
             self._stop.set()
             self._running = False
             self._restart_pending = False
+            self._phase = ""
             self._wake.set()
         return self.snapshot()
 
@@ -1465,7 +1472,7 @@ class BatchImageEngine:
             if pending:
                 if getattr(exc, "unsent", False):
                     self.images.mark_unsent_requeue(pending, msg)
-                    if getattr(exc, "state", "") in ("limited", "attention"):
+                    if getattr(exc, "state", "") == "attention":
                         return "stop_requeued"
                     return "requeued"
                 if submit_called or getattr(exc, "pending", False):
@@ -1648,4 +1655,5 @@ class BatchImageEngine:
             snap["closing"] = self._closing
             snap["active_wave"] = list(self._active_wave)
             snap["last_error"] = self._last_error
+            snap["phase"] = self._phase
         return snap
