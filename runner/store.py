@@ -35,24 +35,27 @@ def prompt_aspect(prompt):
     return match.group(1) if match else ""
 
 
-def prompt_seconds(prompt):
+def prompt_seconds(prompt, muse_network=False):
     """Số giây ghi trong prompt: 'Aspect ratio 16:9, duration 8 seconds.', 'Generate a 2-second …', '8 seconds',
-    '(duration 2.8 seconds)', 'thời lượng 8 giây'. Từ 1 đến 10 giây (Muse tối đa 10); không có / ngoài khoảng thì 0."""
+    '(duration 2.8 seconds)', 'thời lượng 8 giây'. Từ 1 đến 10 giây (Muse thường tối đa 10; Muse Network cho phép thêm 30);
+    không có / ngoài khoảng thì 0."""
     text = str(prompt or "")
     match = (re.search(r"\b(?:duration|thời\s+lượng)\s*[:=]?\s*(\d{1,2}(?:[.,]\d+)?)\s*(?:seconds?|secs?|giây|s\b)", text, re.IGNORECASE)
              or re.search(r"(?<![\d.,:])(\d{1,2}(?:[.,]\d+)?)[\s-]*(?:seconds?|secs?|giây)\b", text, re.IGNORECASE))
     if not match:
         return 0
     value = round(float(match.group(1).replace(",", ".")), 1)
+    if muse_network and value == 30.0:
+        return 30
     if not 1 <= value <= 10:
         return 0
     return int(value) if value.is_integer() else value
 
 
-def ensure_prompt_video_spec(prompt, aspect="", duration=0):
+def ensure_prompt_video_spec(prompt, aspect="", duration=0, muse_network=False):
     """Đảm bảo prompt có ghi kèm thông số video (tỷ lệ khung hình, thời lượng) ở cuối câu bằng tiếng Anh tự nhiên.
     Chỉ bổ sung thông số còn thiếu, không nhân đôi khi prompt đã có sẵn."""
-    from .video_tools import ASPECTS
+    from .video_tools import ASPECTS, MUSE_NETWORK_MAX_DURATION, NORMAL_MAX_DURATION
     text = str(prompt or "").strip()
     if not text:
         return text
@@ -62,10 +65,13 @@ def ensure_prompt_video_spec(prompt, aspect="", duration=0):
         dur_val = round(float(duration or 0), 1)
     except (TypeError, ValueError):
         dur_val = 0.0
-    valid_dur = dur_val if 1 <= dur_val <= 10 else 0.0
+    if muse_network:
+        valid_dur = dur_val if (1 <= dur_val <= NORMAL_MAX_DURATION or dur_val == float(MUSE_NETWORK_MAX_DURATION)) else 0.0
+    else:
+        valid_dur = dur_val if 1 <= dur_val <= NORMAL_MAX_DURATION else 0.0
 
     need_aspect = bool(valid_aspect and not prompt_aspect(text))
-    need_dur = bool(valid_dur and not prompt_seconds(text))
+    need_dur = bool(valid_dur and not prompt_seconds(text, muse_network=muse_network))
     if not need_aspect and not need_dur:
         return text
 
@@ -80,19 +86,24 @@ def ensure_prompt_video_spec(prompt, aspect="", duration=0):
     return text + sep + suffix
 
 
-def video_options(options):
-    """Kiểm tra thiết lập video: tỉ lệ khung, thời lượng (tối đa 10 giây), độ phân giải, tự ghép, ảnh nhân vật cố định,
-    nick xử lý. Thiếu trường nào thì để trống (Muse tự quyết)."""
-    from .video_tools import ASPECTS, DURATIONS, RESOLUTIONS
+def video_options(options, muse_network=False):
+    """Kiểm tra thiết lập video: tỉ lệ khung, thời lượng (chế độ thường tối đa 10 giây; Muse Network cho phép thêm 30 giây),
+    độ phân giải, tự ghép, ảnh nhân vật cố định, nick xử lý. Thiếu trường nào thì để trống (Muse tự quyết)."""
+    from .video_tools import ASPECTS, RESOLUTIONS, valid_duration
     options = options if isinstance(options, dict) else {}
     aspect = options.get("aspect") or ""
     duration = options.get("duration") or 0
     resolution = options.get("resolution") or ""
     if aspect and aspect not in ASPECTS:
         raise ValueError("Tỉ lệ khung không hợp lệ.")
-    if duration and (isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 1 <= duration <= 10
-                     or (isinstance(duration, int) and duration not in DURATIONS)):
-        raise ValueError("Thời lượng mỗi cảnh phải là 2, 3, 4, 5, 6, 8 hoặc 10 giây (Muse tối đa 10 giây).")
+    if duration:
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+            raise ValueError(
+                "Thời lượng Muse Network chỉ hỗ trợ 2–10 giây hoặc 30 giây."
+                if muse_network else
+                "Thời lượng mỗi cảnh phải là 2, 3, 4, 5, 6, 8 hoặc 10 giây (Muse tối đa 10 giây)."
+            )
+        duration = valid_duration(duration, muse_network=bool(muse_network))
     if resolution and resolution not in RESOLUTIONS:
         raise ValueError("Độ phân giải không hợp lệ.")
     characters = options.get("characters") or []
@@ -244,6 +255,14 @@ class Store:
                 "folder": "TEXT NOT NULL DEFAULT ''",
                 # Danh sách account_id đã thử tạo video cho prompt này nhưng thất bại (tránh chuyển vòng lại đúng nick lỗi).
                 "failed_accounts": "TEXT NOT NULL DEFAULT '[]'",
+                # Chế độ Muse Network (gửi hàng loạt đa tác tử qua mạng): trạng thái gửi, tải về và ghi chú kiểm tra.
+                "network_mode": "INTEGER NOT NULL DEFAULT 0",
+                "network_worker": "TEXT NOT NULL DEFAULT ''",
+                "send_state": "TEXT NOT NULL DEFAULT 'unsent'",
+                "download_url": "TEXT NOT NULL DEFAULT ''",
+                "download_attempts": "INTEGER NOT NULL DEFAULT 0",
+                "download_error": "TEXT NOT NULL DEFAULT ''",
+                "review_note": "TEXT NOT NULL DEFAULT ''",
                 **JOB_COLUMNS,  # scene_id, images_origin (Character Master)
                 **JOB_REF_COLUMNS,  # ref_images, ref_state, ref_note (Reference Studio)
             }
@@ -281,8 +300,11 @@ class Store:
             self.video_review.migrate(db)
         from .muse_training import MuseTraining
         self.training = MuseTraining(self)
+        from .batch_image_store import BatchImageStore
+        self.batch_images = BatchImageStore(self)
         self.media = MediaLibrary(self)
         with self.connect() as db:
+            self.batch_images.ensure_schema(db)
             from .automation.schema import ensure_automation_v2_tables
             from .db_schema import ensure_version
             ensure_automation_v2_tables(db)
@@ -310,6 +332,22 @@ class Store:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             for job in db.execute("SELECT * FROM jobs WHERE status='running'").fetchall():
+                if job["network_mode"]:
+                    send_state = str(job["send_state"] or "unsent")
+                    if send_state == "uncertain":
+                        db.execute(
+                            """UPDATE jobs SET status='needs_review',phase='Cần kiểm tra (chưa rõ đã gửi)',
+                               error='Ứng dụng bị đóng khi chưa rõ tin đã gửi — không tự gửi lại.',updated=? WHERE id=?""",
+                            (time.time(), job["id"]),
+                        )
+                        continue
+                    if send_state == "sent":
+                        db.execute(
+                            """UPDATE jobs SET status='needs_review',phase='Cần kiểm tra (gián đoạn khi đang tạo)',
+                               updated=? WHERE id=?""",
+                            (time.time(), job["id"]),
+                        )
+                        continue
                 url = str(job["source_url"] or "")
                 if job["submitted"] and url.startswith(self.API_SOURCE) and len(url) > len(self.API_SOURCE):
                     db.execute("UPDATE jobs SET phase='Muse API: mở lại app, tiếp tục chờ video (không gửi lại)' WHERE id=?",
@@ -328,6 +366,7 @@ class Store:
         self.characters.recover_image_tasks()
         self.references.recover()
         self.training.recover()
+        self.batch_images.recover_interrupted()
         self.recover_lost_videos()
         self.release_limits()
 
@@ -957,8 +996,10 @@ class Store:
         """Dự án đang tới lượt: dự án cũ nhất còn prompt đang chạy hoặc chờ đã có tài khoản (chưa bị chặn thiếu ảnh nhân vật).
         Prompt chưa có tài khoản nào nhận được / bị chặn không giữ hàng đợi lại (tránh kẹt cả hàng)."""
         guard = ("AND j.id NOT IN (" + ",".join("?" * len(blocked)) + ")") if blocked else ""
-        row = db.execute(f"""SELECT j.batch FROM jobs j WHERE j.status='running' OR
-            (j.status='waiting' AND j.assigned_account_id IS NOT NULL {guard})
+        row = db.execute(f"""SELECT j.batch FROM jobs j WHERE (j.status='running' AND COALESCE(j.network_mode, 0) = 0) OR
+            (j.status='waiting' AND j.assigned_account_id IS NOT NULL
+             AND COALESCE(j.network_mode, 0) = 0 AND COALESCE(j.send_state, 'unsent') != 'uncertain'
+             AND COALESCE(j.duration, 0) <= 10 {guard})
             GROUP BY j.batch ORDER BY (SELECT MIN(x.created) FROM jobs x WHERE x.batch=j.batch), MIN(j.rowid) LIMIT 1""",
                          tuple(blocked)).fetchone()
         return row["batch"] if row else None
@@ -992,11 +1033,18 @@ class Store:
         extra = ([batch] if batch else [])
         idle = db.execute(f"""SELECT a.id, a.budget FROM accounts a WHERE a.enabled=1 AND a.video_blocked=0 AND a.proxy_mode NOT IN ('standby','briefing')
             AND a.state IN ('new','ready') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status='waiting'
+            AND COALESCE(j.network_mode, 0) = 0 AND COALESCE(j.send_state, 'unsent') != 'uncertain'
+            AND COALESCE(j.duration, 0) <= 10
             AND j.assigned_account_id=a.id{scope}) ORDER BY a.last_used, a.rowid""", extra).fetchall()
         for account in idle:
             candidates = db.execute(f"""SELECT j.id, j.failed_accounts FROM jobs j WHERE j.status='waiting' AND j.assigned_manual=0
+                AND COALESCE(j.network_mode, 0) = 0 AND COALESCE(j.send_state, 'unsent') != 'uncertain'
+                AND COALESCE(j.duration, 0) <= 10
                 AND j.assigned_account_id IS NOT NULL AND j.assigned_account_id!=? AND j.cost<=?{scope}{guard}
-                ORDER BY (SELECT count(*) FROM jobs w WHERE w.status='waiting' AND w.assigned_account_id=j.assigned_account_id) DESC,
+                ORDER BY (SELECT count(*) FROM jobs w WHERE w.status='waiting'
+                    AND COALESCE(w.network_mode, 0) = 0 AND COALESCE(w.send_state, 'unsent') != 'uncertain'
+                    AND COALESCE(w.duration, 0) <= 10
+                    AND w.assigned_account_id=j.assigned_account_id) DESC,
                 j.created DESC, j.rowid DESC""", [account["id"], account["budget"] + 0.000001, *extra, *blocked]).fetchall()
             job = next((row for row in candidates if account["id"] not in cls._failed_accounts(row["failed_accounts"])), None)
             if job:
@@ -1031,7 +1079,9 @@ class Store:
                 AND ((a.state IN ('new','ready') AND ?=1) OR (a.state='busy'
                      AND (SELECT count(*) FROM jobs r WHERE r.status='running' AND r.account_id=a.id) < MAX(a.threads, 1)
                      AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.status='running' AND r.account_id=a.id AND r.submitted=0)))
-                WHERE j.status='waiting' {guard} ORDER BY j.created,j.rowid LIMIT 1""".replace(
+                WHERE j.status='waiting' AND COALESCE(j.network_mode, 0) = 0
+                  AND COALESCE(j.send_state, 'unsent') != 'uncertain'
+                  AND COALESCE(j.duration, 0) <= 10 {guard} ORDER BY j.created,j.rowid LIMIT 1""".replace(
                 "{guard}", ("AND j.id NOT IN (" + ",".join("?" * len(blocked)) + ")") if blocked else "")
             # Prompt đã chia cho tài khoản nào thì chỉ tài khoản đó chạy: tài khoản khác làm xong phần mình thì CHỜ, không
             # nhận prompt của tài khoản đang chạy (không mở thêm tab chạy chen). Tài khoản bị tắt/hết lượt thì plan_waiting
@@ -1085,12 +1135,18 @@ class Store:
                                  (self.API_SOURCE + "%",)).fetchone()[0]
             if running >= max(1, limit):
                 return None
-            pick = "SELECT id FROM jobs j WHERE j.status='waiting' {guard} ORDER BY j.created,j.rowid LIMIT 1".replace(
+            pick = """SELECT id FROM jobs j WHERE j.status='waiting'
+                AND COALESCE(j.network_mode, 0) = 0 AND COALESCE(j.send_state, 'unsent') != 'uncertain'
+                AND COALESCE(j.duration, 0) <= 10 {guard} ORDER BY j.created,j.rowid LIMIT 1""".replace(
                 "{guard}", ("AND j.id NOT IN (" + ",".join("?" * len(blocked)) + ")") if blocked else "")
             params = list(blocked)
             if sequential:  # dự án cũ nhất còn prompt đang chạy / đang chờ (không cần tài khoản như claim)
                 guard = ("AND j.id NOT IN (" + ",".join("?" * len(blocked)) + ")") if blocked else ""
-                current = db.execute(f"""SELECT j.batch FROM jobs j WHERE j.status='running' OR (j.status='waiting' {guard})
+                current = db.execute(f"""SELECT j.batch FROM jobs j
+                    WHERE (j.status='running' AND COALESCE(j.network_mode, 0) = 0)
+                       OR (j.status='waiting' AND COALESCE(j.network_mode, 0) = 0
+                           AND COALESCE(j.send_state, 'unsent') != 'uncertain'
+                           AND COALESCE(j.duration, 0) <= 10 {guard})
                     GROUP BY j.batch ORDER BY (SELECT MIN(x.created) FROM jobs x WHERE x.batch=j.batch), MIN(j.rowid)
                     LIMIT 1""", tuple(blocked)).fetchone()
                 if current is None:
@@ -1568,18 +1624,25 @@ class Store:
         """Đưa một prompt đã Xong hoặc Lỗi về Chờ để chạy lại. File video cũ vẫn giữ trong thư mục lưu."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT status,submitted FROM jobs WHERE id=?", (job_id,)).fetchone()
+            row = db.execute("SELECT status,submitted,send_state FROM jobs WHERE id=?", (job_id,)).fetchone()
             if not row:
                 raise ValueError("Không tìm thấy prompt này trong hàng đợi.")
             if row["status"] == "running":
                 raise ValueError("Prompt đang chạy.")
             if row["status"] == "waiting":
                 raise ValueError("Prompt đang chờ chạy rồi.")
-            if row["status"] == "error" and row["submitted"] and not confirmed:
+            send_state = str(row["send_state"] or "unsent")
+            if not confirmed and (
+                send_state == "uncertain"
+                or (row["status"] in ("error", "needs_review") and row["submitted"])
+                or (row["status"] == "needs_review" and send_state == "sent")
+            ):
                 raise ValueError("Prompt này có thể đã được gửi lên Muse. Kiểm tra Muse trước; xác nhận để vẫn chạy lại.")
             db.execute("""UPDATE jobs SET status='waiting',phase='Đợi tài khoản',progress=0,error='',account_id=NULL,
                           assigned_account_id=NULL,submitted=0,auto_retries=0,failed_accounts='[]',output=NULL,
-                          source_url='',post_status='',upscaled_output=NULL,updated=? WHERE id=?""",
+                          source_url='',post_status='',upscaled_output=NULL,network_mode=0,network_worker='',
+                          send_state='unsent',download_url='',download_attempts=0,download_error='',review_note='',
+                          updated=? WHERE id=?""",
                        (time.time(), job_id))
             # Cảnh chạy lại: video ghép (nếu có) sẽ được ghép lại khi lượt đó xong hết.
             db.execute("""UPDATE batch_options SET stitch_status='',stitch_error='' WHERE stitch=1
@@ -1825,7 +1888,7 @@ class Store:
         with self.connect() as db:
             cursor = db.execute("""UPDATE jobs SET status='waiting',phase='Đợi tài khoản',progress=0,error='',account_id=NULL,
                                    assigned_account_id=NULL,auto_retries=0,failed_accounts='[]',updated=?
-                                   WHERE id=? AND status='error' AND submitted=0""",
+                                   WHERE id=? AND status='error' AND submitted=0 AND COALESCE(send_state, 'unsent') != 'uncertain'""",
                                 (time.time(), job_id))
             if cursor.rowcount != 1:
                 raise ValueError("Chỉ thử lại tác vụ chắc chắn chưa gửi. Tác vụ đã gửi cần kiểm tra trên Muse trước.")
@@ -1872,6 +1935,196 @@ class Store:
             db.execute("""UPDATE batch_options SET stitch_status=?,stitch_output=COALESCE(?,stitch_output),stitch_error=?
                           WHERE batch=?""", (status, output, error, batch))
 
+    # ---- Muse Video Network (chế độ tạo video hàng loạt qua mạng đa tác tử) ----------------------------------------
+    NETWORK_JOB_FIELDS = frozenset({
+        "network_mode", "network_worker", "send_state", "download_url",
+        "download_attempts", "download_error", "review_note", "status",
+        "phase", "error", "source_url", "submitted", "duration", "output",
+        "account_id", "progress",
+    })
+
+    def get_job(self, job_id: str) -> dict | None:
+        """Trả về bản ghi một tác vụ theo job_id (hoặc None nếu không tồn tại)."""
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return dict(row) if row else None
+
+    def network_settings(self) -> dict:
+        """Đọc cấu hình Muse Network (số tác tử 1..50 mặc định 5; thời lượng hợp lệ mặc định 5 giây)."""
+        from .video_tools import MUSE_NETWORK_DURATIONS
+        saved = self.setting("muse_network_settings", {})
+        if not isinstance(saved, dict):
+            saved = {}
+        raw_agents = saved.get("agent_count")
+        if raw_agents is None or isinstance(raw_agents, bool):
+            agent_count = 5
+        else:
+            try:
+                agent_count = max(1, min(50, int(raw_agents)))
+            except (TypeError, ValueError):
+                agent_count = 5
+        raw_dur = saved.get("duration")
+        if raw_dur is None or isinstance(raw_dur, bool):
+            duration = 5
+        else:
+            try:
+                dur_val = int(raw_dur)
+            except (TypeError, ValueError):
+                duration = 5
+            else:
+                duration = dur_val if (dur_val == 0 or dur_val in MUSE_NETWORK_DURATIONS) else 5
+        return {"agent_count": agent_count, "duration": duration}
+
+    def save_network_settings(self, data: dict) -> dict:
+        """Kiểm tra và lưu cấu hình Muse Network (agent_count 1..50; duration 0 hoặc 2,3,4,5,6,8,10,30)."""
+        from .video_tools import MUSE_NETWORK_DURATIONS
+        if not isinstance(data, dict):
+            raise ValueError("Cấu hình Muse Network không hợp lệ.")
+        current = self.network_settings()
+        if "agent_count" in data and data["agent_count"] is not None:
+            raw_agents = data["agent_count"]
+            if isinstance(raw_agents, bool):
+                raise ValueError("Số tác tử Muse Network phải từ 1 đến 50.")
+            if isinstance(raw_agents, float):
+                if not math.isfinite(raw_agents) or not raw_agents.is_integer():
+                    raise ValueError("Số tác tử Muse Network phải là số nguyên từ 1 đến 50.")
+                agent_count = int(raw_agents)
+            else:
+                try:
+                    agent_count = int(str(raw_agents).strip())
+                except (TypeError, ValueError):
+                    raise ValueError("Số tác tử Muse Network phải là số nguyên từ 1 đến 50.") from None
+            if not 1 <= agent_count <= 50:
+                raise ValueError("Số tác tử Muse Network phải từ 1 đến 50.")
+        else:
+            agent_count = current["agent_count"]
+
+        if "duration" in data and data["duration"] is not None:
+            raw_dur = data["duration"]
+            if isinstance(raw_dur, bool):
+                raise ValueError("Thời lượng Muse Network phải là 0 hoặc 2, 3, 4, 5, 6, 8, 10, 30 giây.")
+            if isinstance(raw_dur, float):
+                if not math.isfinite(raw_dur) or not raw_dur.is_integer():
+                    raise ValueError("Thời lượng Muse Network phải là 0 hoặc 2, 3, 4, 5, 6, 8, 10, 30 giây.")
+                duration = int(raw_dur)
+            else:
+                raw_str = str(raw_dur).strip()
+                if raw_str == "":
+                    duration = 0
+                else:
+                    try:
+                        duration = int(raw_str)
+                    except (TypeError, ValueError):
+                        raise ValueError("Thời lượng Muse Network phải là 0 hoặc 2, 3, 4, 5, 6, 8, 10, 30 giây.") from None
+            if duration != 0 and duration not in MUSE_NETWORK_DURATIONS:
+                raise ValueError("Thời lượng Muse Network phải là 0 hoặc 2, 3, 4, 5, 6, 8, 10, 30 giây.")
+        else:
+            duration = current["duration"]
+
+        normalized = {"agent_count": agent_count, "duration": duration}
+        self.save_setting("muse_network_settings", normalized)
+        return normalized
+
+    def network_waiting_jobs(self, limit: int, job_ids: list[str] | None = None) -> list[dict]:
+        """Lấy tối đa `limit` tác vụ đang chờ an toàn (không lấy tác vụ send_state='uncertain') cho Muse Network.
+        Khi không chỉ định `job_ids`, chỉ chọn từ batch cũ nhất có cảnh đang chờ hợp lệ để tránh trùng `ordinal`."""
+        try:
+            cap = max(0, int(limit or 0))
+        except (TypeError, ValueError):
+            cap = 0
+        if cap == 0:
+            return []
+        with self.connect() as db:
+            if job_ids:
+                clean_ids = list(dict.fromkeys(
+                    str(jid).strip() for jid in job_ids if isinstance(jid, str) and jid.strip()
+                ))
+                if not clean_ids:
+                    return []
+                marks = ",".join("?" * len(clean_ids))
+                rows = db.execute(
+                    f"""SELECT * FROM jobs
+                        WHERE status='waiting' AND COALESCE(send_state, 'unsent') != 'uncertain'
+                          AND id IN ({marks})
+                        ORDER BY ordinal ASC, created ASC
+                        LIMIT ?""",
+                    (*clean_ids, cap),
+                ).fetchall()
+            else:
+                batch_row = db.execute(
+                    """SELECT j.batch FROM jobs j
+                       WHERE j.status='waiting' AND COALESCE(j.send_state, 'unsent') != 'uncertain'
+                       GROUP BY j.batch
+                       ORDER BY (SELECT MIN(x.created) FROM jobs x WHERE x.batch=j.batch) ASC, MIN(j.rowid) ASC
+                       LIMIT 1"""
+                ).fetchone()
+                if not batch_row:
+                    return []
+                rows = db.execute(
+                    """SELECT * FROM jobs
+                       WHERE batch=? AND status='waiting' AND COALESCE(send_state, 'unsent') != 'uncertain'
+                       ORDER BY ordinal ASC, created ASC
+                       LIMIT ?""",
+                    (batch_row["batch"], cap),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_job_network_fields(self, job_id: str, **fields) -> dict | None:
+        """Cập nhật an toàn các trường được phép của tác vụ Muse Network và thời gian updated."""
+        updates = {}
+        for key, value in fields.items():
+            if key not in self.NETWORK_JOB_FIELDS:
+                continue
+            if key in ("network_mode", "submitted"):
+                updates[key] = int(bool(value))
+            elif key == "download_attempts":
+                updates[key] = max(0, int(value or 0))
+            elif key == "progress":
+                updates[key] = max(0, min(100, int(value or 0)))
+            elif key in ("download_url", "source_url"):
+                updates[key] = str(value or "")[:2000]
+            elif key in ("output", "account_id"):
+                updates[key] = None if value is None else str(value)
+            elif key == "duration":
+                updates[key] = 0 if value is None else value
+            else:
+                updates[key] = str(value or "")[:2000]
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if updates:
+                assignments = ", ".join(f"{col}=?" for col in updates)
+                params = [*updates.values(), time.time(), job_id]
+                db.execute(f"UPDATE jobs SET {assignments}, updated=? WHERE id=?", params)
+            row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return dict(row) if row else None
+
+    def missing_network_video_downloads(self) -> list[dict]:
+        """Các tác vụ Muse Network có link tải nhưng lỗi tải, đang tải dở, hoặc báo Xong nhưng file thiếu/hỏng."""
+        from .muse_network import verify_media_file
+        with self.connect() as db:
+            rows = [
+                dict(row)
+                for row in db.execute(
+                    """SELECT * FROM jobs
+                       WHERE network_mode=1
+                         AND (COALESCE(download_url, '') != '' OR COALESCE(source_url, '') LIKE 'https://%')
+                         AND status IN ('download_failed', 'downloading', 'done')
+                       ORDER BY ordinal ASC, created ASC"""
+                ).fetchall()
+            ]
+        missing: list[dict] = []
+        for job in rows:
+            if job["status"] in ("download_failed", "downloading"):
+                missing.append(job)
+                continue
+            output = str(job.get("output") or "").strip()
+            if not output or not Path(output).is_file():
+                missing.append(job)
+                continue
+            if not verify_media_file(output, "video")[0]:
+                missing.append(job)
+        return missing
+
     def snapshot(self):
         import datetime
         today_start = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -1899,7 +2152,7 @@ class Store:
                 (SELECT count(*) FROM jobs j WHERE j.batch=b.batch AND j.status='done') AS done,
                 (SELECT count(*) FROM jobs j WHERE j.batch=b.batch AND j.status='error') AS failed
                 FROM batch_options b WHERE b.stitch=1 ORDER BY b.created DESC LIMIT 20""")]
-            totals = {s: 0 for s in ("waiting", "running", "done", "error")}
+            totals = {s: 0 for s in ("waiting", "running", "done", "error", "needs_review", "download_failed")}
             totals.update({r[0]: r[1] for r in db.execute("SELECT status,count(*) FROM jobs GROUP BY status")})
             result = {"accounts": accounts, "jobs": jobs, "totals": totals, "batches": batches,
                       "assign_hint": self.assign_hint(db) if totals["waiting"] else ""}

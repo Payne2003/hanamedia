@@ -16,13 +16,14 @@ from .settings_store import prefs
 from .widgets import Pill, Toast, button, card, label, row, set_icon, set_theme, themed
 
 NAV = [
-    ("nav.group.production", ["agents", "references", "studio"]),
+    ("nav.group.production", ["agents", "references", "batch_images", "studio"]),
     ("nav.group.assets", ["media", "history", "accounts", "skills"]),
     ("nav.group.admin", ["license", "settings"]),
 ]
 NAV_TITLES = {
     "agents": "Viết kịch bản",
     "references": "Tạo hình ảnh",
+    "batch_images": "Tạo ảnh hàng loạt",
     "studio": "Tạo video hàng loạt",
     "media": "Thư viện",
     "history": "Lịch sử",
@@ -34,6 +35,7 @@ NAV_TITLES = {
 NAV_ICONS = {
     "agents": "pen",
     "references": "image",
+    "batch_images": "grid",
     "studio": "film",
     "media": "folder",
     "history": "clock",
@@ -49,6 +51,7 @@ ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin", "manager": "Manage
 def page_classes():
     from .pages.script.workspace import ScriptWorkspace
     from .pages.references import ReferencesPage
+    from .pages.batch_images import BatchImagesPage
     from .pages.studio import StudioPage
     from .pages.media import MediaPage
     from .pages.history import HistoryPage
@@ -56,7 +59,7 @@ def page_classes():
     from .pages.skills import SkillsPage
     from .pages.license import LicensePage
     from .pages.settings import SettingsPage
-    return [ScriptWorkspace, ReferencesPage, StudioPage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
+    return [ScriptWorkspace, ReferencesPage, BatchImagesPage, StudioPage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
 
 
 PREFERRED = (1600, 1000)
@@ -573,6 +576,29 @@ class MainWindow(QMainWindow):
         if badge:
             badge.setText(str(running))
             badge.setVisible(running > 0 and not self._sidebar_collapsed)
+        bi_badge = self.nav_buttons.get("batch_images") and self.nav_buttons["batch_images"].badge
+        if bi_badge:
+            bi = state.get("batch_images") or {}
+            bi_running = bool(bi.get("running")) if isinstance(bi, dict) else False
+            bi_active = 0
+            if isinstance(bi, dict):
+                counts = bi.get("counts") if isinstance(bi.get("counts"), dict) else (
+                    bi.get("totals") if isinstance(bi.get("totals"), dict) else {}
+                )
+                for key in ("active", "active_count", "running_count", "in_progress"):
+                    val = bi.get(key)
+                    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                        bi_active = val
+                        break
+                if bi_active == 0 and counts:
+                    bi_active = sum(
+                        int(counts.get(k) or 0)
+                        for k in ("running", "submitting", "polling", "downloading", "active")
+                        if isinstance(counts.get(k), int) and not isinstance(counts.get(k), bool)
+                    )
+            bi_show = (bi_running or bi_active > 0) and not self._sidebar_collapsed
+            bi_badge.setText(str(bi_active) if bi_active > 0 else "●")
+            bi_badge.setVisible(bi_show)
         self.apply_theme(state.get("theme") or "dark")
         self._render_license(state.get("license") or {})
         self._render_update(state)

@@ -9,7 +9,12 @@ Muse chưa được kiểm tra trên phiên thật trong lúc viết: không nh�
 data/logs/muse-image-debug.html để sửa, không đoán.
 """
 import base64
+import contextlib
+from pathlib import Path
+import re
+import threading
 import time
+import urllib.parse
 
 from .muse import DOWNLOAD_LABELS, MENU_LABELS, MuseBrowser, MuseFailure, needs_answer, prompt_marker, reply_problem
 
@@ -49,6 +54,168 @@ for (const img of root.querySelectorAll('img')) {
 const videos = [...root.querySelectorAll('video')].filter(inside).length;
 return {found: true, images, videos};
 """
+
+# Đọc TẤT CẢ ảnh Muse trả về sau tin nhắn chứa marker (KHÔNG giới hạn 6 ảnh), kèm nhãn (alt/aria-label/figcaption),
+# ngữ cảnh lân cận (tiêu đề/đoạn văn/caption phía trước hoặc thẻ bao quanh tối đa 320 ký tự, dừng trước ảnh khác)
+# và toàn bộ chữ trả lời (tail) để phân loại hạn mức và ghép đúng "Ảnh số 1", "Ảnh số 2", "Đệ 1"...
+JS_RESULT_IMAGES_LABELED = r"""
+const marker = String(arguments[0] || ''), minSide = arguments[1], replyTag = arguments[2];
+const root = document.querySelector('[role="log"]') || document.querySelector('main') || document.body;
+const clean = t => String(t || '').replace(/\s+/g, ' ').trim();
+const normMarker = clean(marker);
+if (!root || !normMarker) return {found: false, images: [], videos: 0, tail: ''};
+
+let own = [...root.querySelectorAll('p,div,span,li,pre')]
+  .filter(e => e.childElementCount === 0 && clean(e.innerText || e.textContent).includes(normMarker)).pop() || null;
+if (!own) {
+  own = [...root.querySelectorAll('[data-message-turn-id]')]
+    .filter(t => clean(t.innerText || t.textContent).includes(normMarker)).pop() || null;
+}
+if (!own) {
+  const cands = [...root.querySelectorAll('article,section,div,p,li,pre')]
+    .filter(e => e !== root && clean(e.innerText || e.textContent).includes(normMarker));
+  own = cands.filter(e => !cands.some(o => o !== e && e.contains(o))).pop() || null;
+}
+if (!own) {
+  const shortMarker = normMarker.slice(0, 48).trim();
+  if (shortMarker.length >= 12) {
+    own = [...root.querySelectorAll('p,div,span,li,pre')]
+      .filter(e => e.childElementCount === 0 && clean(e.innerText || e.textContent).includes(shortMarker)).pop() || null;
+    if (!own) {
+      own = [...root.querySelectorAll('[data-message-turn-id]')]
+        .filter(t => clean(t.innerText || t.textContent).includes(shortMarker)).pop() || null;
+    }
+  }
+}
+if (!own) return {found: false, images: [], videos: 0, tail: ''};
+
+const follows = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+const myTurn = own.closest('[data-message-turn-id]') || own.closest('[data-message-role]');
+let next = null;
+if (myTurn) {
+  const role = myTurn.getAttribute('data-message-role');
+  const myTurnId = myTurn.getAttribute('data-message-turn-id');
+  const turnSelector = myTurnId ? '[data-message-turn-id]' : '[data-message-role]';
+  next = [...root.querySelectorAll(turnSelector)].find(t => t !== myTurn && follows(myTurn, t) &&
+    (!myTurnId || t.getAttribute('data-message-turn-id') !== myTurnId) &&
+    (role ? t.getAttribute('data-message-role') === role : t.className === myTurn.className) &&
+    !(t.innerText || '').includes(replyTag)) || null;
+}
+const inside = e => {
+  if (!e || e === own) return false;
+  if (myTurn && myTurn.contains(e)) return false;
+  if (own.contains(e) || e.contains(own)) return false;
+  if (!follows(own, e)) return false;
+  if (next && (next.contains(e) || follows(next, e))) return false;
+  return true;
+};
+
+const resultImgs = [];
+for (const img of root.querySelectorAll('img')) {
+  if (!inside(img)) continue;
+  const r = img.getBoundingClientRect();
+  if (r.width < minSide || r.height < minSide) continue;
+  resultImgs.push(img);
+}
+
+const countResultImgs = el => {
+  if (!el) return 0;
+  let n = 0;
+  for (const im of resultImgs) {
+    if (el === im || el.contains(im)) n++;
+  }
+  return n;
+};
+
+const hasIndex = s => /(?:ảnh|anh|hình|hinh|image|cảnh|canh|scene|video|clip)\s*(?:(?:số|so)\s*)?#?\s*\d+|(?:^|\s)#\s*\d+/i.test(s);
+const hasWorker = s => /(?:đệ|de|sub[\s-]?agent|agent|worker)\s*(?:(?:số|so)\s*)?#?\s*\d+/i.test(s);
+
+const images = [];
+for (const img of resultImgs) {
+  const fig = img.closest('figure');
+  const figCapNode = fig ? fig.querySelector('figcaption') : null;
+  const figCap = figCapNode ? clean(figCapNode.innerText || figCapNode.textContent) : '';
+  const label = clean(img.alt) || clean(img.getAttribute('aria-label')) || figCap;
+
+  let card = img;
+  let cur = img.parentElement;
+  for (let depth = 0; depth < 10 && cur && cur !== root && cur !== document.body && cur !== document.documentElement; depth++) {
+    if (!inside(cur)) break;
+    if (countResultImgs(cur) !== 1) break;
+    card = cur;
+    if (cur.hasAttribute('data-message-turn-id') || cur.hasAttribute('data-message-role')) break;
+    cur = cur.parentElement;
+  }
+
+  const ownText = card !== img ? clean(card.innerText || card.textContent) : '';
+  let sibBase = card;
+  if (!sibBase.previousElementSibling && sibBase.parentElement && inside(sibBase.parentElement) &&
+      sibBase.parentElement.childElementCount === 1 && countResultImgs(sibBase.parentElement) === 1) {
+    sibBase = sibBase.parentElement;
+  }
+  const prevParts = [];
+  let prevLen = 0;
+  let foundIdx = hasIndex(label) || hasIndex(ownText);
+  let foundWorker = hasWorker(label) || hasWorker(ownText);
+  let sib = sibBase.previousElementSibling;
+  for (let steps = 0; steps < 4 && sib; steps++, sib = sib.previousElementSibling) {
+    if (!inside(sib) || countResultImgs(sib) > 0) break;
+    const txt = clean(sib.innerText || sib.textContent);
+    if (!txt) continue;
+    if (foundIdx) {
+      if (!foundWorker && hasWorker(txt) && !hasIndex(txt) && txt.length <= 80) {
+        prevParts.unshift(txt);
+        foundWorker = true;
+      }
+      break;
+    }
+    prevParts.unshift(txt);
+    prevLen += txt.length + 1;
+    if (hasIndex(txt)) foundIdx = true;
+    if (hasWorker(txt)) foundWorker = true;
+    if (prevLen >= 220) break;
+  }
+
+  const combined = [];
+  const prevText = clean(prevParts.join(' '));
+  if (prevText) combined.push(prevText.length > 220 ? prevText.slice(-220).trim() : prevText);
+  if (ownText && (!prevText || !prevText.includes(ownText))) {
+    combined.push(ownText.length > 220 ? ownText.slice(0, 220).trim() : ownText);
+  }
+  if (label && !clean(combined.join(' ')).includes(label)) {
+    combined.push(label);
+  }
+  let context = clean(combined.join(' '));
+  if (context.length > 320) context = context.slice(-320).trim();
+
+  images.push({
+    src: img.currentSrc || img.src || '',
+    w: img.naturalWidth || 0,
+    h: img.naturalHeight || 0,
+    done: Boolean(img.complete && img.naturalWidth > 0),
+    label,
+    context,
+  });
+}
+
+const videos = [...root.querySelectorAll('video')].filter(inside).length;
+
+const tailParts = [];
+const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+while (walker.nextNode()) {
+  const node = walker.currentNode;
+  const parent = node.parentElement;
+  if (!parent) continue;
+  const tag = (parent.tagName || '').toLowerCase();
+  if (tag === 'script' || tag === 'style' || tag === 'noscript') continue;
+  if (!inside(parent)) continue;
+  const txt = clean(node.nodeValue);
+  if (txt) tailParts.push(txt);
+}
+const tail = clean(tailParts.join(' ')).slice(0, 8000);
+
+return {found: true, images, videos, tail};
+"""
 JS_FETCH = r"""
 const done = arguments[arguments.length - 1];
 fetch(arguments[0], {credentials: 'include'}).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); })
@@ -74,6 +241,158 @@ for (let i = 0; i < 8 && host.parentElement; i++) {
 return false;
 """
 IMAGE_FILES = (".png", ".jpg", ".jpeg", ".webp")
+_IMAGE_REFUSAL_RE = re.compile(
+    r"(?:không|chưa)\s+(?:thể\s+)?(?:tiếp tục\s+)?tạo\s+(?:được\s+)?(?:các\s+|những\s+|bức\s+|tấm\s+)?(?:hình\s+)?ảnh"
+    r"|(?:can't|cannot|can not|unable to|won't)\s+(?:continue\s+)?(?:create|generate|make|produce)\s+(?:this|that|the|a|an|these|those|any)?\s*(?:image|picture|photo)s?"
+    r"|vi phạm chính sách|violat(?:es?|ing)\s+(?:our\s+|the\s+)?(?:content\s+|safety\s+)?polic"
+    r"|không khả dụng (?:ở|tại|với)|not available in your (?:country|region)|isn't available in your (?:country|region)",
+    re.IGNORECASE,
+)
+_SCRIPT_TIMEOUT_LOCK = threading.Lock()
+_SCRIPT_TIMEOUT_STATE: dict[int, dict[str, object]] = {}
+
+
+def _read_script_timeout(driver):
+    timeouts = getattr(driver, "timeouts", None)
+    if timeouts is not None:
+        try:
+            value = timeouts.script
+            if isinstance(value, (int, float)) and value > 0:
+                return float(value)
+        except Exception:
+            pass
+    try:
+        value = getattr(driver, "_script_timeout_s", None)
+        if isinstance(value, (int, float)) and value > 0:
+            return float(value)
+    except Exception:
+        pass
+    return None
+
+
+@contextlib.contextmanager
+def _script_timeout_guard(driver, min_seconds=90.0):
+    """Tạm nâng script timeout lên tối thiểu `min_seconds` theo refcount trên từng driver để không đè luồng video song song."""
+    setter = getattr(driver, "set_script_timeout", None)
+    if not callable(setter):
+        yield
+        return
+    key = id(driver)
+    entered = False
+    with _SCRIPT_TIMEOUT_LOCK:
+        state = _SCRIPT_TIMEOUT_STATE.get(key)
+        if state is None:
+            orig = _read_script_timeout(driver)
+            changed = False
+            applied = None
+            if orig is None or orig < min_seconds:
+                try:
+                    setter(min_seconds)
+                    changed = True
+                    applied = float(min_seconds)
+                except Exception:
+                    changed = False
+            state = {"count": 1, "orig": orig, "changed": changed, "applied": applied}
+            _SCRIPT_TIMEOUT_STATE[key] = state
+        else:
+            state["count"] = int(state["count"]) + 1
+            cur = _read_script_timeout(driver)
+            if cur is None or cur < min_seconds:
+                try:
+                    setter(min_seconds)
+                    state["changed"] = True
+                    state["applied"] = float(min_seconds)
+                except Exception:
+                    pass
+        entered = True
+    try:
+        yield
+    finally:
+        if entered:
+            with _SCRIPT_TIMEOUT_LOCK:
+                state = _SCRIPT_TIMEOUT_STATE.get(key)
+                if state is not None:
+                    state["count"] = int(state["count"]) - 1
+                    if state["count"] <= 0:
+                        _SCRIPT_TIMEOUT_STATE.pop(key, None)
+                        if state["changed"]:
+                            cur = _read_script_timeout(driver)
+                            applied = state["applied"]
+                            orig = state["orig"]
+                            if orig is not None and (cur is None or applied is None or abs(cur - applied) < 1e-6):
+                                try:
+                                    setter(orig)
+                                except Exception:
+                                    pass
+
+
+def _is_playwright(browser):
+    checker = getattr(browser, "_is_playwright_driver", None)
+    if callable(checker):
+        try:
+            if checker():
+                return True
+        except Exception:
+            pass
+    return getattr(getattr(browser, "driver", None), "engine_id", "") == "playwright"
+
+
+def _safe_current_url(browser):
+    for target in (getattr(browser, "driver", None), browser):
+        if target is None:
+            continue
+        try:
+            url = getattr(target, "current_url", "") or ""
+            if url:
+                return str(url)
+        except Exception:
+            pass
+    return ""
+
+
+def _image_ext_from_src(src):
+    text = str(src or "").strip()
+    if text.lower().startswith("data:image/"):
+        match = re.match(r"^data:image/([a-zA-Z0-9.+-]+)", text, re.IGNORECASE)
+        if match:
+            fmt = match.group(1).lower().split("+")[0]
+            if fmt in ("jpeg", "jpg"):
+                return ".jpg"
+            if fmt in ("png", "webp"):
+                return f".{fmt}"
+        return ".png"
+    try:
+        parsed = urllib.parse.urlparse(text)
+        suffix = Path(urllib.parse.unquote(parsed.path)).suffix.lower()
+        if suffix == ".jpeg":
+            return ".jpg"
+        if suffix in IMAGE_FILES:
+            return suffix
+        qs = urllib.parse.parse_qs(parsed.query)
+        for key in ("format", "fm", "ext", "type"):
+            for value in qs.get(key) or []:
+                fmt = str(value or "").strip().lower().lstrip(".")
+                if fmt in ("jpeg", "jpg"):
+                    return ".jpg"
+                if fmt in ("png", "webp"):
+                    return f".{fmt}"
+    except Exception:
+        pass
+    return ".png"
+
+
+def _detect_image_ext_from_bytes(data):
+    """Nhận diện phần mở rộng ảnh hợp lệ (.png/.jpg/.webp) từ magic bytes."""
+    if not isinstance(data, (bytes, bytearray)):
+        return ""
+    header = bytes(data[:16])
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if header.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return ".webp"
+    return ""
 
 
 def image_request(prompt, aspect="16:9"):
@@ -108,6 +427,34 @@ def result_images(browser, marker):
         return {}
 
 
+def result_images_labeled(browser, marker):
+    """Đọc TẤT CẢ ảnh Muse trả về sau tin nhắn chứa `marker` (không giới hạn 6 ảnh), kèm nhãn, ngữ cảnh lân cận và chữ trả lời."""
+    try:
+        raw = browser.driver.execute_script(JS_RESULT_IMAGES_LABELED, marker, MIN_SIDE, IMAGE_REPLY_TAG)
+    except Exception:
+        raw = None
+    if not isinstance(raw, dict):
+        return {"found": False, "images": [], "videos": 0, "tail": ""}
+    images = []
+    for item in raw.get("images") or []:
+        if not isinstance(item, dict):
+            continue
+        images.append({
+            "src": str(item.get("src") or ""),
+            "w": int(item.get("w") or 0),
+            "h": int(item.get("h") or 0),
+            "done": bool(item.get("done")),
+            "label": str(item.get("label") or "").strip(),
+            "context": str(item.get("context") or "").strip(),
+        })
+    return {
+        "found": bool(raw.get("found")),
+        "images": images,
+        "videos": int(raw.get("videos") or 0),
+        "tail": str(raw.get("tail") or ""),
+    }
+
+
 def read_all(browser, fresh, files_before):
     """Một ảnh: đọc thẳng. Muse tách bảng hành động / sheet nhân vật thành nhiều ảnh rời: đọc từng ảnh (tối đa 6) rồi ghép
     lại thành MỘT ảnh lưới theo thứ tự trên trang (không ghép được thì lấy ảnh đầu)."""
@@ -129,28 +476,22 @@ def read_image(browser, src, files_before):
             return base64.b64decode(src.split(",", 1)[1], validate=False)
         except Exception:
             pass
-    prev_timeout = None
     try:
-        try:
-            prev_timeout = browser.driver.timeouts.script
-        except Exception:
-            prev_timeout = 30
-        browser.driver.set_script_timeout(90)
-        result = browser.driver.execute_async_script(JS_FETCH, src) or {}
+        with _script_timeout_guard(browser.driver, 90.0):
+            result = browser.driver.execute_async_script(JS_FETCH, src) or {}
     except Exception as error:
         result = {"ok": False, "error": str(error)}
-    finally:
-        if prev_timeout is not None:
-            try:
-                browser.driver.set_script_timeout(prev_timeout)
-            except Exception:
-                pass
     if result.get("ok") and result.get("data"):
         try:
             return base64.b64decode(result["data"])
         except Exception:
             pass
     with browser.exclusive():
+        if _is_playwright(browser) and hasattr(browser.driver, "bring_active_page_to_front"):
+            try:
+                browser.driver.bring_active_page_to_front()
+            except Exception:
+                pass
         try:
             opened = browser.driver.execute_script(JS_IMAGE_MENU, src, sorted(MENU_LABELS))
         except Exception:
@@ -236,6 +577,11 @@ def send_reply(browser):
     from selenium.webdriver.common.keys import Keys
     try:
         with browser.exclusive():
+            if _is_playwright(browser) and hasattr(browser.driver, "bring_active_page_to_front"):
+                try:
+                    browser.driver.bring_active_page_to_front()
+                except Exception:
+                    pass
             box = browser.composer()
             if not box:
                 return False
@@ -243,6 +589,13 @@ def send_reply(browser):
             box.click()
             box.send_keys(IMAGE_REPLY)
             box.send_keys(Keys.ENTER)
+            if (
+                _is_playwright(browser)
+                and hasattr(browser, "_verify_prompt_submitted")
+                and hasattr(browser, "_click_composer_send_button")
+                and not browser._verify_prompt_submitted(box, IMAGE_REPLY_TAG, timeout_s=0.4)
+            ):
+                browser._click_composer_send_button(box)
         return True
     except Exception:
         return False
@@ -285,5 +638,409 @@ def fetch_existing_image(browser, url, prompt, aspect="16:9", timeout=120):
     return collect_image(browser, marker, set(), timeout)
 
 
+def download_image_src(
+    browser,
+    src,
+    dest_dir,
+    number,
+    prompt,
+    max_attempts=3,
+    existing_path="",
+    existing_sha256="",
+) -> dict:
+    """Tải và xác minh ảnh từ `src` (data:image, đọc trong trang hoặc HTTP fallback) kèm retry không gửi lại prompt."""
+    from . import muse_network
+
+    src_str = str(src or "").strip()
+    ext = _image_ext_from_src(src_str)
+
+    def _clean_image_ext(value):
+        cand = str(value or "").strip().lower()
+        if cand and not cand.startswith("."):
+            cand = f".{cand}"
+        return cand if cand in IMAGE_FILES else ""
+
+    def _fetch_http_bytes(url):
+        fetched = muse_network.fetch_url_bytes(url)
+        if isinstance(fetched, tuple) and len(fetched) >= 2:
+            return fetched[0], _clean_image_ext(fetched[1])
+        if isinstance(fetched, tuple) and len(fetched) == 1:
+            return fetched[0], ""
+        return fetched, ""
+
+    def _fetch(part_path):
+        if not src_str:
+            raise ValueError("Thiếu đường dẫn ảnh nguồn để tải xuống.")
+        detected_ext = ""
+        if src_str.lower().startswith("data:image/"):
+            if "," not in src_str:
+                raise ValueError("Dữ liệu data:image không hợp lệ.")
+            data = base64.b64decode(src_str.split(",", 1)[1], validate=False)
+        elif browser is not None:
+            downloads_dir = getattr(browser, "downloads", None)
+            try:
+                files_before = set(downloads_dir.iterdir()) if downloads_dir is not None and downloads_dir.exists() else set()
+            except Exception:
+                files_before = set()
+            data = b""
+            read_err = None
+            try:
+                data = read_image(browser, src_str, files_before) or b""
+            except Exception as err:
+                read_err = err
+                data = b""
+            if not data and src_str.lower().startswith(("http://", "https://")):
+                data, detected_ext = _fetch_http_bytes(src_str)
+            elif not data and read_err is not None:
+                raise read_err
+        else:
+            data, detected_ext = _fetch_http_bytes(src_str)
+        if not isinstance(data, (bytes, bytearray)) or not data:
+            raise RuntimeError("Không đọc được dữ liệu ảnh từ nguồn.")
+        raw_bytes = bytes(data)
+        if not detected_ext:
+            detected_ext = _detect_image_ext_from_bytes(raw_bytes)
+        if part_path is not None:
+            part = Path(part_path)
+            part.parent.mkdir(parents=True, exist_ok=True)
+            part.write_bytes(raw_bytes)
+        if detected_ext:
+            return raw_bytes, detected_ext
+        return raw_bytes
+
+    return muse_network.download_with_retries(
+        dest_dir=dest_dir,
+        number=number,
+        prompt=prompt,
+        ext=ext,
+        kind="image",
+        fetch_fn=_fetch,
+        max_attempts=max_attempts,
+        existing_path=existing_path,
+        existing_sha256=existing_sha256,
+    )
+
+
+def generate_image_batch(
+    browser,
+    items,
+    agent_count,
+    aspect="16:9",
+    before_submit=None,
+    on_image_ready=None,
+    images=None,
+    timeout=900,
+    stop_event=None,
+    on_sent=None,
+) -> dict:
+    """Chạy 1 wave tạo nhiều ảnh đồng thời trên Đoạn chat phụ (side chat) theo chế độ Muse Network."""
+    from . import muse_network
+
+    normalized_items = [(int(idx), str(prompt or "")) for idx, prompt in (items or [])]
+    expected_indices = [idx for idx, _ in normalized_items]
+    if not normalized_items:
+        return {
+            "send_uncertain": False,
+            "chat_url": _safe_current_url(browser),
+            "matched": {},
+            "unmatched": [],
+            "missing": [],
+            "duplicate_indices": [],
+            "main_quota": False,
+            "quota_error": "",
+            "subagent_notes": [],
+        }
+
+    if stop_event is not None and stop_event.is_set():
+        raise MuseFailure("Đã dừng tạo ảnh theo yêu cầu.", unsent=True)
+
+    # 1. Side Chat ONLY — tuyệt đối không chiếm main chat (tái sử dụng nếu đã ở đoạn chat phụ trống).
+    already_in_side_chat = False
+    try:
+        cur_url = _safe_current_url(browser)
+        turn_count_fn = getattr(browser, "turn_count", None)
+        if "/thread/" in cur_url and callable(turn_count_fn):
+            turns = turn_count_fn()
+            if (
+                isinstance(turns, int)
+                and not isinstance(turns, bool)
+                and turns == 0
+                and browser.composer() is not None
+                and not browser.named("button", {"Dừng", "Stop"})
+            ):
+                already_in_side_chat = True
+    except Exception:
+        already_in_side_chat = False
+
+    if not already_in_side_chat:
+        opened = browser.open_side_chat()
+        if not opened:
+            raise MuseFailure("Không mở được đoạn chat phụ (side chat) để tạo ảnh.", unsent=True)
+
+    # 2. Kiểm tra guard / hạn mức / nút Dừng trước khi gửi.
+    browser.guard()
+    notice = browser.quota_notice()
+    if notice:
+        notice.unsent = True
+        raise notice
+    if browser.named("button", {"Dừng", "Stop"}):
+        browser.wait_previous()
+
+    # 3. Tìm ô nhập trong side chat.
+    box = browser.composer()
+    if not box:
+        raise MuseFailure(
+            "Phiên đăng nhập đã hết hạn hoặc ô nhập Muse thay đổi. Chưa gửi.",
+            state="attention",
+            unsent=True,
+        )
+
+    # 4. Dọn ảnh đính kèm cũ và tải ảnh tham chiếu (nếu có).
+    browser.clear_attachments()
+    if images:
+        browser.phase("Đang tải ảnh tham chiếu lên Muse")
+        browser.attach_images(images)
+        box = browser.wait(browser.composer, 10, "Ảnh đã chọn nhưng không tìm thấy lại ô nhập trên Muse.")
+
+    # 5. Tạo prompt Muse Network chuẩn cho wave ảnh.
+    request = muse_network.build_image_batch_prompt(normalized_items, agent_count, aspect)
+
+    # 6. Tạo dấu nhận dạng duy nhất và chụp snapshot ảnh hiện có trước khi gửi.
+    marker = prompt_marker(request)
+    before_srcs = {
+        img["src"]
+        for img in (result_images_labeled(browser, marker).get("images") or [])
+        if img.get("src")
+    }
+
+    # 7. Send-Uncertainty Guard: ghi nhận ngay trước khi gửi; lỗi sau submit_called KHÔNG tự gửi lại.
+    submit_called = False
+
+    def _before():
+        nonlocal submit_called
+        submit_called = True
+        if callable(before_submit):
+            before_submit()
+
+    try:
+        with browser.exclusive():
+            browser.type_and_send(box, request, request, marker, images, _before, True)
+    except MuseFailure as err:
+        if getattr(err, "unsent", False):
+            raise
+        if submit_called:
+            return {
+                "send_uncertain": True,
+                "error": str(err),
+                "chat_url": _safe_current_url(browser),
+                "matched": {},
+                "unmatched": [],
+                "missing": list(expected_indices),
+                "duplicate_indices": [],
+                "main_quota": False,
+                "quota_error": "",
+                "subagent_notes": [],
+            }
+        raise
+    except Exception as err:
+        if submit_called:
+            return {
+                "send_uncertain": True,
+                "error": str(err),
+                "chat_url": _safe_current_url(browser),
+                "matched": {},
+                "unmatched": [],
+                "missing": list(expected_indices),
+                "duplicate_indices": [],
+                "main_quota": False,
+                "quota_error": "",
+                "subagent_notes": [],
+            }
+        raise
+
+    chat_url = _safe_current_url(browser)
+    if callable(on_sent):
+        try:
+            on_sent(chat_url)
+        except Exception:
+            pass
+
+    browser.phase("Muse Network đang tạo ảnh hàng loạt")
+
+    # 8. Poll mỗi 3 giây và gọi on_image_ready ngay khi từng ảnh hoàn tất.
+    timeout = max(1, int(timeout or 900))
+    until = time.monotonic() + timeout
+    seen_url = None
+    dispatched = set()
+    subagent_notes = []
+    main_quota = False
+    quota_error = ""
+    parsed = {
+        "matched": {},
+        "unmatched": [],
+        "missing": list(expected_indices),
+        "duplicate_indices": [],
+    }
+    last_tail = None
+    tail_since = time.monotonic()
+    answered = 0
+    stable = 0
+    prev_signature = None
+
+    while time.monotonic() < until:
+        if stop_event is not None and stop_event.is_set():
+            break
+
+        cur_url = _safe_current_url(browser)
+        if cur_url:
+            chat_url = cur_url
+            if cur_url != seen_url:
+                seen_url = cur_url
+                try:
+                    browser.url_seen(cur_url)
+                except Exception:
+                    pass
+
+        state = result_images_labeled(browser, marker)
+        fresh = [
+            img for img in (state.get("images") or [])
+            if img.get("src") and img["src"] not in before_srcs
+        ]
+        tail = state.get("tail") or ""
+
+        quota_cls = muse_network.classify_network_quota_text(tail)
+        if quota_cls == "subagent_quota":
+            note = " ".join(tail.split())[:300]
+            if note and note not in subagent_notes:
+                if subagent_notes and note.startswith(subagent_notes[-1]):
+                    subagent_notes[-1] = note
+                else:
+                    subagent_notes.append(note)
+        elif quota_cls == "main_quota":
+            main_quota = True
+            quota_error = " ".join(tail.split())[:300] or "Tài khoản Muse chính hết hạn mức tạo ảnh."
+
+        notice = None
+        try:
+            notice = browser.quota_notice()
+        except Exception:
+            notice = None
+        if notice:
+            main_quota = True
+            quota_error = str(notice) or quota_error or "Tài khoản Muse chính hết hạn mức tạo ảnh."
+
+        done_fresh = [img for img in fresh if img.get("done")]
+        parsed = muse_network.parse_labeled_media_results(done_fresh, expected_indices, kind="image") or {
+            "matched": {},
+            "unmatched": [],
+            "missing": list(expected_indices),
+            "duplicate_indices": [],
+        }
+
+        for idx, entry in (parsed.get("matched") or {}).items():
+            if idx in dispatched:
+                continue
+            dispatched.add(idx)
+            if callable(on_image_ready):
+                try:
+                    on_image_ready(idx, entry, chat_url)
+                except Exception:
+                    pass
+
+        if main_quota:
+            break
+
+        working = bool(browser.named("button", {"Dừng", "Stop"}))
+        if not working:
+            if len(dispatched) >= len(expected_indices):
+                break
+            if fresh:
+                signature = tuple((img.get("src"), bool(img.get("done"))) for img in fresh)
+                stable = stable + 1 if signature == prev_signature else 0
+                prev_signature = signature
+                if all(img.get("done") for img in fresh) and stable >= 2:
+                    break
+                if stable >= 6:
+                    break
+            else:
+                stable = 0
+                prev_signature = None
+        else:
+            stable = 0
+            prev_signature = None
+
+        reply_tail = tail.split(IMAGE_REPLY_TAG)[-1]
+        if tail != last_tail or working:
+            last_tail, tail_since = tail, time.monotonic()
+        elif not fresh and not working and tail.strip():
+            stable_for = time.monotonic() - tail_since
+            problem = None
+            if quota_cls == "":
+                problem = reply_problem(reply_tail)
+                if not problem and _IMAGE_REFUSAL_RE.search(reply_tail):
+                    problem = ("Muse từ chối tạo ảnh cho yêu cầu này.",)
+            if problem and stable_for >= 10:
+                snippet = " ".join(reply_tail.split())[:300] or " ".join(tail.split())[:300]
+                problem_msg = (
+                    str(problem[0])[:300]
+                    if isinstance(problem, (tuple, list)) and problem
+                    else str(problem)[:300]
+                )
+                note = f"Muse trả lời bằng chữ, không tạo ảnh: {snippet}" if snippet else problem_msg
+                if not quota_error:
+                    quota_error = note
+                if note and note not in subagent_notes:
+                    subagent_notes.append(note)
+                break
+            if (
+                answered < 1
+                and stable_for >= 10
+                and needs_answer(reply_tail)
+                and send_reply(browser)
+            ):
+                answered += 1
+                browser.phase("Muse hỏi lại — tool đã trả lời: tạo ảnh ngay")
+                last_tail, tail_since = None, time.monotonic()
+            elif stable_for >= 90 and (answered >= 1 or not needs_answer(reply_tail)):
+                snippet = " ".join(reply_tail.split())[:300] or " ".join(tail.split())[:300]
+                if snippet:
+                    note = f"Muse trả lời bằng chữ, không tạo ảnh: {snippet}"
+                    if not quota_error:
+                        quota_error = note
+                    if note not in subagent_notes:
+                        subagent_notes.append(note)
+                break
+
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            break
+        sleep_s = min(3.0, remaining)
+        if stop_event is not None:
+            wait_fn = getattr(stop_event, "wait", None)
+            if callable(wait_fn):
+                if wait_fn(sleep_s):
+                    break
+            else:
+                time.sleep(sleep_s)
+                if stop_event.is_set():
+                    break
+        else:
+            time.sleep(sleep_s)
+
+    matched = parsed.get("matched") or {}
+    return {
+        "send_uncertain": False,
+        "chat_url": chat_url,
+        "matched": matched,
+        "unmatched": parsed.get("unmatched") or [],
+        "missing": parsed["missing"] if "missing" in parsed else [i for i in expected_indices if i not in matched],
+        "duplicate_indices": parsed.get("duplicate_indices", []),
+        "main_quota": main_quota,
+        "quota_error": quota_error,
+        "subagent_notes": subagent_notes,
+    }
+
+
 MuseBrowser.generate_image = generate_image
 MuseBrowser.fetch_existing_image = fetch_existing_image
+MuseBrowser.generate_image_batch = generate_image_batch

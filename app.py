@@ -559,6 +559,10 @@ class AppServer(ThreadingHTTPServer):
         self.sounds = SoundLibrary(store, Path(store.path).parent / "production" / "sounds")
         from runner.veo_batch import VeoBatch
         self.veo = VeoBatch(store, engine, self.license, self.data_dir, self.key_vault)
+        from runner.batch_image_engine import BatchImageEngine
+        from runner.muse_video_network import MuseVideoNetworkRunner
+        self.batch_images = BatchImageEngine(store, engine, self.data_dir)
+        self.muse_video_network = MuseVideoNetworkRunner(store, engine, self.data_dir)
         from runner.mcp_server import HanaMediaMCPTools
         from runner.semantic_memory import SemanticMemoryStore
         self._event_cond = threading.Condition()
@@ -644,6 +648,14 @@ class AppServer(ThreadingHTTPServer):
     def jobs_running(self):
         if hasattr(self, "veo") and self.veo.running:
             return True
+        for attr in ("batch_images", "muse_video_network"):
+            svc = getattr(self, attr, None)
+            if svc is not None:
+                try:
+                    if (svc.snapshot() or {}).get("running"):
+                        return True
+                except Exception:
+                    pass
         voice = getattr(self, "voice", None)
         if voice is not None and (getattr(voice, "active", None) or getattr(voice, "current", None)):
             return True
@@ -657,6 +669,8 @@ class AppServer(ThreadingHTTPServer):
         watchdog.daemon = True
         watchdog.start()
         for close in (self.engine.close_browsers, self.gemini_web.close, self.chatgpt_web.close,
+                      getattr(getattr(self, "batch_images", None), "shutdown", None),
+                      getattr(getattr(self, "muse_video_network", None), "shutdown", None),
                       getattr(getattr(self, "veo", None), "pause", None),
                       getattr(getattr(self, "voice", None), "stop_worker", None)):
             if callable(close):
@@ -1022,6 +1036,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             data = self.server.store.snapshot()
             data["engine"] = self.server.engine.snapshot()
+            data["muse_network"] = self.server.muse_video_network.snapshot()
+            bi_snap = self.server.batch_images.snapshot()
+            bi_stats = bi_snap.get("stats") or {}
+            bi_compact = {
+                "running": bool(bi_snap.get("running")),
+                "active_wave": list(bi_snap.get("active_wave") or []),
+                "stats": bi_stats,
+                "counts": bi_stats,
+                "last_error": str(bi_snap.get("last_error") or ""),
+            }
+            data["batch_images_summary"] = bi_compact
+            data["batch_images"] = bi_compact
             data["startup_limit_check"] = self.server.store.setting("startup_limit_check", True) is not False
             data.update(self.muse_api_hint(data))
             data["ref_notices"] = [n for n in self.server.notices if n["kind"] == "reference_project" and not n["seen"]][-5:]
@@ -1304,6 +1330,23 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 source = self.server.veo.output / (item_id + ".mp4")
             return self.send_poster(source)
+        if path in ("/api/batch-images/state", "/api/batch-images"):
+            try:
+                store = self.server.store
+                snap = self.server.batch_images.snapshot()
+                return self.reply({
+                    "ok": True,
+                    **(snap if isinstance(snap, dict) else {}),
+                    "settings": self._batch_image_settings_view(store.batch_images.settings()),
+                    "jobs": store.batch_images.list_jobs(),
+                    "stats": store.batch_images.stats(),
+                    "accounts": store.snapshot()["accounts"],
+                })
+            except (ValueError, OSError, RuntimeError) as error:
+                return self.reply({"error": str(error)}, 400)
+        batch_image_file = re.fullmatch(r"/api/batch-images/file/([a-f0-9]{8,64})", path)
+        if batch_image_file:
+            return self.batch_image_file_get(batch_image_file.group(1))
         if re.fullmatch(r"/api/(video|media)/[a-f0-9]{32}", path):
             job_id = path.rsplit("/", 1)[1]
             with self.server.store.connect() as db:
@@ -1767,6 +1810,173 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": f"Không có thao tác image-studio: {action}"}, 404)
         except (ValueError, OSError, RuntimeError) as error:
             return self.reply({"error": str(error)[:800]}, 400)
+
+    @staticmethod
+    def _batch_image_settings_view(settings):
+        """Bổ sung bí danh output_folder ↔ save_dir để UI Qt và API dùng nhất quán."""
+        data = dict(settings) if isinstance(settings, dict) else {}
+        if data.get("save_dir") and not data.get("output_folder"):
+            data["output_folder"] = data["save_dir"]
+        elif data.get("output_folder") and not data.get("save_dir"):
+            data["save_dir"] = data["output_folder"]
+        return data
+
+    def batch_image_file_get(self, job_id):
+        """GET /api/batch-images/file/<job_id>: trả file ảnh hợp lệ trong thư mục output/Anh."""
+        bi_store = self.server.store.batch_images
+        job = bi_store.get_job(job_id) if hasattr(bi_store, "get_job") else next(
+            (item for item in bi_store.list_jobs() if item.get("id") == job_id), None
+        )
+        if not job:
+            return self.reply({"error": "Không tìm thấy tác vụ ảnh."}, 404)
+        raw_path = str(job.get("file_path") or "").strip()
+        if not raw_path:
+            return self.reply({"error": "Ảnh chưa được tải về máy."}, 404)
+        try:
+            file = Path(raw_path).resolve(strict=True)
+        except OSError:
+            return self.reply({"error": "File ảnh không còn trong thư mục đã lưu."}, 404)
+        if not file.is_file():
+            return self.reply({"error": "File ảnh không còn trong thư mục đã lưu."}, 404)
+        settings = bi_store.settings() if hasattr(bi_store, "settings") else {}
+        candidate_bases = (
+            job.get("save_dir"),
+            (settings or {}).get("save_dir"),
+            self.server.store.setting("output_folder"),
+            self.server.data_dir / "output",
+        )
+        allowed_roots = []
+        for raw_base in candidate_bases:
+            base_str = str(raw_base or "").strip()
+            if not base_str:
+                continue
+            base_path = Path(base_str)
+            anh_path = base_path if base_path.name.lower() == "anh" else (base_path / "Anh")
+            try:
+                allowed_roots.append(anh_path.resolve())
+            except OSError:
+                continue
+        if not any(file.is_relative_to(root) for root in allowed_roots):
+            return self.reply({"error": "Đường dẫn ảnh không nằm trong thư mục Anh hợp lệ."}, 403)
+        content_types = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+        }
+        content_type = content_types.get(file.suffix.lower())
+        if not content_type:
+            return self.reply({"error": "Định dạng file ảnh không được hỗ trợ."}, 415)
+        download = parse_qs(urlsplit(self.path).query).get("download") == ["1"]
+        return self.send_file(
+            file,
+            content_type,
+            "attachment" if download else "inline",
+            file.name,
+            cache_control="private, max-age=60",
+        )
+
+    def batch_images_action(self, action, body):
+        """POST /api/batch-images/<action>: quản lý hàng đợi & bộ chạy Tạo ảnh hàng loạt."""
+        store = self.server.store
+        batch_images = self.server.batch_images
+        body = body if isinstance(body, dict) else {}
+        try:
+            if action == "settings":
+                payload = dict(body)
+                if "save_dir" not in payload and "output_folder" in payload:
+                    payload["save_dir"] = payload["output_folder"]
+                saved = store.batch_images.save_settings(payload)
+                return self.reply({"ok": True, "settings": self._batch_image_settings_view(saved)})
+            if action == "enqueue":
+                account_id = str(body.get("account_id") or "")
+                save_dir = body.get("save_dir") if body.get("save_dir") is not None else body.get("output_folder")
+                ref_images = body.get("ref_images")
+                if ref_images is None:
+                    ref_images = body.get("ref_tokens") if body.get("ref_tokens") is not None else body.get("reference_images")
+                jobs = store.batch_images.enqueue(
+                    body.get("prompts") or [],
+                    account_id=account_id,
+                    agent_count=body.get("agent_count"),
+                    aspect=body.get("aspect"),
+                    save_dir=save_dir,
+                    ref_images=ref_images,
+                )
+                if body.get("start_now") is True:
+                    batch_images.start(
+                        account_id=account_id,
+                        agent_count=body.get("agent_count"),
+                    )
+                return self.reply({"ok": True, "added": len(jobs), "jobs": jobs})
+            if action == "start":
+                res = batch_images.start(
+                    account_id=str(body.get("account_id") or ""),
+                    agent_count=body.get("agent_count"),
+                )
+                return self.reply({"ok": True, **(res if isinstance(res, dict) else {})})
+            if action == "stop":
+                res = batch_images.stop()
+                return self.reply({"ok": True, **(res if isinstance(res, dict) else {})})
+            if action == "retry-failed":
+                res = store.batch_images.retry_failed()
+                for jid in res.get("redownload_ids") or []:
+                    batch_images.redownload_one(jid)
+                if (res.get("requeued_prompts") or 0) > 0 and body.get("start_now", True):
+                    batch_images.start()
+                return self.reply({"ok": True, **res})
+            if action == "redownload":
+                res = batch_images.redownload_one(str(body.get("id") or ""))
+                return self.reply({"ok": True, **(res if isinstance(res, dict) else {})})
+            if action == "regenerate":
+                job = store.batch_images.regenerate_job(
+                    str(body.get("id") or ""),
+                    confirmed=bool(body.get("confirmed")),
+                )
+                if body.get("start_now", True):
+                    batch_images.start()
+                return self.reply({"ok": True, "job": job})
+            if action == "delete":
+                deleted = store.batch_images.delete_jobs(body.get("ids") or [])
+                return self.reply({"ok": True, "deleted": deleted})
+            if action == "open-folder":
+                folder = str(batch_images.open_image_folder())
+                opened = open_folder(folder)
+                return self.reply({"ok": True, "path": folder, "opened": opened})
+            if action == "pick-folder":
+                chosen = self.server.pick_directory("--pick-folder", [])
+                if not chosen:
+                    return self.reply({
+                        "ok": True,
+                        "path": "",
+                        "settings": self._batch_image_settings_view(store.batch_images.settings()),
+                    })
+                target = Path(chosen).resolve(strict=True)
+                if not target.is_dir():
+                    raise ValueError("Thư mục không hợp lệ.")
+                probe = target / (".huy-check-" + secrets.token_hex(8))
+                try:
+                    probe.write_text("", encoding="utf-8")
+                except OSError:
+                    raise ValueError("Không có quyền ghi vào thư mục đã chọn.") from None
+                finally:
+                    probe.unlink(missing_ok=True)
+                chosen_str = str(target)
+                saved = store.batch_images.save_settings({"save_dir": chosen_str})
+                return self.reply({
+                    "ok": True,
+                    "path": chosen_str,
+                    "settings": self._batch_image_settings_view(saved),
+                })
+            return self.reply({"error": "Không tìm thấy thao tác tạo ảnh hàng loạt."}, 404)
+        except NeedsConfirm as error:
+            return self.reply({"error": str(error), "needs_confirm": True}, 409)
+        except PermissionError as error:
+            return self.reply({"error": str(error)}, 403)
+        except subprocess.TimeoutExpired:
+            return self.reply({"error": "Hết thời gian chọn thư mục. Bấm Chọn thư mục để thử lại."}, 400)
+        except (ValueError, KeyError, TypeError, FileNotFoundError, RuntimeError, OSError) as error:
+            msg = str(error) if not isinstance(error, (KeyError, TypeError)) else "Thiếu trường hoặc sai kiểu dữ liệu."
+            return self.reply({"error": msg}, 400)
 
     def automation_action(self, action, body):
         """POST /api/automation/<action>: Hybrid Automation Engine V2.0 API."""
@@ -2726,6 +2936,38 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/jobs/delete":
                 store.delete_jobs(body["ids"])
                 engine.changed.set()
+            elif path == "/api/jobs/network-run":
+                try:
+                    res = self.server.muse_video_network.start_batch(
+                        agent_count=body.get("agent_count"),
+                        job_ids=body.get("job_ids"),
+                        duration=body.get("duration"),
+                        aspect=body.get("aspect"),
+                        headless=bool(body.get("headless", False)),
+                        automatic=body.get("automatic", True) is not False,
+                    )
+                except (RuntimeError, FileNotFoundError, OSError) as error:
+                    return self.reply({"error": str(error)}, 400)
+                return self.reply({"ok": True, **(res if isinstance(res, dict) else {})})
+            elif path == "/api/jobs/network-stop":
+                try:
+                    res = self.server.muse_video_network.stop()
+                except (RuntimeError, OSError) as error:
+                    return self.reply({"error": str(error)}, 400)
+                return self.reply({"ok": True, **(res if isinstance(res, dict) else {})})
+            elif path == "/api/jobs/redownload":
+                try:
+                    res = self.server.muse_video_network.redownload_job(str(body.get("id") or ""))
+                except (RuntimeError, FileNotFoundError, OSError) as error:
+                    return self.reply({"error": str(error)}, 400)
+                return self.reply({"ok": True, **(res if isinstance(res, dict) else {})})
+            elif path == "/api/jobs/open-video-folder":
+                try:
+                    folder = str(self.server.muse_video_network.open_video_folder())
+                    opened = open_folder(folder)
+                except (RuntimeError, FileNotFoundError, OSError) as error:
+                    return self.reply({"error": str(error)}, 400)
+                return self.reply({"ok": True, "path": folder, "opened": opened})
             elif path == "/api/logs/open-folder":
                 folder = self.server.data_dir / "logs"
                 folder.mkdir(parents=True, exist_ok=True)
@@ -2777,6 +3019,9 @@ class Handler(BaseHTTPRequestHandler):
                             username = old_record.get("username", "")
                             password = old_record.get("password", "")
                     apply_shared(store, self.server.key_vault, proxy, username, password)
+            elif path == "/api/settings/muse-network":
+                saved = store.save_network_settings(body)
+                return self.reply({"ok": True, "settings": saved})
             elif path.startswith("/api/proxies/"):
                 from runner.proxy_profiles import ProxyError
                 profiles, action = self.server.proxy_profiles, path[len("/api/proxies/"):]
@@ -3095,6 +3340,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.can("reference_studio"):
                     return self.reply({"error": self.REFERENCE_DENIED}, 403)
                 return self.reference_action(path[len("/api/references/"):], body)
+            elif path.startswith("/api/batch-images/"):
+                return self.batch_images_action(path[len("/api/batch-images/"):], body)
             elif path.startswith("/api/image-studio/"):
                 return self.image_studio_action(path[len("/api/image-studio/"):], body)
             elif path.startswith("/api/automation/"):
@@ -3172,6 +3419,14 @@ def start_runner(port=8765):
             write_runtime_bridge(DATA, server.origin, server.secret)
         except Exception:
             pass
+        try:
+            server.batch_images.resume_missing_downloads(background=True)
+        except Exception:
+            _LOG.exception("Không thể tiếp tục tải ảnh còn thiếu khi khởi động.")
+        try:
+            server.muse_video_network.resume_missing_downloads(background=True)
+        except Exception:
+            _LOG.exception("Không thể tiếp tục tải video còn thiếu khi khởi động.")
     except Exception:
         instance.close()
         raise
@@ -3197,7 +3452,14 @@ def stop_runner(server, engine, instance, wait=None):
     except KeyboardInterrupt:
         pass
     finally:
-        for svc_name, method in (("automation", "shutdown"), ("veo", "stop"), ("autorun", "stop"), ("voice", "stop")):
+        for svc_name, method in (
+            ("batch_images", "shutdown"),
+            ("muse_video_network", "shutdown"),
+            ("automation", "shutdown"),
+            ("veo", "stop"),
+            ("autorun", "stop"),
+            ("voice", "stop"),
+        ):
             svc = getattr(server, svc_name, None)
             fn = getattr(svc, method, None) if svc is not None else None
             if callable(fn):

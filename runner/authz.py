@@ -13,6 +13,9 @@ EXACT_PERMISSIONS = {
     "/api/jobs/apply-settings": "create_jobs",
     "/api/jobs/rerun": "create_jobs",
     "/api/jobs/delete": "create_jobs",
+    "/api/jobs/network-run": "create_jobs",
+    "/api/jobs/network-stop": "create_jobs",
+    "/api/jobs/redownload": "create_jobs",
     "/api/retry": "create_jobs",
     "/api/jobs/fetch": "create_jobs",
     "/api/login": "create_jobs",
@@ -41,8 +44,9 @@ EXACT_PERMISSIONS = {
     "/api/claude/login": "engine_login",
     "/api/claude/unqueue": "create_jobs",
     "/api/claude/characters": "create_jobs",
-    # Cài đặt proxy Muse & kiểm duyệt video (Samwise Sweep SWEEP-05)
+    # Cài đặt proxy Muse, Muse Network & kiểm duyệt video (Samwise Sweep SWEEP-05)
     "/api/settings/muse-proxy": "create_jobs",
+    "/api/settings/muse-network": "create_jobs",
     "/api/video-review/settings": "create_jobs",
 }
 
@@ -99,6 +103,8 @@ def required_permission(method, path):
     if method == "POST" and path.startswith("/api/image-studio/"):
         return "reference_studio"
     if method == "POST" and path.startswith("/api/automation/"):
+        return "create_jobs"
+    if method == "POST" and path.startswith("/api/batch-images/") and path != "/api/batch-images/open-folder":
         return "create_jobs"
     if method == "POST" and path in ("/api/workflows/run", "/api/workflows/outline-run", "/api/workflows/sync"):
         return "create_jobs"
