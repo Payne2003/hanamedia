@@ -113,9 +113,15 @@ def _account_usable(account: dict) -> bool:
     if not isinstance(account, dict) or not account.get("enabled"):
         return False
     state = str(account.get("state") or "ready").strip().lower()
-    if state == "limited":
-        return False
-    return state in ("new", "ready", "busy")
+    return state in ("new", "ready", "busy", "limited")
+
+
+def _account_priority(account: dict) -> int:
+    state = str(account.get("state") or "ready").strip().lower()
+    health = str(account.get("health") or "").strip().upper()
+    if state == "limited" or health == "QUOTA_LIMITED":
+        return 1
+    return 0
 
 
 def _extract_result_fields(res, default_attempts: int = 1) -> tuple[bool, str, str, int, str]:
@@ -175,18 +181,25 @@ class BatchImageEngine:
     # ── Chọn tài khoản & mượn tab Đoạn chat phụ ──────────────────────────────
 
     def _eligible_accounts(self, exclude_ids: set[str] | None = None) -> list[dict]:
-        blocked = exclude_ids or set()
+        blocked = {
+            str(item or "").strip().lower()
+            for item in (exclude_ids or ())
+            if str(item or "").strip()
+        }
         try:
             snap = self.store.snapshot() or {}
         except Exception as exc:
             _LOG.warning("BatchImageEngine cannot read store snapshot: %s", exc)
             return []
         accounts = snap.get("accounts") or []
-        return [
+        eligible = [
             acc
             for acc in accounts
-            if _account_usable(acc) and str(acc.get("id") or "") not in blocked
+            if _account_usable(acc)
+            and str(acc.get("id") or "").strip().lower() not in blocked
         ]
+        eligible.sort(key=_account_priority)
+        return eligible
 
     def _pick_account(
         self,
@@ -194,7 +207,7 @@ class BatchImageEngine:
         *,
         exclude_ids: set[str] | None = None,
     ) -> dict | None:
-        """Chọn `preferred_id` nếu đang bật & không `limited`, ngược lại chọn tài khoản bật đầu tiên."""
+        """Chọn `preferred_id` nếu đang bật & khả dụng (gồm cả `limited`), ngược lại ưu tiên `ready`/`new`/`busy` trước `limited`."""
         candidates = self._eligible_accounts(exclude_ids=exclude_ids)
         if not candidates:
             return None

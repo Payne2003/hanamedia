@@ -1684,6 +1684,58 @@ class Store:
             self.plan_waiting(fresh)
         return fresh
 
+    def clear_limited(self, account_ids=None) -> int:
+        """Mở khóa ngay các tài khoản đang bị khóa hạn mức (`state='limited'` hoặc `health='QUOTA_LIMITED'`).
+        Truyền `account_ids=None` để mở khóa tất cả, hoặc danh sách ID cụ thể. Trả về số tài khoản đã mở."""
+        if account_ids is not None:
+            ids = [str(account_ids)] if isinstance(account_ids, str) else [str(aid) for aid in account_ids if aid]
+            if not ids:
+                return 0
+        else:
+            ids = None
+        unlocked: list[str] = []
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if ids is None:
+                unlocked = [row[0] for row in db.execute(
+                    "SELECT id FROM accounts WHERE state='limited' OR health='QUOTA_LIMITED' OR limited_until>0"
+                )]
+                if unlocked:
+                    db.execute("""UPDATE accounts
+                                  SET state=CASE WHEN state='limited' THEN 'ready' ELSE state END,
+                                      detail=CASE WHEN state='limited' THEN '' ELSE detail END,
+                                      limited_until=0,
+                                      health=CASE WHEN health='QUOTA_LIMITED' THEN 'LIVE' ELSE health END,
+                                      last_error=CASE WHEN health='QUOTA_LIMITED' THEN '' ELSE last_error END
+                                  WHERE state='limited' OR health='QUOTA_LIMITED' OR limited_until>0""")
+            else:
+                for aid in dict.fromkeys(ids):
+                    row = db.execute(
+                        "SELECT id FROM accounts WHERE id=? AND (state='limited' OR health='QUOTA_LIMITED' OR limited_until>0)",
+                        (aid,),
+                    ).fetchone()
+                    if not row:
+                        continue
+                    db.execute("""UPDATE accounts
+                                  SET state=CASE WHEN state='limited' THEN 'ready' ELSE state END,
+                                      detail=CASE WHEN state='limited' THEN '' ELSE detail END,
+                                      limited_until=0,
+                                      health=CASE WHEN health='QUOTA_LIMITED' THEN 'LIVE' ELSE health END,
+                                      last_error=CASE WHEN health='QUOTA_LIMITED' THEN '' ELSE last_error END
+                                  WHERE id=?""", (aid,))
+                    unlocked.append(aid)
+        if unlocked:
+            self.plan_waiting(unlocked)
+        return len(unlocked)
+
+    def clear_all_limits_once(self, sentinel_key: str = "muse_network_clear_limits_v1") -> int:
+        """Chạy đúng 1 lần theo khóa `sentinel_key`: mở khóa toàn bộ tài khoản từng bị gắn nhầm hạn mức."""
+        if self.setting(sentinel_key, False):
+            return 0
+        count = self.clear_limited()
+        self.save_setting(sentinel_key, True)
+        return count
+
     def requeue_failed(self, job_id, note, refund=True, limit=None):
         """Muse không tạo được video (lỗi, hết hạn mức, quá lâu không trả video): đưa tác vụ về hàng đợi để chạy lại, có thể
         bằng tài khoản khác. Tối đa FAILED_RETRIES lần. Trả về True nếu đã đưa lại."""

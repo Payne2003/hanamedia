@@ -443,6 +443,43 @@ def parse_labeled_media_results(
 # 5. Quota Classifier
 # ---------------------------------------------------------------------------
 
+_NON_QUOTA_RULE_OR_NEGATION_RE = re.compile(
+    r"(?:"
+    # Conditional/hypothetical rule echo: "Đệ nào hết lượt/không làm được mình sẽ chuyển..."
+    r"(?<!không còn )(?<!khong con )(?<![A-Za-zÀ-ỹ])(?:đệ|de)\s+(?:nào|nao)\b[^.,!?;\n]{0,40}?"
+    r"(?:(?:hết|het)\s*(?:lượt|luot|hạn mức|han muc|credit|tín dụng|tin dung)"
+    r"|không làm được|khong lam duoc|giới hạn|gioi han|limit|quota)"
+    # Prompt rule echo: "Đệ hết lượt thì chuyển cho đệ khác..."
+    r"|(?<![A-Za-zÀ-ỹ])(?:đệ|de)\s*(?:(?:số|so)\s*)?\d*\s*(?:(?:mà|ma)\s+)?"
+    r"(?:hết|het)\s*(?:lượt|luot|hạn mức|han muc|credit|tín dụng|tin dung)"
+    r"(?:\s*(?:/|hoặc|hoac|hay)\s*(?:không làm được|khong lam duoc|lỗi|loi|bị giới hạn|bi gioi han))?"
+    r"\s*(?:thì|thi)\s*(?:(?:mình|minh|em|tôi|toi)\s+)?(?:(?:sẽ|se)\s+)?(?:(?:tự|tu)\s+)?"
+    r"(?:chuyển|chuyen|giao|đổi|doi)"
+    # Negated Vietnamese statement: "Đệ 1 chưa báo hết lượt...", "không bị giới hạn..."
+    r"|(?<![A-Za-zÀ-ỹ])(?:chưa|chua|không|khong)\s+"
+    r"(?:(?:báo|bao|bị|bi|thấy|thay|gặp|gap|có|co)(?:\s+(?:lỗi|loi))?\s+){0,2}"
+    r"(?:(?:hết|het)\s*(?:lượt|luot|hạn mức|han muc|credit|tín dụng|tin dung)"
+    r"|(?:đạt|dat)\s*(?:(?:tới|toi)\s*)?(?:giới hạn|gioi han)"
+    r"|(?:(?:bị|bi)\s*)?(?:giới hạn|gioi han)"
+    r"|(?:vượt|vuot)\s*(?:(?:quá|qua)\s*)?(?:giới hạn|gioi han)"
+    r"|(?:limits?|limited|quotas?)\b)"
+    # Conditional Vietnamese clause: "Nếu/Khi [có] [đệ/ai/cái nào/tài khoản] ... hết lượt/giới hạn"
+    r"|(?<![A-Za-zÀ-ỹ])(?:nếu|neu|(?<!trong )(?<!sau )khi(?!\s+(?:đó|do)\b))\s+(?:(?:có|co)\s+)?"
+    r"(?:(?:đệ|de|ai|cái nào|cai nao|tài khoản|tai khoan)\b)?[^.,!?;:\n]{0,40}?"
+    r"(?:(?:hết|het)\s*(?:lượt|luot|hạn mức|han muc|credit|tín dụng|tin dung)"
+    r"|(?:giới hạn|gioi han|limit|quota)(?!\s*(?:(?:sẽ|se)\s*)?(?:(?:được|duoc)\s*)?(?:đặt lại|dat lai|làm mới|lam moi|reset)))"
+    # Negated English statement: "hasn't reached limit", "not hit quota", "never exhausted credits"
+    r"|(?<![A-Za-z])(?:hasn['’]t|has not|haven['’]t|have not|didn['’]t|did not|not|never)\s+"
+    r"(?:yet\s+)?(?:reached|hit|reported|exhausted)\b[^.,!?;\n]{0,30}?(?:limit|quota|credits?)"
+    r")",
+    re.IGNORECASE,
+)
+
+_SUBAGENT_MENTION_EN_RE = re.compile(
+    r"(?<![A-Za-zÀ-ỹ])(?:sub[\s-]?agents?|workers?)(?![A-Za-zÀ-ỹ])",
+    re.IGNORECASE,
+)
+
 _MAIN_QUOTA_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"tài khoản chính[^.!?\n]*(?:hết lượt|hết hạn mức|hết credit|hết tín dụng|đã dùng hết|giới hạn|limit|quota)",
@@ -530,20 +567,53 @@ def _split_quota_segments(normalized: str) -> list[str]:
     return segments
 
 
+def _mentions_subagent(segment: str, folded: str) -> bool:
+    """Return True when a segment refers to a sub-agent (`đệ`, `sub-agent`, or `worker`)."""
+    return bool(
+        (folded and _SUBAGENT_DE_RE.search(folded))
+        or _SUBAGENT_MENTION_EN_RE.search(segment)
+    )
+
+
 def _classify_quota_segment(segment: str, muse_quota: re.Pattern[str] | None) -> str:
     """Classify a single reply segment as 'main_quota', 'subagent_quota', or ''."""
+    normalized_seg = re.sub(
+        r"[ \t\f\v]+",
+        " ",
+        unicodedata.normalize("NFC", str(segment or "")),
+    ).strip()
+    if not normalized_seg:
+        return ""
+
+    folded = _fold_vietnamese_subagent(normalized_seg)
+
+    # 1. Conditional/hypothetical rule echoes & negated quota statements are NEVER quota errors.
+    if _NON_QUOTA_RULE_OR_NEGATION_RE.search(normalized_seg) or (
+        folded and _NON_QUOTA_RULE_OR_NEGATION_RE.search(folded)
+    ):
+        return ""
+
+    # 2. Explicit main-account or all-subagents exhausted notices.
     for pattern in _MAIN_QUOTA_PATTERNS:
-        if pattern.search(segment):
+        if pattern.search(normalized_seg):
             return "main_quota"
 
+    # 3. Sub-agent quota notices + hard safety guard so sub-agent-scoped segments
+    #    NEVER fall through to standalone `muse_quota` / `'main_quota'`.
     for pattern in _SUBAGENT_QUOTA_PATTERNS:
-        if pattern.search(segment):
+        if pattern.search(normalized_seg):
             return "subagent_quota"
 
-    if muse_quota is not None and muse_quota.search(segment):
-        return "main_quota"
+    has_quota_signal = bool(
+        (muse_quota is not None and muse_quota.search(normalized_seg))
+        or _GENERAL_QUOTA_FALLBACK_RE.search(normalized_seg)
+    )
 
-    if _GENERAL_QUOTA_FALLBACK_RE.search(segment):
+    if _mentions_subagent(normalized_seg, folded):
+        return "subagent_quota" if has_quota_signal else ""
+
+    # 4. Standalone (non-subagent-scoped) quota message -> main account quota.
+    if has_quota_signal:
         return "main_quota"
 
     return ""

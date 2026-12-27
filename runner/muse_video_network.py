@@ -1541,30 +1541,19 @@ class MuseVideoNetworkRunner:
                     "failover_ids": [],
                 }
 
-            # 2. Kiểm tra trước khi gửi (guard / quota_notice / composer)
+            # 2. Kiểm tra trước khi gửi (chỉ chặn captcha/xác minh & ô nhập; KHÔNG kiểm tra hạn mức/credit để N đệ vẫn chạy)
             try:
                 if hasattr(browser, "guard"):
-                    browser.guard()
-                pre_notice = self._safe_quota_notice(browser)
-                if pre_notice is not None:
-                    q_until = float(getattr(pre_notice, "until", 0.0) or 0.0)
-                    q_msg = str(pre_notice)
-                    self.store.mark_limited(account["id"], q_until, q_msg)
-                    failover_ids = self._failover_unfinished(
-                        wave, resolved_job_ids, account, q_msg, rejected_before_gen=True
-                    )
-                    with self._lock:
-                        self._main_quota_failovers += 1
-                        self._last_note = q_msg
-                        self._updated_at = time.time()
-                    return {
-                        "status": "main_quota",
-                        "account_id": account["id"],
-                        "done": done_ids,
-                        "download_failed": download_failed_ids,
-                        "needs_review": needs_review_ids,
-                        "failover_ids": failover_ids,
-                    }
+                    try:
+                        browser.guard()
+                    except MuseFailure as guard_err:
+                        if guard_err.state == "attention":
+                            raise
+                        _LOG.info(
+                            "Muse Network bỏ qua cảnh báo hạn mức/credit trước khi gửi (%s): %s",
+                            account.get("email") or account["id"],
+                            guard_err,
+                        )
                 if hasattr(browser, "named") and browser.named("button", {"Dừng", "Stop"}):
                     if hasattr(browser, "wait_previous"):
                         browser.wait_previous()
@@ -1581,21 +1570,6 @@ class MuseVideoNetworkRunner:
                 if drv is not None and hasattr(drv, "mark_page_media_baseline"):
                     drv.mark_page_media_baseline()
             except MuseFailure as err:
-                if err.kind == "quota" or err.state == "limited":
-                    self.store.mark_limited(account["id"], float(getattr(err, "until", 0.0) or 0.0), str(err))
-                    failover_ids = self._failover_unfinished(
-                        wave, resolved_job_ids, account, str(err), rejected_before_gen=True
-                    )
-                    with self._lock:
-                        self._main_quota_failovers += 1
-                    return {
-                        "status": "main_quota",
-                        "account_id": account["id"],
-                        "done": [],
-                        "download_failed": [],
-                        "needs_review": [],
-                        "failover_ids": failover_ids,
-                    }
                 self._revert_wave_unsent(wave, str(err))
                 return {
                     "status": "unsent",
@@ -1641,8 +1615,6 @@ class MuseVideoNetworkRunner:
             except MuseFailure as err:
                 if getattr(err, "unsent", False):
                     self._revert_wave_unsent(wave, str(err))
-                    if err.kind == "quota" or err.state == "limited":
-                        self.store.mark_limited(account["id"], float(getattr(err, "until", 0.0) or 0.0), str(err))
                     return {
                         "status": "unsent",
                         "account_id": account["id"],
@@ -1750,7 +1722,6 @@ class MuseVideoNetworkRunner:
                 videos = [v for v in (polled.get("videos") or []) if isinstance(v, dict)]
                 tail = str(polled.get("tail") or "")
                 working = bool(polled.get("working", False))
-                quota_banner_text = str(polled.get("quotaText") or "")
                 async_active = self._is_async_network_in_progress(tail)
                 handoff_wait = self._mentions_handoff_confirmation(tail)
                 approval_wait = self._mentions_main_chat_approval(tail)
@@ -1853,27 +1824,17 @@ class MuseVideoNetworkRunner:
                     reply_finished = True
                     break
 
-                # 4b. Kiểm tra hạn mức: phân biệt rạch ròi `subagent_quota` vs `main_quota`!
+                # 4b. Kiểm tra hạn mức CHỈ từ nội dung phản hồi thực tế (`tail`) của Muse:
+                # phân biệt rạch ròi `subagent_quota` vs `main_quota`; KHÔNG dùng banner/quota_notice của trình duyệt!
                 tail_quota = _normalize_quota_kind(muse_network.classify_network_quota_text(tail))
-                banner_quota = (
-                    _normalize_quota_kind(muse_network.classify_network_quota_text(quota_banner_text))
-                    if quota_banner_text
-                    else ""
-                )
-                browser_notice = self._safe_quota_notice(browser)
 
-                if browser_notice is not None or tail_quota == "main_quota" or banner_quota == "main_quota":
-                    if browser_notice is not None:
-                        q_until = float(getattr(browser_notice, "until", 0.0) or 0.0)
-                        q_msg = str(browser_notice)
-                    else:
-                        q_source = tail if tail_quota == "main_quota" else quota_banner_text
-                        q_until = float(quota_reset(q_source) or 0.0)
-                        when = time.strftime("%d/%m", time.localtime(q_until)) if q_until else ""
-                        q_msg = (
-                            f"Tài khoản Muse chính hết hạn mức tạo video{f' (đặt lại {when})' if when else ''}. "
-                            "Chuyển các cảnh chưa xong sang tài khoản khác."
-                        )
+                if tail_quota == "main_quota":
+                    q_until = float(quota_reset(tail) or 0.0)
+                    when = time.strftime("%d/%m", time.localtime(q_until)) if q_until else ""
+                    q_msg = (
+                        f"Tài khoản Muse chính hết hạn mức tạo video{f' (đặt lại {when})' if when else ''}. "
+                        "Chuyển các cảnh chưa xong sang tài khoản khác."
+                    )
                     self.store.mark_limited(account["id"], q_until, q_msg)
                     failover_ids = self._failover_unfinished(
                         wave,
@@ -2789,7 +2750,7 @@ class MuseVideoNetworkRunner:
         return missing
 
     def _pick_account(self, wave: list[dict[str, Any]]) -> dict[str, Any] | None:
-        """Chọn tài khoản Muse hợp lệ (bỏ qua `limited` / `video_blocked` / `disabled` và `failed_accounts` của wave)."""
+        """Chọn tài khoản Muse hợp lệ (ưu tiên tài khoản chưa `limited`; nếu hết thì vẫn cho chạy tài khoản `limited` đang bật)."""
         release_fn = getattr(self.store, "release_limits", None)
         if callable(release_fn):
             try:
@@ -2802,8 +2763,8 @@ class MuseVideoNetworkRunner:
             failed_ids |= _parse_failed_accounts(job.get("failed_accounts"))
 
         accounts = self._list_accounts()
-        now = time.time()
-        eligible: list[dict[str, Any]] = []
+        preferred: list[dict[str, Any]] = []
+        limited_fallback: list[dict[str, Any]] = []
         for acc in accounts:
             acc_id = str(acc.get("id") or "").strip()
             if not acc_id or acc_id in failed_ids:
@@ -2813,28 +2774,30 @@ class MuseVideoNetworkRunner:
             if bool(acc.get("video_blocked", 0)):
                 continue
             state = str(acc.get("state") or "ready").strip().lower()
-            if state in ("limited", "attention", "disabled", "authenticating", "reviewing"):
-                continue
-            limited_until = float(acc.get("limited_until") or 0.0)
-            if state == "limited" or (limited_until > now and str(acc.get("health") or "") == "QUOTA_LIMITED"):
+            if state in ("attention", "disabled", "authenticating", "reviewing"):
                 continue
             proxy_mode = str(acc.get("proxy_mode") or "default").strip().lower()
             if proxy_mode in ("standby", "briefing"):
                 continue
-            eligible.append(acc)
+            health = str(acc.get("health") or "").strip().upper()
+            if state == "limited" or health == "QUOTA_LIMITED":
+                limited_fallback.append(acc)
+            else:
+                preferred.append(acc)
 
-        if not eligible:
+        candidates = preferred or limited_fallback
+        if not candidates:
             return None
 
-        state_rank = {"ready": 0, "new": 1, "checking": 2, "busy": 3}
-        eligible.sort(
+        state_rank = {"ready": 0, "new": 1, "checking": 2, "busy": 3, "limited": 4}
+        candidates.sort(
             key=lambda a: (
-                state_rank.get(str(a.get("state") or "ready").lower(), 4),
+                state_rank.get(str(a.get("state") or "ready").lower(), 5),
                 0 if str(a.get("health") or "") == "LIVE" else 1,
                 float(a.get("last_used") or 0.0),
             )
         )
-        return dict(eligible[0])
+        return dict(candidates[0])
 
     def _account_for_job(self, job: dict[str, Any]) -> dict[str, Any] | None:
         acc_id = str(job.get("account_id") or "").strip()
@@ -2933,7 +2896,7 @@ class MuseVideoNetworkRunner:
 
                 cur = db.execute(
                     "UPDATE accounts SET state='busy', detail='Đang chạy Muse Network', budget=budget-?, last_used=? "
-                    "WHERE id=? AND state IN ('new','ready','busy','checking')",
+                    "WHERE id=? AND state IN ('new','ready','busy','checking','limited')",
                     (total_cost, now, acc_id),
                 )
                 account_updated = cur.rowcount > 0
