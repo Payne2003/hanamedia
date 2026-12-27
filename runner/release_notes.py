@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-27-muse-network-never-exit-early"
+LATEST_RELEASE_ID = "2026-12-28-xep-hang-theo-de"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,24 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "ĐỌC KỸ: Thêm «Xếp hàng theo đệ» cho Tạo ảnh và Tạo video hàng loạt (Muse Network) — mặc định TẮT",
+            "summary": (
+                "Thêm công tắc «Xếp hàng theo đệ». TẮT (mặc định): vẫn chạy như cũ, cả đợt N ảnh/video xong và tải đủ mới nhập đợt mới. "
+                "BẬT: đệ nào xong và tải xong thì được giao ngay mục kế tiếp (cùng tỉ lệ / thời lượng) trong cùng đoạn chat Muse; đợt vẫn kết thúc khi đủ mọi mục. "
+                "Chưa kiểm chứng trên tài khoản Muse thật: hãy bật thử với 2–3 mục trước khi chạy cả lô."
+            ),
+            "steps": [
+                "BƯỚC 1 — Mặc định công tắc «Xếp hàng theo đệ» đang TẮT. Không làm gì thì cách chạy không đổi.",
+                "BƯỚC 2 — Muốn thử: mở «Tạo ảnh hàng loạt» (mục «2. Thiết lập») hoặc Studio › Muse Network và bật «Xếp hàng theo đệ».",
+                "BƯỚC 3 — Thử với 2–3 prompt trước. Khi một đệ xong và tải về, trong Chrome sẽ thấy tin nhắn giao việc tiếp theo trong cùng đoạn chat.",
+                "BƯỚC 4 — Nếu Muse không nhận tin giao việc tiếp hoặc đệ không trả về đúng số ảnh/cảnh, tắt công tắc và báo lại để kiểm tra log.",
+                "BƯỚC 5 — Kết quả vẫn tải vào <thư mục lưu>/Anh/ hoặc thư mục Video như trước; mục nào lỗi tải thì bấm «Tải lại» mà không gửi lại prompt.",
+            ],
+            "action_page": "batch_images",
+            "action_label": "Mở Tạo ảnh hàng loạt",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "ĐỌC KỸ: Sửa triệt để lỗi «Tạo ảnh hàng loạt» tự dừng khi Muse chưa trả ảnh — bỏ hoàn toàn thoát sớm 10 giây & tăng thời gian xác nhận gửi prompt dài",

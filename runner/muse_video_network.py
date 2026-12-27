@@ -1723,6 +1723,63 @@ class MuseVideoNetworkRunner:
             subagent_logged = False
             reply_finished = False
 
+            # Chế độ xếp hàng theo đệ (mặc định tắt): đệ nào xong và tải xong thì giao ngay cảnh kế tiếp
+            # cùng thời lượng & tỉ lệ, gửi vào cùng đoạn chat. Đợt vẫn kết thúc khi đủ mọi cảnh.
+            queue_on = bool(self.get_settings().get("queue_per_worker"))
+
+            def _send_follow(worker_label: str) -> None:
+                nonlocal deadline
+                if not queue_on or self._stop.is_set() or self._closing:
+                    return
+                picks = [
+                    j for j in self._pick_waiting_jobs(50)
+                    if str(j.get("aspect") or "").strip() == eff_aspect
+                    and float(j.get("duration") or 0) == float(eff_duration or 0)
+                ]
+                if not picks:
+                    return
+                job_f = picks[0]
+                self._mark_wave_running([job_f], account, duration=eff_duration)
+                scene_no = max(expected_scene_nums) + 1
+                text = muse_network.build_followup_prompt(
+                    "video", (scene_no, str(job_f.get("prompt") or "")), worker_label, eff_aspect,
+                    eff_duration or DEFAULT_DURATION,
+                )
+                wave.append(job_f)
+                scene_to_job[scene_no] = job_f
+                expected_scene_nums.append(scene_no)
+                box_f = browser.composer()
+                sent_f = {"v": False}
+
+                def _before_f() -> None:
+                    sent_f["v"] = True
+                    self._set_network_fields(
+                        str(job_f["id"]), submitted=1, send_state="uncertain", phase=PHASE_SENDING, error=""
+                    )
+
+                try:
+                    if not box_f:
+                        raise MuseFailure("Không thấy ô nhập Muse để giao việc tiếp.", unsent=True)
+                    with self._exclusive_ctx(browser):
+                        browser.type_and_send(box_f, text, text, prompt_marker(text), [], _before_f, automatic)
+                except Exception as exc:
+                    if not sent_f["v"]:
+                        # Chưa bấm gửi: trả cảnh về hàng đợi, không tính là cảnh của đợt này.
+                        wave.remove(job_f)
+                        scene_to_job.pop(scene_no, None)
+                        expected_scene_nums.remove(scene_no)
+                        self._revert_wave_unsent([job_f], str(exc)[:200])
+                    else:
+                        # Đã bấm gửi nhưng chưa rõ: KHÔNG gửi lại, đánh dấu cần kiểm tra.
+                        expected_scene_nums.remove(scene_no)
+                        self._mark_wave_send_uncertain([job_f], browser)
+                    return
+                self._set_network_fields(
+                    str(job_f["id"]), submitted=1, send_state="sent", phase=PHASE_GENERATING, error=""
+                )
+                deadline = max(deadline, time.monotonic() + wave_timeout)
+                self._notify_changed()
+
             while time.monotonic() < deadline and not self._stop.is_set() and not self._closing:
                 cur_url = self._current_url(browser)
                 if cur_url.startswith("https://") and cur_url != seen_chat_url:
@@ -1839,6 +1896,7 @@ class MuseVideoNetworkRunner:
                                 self._active_job_ids = [jid for jid in self._active_job_ids if jid != job_id]
                                 self._updated_at = time.time()
                         self._notify_changed()
+                        _send_follow(worker_label)
 
                 # Tất cả cảnh trong đợt đã có kết quả rõ ràng!
                 if len(resolved_scenes) >= len(expected_scene_nums):

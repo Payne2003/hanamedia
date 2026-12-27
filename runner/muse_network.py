@@ -160,6 +160,31 @@ def build_video_batch_prompt(
     return header + "\n\n" + "\n".join(lines)
 
 
+def build_followup_prompt(
+    kind: str,
+    item: tuple[int, str],
+    worker: str = "",
+    aspect: str = "16:9",
+    duration_s: int | float = 0,
+) -> str:
+    """Prompt gửi thêm khi MỘT đệ vừa xong và đã tải về (chế độ xếp hàng theo đệ): chỉ giao 1 mục cho đệ rảnh."""
+    tile = str(aspect or "16:9").strip() or "16:9"
+    who = f"Đệ {worker} vừa xong và rảnh" if worker else "Một đệ vừa rảnh"
+    if kind == "video":
+        giay = _format_duration_seconds(duration_s or 5)
+        header = (
+            f"{who}. Giao đệ đó tạo ĐÚNG 1 video {giay} giây, tỉ lệ {tile}, giữ nguyên prompt bên dưới. "
+            "Trả video ghi rõ Cảnh số mấy."
+        )
+    else:
+        header = (
+            f"{who}. Giao đệ đó tạo ĐÚNG 1 ảnh, tỉ lệ {tile}, giữ nguyên prompt bên dưới. "
+            "Trả ảnh ghi rõ Ảnh số mấy."
+        )
+    idx, prompt = item
+    return header + "\n\n" + f"{int(idx)}. {_single_line_prompt(prompt)}"
+
+
 # ---------------------------------------------------------------------------
 # 4. Strict Number & Worker Parser
 # ---------------------------------------------------------------------------

@@ -1201,6 +1201,57 @@ class BatchImageEngine:
             with dl_lock:
                 return [jid for jid in wave_ids if jid not in handled_ids]
 
+        # Chế độ xếp hàng theo đệ (mặc định tắt): đệ nào xong và tải xong thì giao ngay tác vụ kế tiếp
+        # cùng tỉ lệ & ảnh tham chiếu, gửi vào cùng đoạn chat. Đợt vẫn kết thúc khi đủ mọi ảnh.
+        queue_on = bool(self.images.settings().get("queue_per_worker"))
+        follow_idx: dict[str, int] = {}
+
+        def _next_item(_entry):
+            if not wave_ids:
+                return None
+            job = self.images.claim_follow(wave_ids[0], account_id=str(account.get("id") or ""))
+            if not job:
+                return None
+            try:
+                self.images.mark_sending([str(job["id"])])
+            except Exception as exc:
+                _LOG.warning("BatchImageEngine follow mark_sending warning: %s", exc)
+            idx = max(int(j["ordinal"]) for j in wave) + 1 if wave else 1
+            idx = max(idx, max(by_ordinal, default=0) + 1)
+            by_ordinal[idx] = job
+            wave.append(job)
+            wave_ids.append(str(job["id"]))
+            follow_idx[str(job["id"])] = idx
+            return idx, str(job.get("prompt") or "")
+
+        def _on_follow_result(idx, status, err=""):
+            job = by_ordinal.get(int(idx))
+            if job is None:
+                return
+            jid = str(job["id"])
+            if status == "sent":
+                try:
+                    self.images.mark_sent([jid], chat_url=latest_chat_url)
+                except Exception as exc:
+                    _LOG.warning("BatchImageEngine follow mark_sent warning: %s", exc)
+                return
+            if status == "unsent":
+                # Chưa gửi: trả về hàng đợi, không tính là tác vụ của đợt này.
+                try:
+                    self.images.mark_unsent_requeue([jid], err or "Chưa gửi được, sẽ xếp lại.")
+                except Exception:
+                    pass
+                by_ordinal.pop(int(idx), None)
+                if jid in wave_ids:
+                    wave_ids.remove(jid)
+                if job in wave:
+                    wave.remove(job)
+                return
+            try:
+                self.images.mark_uncertain([jid], err or "Chưa rõ tin nhắn đã gửi tới Muse Network chưa — không tự gửi lại.")
+            except Exception:
+                pass
+
         def _record_thread_url(raw_url: str) -> None:
             nonlocal latest_chat_url, last_recorded_chat_url
             clean_url = str(raw_url or "").strip()
@@ -1317,6 +1368,8 @@ class BatchImageEngine:
                 on_sent=_on_sent,
                 images=ref_paths,
                 stop_event=self._stop,
+                next_item=_next_item if queue_on else None,
+                on_follow_result=_on_follow_result if queue_on else None,
             )
             if not isinstance(result, dict):
                 result = {}

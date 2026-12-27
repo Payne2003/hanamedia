@@ -2025,7 +2025,7 @@ class Store:
                 duration = 5
             else:
                 duration = dur_val if (dur_val == 0 or dur_val in MUSE_NETWORK_DURATIONS) else 5
-        return {"agent_count": agent_count, "duration": duration}
+        return {"agent_count": agent_count, "duration": duration, "queue_per_worker": bool(saved.get("queue_per_worker", False))}
 
     def save_network_settings(self, data: dict) -> dict:
         """Kiểm tra và lưu cấu hình Muse Network (agent_count 1..50; duration 0 hoặc 2,3,4,5,6,8,10,30)."""
@@ -2073,7 +2073,11 @@ class Store:
         else:
             duration = current["duration"]
 
-        normalized = {"agent_count": agent_count, "duration": duration}
+        if "queue_per_worker" in data:
+            queue_per_worker = bool(data.get("queue_per_worker"))
+        else:
+            queue_per_worker = bool(current.get("queue_per_worker", False))
+        normalized = {"agent_count": agent_count, "duration": duration, "queue_per_worker": queue_per_worker}
         self.save_setting("muse_network_settings", normalized)
         return normalized
 
