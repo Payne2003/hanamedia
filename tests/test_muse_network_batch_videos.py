@@ -228,7 +228,7 @@ class QuotaClassificationAndFailoverTests(unittest.TestCase):
         shutil.rmtree(cls.media_dir, ignore_errors=True)
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.tmp.name).resolve()
         self.save_dir = self.root / "save"
         self.save_dir.mkdir(parents=True, exist_ok=True)
@@ -413,7 +413,7 @@ class VideoAutoDownloadRetryAndResumeTests(unittest.TestCase):
         shutil.rmtree(cls.media_dir, ignore_errors=True)
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.tmp.name).resolve()
         self.save_dir = self.root / "ket_qua"
         self.store = Store(self.root / "studio.sqlite3")
@@ -777,7 +777,7 @@ class AmbiguousUncertaintyAndWaveSequencingTests(unittest.TestCase):
         shutil.rmtree(cls.media_dir, ignore_errors=True)
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.tmp.name).resolve()
         self.save_dir = self.root / "save"
         self.save_dir.mkdir(parents=True, exist_ok=True)
@@ -1152,7 +1152,7 @@ class VideoNetworkHTTPAndQtTests(unittest.TestCase):
     """6. Kiểm thử HTTP API (`AppServer`) và giao diện Qt offscreen (`StudioPage`)."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.tmp.name).resolve()
         self.save_dir = self.root / "outputs"
         self.save_dir.mkdir(parents=True, exist_ok=True)
@@ -1168,11 +1168,21 @@ class VideoNetworkHTTPAndQtTests(unittest.TestCase):
         self._server_thread.start()
 
     def tearDown(self):
+        stop_ev = getattr(self.server, "_stop", None)
+        if stop_ev is not None:
+            stop_ev.set()
         self.server.shutdown()
-        for attr in ("batch_images", "muse_video_network"):
+        for attr, method in (
+            ("batch_images", "shutdown"),
+            ("muse_video_network", "shutdown"),
+            ("automation", "shutdown"),
+            ("veo", "stop"),
+            ("autorun", "stop"),
+            ("voice", "stop"),
+        ):
             svc = getattr(self.server, attr, None)
-            if svc is not None and hasattr(svc, "shutdown"):
-                svc.shutdown()
+            if svc is not None and hasattr(svc, method):
+                getattr(svc, method)()
         self.engine.shutdown()
         self.engine.close_browsers()
         self.server.server_close()
