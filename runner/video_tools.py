@@ -4,6 +4,7 @@ Dùng ffmpeg đóng gói kèm app (thư viện imageio-ffmpeg; không cần cài
 lanczos: ảnh lớn hơn nhưng KHÔNG thêm chi tiết như AI upscale. File gốc luôn được giữ; kết quả ghi ra file tạm rồi mới
 đổi tên, nên lỗi giữa chừng không để lại file hỏng.
 """
+import math
 import os
 import re
 import shutil
@@ -14,6 +15,9 @@ from pathlib import Path
 ASPECTS = ("16:9", "9:16", "1:1", "4:3", "3:4")
 RESOLUTIONS = ("720p", "1080p", "4K")
 DURATIONS = (2, 3, 4, 5, 6, 8, 10)  # Muse: tối đa 10 giây mỗi cảnh; 2–3 giây cho cảnh theo từng góc quay
+NORMAL_MAX_DURATION = 10
+MUSE_NETWORK_DURATIONS = (2, 3, 4, 5, 6, 8, 10, 30)
+MUSE_NETWORK_MAX_DURATION = 30
 SHORT_SIDE = {"720p": 720, "1080p": 1080, "4K": 2160}
 LABELS = {"720p": "720p (HD)", "1080p": "1080p (Full HD)", "4K": "4K (Ultra HD, 3840×2160)"}
 
@@ -229,13 +233,80 @@ def stitch(sources, destination, size=None, timeout=7200, video_args=None):
         temporary.unlink(missing_ok=True)
 
 
-def request_spec(aspect, duration, resolution):
+def valid_duration(value, muse_network: bool = False) -> int | float:
+    """Kiểm tra và chuẩn hóa thời lượng video (giây).
+
+    - Rỗng / 0 -> 0 (Muse tự quyết).
+    - Chế độ thường (`muse_network=False`): tối đa 10 giây (`DURATIONS` cho số nguyên, 1–10 giây cho số thực lẻ).
+    - Muse Network (`muse_network=True`): cho phép `MUSE_NETWORK_DURATIONS` (2, 3, 4, 5, 6, 8, 10, 30 giây) hoặc số thực 1–10 giây / 30.0.
+    """
+    if isinstance(value, bool):
+        raise ValueError("Thời lượng video không hợp lệ.")
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return 0
+        try:
+            parsed: int | float = int(raw)
+        except ValueError:
+            try:
+                parsed = float(raw)
+            except ValueError:
+                raise ValueError("Thời lượng video không hợp lệ.") from None
+            if not math.isfinite(parsed):
+                raise ValueError("Thời lượng video không hợp lệ.")
+    elif isinstance(value, int):
+        parsed = value
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Thời lượng video không hợp lệ.")
+        parsed = value
+    else:
+        raise ValueError("Thời lượng video không hợp lệ.")
+
+    if parsed == 0:
+        return 0
+
+    if muse_network:
+        if isinstance(parsed, int):
+            if parsed in MUSE_NETWORK_DURATIONS:
+                return parsed
+            raise ValueError("Thời lượng Muse Network chỉ hỗ trợ 2–10 giây hoặc 30 giây.")
+        if parsed.is_integer():
+            whole = int(parsed)
+            if whole in MUSE_NETWORK_DURATIONS:
+                return whole
+            raise ValueError("Thời lượng Muse Network chỉ hỗ trợ 2–10 giây hoặc 30 giây.")
+        if 1 <= parsed <= NORMAL_MAX_DURATION:
+            return parsed
+        raise ValueError("Thời lượng Muse Network chỉ hỗ trợ 2–10 giây hoặc 30 giây.")
+
+    if parsed > NORMAL_MAX_DURATION:
+        raise ValueError("Chế độ thường chỉ hỗ trợ tối đa 10 giây (30 giây chỉ dùng cho Muse Network).")
+    if isinstance(parsed, int):
+        if parsed in DURATIONS:
+            return parsed
+        raise ValueError("Thời lượng mỗi cảnh phải là 2, 3, 4, 5, 6, 8 hoặc 10 giây (Muse tối đa 10 giây).")
+    if 1 <= parsed <= NORMAL_MAX_DURATION:
+        if parsed.is_integer():
+            whole = int(parsed)
+            if whole in DURATIONS:
+                return whole
+            raise ValueError("Thời lượng mỗi cảnh phải là 2, 3, 4, 5, 6, 8 hoặc 10 giây (Muse tối đa 10 giây).")
+        return parsed
+    raise ValueError("Thời lượng mỗi cảnh phải là 2, 3, 4, 5, 6, 8 hoặc 10 giây (Muse tối đa 10 giây).")
+
+
+def request_spec(aspect="", duration=0, resolution="", muse_network=False):
     """Dòng thông số gửi kèm prompt cho Muse (Muse quyết định kết quả thật; tool kiểm tra lại sau khi tải)."""
     parts = []
     if aspect in ASPECTS:
         parts.append(f"tỉ lệ khung {aspect}")
-    if duration in DURATIONS:
-        parts.append(f"thời lượng {duration} giây")
+    allowed_durations = MUSE_NETWORK_DURATIONS if muse_network else DURATIONS
+    if not isinstance(duration, bool) and duration in allowed_durations:
+        parts.append(f"thời lượng {int(duration)} giây")
     if resolution in RESOLUTIONS:
         parts.append(f"độ phân giải {LABELS[resolution]}")
     return ("Thông số video: " + ", ".join(parts) + ".") if parts else ""

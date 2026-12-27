@@ -1,4 +1,5 @@
 """Studio · Video Queue (studioView + jobView của bản web): hàng đợi Muse / Veo và khung tạo video."""
+from pathlib import Path
 import re
 import time
 import uuid
@@ -7,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QCursor, QDesktopServices, QIcon
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHeaderView,
                                QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QPushButton,
-                               QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
+                               QSizePolicy, QSpinBox, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .. import icons
 from ..api import run_async
@@ -17,12 +18,26 @@ from ..visuals import ImagePicker, SceneArt, load_pixmap
 from ..widgets import (colors, Pill, Segmented, StatCard, Switch, button, confirm, field, fill, hline, label, note,
                        page_header, row, section, set_icon, stat_row, switch_row, table, themed)
 
-STATUS = {"waiting": "Chờ", "running": "Đang chạy", "done": "Xong", "error": "Lỗi"}
+STATUS = {
+    "waiting": "Chờ",
+    "running": "Đang chạy",
+    "downloading": "Đang tải lại",
+    "done": "Xong",
+    "error": "Lỗi",
+    "needs_review": "Cần kiểm tra",
+    "download_failed": "Lỗi tải",
+}
+STATUS_LABEL = STATUS
+FILTER_STATUS = {"waiting": "Chờ", "running": "Đang chạy", "done": "Xong", "error": "Lỗi"}
+SELECTABLE_MUSE = ("waiting", "done", "error", "needs_review", "download_failed")
+SELECTABLE_VEO = ("waiting", "error", "uncertain", "needs_review", "download_failed")
 VEO_STAGES = {"waiting": "Đang chờ", "preparing": "Đang chuẩn bị", "submitted": "Đang tạo", "done": "Đã tải",
-              "error": "Lỗi", "uncertain": "Chưa rõ kết quả"}
+              "error": "Lỗi", "uncertain": "Chưa rõ kết quả", "needs_review": "Cần kiểm tra",
+              "download_failed": "Lỗi tải"}
 ASPECTS = [("16:9", "16:9 Ngang"), ("9:16", "9:16 Dọc"), ("1:1", "1:1 Vuông"), ("4:3", "4:3"), ("3:4", "3:4"), ("", "Để Muse tự chọn")]
 DURATIONS = [("10", "10 giây"), ("8", "8 giây"), ("6", "6 giây"), ("5", "5 giây"), ("4", "4 giây"), ("3", "3 giây"),
              ("2", "2 giây"), ("", "Để Muse tự chọn")]
+MUSE_NETWORK_DURATIONS = [("5", "5 giây"), ("8", "8 giây"), ("10", "10 giây"), ("30", "30 giây (Muse Network)")]
 RESOLUTIONS = [("4K", "4K Ultra HD"), ("1080p", "1080p Full HD"), ("720p", "720p HD"), ("", "Giữ nguyên của Muse")]
 
 
@@ -86,9 +101,79 @@ def ordered_prompts(jobs):
     return [str(j.get("prompt") or "").strip() for j in jobs if str(j.get("prompt") or "").strip()]
 
 
-SCENE_ICONS = {"waiting": "clock", "running": "zap", "done": "check", "error": "alert"}
-PILL_KIND = {"waiting": "muted", "running": "accent", "done": "ok", "error": "danger", "uncertain": "warn"}
+SCENE_ICONS = {
+    "waiting": "clock",
+    "running": "zap",
+    "downloading": "download",
+    "done": "check",
+    "error": "alert",
+    "needs_review": "alert",
+    "download_failed": "download",
+}
+PILL_KIND = {
+    "waiting": "muted",
+    "running": "accent",
+    "downloading": "info",
+    "done": "ok",
+    "error": "danger",
+    "uncertain": "warn",
+    "needs_review": "warn",
+    "download_failed": "danger",
+}
 PAGE_SIZE = 12
+
+
+def _muse_group(status):
+    if status == "downloading":
+        return "running"
+    if status in ("needs_review", "download_failed"):
+        return "error"
+    return status
+
+
+def _worker_label(job):
+    worker = job.get("network_worker") if isinstance(job, dict) else None
+    if worker is None or worker == "":
+        return ""
+    if isinstance(worker, int) and not isinstance(worker, bool):
+        return f"Đệ {worker}"
+    text = str(worker).strip()
+    return f"Đệ {text}" if text.isdigit() else text
+
+
+def _status_tooltip(job):
+    if not isinstance(job, dict):
+        return ""
+    status = job.get("status")
+    if status == "downloading":
+        return str(job.get("phase") or "Đang tải lại video (không gửi lại prompt)…")
+    if status == "needs_review":
+        return str(job.get("review_note") or job.get("error") or "Cần kiểm tra: không rõ cảnh số mấy hoặc chưa rõ đã gửi.")
+    if status == "download_failed":
+        return str(job.get("download_error") or job.get("error") or "Tải video thất bại. Bấm «Tải lại» để chỉ tải lại video.")
+    if status == "error":
+        return str(job.get("error") or "")
+    return ""
+
+
+def _can_redownload(job, veo=False):
+    """Hiện nút «Tải lại» khi tác vụ lỗi tải hoặc video Muse Network đã xong nhưng thiếu file trên đĩa (chỉ tải lại, không gửi lại prompt)."""
+    if veo or not isinstance(job, dict):
+        return False
+    status = job.get("status")
+    if status in ("running", "waiting", "downloading"):
+        return False
+    if status == "download_failed":
+        return True
+    if status == "done" and job.get("network_mode"):
+        out = str(job.get("output") or "").strip()
+        try:
+            exists = bool(out) and Path(out).is_file()
+        except OSError:
+            exists = False
+        has_link = bool(str(job.get("download_url") or "").strip() or str(job.get("source_url") or "").strip())
+        return (not exists) and has_link
+    return False
 
 
 def scene_label(job, index):
@@ -213,7 +298,9 @@ class JobCard(QFrame):
     MIN_W, MAX_W = 196, 250
 
     def __init__(self, page):
-        super().__init__()
+        grid = getattr(page, "grid", None)
+        parent = grid.parentWidget() if grid is not None else None
+        super().__init__(parent)
         self.page = page
         self.job = None
         self.setObjectName("jobCard")
@@ -254,6 +341,11 @@ class JobCard(QFrame):
         foot.setSpacing(6)
         self.refs = RefStrip(page.api)
         foot.addWidget(self.refs, 1)
+        self.redownload_btn = button("Tải lại", icon="download", slot=self._redownload)
+        self.redownload_btn.setProperty("small", True)
+        self.redownload_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.redownload_btn.setToolTip("Chỉ tải lại video (không gửi lại prompt)")
+        foot.addWidget(self.redownload_btn)
         self.more = QToolButton()
         self.more.setObjectName("topIcon")
         self.more.setPopupMode(QToolButton.InstantPopup)
@@ -262,6 +354,7 @@ class JobCard(QFrame):
         foot.addWidget(self.more)
         body.addLayout(foot)
         lay.addLayout(body, 1)
+        self.redownload_btn.hide()
         self.fit(220)
 
     def fit(self, width):
@@ -291,6 +384,10 @@ class JobCard(QFrame):
             self.page.open_detail(self.job)
         super().mouseReleaseEvent(event)
 
+    def _redownload(self):
+        if self.job and self.job.get("id"):
+            self.page.redownload_job(self.job["id"])
+
     def show_job(self, job, index, selectable, selected, veo):
         self.job = job
         status = job.get("status")
@@ -299,14 +396,21 @@ class JobCard(QFrame):
         aspect = job.get("aspect") or ""
         duration = "8s" if veo else (f"{job['duration']:g}s" if job.get("duration") else "")
         scene = scene_label(job, index)
+        worker = _worker_label(job) if not veo else ""
         if veo:
             text = VEO_STAGES.get(status, status)
             progress = 100 if done else (50 if group == "running" else 0)
             sub = short_prompt(job.get("prompt"), 200)
         else:
-            text = STATUS.get(status, status)
+            text = STATUS_LABEL.get(status, status)
             progress = job_progress(job)
-            if status == "error":
+            if status == "needs_review":
+                sub = job.get("review_note") or job.get("error") or "Cần kiểm tra trạng thái trên Muse"
+            elif status == "download_failed":
+                sub = job.get("download_error") or job.get("error") or "Lỗi tải video — bấm Tải lại"
+            elif status == "downloading":
+                sub = job.get("phase") or "Đang tải lại video (không gửi lại prompt)…"
+            elif status == "error":
                 sub = job.get("error") or "Dừng khi gặp lỗi"
             elif status == "running":
                 sub = job.get("phase") or short_prompt(job.get("prompt"), 200)
@@ -314,14 +418,16 @@ class JobCard(QFrame):
                 sub = job.get("phase")  # bị chặn vì thiếu ảnh nhân vật: nói rõ trên thẻ
             else:
                 sub = short_prompt(job.get("prompt"), 200)
-        kind = PILL_KIND.get("uncertain" if status == "uncertain" else group, "muted")
+        kind = PILL_KIND.get(status, PILL_KIND.get(group, "muted"))
         if not veo and status == "waiting" and job.get("ref_state") == "blocked":
             # Reference Studio: prompt chờ ảnh cảnh / Master (chưa giao cho Muse) — nói rõ đang chờ gì.
             text, kind, sub = "Chờ ảnh", "warn", job.get("ref_note") or "Chờ ảnh tham chiếu"
         elif not veo and status == "waiting" and job.get("ref_state") == "ready":
             sub = f"Đủ ảnh {job.get('image_count') or 0}/10 · " + sub
-        caption = " · ".join(x for x in ((job.get("name") or "") if not veo else (job.get("model") or ""), duration, aspect) if x)
-        self.art.set("video" if done else "status", seed=job.get("id"), status_icon=SCENE_ICONS.get(group, "clock"),
+        if worker and not str(sub or "").startswith(worker):
+            sub = f"{worker} · {sub}" if sub else worker
+        caption = " · ".join(x for x in (worker, (job.get("name") or "") if not veo else (job.get("model") or ""), duration, aspect) if x)
+        self.art.set("video" if done else "status", seed=job.get("id"), status_icon=SCENE_ICONS.get(status, SCENE_ICONS.get(group, "clock")),
                      status_text=text, caption=caption, badge=aspect if done else "", play=done)
         # Video đã xong: ảnh bìa là khung hình thật của video (hình minh họa chỉ hiện trong lúc tải / khi thiếu file)
         self._poster = poster_path(job, veo) if done else None
@@ -330,18 +436,28 @@ class JobCard(QFrame):
         self.title.set_full(scene)
         self.title.setToolTip(job.get("prompt") or "")
         self.pill.set(text, kind)
+        self.pill.setToolTip(_status_tooltip(job))
         self.sub.set_full(sub)
         self.bar.setValue(progress)
         self.percent.setText(f"{progress}%")
-        bar_kind = "ok" if done else "danger" if status == "error" else ""
+        bar_kind = (
+            "ok" if done
+            else "warn" if status == "needs_review"
+            else "danger" if status in ("error", "download_failed")
+            else ""
+        )
         self.bar.setProperty("kind", bar_kind)
         self.bar.style().unpolish(self.bar)
         self.bar.style().polish(self.bar)
+        show_redownload = _can_redownload(job, veo)
+        self.redownload_btn.setVisible(show_redownload)
         if veo:
             self.refs.hide()
         else:
             self.refs.show()
             self.refs.show_tokens(job.get("image_tokens"), job.get("image_count"))
+            if show_redownload and not job.get("image_count"):
+                self.refs.more.setText("")
         self.check.blockSignals(True)
         self.check.setChecked(selected)
         self.check.setEnabled(selectable)
@@ -374,6 +490,8 @@ class StudioPage(Page):
         self.fixed_over = []      # prompt đang chờ không nhận được ảnh cố định vì vượt 10 ảnh
         self.cards = []
         self.live = set()
+        self._network_synced = False
+        self._network_user_edited = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -433,6 +551,62 @@ class StudioPage(Page):
         for b in (self.remake_btn, self.copy_btn, self.pause_btn, self.run_btn):
             head.addWidget(b)
         left.addLayout(head)
+
+        # ---- thanh Muse Network (chỉ hiện ở tab Muse) ----
+        try:
+            saved_agents = int(prefs.get("hana-muse-network-agents", 3) or 3)
+        except (TypeError, ValueError):
+            saved_agents = 3
+        saved_agents = max(1, min(50, saved_agents))
+        saved_net_dur = str(prefs.get("hana-muse-network-duration", "5") or "5")
+        if saved_net_dur not in {v for v, _ in MUSE_NETWORK_DURATIONS}:
+            saved_net_dur = "5"
+        self.network_bar = QFrame()
+        self.network_bar.setObjectName("card")
+        nbl = QVBoxLayout(self.network_bar)
+        nbl.setContentsMargins(10, 7, 10, 7)
+        nbl.setSpacing(6)
+        net_top = QHBoxLayout()
+        net_top.setSpacing(6)
+        self.network_badge = Pill("Muse Network", "accent")
+        net_top.addWidget(self.network_badge)
+        net_top.addWidget(label("Số đệ (N):", "fieldLabel", wrap=False))
+        self.network_agents = QSpinBox()
+        self.network_agents.setRange(1, 50)
+        self.network_agents.setValue(saved_agents)
+        self.network_agents.setFixedWidth(64)
+        self.network_agents.setToolTip("Số đệ chạy song song trong Muse Network (1–50)")
+        net_top.addWidget(self.network_agents)
+        net_top.addWidget(label("Thời lượng Network:", "fieldLabel", wrap=False))
+        self.network_duration = combo(MUSE_NETWORK_DURATIONS, saved_net_dur)
+        self.network_duration.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.network_duration.setMinimumContentsLength(8)
+        self.network_duration.setToolTip("Thời lượng video Muse Network (30 giây chỉ dành cho Muse Network)")
+        net_top.addWidget(self.network_duration)
+        net_top.addStretch(1)
+        self.network_status_pill = Pill("", "ok")
+        net_top.addWidget(self.network_status_pill)
+        nbl.addLayout(net_top)
+        net_actions = QHBoxLayout()
+        net_actions.setSpacing(8)
+        self.network_run_btn = button(f"Tạo cùng lúc {saved_agents} video", primary=True, icon="zap", slot=self.run_muse_network)
+        self.network_run_btn.setProperty("small", True)
+        self.network_run_btn.setToolTip("Chạy Muse Network cho các cảnh đang chờ đã chọn (hoặc N cảnh chờ cũ nhất)")
+        self.network_stop_btn = button("Dừng Network", danger=True, icon="pause", slot=self.stop_muse_network)
+        self.network_stop_btn.setProperty("small", True)
+        self.open_video_folder_btn = button("Mở thư mục video", icon="folder", slot=self.open_video_folder)
+        self.open_video_folder_btn.setProperty("small", True)
+        self.open_video_folder_btn.setToolTip("Tự tạo (nếu chưa có) và mở thư mục <Thư mục kết quả>/Video")
+        net_actions.addWidget(self.network_run_btn)
+        net_actions.addWidget(self.network_stop_btn)
+        net_actions.addStretch(1)
+        net_actions.addWidget(self.open_video_folder_btn)
+        nbl.addLayout(net_actions)
+        left.addWidget(self.network_bar)
+        self.network_stop_btn.setEnabled(False)
+        self.network_stop_btn.hide()
+        self.network_agents.valueChanged.connect(self._on_network_agents_changed)
+        self.network_duration.currentIndexChanged.connect(self._on_network_duration_changed)
         frow = QHBoxLayout()
         self.filters = Segmented([("all", "Tất cả"), ("waiting", "Chờ"), ("running", "Đang chạy"), ("done", "Xong"), ("error", "Lỗi")])
         self.filters.changed.connect(self.set_filter)
@@ -706,6 +880,7 @@ class StudioPage(Page):
     def on_state(self, state):
         super().on_state(state)
         self._sync_choice(state)
+        self._sync_muse_network(state)
         engine = state.get("engine") or {}
         self.folder_btn.setToolTip(engine.get("output_folder") or "Chưa chọn thư mục lưu")
         self._hardware(engine)
@@ -765,6 +940,8 @@ class StudioPage(Page):
             b.setText("" if compact else text)
             b.setToolTip(text.strip() if compact else "")
         self.search.setFixedWidth(130 if compact else 160)
+        if hasattr(self, "network_badge"):
+            self.network_badge.setVisible(not compact)
         (self.frow if compact else self.srow).removeWidget(self.search)
         if compact:
             self.srow.insertWidget(self.srow.count() - 2, self.search)
@@ -809,6 +986,7 @@ class StudioPage(Page):
         self.veo_box.setVisible(veo)
         self.veo_tabs.setVisible(veo)
         self.api_choice.setVisible(not veo)
+        self.network_bar.setVisible(not veo)
         self.muse_box.setVisible(not veo)
         self.mode_tabs.setVisible(not veo)
         self._mode_changed()
@@ -912,8 +1090,137 @@ class StudioPage(Page):
             self.toast("Chọn thư mục trong cửa sổ vừa mở.")
             self.post("/api/folder", {}, timeout=320)
 
+    def open_video_folder(self):
+        def done(res):
+            if isinstance(res, dict):
+                path = str(res.get("path") or "").strip()
+                if path and res.get("opened") is False:
+                    self.toast(f"Thư mục video: {path}")
+
+        self.post("/api/jobs/open-video-folder", {}, done=done, refresh=False)
+
+    # ---- Muse Network ----
+    def _update_network_run_label(self):
+        n = max(1, min(50, int(self.network_agents.value())))
+        self.network_run_btn.setText(f"  Tạo cùng lúc {n} video")
+
+    def _on_network_agents_changed(self, value):
+        self._network_user_edited = True
+        n = max(1, min(50, int(value)))
+        self._update_network_run_label()
+        prefs.set("hana-muse-network-agents", n)
+        self.save_network_settings()
+
+    def _on_network_duration_changed(self, _index=0):
+        self._network_user_edited = True
+        dur = str(self.network_duration.currentData() or "5")
+        prefs.set("hana-muse-network-duration", dur)
+        self.save_network_settings()
+
+    def save_network_settings(self):
+        n = max(1, min(50, int(self.network_agents.value())))
+        dur = int(self.network_duration.currentData() or 5)
+        prefs.set("hana-muse-network-agents", n)
+        prefs.set("hana-muse-network-duration", str(dur))
+        if self.api is None:
+            return
+        body = {"agent_count": n, "duration": dur}
+        run_async(lambda: self.api.post("/api/settings/muse-network", body), lambda _r: None, lambda _e: None)
+
+    def _sync_muse_network(self, state):
+        net = (state or {}).get("muse_network") or {}
+        if (not self._network_synced and not self._network_user_edited
+                and not self.network_agents.hasFocus() and not self.network_duration.hasFocus()):
+            changed = False
+            if net.get("agent_count") is not None:
+                try:
+                    n = max(1, min(50, int(net["agent_count"])))
+                except (TypeError, ValueError):
+                    n = None
+                if n is not None:
+                    self.network_agents.blockSignals(True)
+                    self.network_agents.setValue(n)
+                    self.network_agents.blockSignals(False)
+                    self._update_network_run_label()
+                    prefs.set("hana-muse-network-agents", n)
+                    changed = True
+            if net.get("duration") is not None:
+                try:
+                    dur_str = str(int(net["duration"]))
+                except (TypeError, ValueError):
+                    dur_str = str(net["duration"]).strip()
+                idx = self.network_duration.findData(dur_str)
+                if idx >= 0:
+                    self.network_duration.blockSignals(True)
+                    self.network_duration.setCurrentIndex(idx)
+                    self.network_duration.blockSignals(False)
+                    prefs.set("hana-muse-network-duration", dur_str)
+                    changed = True
+            if changed:
+                self._network_synced = True
+        net_running = bool(net.get("running"))
+        net_stopping = bool(net.get("stopping"))
+        self.network_run_btn.setEnabled(not net_running and not self.busy)
+        self.network_stop_btn.setVisible(net_running)
+        self.network_stop_btn.setEnabled(net_running and not net_stopping)
+        if net_running:
+            active = net.get("active_workers")
+            if isinstance(active, (list, tuple, dict)):
+                active_n = len(active)
+            else:
+                active_n = int(active or net.get("running_count") or 0)
+            total_n = int(net.get("agent_count") or self.network_agents.value())
+            if net_stopping:
+                self.network_status_pill.set("● Đang dừng Network…", "warn")
+            elif active_n > 0:
+                self.network_status_pill.set(f"● Đang chạy {active_n}/{total_n} đệ", "ok")
+            else:
+                self.network_status_pill.set("● Network đang chạy", "ok")
+        else:
+            self.network_status_pill.set("", "muted")
+
+    def run_muse_network(self):
+        if self.provider != "muse":
+            return
+        n = max(1, min(50, int(self.network_agents.value())))
+        dur = int(self.network_duration.currentData() or 5)
+        aspect = self.v_aspect.currentData() or "16:9"
+        jobs = self._jobs()
+        job_map = {j["id"]: j for j in jobs if j.get("id")}
+        selected_waiting = [
+            j["id"] for j in jobs
+            if j.get("id") in self.selected and job_map.get(j["id"], {}).get("status") == "waiting"
+        ][:n]
+        body = {
+            "agent_count": n,
+            "job_ids": selected_waiting,
+            "duration": dur,
+            "aspect": aspect,
+            "headless": self.headless.isChecked(),
+            "automatic": self.operation.currentData() == "auto",
+        }
+
+        def ok_msg(res):
+            if isinstance(res, dict):
+                started = res.get("started") or res.get("count")
+                if isinstance(started, list):
+                    started = len(started)
+                if started:
+                    return f"Đã khởi chạy Muse Network cho {started} video ({dur} giây)."
+            return f"Đã khởi chạy Muse Network ({n} đệ · {dur} giây)."
+
+        self.post("/api/jobs/network-run", body, ok_message=ok_msg)
+
+    def stop_muse_network(self):
+        self.post("/api/jobs/network-stop", {}, ok_message="Đã gửi lệnh dừng Muse Network.")
+
+    def redownload_job(self, job_id):
+        if not job_id:
+            return
+        self.post("/api/jobs/redownload", {"id": job_id},
+                  ok_message="Đang tải lại video (không gửi lại prompt)…")
+
     def import_file(self):
-        from pathlib import Path
         path, _ = QFileDialog.getOpenFileName(self, "Nhập prompt từ tệp", "", "Văn bản (*.txt *.md *.csv);;Tất cả (*)")
         if not path:
             return
@@ -1120,11 +1427,16 @@ class StudioPage(Page):
         self.busy = True
         self.create_btn.setEnabled(False)
         self.add_btn.setEnabled(False)
+        if hasattr(self, "network_run_btn"):
+            self.network_run_btn.setEnabled(False)
 
         def finish(*_):
             self.busy = False
             self.create_btn.setEnabled(True)
             self.add_btn.setEnabled(True)
+            if hasattr(self, "network_run_btn"):
+                net_running = bool(((self.state or {}).get("muse_network") or {}).get("running"))
+                self.network_run_btn.setEnabled(not net_running)
 
         def ok(result):
             finish()
@@ -1164,9 +1476,9 @@ class StudioPage(Page):
         if self.provider == "veo":
             method = self.veo.get("method") or "chrome"
             group = lambda j: "running" if j.get("status") in ("preparing", "submitted") else (
-                "error" if j.get("status") == "uncertain" else j.get("status"))
+                "error" if j.get("status") in ("uncertain", "needs_review", "download_failed") else j.get("status"))
             return [dict(j, _group=group(j)) for j in self.veo.get("jobs") or [] if (j.get("provider") or "chrome") == method]
-        jobs = [dict(j, _group=j.get("status")) for j in (self.state or {}).get("jobs") or []]
+        jobs = [dict(j, _group=_muse_group(j.get("status"))) for j in (self.state or {}).get("jobs") or []]
         first = {}
         for j in jobs:
             t = float(j.get("created") or 0)
@@ -1183,13 +1495,26 @@ class StudioPage(Page):
             return
         veo = self.provider == "veo"
         jobs = self._jobs()
-        counts = {k: 0 for k in STATUS}
+        counts = {k: 0 for k in FILTER_STATUS}
         for j in jobs:
             counts[j["_group"]] = counts.get(j["_group"], 0) + 1
-        total = len(jobs) if veo else sum(((self.state or {}).get("totals") or {}).values())
-        if not veo:
-            counts.update((self.state or {}).get("totals") or {})
-        labels = {"all": "Tất cả", **STATUS, **({"running": "Chạy"} if self.compact else {})}
+        if veo:
+            total = len(jobs)
+        else:
+            totals = (self.state or {}).get("totals") or {}
+            if totals:
+                total = sum(int(v or 0) for v in totals.values())
+                counts["waiting"] = int(totals.get("waiting") or 0)
+                counts["running"] = int(totals.get("running") or 0) + int(totals.get("downloading") or 0)
+                counts["done"] = int(totals.get("done") or 0)
+                counts["error"] = (
+                    int(totals.get("error") or 0)
+                    + int(totals.get("needs_review") or 0)
+                    + int(totals.get("download_failed") or 0)
+                )
+            else:
+                total = len(jobs)
+        labels = {"all": "Tất cả", **FILTER_STATUS, **({"running": "Chạy"} if self.compact else {})}
         for key in labels:
             n = total if key == "all" else counts.get(key, 0)
             self.filters.set_text(key, f"{labels[key]}  {n}")
@@ -1198,11 +1523,10 @@ class StudioPage(Page):
         query = self.search.text().lower()
         self.visible = [j for j in jobs if (self.filter == "all" or j["_group"] == self.filter)
                         and query in str(j.get("prompt", "")).lower()]
-        runnable = ("waiting", "error", "uncertain") if veo else ("waiting", "done", "error")
+        runnable = SELECTABLE_VEO if veo else SELECTABLE_MUSE
         self.live = {j["id"] for j in jobs if j.get("status") in runnable}
         self.selected &= self.live
         if veo:
-            running = counts.get("running", 0)
             on = bool(self.veo.get("running"))
             self.run_btn.setEnabled(not on)
             self.pause_btn.setEnabled(on and not self.veo.get("pausing"))
@@ -1213,13 +1537,13 @@ class StudioPage(Page):
             self.run_btn.setEnabled(not on)
             self.pause_btn.setEnabled(on)
             t = self.state.get("totals") or {}
+            active_running = int(t.get("running") or 0) + int(t.get("downloading") or 0)
             if on:
-                hint = (f"{t.get('running')} tài khoản đang xử lý · {t.get('waiting')} tác vụ đang chờ" if t.get("running") else
+                hint = (f"{active_running} tài khoản đang xử lý · {t.get('waiting')} tác vụ đang chờ" if active_running else
                         "Đợi tài khoản sẵn sàng và đủ ngân sách" if t.get("waiting") else "Sẵn sàng nhận prompt mới")
             else:
-                hint = ("Đang hoàn tất tác vụ hiện tại; đã dừng nhận thêm" if t.get("running") else
+                hint = ("Đang hoàn tất tác vụ hiện tại; đã dừng nhận thêm" if active_running else
                         "Đã dừng nhận thêm · hàng đợi được giữ lại")
-            running = sum(int(a.get("jobs_running") or (1 if a.get("state") == "busy" else 0)) for a in self.state.get("accounts") or [])
         self.engine_pill.set("● Đang chạy" if on else "● Đã dừng", "ok" if on else "muted")
         project = self.v_project.text().strip()
         self.project_pill.set(f"Dự án: {project}" if project else "", "accent")
@@ -1317,6 +1641,8 @@ class StudioPage(Page):
         accounts = {a["id"]: f"Tài khoản {i + 1}" for i, a in enumerate((self.state or {}).get("accounts") or [])}
         rows = []
         for j in self.visible:
+            raw_status = j.get("status")
+            worker = _worker_label(j) if not veo else ""
             box = QCheckBox()
             box.setChecked(j["id"] in self.selected)
             box.setEnabled(j["id"] in self.live)
@@ -1324,33 +1650,60 @@ class StudioPage(Page):
             bar = QProgressBar()
             bar.setRange(0, 100)
             if veo:
-                status = VEO_STAGES.get(j.get("status"), j.get("status"))
-                bar.setValue(100 if j.get("status") == "done" else 0)
+                status = VEO_STAGES.get(raw_status, raw_status)
+                bar.setValue(100 if raw_status == "done" else 0)
                 account = ""
                 name = f"#{len(jobs) - jobs.index(j)} · {j.get('aspect', '')} · 8s"
             else:
-                status = STATUS.get(j.get("status"), j.get("status"))
+                status = STATUS_LABEL.get(raw_status, raw_status)
                 bar.setValue(job_progress(j))
                 assigned = j.get("account_id") or j.get("assigned_account_id")
-                account = accounts.get(assigned) or ("TK đã xóa" if assigned and j.get("status") != "waiting" else
+                account = accounts.get(assigned) or ("TK đã xóa" if assigned and raw_status != "waiting" else
                                                      (self.state.get("api_provider_name") or "API") if self.state.get("muse_method") == "api" else
                                                      "⚠ Chưa có TK" if self.state.get("assign_hint") else "Chờ tài khoản")
+                if worker:
+                    account = f"{worker} · {account}" if account else worker
                 refs = f"{j['image_count']} ảnh tham chiếu" if j.get("image_count") else ""
                 spec = " · ".join(x for x in (j.get("aspect"), f"{j['duration']:g}s" if j.get("duration") else "", j.get("resolution"), refs) if x)
                 name = " · ".join(x for x in (j.get("name", ""), spec) if x)
                 if self.compact:
-                    name = " · ".join(x for x in (j.get("name", ""), f"{j['image_count']} ảnh" if j.get("image_count") else "") if x)
-            pill_w = Pill(status, PILL_KIND.get(j["_group"], "muted"))
+                    name = " · ".join(x for x in (worker, j.get("name", ""), f"{j['image_count']} ảnh" if j.get("image_count") else "") if x)
+            bar_kind = (
+                "ok" if raw_status == "done"
+                else "warn" if raw_status == "needs_review"
+                else "danger" if raw_status in ("error", "download_failed")
+                else ""
+            )
+            if bar_kind:
+                bar.setProperty("kind", bar_kind)
+            pill_w = Pill(status, PILL_KIND.get(raw_status, PILL_KIND.get(j["_group"], "muted")))
+            tip = _status_tooltip(j)
+            if tip:
+                pill_w.setToolTip(tip)
             more = QToolButton()
             more.setObjectName("topIcon")
             more.setPopupMode(QToolButton.InstantPopup)
             more.setMenu(QMenu(more))
             set_icon(more, "list", "muted", size=15)
             self.fill_menu(more.menu(), j)
+            if _can_redownload(j, veo):
+                act_holder = QWidget()
+                ah = QHBoxLayout(act_holder)
+                ah.setContentsMargins(6, 0, 6, 0)
+                ah.setSpacing(4)
+                dl_btn = button("Tải lại", icon="download", slot=lambda _=False, jid=j["id"]: self.redownload_job(jid))
+                dl_btn.setProperty("small", True)
+                dl_btn.setToolTip("Chỉ tải lại video (không gửi lại prompt)")
+                ah.addWidget(dl_btn, 0, Qt.AlignVCenter)
+                ah.addWidget(more, 0, Qt.AlignVCenter)
+                ah.addStretch(1)
+                action_cell = act_holder
+            else:
+                action_cell = _mid(more)
             bar.setTextVisible(False)
             bar.setFixedHeight(6)
             prompt = " ".join(str(j.get("prompt") or "").split())  # một dòng; bản đầy đủ ở tooltip / Prompt Studio
-            rows.append([_mid(box), name, _mid(pill_w), _mid(bar, stretch=True), prompt, account, _mid(more)])
+            rows.append([_mid(box), name, _mid(pill_w), _mid(bar, stretch=True), prompt, account, action_cell])
         fill(self.table, rows)
         self.table.setColumnHidden(5, self.compact)
         for r_, j in enumerate(self.visible):
@@ -1375,12 +1728,14 @@ class StudioPage(Page):
             if j.get("status") == "error":
                 menu.addAction("Thử lại", lambda: self._veo("/api/veo/retry", {"id": j["id"]}))
             return
+        if _can_redownload(j, False):
+            menu.addAction("Tải lại", lambda jid=j["id"]: self.redownload_job(jid))
         if j.get("status") == "done" and j.get("output"):
             menu.addAction("Xem video", lambda: self._open(f"/api/media/{j['id']}"))
             menu.addAction("Tải video", lambda: self._open(f"/api/video/{j['id']}"))
         if j.get("status") == "error" and not j.get("submitted"):
             menu.addAction("Chạy lại", lambda: self.post("/api/retry", {"id": j["id"]}))
-        if j.get("status") == "done" or (j.get("status") == "error" and j.get("submitted")):
+        if j.get("status") in ("done", "needs_review") or (j.get("status") == "error" and j.get("submitted")):
             menu.addAction("Tạo lại (tốn credit)…", lambda: self.rerun(j))
         if j.get("status") == "error" and j.get("submitted"):
             menu.addAction("Lấy video từ Muse", lambda: self.post(
@@ -1399,7 +1754,7 @@ class StudioPage(Page):
         self.delete_btn.setEnabled(bool(self.selected))
 
     def toggle_all(self, on):
-        live = ("waiting", "error", "uncertain") if self.provider == "veo" else ("waiting", "done", "error")
+        live = SELECTABLE_VEO if self.provider == "veo" else SELECTABLE_MUSE
         for j in self.visible:
             if j.get("status") in live:
                 (self.selected.add if on else self.selected.discard)(j["id"])
@@ -1423,7 +1778,7 @@ class StudioPage(Page):
                   ok_message=f"Đã xóa {len(ids)} prompt khỏi hàng đợi.")
 
     def rerun(self, j):
-        sent = j.get("status") == "error"
+        sent = j.get("status") in ("error", "needs_review", "download_failed")
         text = ("Prompt này có thể đã được gửi lên Muse (có thể đã tốn credit). Kiểm tra Muse trước. Vẫn chạy lại?" if sent else
                 "Chạy lại prompt này để tạo video mới? Tốn thêm credit Muse; video cũ vẫn giữ trong thư mục lưu.")
         if confirm(self, text):
@@ -1572,23 +1927,38 @@ class PromptStudio(QWidget):
         self.images = list(job.get("images") or [])
         self.keep_images.setChecked(True)
         status = job.get("status")
-        text = STATUS.get(status, status)
+        text = STATUS_LABEL.get(status, status)
+        worker = _worker_label(job)
         queued = next((j for j in self.page._jobs() if j.get("id") == job.get("id")), None) if self.page.provider == "muse" else None
         index = (queued or {}).get("_index") or int(job.get("ordinal") or 0) + 1
         scene = scene_label(job, index)
         self.st_id.set(job.get("name") or scene, job.get("folder") or "")
-        sub = ("Đã gửi Muse" if job.get("submitted") else "Chưa gửi Muse") if status != "done" else "Đã tải video"
-        self.st_status.set(text, job.get("phase") if status == "running" and job.get("phase") else sub)
+        sub = ("Đã tải video" if status == "done" else
+               "Đang tải lại video (không gửi lại prompt)…" if status == "downloading" else
+               "Lỗi tải video — bấm Tải lại" if status == "download_failed" else
+               "Cần kiểm tra trạng thái trên Muse" if status == "needs_review" else
+               ("Đã gửi Muse" if job.get("submitted") else "Chưa gửi Muse"))
+        phase_text = job.get("phase") if status in ("running", "downloading") and job.get("phase") else sub
+        if worker:
+            phase_text = f"{worker} · {phase_text}" if phase_text else worker
+        self.st_status.set(text, phase_text)
         cost = job.get("cost")
         accounts = (self.page.state or {}).get("accounts") or []
         acc = next((f"Tài khoản {i + 1}" for i, a in enumerate(accounts) if a["id"] == job.get("assigned_account_id")), None)
-        self.st_cost.set(f"{float(cost):.2f}" if cost is not None else "—", acc or "Tự động xoay nick")
+        acc_text = " · ".join(x for x in (worker, acc or "Tự động xoay nick") if x)
+        self.st_cost.set(f"{float(cost):.2f}" if cost is not None else "—", acc_text)
         self.scene_pill.set(scene, "accent")
         self.status_pill.set(text, PILL_KIND.get(status, "muted"))
-        self.info.setText("Prompt đang chạy: chỉ xem, chưa sửa được." if status == "running" else
-                          "Đã có video. Tạo lại sẽ tạo video mới; video cũ vẫn giữ trong thư mục lưu." if status == "done" else
-                          "Lỗi sau khi đã gửi lên Muse: kiểm tra Muse trước khi chạy lại." if status == "error" and job.get("submitted") else
-                          (job.get("error") or "Chỉ cần chỉnh prompt và ảnh tham chiếu rồi bấm Lưu thay đổi."))
+        self.status_pill.setToolTip(_status_tooltip(job))
+        self.info.setText(
+            "Prompt đang chạy: chỉ xem, chưa sửa được." if status == "running" else
+            "Đang tải lại video (không gửi lại prompt): chỉ xem, vui lòng đợi tải xong." if status == "downloading" else
+            "Đã có video. Tạo lại sẽ tạo video mới; video cũ vẫn giữ trong thư mục lưu." if status == "done" else
+            (_status_tooltip(job) or "Cần kiểm tra trên Muse trước khi chạy lại.") if status == "needs_review" else
+            (_status_tooltip(job) or "Tải video thất bại. Bấm «Tải lại» để chỉ tải lại video.") if status == "download_failed" else
+            "Lỗi sau khi đã gửi lên Muse: kiểm tra Muse trước khi chạy lại." if status == "error" and job.get("submitted") else
+            (job.get("error") or "Chỉ cần chỉnh prompt và ảnh tham chiếu rồi bấm Lưu thay đổi.")
+        )
         self.prompt.setPlainText(job.get("prompt", ""))
         editable = self.editable()
         self.prompt.setReadOnly(not editable)
@@ -1603,16 +1973,27 @@ class PromptStudio(QWidget):
         elif self.images:
             load_pixmap(self.api, f"/api/library/image/{self.images[0]}", self.preview.set_pixmap)
         self.download_btn.setEnabled(done)
-        if status == "error" and not job.get("submitted"):
-            self.primary.setText("Chạy cảnh")
+        if status == "downloading":
+            self.primary.setEnabled(False)
+            self.primary.setVisible(False)
+        elif status == "download_failed":
+            self.primary.setText("Tải lại")
+            self.primary.setEnabled(True)
             self.primary.setVisible(True)
-        elif status == "done" or (status == "error" and job.get("submitted")):
+        elif status == "error" and not job.get("submitted"):
+            self.primary.setText("Chạy cảnh")
+            self.primary.setEnabled(True)
+            self.primary.setVisible(True)
+        elif status in ("done", "needs_review") or (status == "error" and job.get("submitted")):
             self.primary.setText("Tạo lại cảnh")
+            self.primary.setEnabled(True)
             self.primary.setVisible(True)
         elif status == "waiting" and not ((self.page.state or {}).get("engine") or {}).get("enabled"):
             self.primary.setText("Bật bộ chạy")
+            self.primary.setEnabled(True)
             self.primary.setVisible(True)
         else:
+            self.primary.setEnabled(False)
             self.primary.setVisible(False)
         self.render_refs()
 
@@ -1708,9 +2089,11 @@ class PromptStudio(QWidget):
     def primary_action(self):
         j = self.job
         status = j.get("status")
-        if status == "error" and not j.get("submitted"):
+        if status == "download_failed":
+            self.page.redownload_job(j["id"])
+        elif status == "error" and not j.get("submitted"):
             self.page.post("/api/retry", {"id": j["id"]}, done=lambda _r: self.page.open_detail(j))
-        elif status == "done" or (status == "error" and j.get("submitted")):
+        elif status in ("done", "needs_review") or (status == "error" and j.get("submitted")):
             self.page.rerun(j)
         elif status == "waiting":
             self.page.post("/api/start", self.page.start_body(), ok_message="Đã bật bộ chạy.")
