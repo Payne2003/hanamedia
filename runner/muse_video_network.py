@@ -45,6 +45,7 @@ ERR_NO_WAITING = "Không có cảnh nào đang chờ để tạo bằng Muse Net
 ERR_ALREADY_RUNNING = "Đợt Muse Network đang chạy — chờ xong đợt này rồi gửi tiếp."
 PHASE_SENDING = "Đang gửi Muse Network..."
 PHASE_GENERATING = "Đệ đang tạo video..."
+PHASE_APPROVAL_WAIT = "Muse chờ bấm Chấp nhận file video — đang tự duyệt..."
 ERR_SEND_UNCERTAIN = "Chưa rõ tin đã gửi tới Muse chưa — không tự gửi lại."
 NOTE_SUBAGENT_QUOTA = "Một đệ hết lượt — Muse đang chuyển cho đệ khác"
 NOTE_AMBIGUOUS_SCENE = "Không rõ Cảnh số mấy — cần kiểm tra"
@@ -156,22 +157,32 @@ if (!own) {
 }
 
 const follows = (a, b) => Boolean(a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+const allTurns = root ? [...root.querySelectorAll('[data-message-turn-id]')] : [];
 const myTurn = own.closest ? own.closest('[data-message-turn-id]') : null;
+const myRole = myTurn ? String(myTurn.getAttribute('data-message-role') || '').toLowerCase() : '';
+const myClass = myTurn ? String(myTurn.className || '') : '';
+const myId = myTurn ? myTurn.getAttribute('data-message-turn-id') : null;
+const isUserTurn = t => {
+  if (!t || !t.getAttribute) return false;
+  const role = String(t.getAttribute('data-message-role') || '').toLowerCase();
+  if (role) return role === 'user' || role === 'human';
+  return Boolean(myTurn && !myRole && myClass && String(t.className || '') === myClass);
+};
 let nextTurn = null;
 if (myTurn && root) {
-  const myRole = myTurn.getAttribute('data-message-role');
-  const myClass = String(myTurn.className || '');
-  const myId = myTurn.getAttribute('data-message-turn-id');
-  nextTurn = [...root.querySelectorAll('[data-message-turn-id]')].find(t => {
+  nextTurn = allTurns.find(t => {
     if (t === myTurn || !follows(myTurn, t)) return false;
     if (myId && t.getAttribute('data-message-turn-id') === myId) return false;
     if (hasVideo(t)) return false;
-    const sameRole = myRole ? t.getAttribute('data-message-role') === myRole : String(t.className || '') === myClass;
+    const sameRole = myRole
+      ? String(t.getAttribute('data-message-role') || '').toLowerCase() === myRole
+      : String(t.className || '') === myClass;
     if (!sameRole) return false;
-    const txt = t.innerText || '';
+    const txt = flat(t.innerText || t.textContent || '');
     if (replyTag && txt.includes(replyTag)) return false;
     if (txt.includes('Đồng ý, hãy tạo video ngay')) return false;
-    return true;
+    // Chỉ cắt đợt khi xuất hiện một prompt lô Muse Network MỚI, KHÔNG cắt ở lượt bấm gợi ý / phản hồi ngắn!
+    return /đệ\s+trong\s+muse\s+network/i.test(txt);
   }) || null;
 }
 
@@ -267,7 +278,12 @@ const extractFiberUrls = card => {
   return {hd: hd.slice(0, 4), sd: sd.slice(0, 4)};
 };
 
-const isControlLabel = lbl => /^(phát|play|tạm dừng|pause|tắt tiếng|bật tiếng|mute|unmute|toàn màn hình|fullscreen|trả lời|reply|chia sẻ|share|lưu|save|tải xuống|download|tùy chọn|tuỳ chọn|xem thêm|more|cảm xúc|react|\d{1,2}:\d{2})$/i.test(flat(lbl));
+const isControlLabel = lbl => {
+  const s = flat(lbl);
+  return !s
+    || /^(phát|play|tạm dừng|pause|tắt tiếng|bật tiếng|mute|unmute|toàn màn hình|fullscreen|trả lời|reply|chia sẻ|share|lưu|save|tải xuống|download|tùy chọn|tuỳ chọn|xem thêm|more|cảm xúc|react|\d{1,2}:\d{2})$/i.test(s)
+    || /^[☺😊🙂👍👎❤️🔥↑↓←→•·…⋮⋯.\-–—+×✕✖✓✔\s]+$/.test(s);
+};
 
 const extractLabel = (card, videoEl) => {
   const candidates = [];
@@ -311,10 +327,12 @@ const extractDomDownloadUrls = card => {
   return urls.slice(0, 4);
 };
 
-// Gom các khối chữ nằm trong phần trả lời để lấy ngữ cảnh gần nhất đứng TRƯỚC từng video card (không trộn cảnh khác).
+// Gom các khối chữ của Muse (bỏ qua lượt người dùng / nút điều khiển) để đọc ngữ cảnh và nội dung phản hồi.
 const textBlocks = [...root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,figcaption,div[dir="auto"],span[dir="auto"]')]
   .filter(el => {
     if (!inside(el)) return false;
+    const turn = el.closest ? el.closest('[data-message-turn-id]') : null;
+    if (turn && isUserTurn(turn)) return false;
     if (el.closest('button,[role="button"],video,script,style')) return false;
     if (rawList.some(c => c.contains(el) || el.contains(c))) return false;
     const txt = flat(el.innerText || el.textContent || '');
@@ -323,62 +341,182 @@ const textBlocks = [...root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,figcaption,
   })
   .filter((el, _, arr) => !arr.some(other => other !== el && el.contains(other)));
 
-const extractContext = (card, idx) => {
+const hasIndex = s => /(?:cảnh|canh|scene|video|clip)\s*(?:(?:số|so)\s*)?#?\s*\d+|(?:^|\s)#\s*\d+|^\s*\d{1,3}\s*[\.\)\:\-](?!\d)/i.test(String(s || ''));
+const hasWorker = s => /(?:đệ|de|sub[\s-]?agent|agent|worker)\s*(?:(?:số|so)\s*)?#?\s*\d+/i.test(String(s || ''));
+
+const clipRelevant = (s, maxLen) => {
+  const t = flat(s);
+  if (t.length <= maxLen) return t;
+  const m = t.match(/(?:cảnh|canh|scene|video|clip)\s*(?:(?:số|so)\s*)?#?\s*\d+|(?:^|\s)#\s*\d+/i);
+  if (m && typeof m.index === 'number') {
+    const start = Math.max(0, m.index - Math.floor(maxLen / 2));
+    return t.slice(start, start + maxLen).trim();
+  }
+  return t.slice(-maxLen).trim();
+};
+
+const cleanNodeText = container => {
+  if (!container) return '';
+  const pieces = [];
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const p = node.parentElement;
+    if (!p) continue;
+    if (p.closest && p.closest('button,[role="button"],video,script,style,noscript')) continue;
+    const t = flat(node.nodeValue || '');
+    if (!t || isControlLabel(t)) continue;
+    pieces.push(t);
+  }
+  return flat(pieces.join(' '));
+};
+
+const extractContext = (card, idx, label) => {
   const prevCard = idx > 0 ? rawList[idx - 1] : null;
-  const parts = [];
+  const ownTurn = card.closest ? card.closest('[data-message-turn-id]') : null;
 
-  // 1. Lấy các khối chữ / tiêu đề / đoạn văn nằm giữa video trước (hoặc user turn) và video hiện tại.
-  const preceding = textBlocks.filter(el => {
-    if (!follows(el, card)) return false;
-    if (prevCard && !follows(prevCard, el)) return false;
-    return true;
-  });
+  // 1. Đi ngược từ thẻ video lên khối bao độc quyền (KHÔNG đòi childElementCount === 1
+  // vì Muse đặt thanh biểu tượng ☺ ↑ ••• ngay cạnh media).
+  let box = card;
+  let cur = card.parentElement;
+  for (let depth = 0; depth < 12 && cur && cur !== root && cur !== document.body && cur !== document.documentElement; depth++) {
+    if (!inside(cur)) break;
+    if (cardCountInside(cur) !== 1) break;
+    box = cur;
+    if (cur === ownTurn || (cur.hasAttribute && (cur.hasAttribute('data-message-turn-id') || cur.hasAttribute('data-message-role')))) {
+      break;
+    }
+    cur = cur.parentElement;
+  }
 
-  if (preceding.length) {
-    const picked = [];
-    let totalLen = 0;
-    const labelHint = /(cảnh|canh|scene|đệ|de\b|agent|shot|clip|phần|phan|\b\d{1,3}\b)/i;
-    for (let i = preceding.length - 1; i >= 0 && picked.length < 4 && totalLen < 320; i--) {
-      const el = preceding[i];
-      const txt = flat(el.innerText || el.textContent || '');
+  const ownText = cleanNodeText(box);
+  const prevParts = [];
+  let prevLen = 0;
+  let foundIdx = hasIndex(label) || hasIndex(ownText);
+  let foundWorker = hasWorker(label) || hasWorker(ownText);
+
+  // 2. Nếu chưa đủ nhãn trong khối của video, kiểm tra các khối anh em đứng ngay phía trước cùng lượt
+  // (đi lên mà KHÔNG yêu cầu childElementCount === 1, miễn chỉ chứa 1 video).
+  if (!ownTurn || box !== ownTurn) {
+    let sibBase = box;
+    let up = sibBase.parentElement;
+    for (let depth = 0; depth < 4 && !sibBase.previousElementSibling && up && up !== root && up !== document.body && up !== ownTurn; depth++) {
+      if (!inside(up) || cardCountInside(up) !== 1) break;
+      sibBase = up;
+      up = sibBase.parentElement;
+    }
+    let sib = sibBase.previousElementSibling;
+    for (let steps = 0; steps < 6 && sib; steps++, sib = sib.previousElementSibling) {
+      if (!inside(sib) || cardCountInside(sib) > 0 || hasVideo(sib)) break;
+      if (isUserTurn(sib)) continue;
+      const txt = cleanNodeText(sib);
       if (!txt) continue;
-      picked.unshift(txt);
-      totalLen += txt.length + 3;
-      if (labelHint.test(txt)) {
-        // Nếu ngay phía trên có một tiêu đề ngắn (vd. "Đệ 1"), lấy thêm 1 khối nữa để đủ cả Đệ + Cảnh.
-        if (i > 0 && picked.length < 2) {
-          const above = preceding[i - 1];
-          const aboveTxt = flat(above.innerText || above.textContent || '');
-          const isHead = /^H[1-6]$/.test(above.tagName || '') || aboveTxt.length <= 64;
-          if (aboveTxt && isHead && totalLen + aboveTxt.length <= 320) {
-            picked.unshift(aboveTxt);
-          }
+      if (foundIdx) {
+        if (!foundWorker && hasWorker(txt) && !hasIndex(txt) && txt.length <= 80) {
+          prevParts.unshift(txt);
+          foundWorker = true;
         }
         break;
       }
+      const clipped = clipRelevant(txt, 180);
+      prevParts.unshift(clipped);
+      prevLen += clipped.length + 3;
+      if (hasIndex(txt)) foundIdx = true;
+      if (hasWorker(txt)) foundWorker = true;
+      if (prevLen >= 260) break;
     }
-    if (picked.length) parts.push(picked.join(' | '));
   }
 
-  // 2. Nếu chưa có chữ phía trước, kiểm tra phần chữ chú thích độc quyền nằm cùng khối với riêng thẻ video này.
-  if (!parts.length) {
-    let exclusive = card;
-    while (exclusive.parentElement && exclusive.parentElement !== root && exclusive.parentElement !== document.body) {
-      if (cardCountInside(exclusive.parentElement) > 1) break;
-      exclusive = exclusive.parentElement;
-    }
-    const localTexts = [];
-    if (exclusive.querySelectorAll) {
-      for (const n of exclusive.querySelectorAll('h1,h2,h3,h4,h5,h6,p,figcaption,span,div')) {
-        if (n.childElementCount > 0 || n.closest('button,[role="button"],video')) continue;
-        const t = flat(n.innerText || n.textContent || '');
-        if (t && !isControlLabel(t) && !localTexts.includes(t)) localTexts.push(t);
+  // 3. Dự phòng trong cùng lượt (hoặc DOM không chia lượt): lấy textBlocks nằm giữa video trước và video hiện tại.
+  if (!foundIdx) {
+    const preceding = textBlocks.filter(el => {
+      if (!follows(el, card)) return false;
+      if (prevCard && !follows(prevCard, el)) return false;
+      if (ownTurn && !ownTurn.contains(el)) return false;
+      return true;
+    });
+    if (preceding.length) {
+      const picked = [];
+      let totalLen = 0;
+      for (let i = preceding.length - 1; i >= 0 && picked.length < 4 && totalLen < 260; i--) {
+        const el = preceding[i];
+        const txt = flat(el.innerText || el.textContent || '');
+        if (!txt) continue;
+        const clipped = clipRelevant(txt, 180);
+        picked.unshift(clipped);
+        totalLen += clipped.length + 3;
+        if (hasIndex(txt)) {
+          foundIdx = true;
+          if (!foundWorker && hasWorker(txt)) foundWorker = true;
+          if (!foundWorker && i > 0 && picked.length < 2) {
+            const above = preceding[i - 1];
+            const aboveTxt = flat(above.innerText || above.textContent || '');
+            const isHead = /^H[1-6]$/.test(above.tagName || '') || aboveTxt.length <= 64;
+            if (aboveTxt && isHead && hasWorker(aboveTxt) && !hasIndex(aboveTxt) && totalLen + aboveTxt.length <= 280) {
+              picked.unshift(aboveTxt);
+              foundWorker = true;
+            }
+          }
+          break;
+        }
+        if (hasWorker(txt)) foundWorker = true;
+      }
+      for (let i = picked.length - 1; i >= 0; i--) {
+        if (!prevParts.includes(picked[i])) prevParts.unshift(picked[i]);
       }
     }
-    if (localTexts.length) parts.push(localTexts.join(' | '));
   }
 
-  return parts.join(' | ').slice(0, 320);
+  // 4. Nếu lượt chứa thẻ video vẫn chưa có nhãn "Cảnh số X", nhìn ngược tối đa 2 lượt assistant
+  // không chứa video liền trước rồi dừng (tuyệt đối không vượt qua lượt chứa video khác).
+  if (ownTurn && !foundIdx) {
+    const turnIdx = allTurns.indexOf(ownTurn);
+    if (turnIdx > 0) {
+      let peekedAssistant = 0;
+      for (let k = turnIdx - 1; k >= 0 && peekedAssistant < 2; k--) {
+        const prevT = allTurns[k];
+        if (prevT === myTurn || !inside(prevT)) break;
+        if (hasVideo(prevT) || cardCountInside(prevT) > 0) break;
+        if (isUserTurn(prevT)) continue;
+        const tTxt = cleanNodeText(prevT);
+        if (!tTxt) continue;
+        peekedAssistant += 1;
+        const clipped = clipRelevant(tTxt, 180);
+        if (!prevParts.includes(clipped)) {
+          prevParts.unshift(clipped);
+          prevLen += clipped.length + 3;
+        }
+        if (hasIndex(tTxt)) {
+          foundIdx = true;
+          if (!foundWorker && hasWorker(tTxt)) foundWorker = true;
+          if (!foundWorker && peekedAssistant < 2 && k - 1 >= 0) {
+            const aboveT = allTurns[k - 1];
+            if (aboveT && aboveT !== myTurn && inside(aboveT) && !hasVideo(aboveT) && cardCountInside(aboveT) === 0 && !isUserTurn(aboveT)) {
+              const aboveTxt = cleanNodeText(aboveT);
+              if (aboveTxt && hasWorker(aboveTxt) && !hasIndex(aboveTxt) && aboveTxt.length <= 80) {
+                prevParts.unshift(aboveTxt);
+                foundWorker = true;
+              }
+            }
+          }
+          break;
+        }
+        if (hasWorker(tTxt)) foundWorker = true;
+        if (prevLen >= 280) break;
+      }
+    }
+  }
+
+  const combined = [];
+  const prevJoined = flat(prevParts.join(' | '));
+  if (prevJoined) combined.push(prevJoined.length > 260 ? clipRelevant(prevJoined, 260) : prevJoined);
+  if (ownText) {
+    const ownClip = ownText.length > 240 ? clipRelevant(ownText, 240) : ownText;
+    if (!prevJoined || !prevJoined.includes(ownClip)) combined.push(ownClip);
+  }
+  let out = flat(combined.join(' | '));
+  if (out.length > 320) out = clipRelevant(out, 320);
+  return out;
 };
 
 const videos = rawList.map((card, idx) => {
@@ -413,7 +551,7 @@ const videos = rawList.map((card, idx) => {
     (videoEl && (videoEl.readyState >= 2 || (Number.isFinite(videoEl.duration) && videoEl.duration > 0)))
     || Boolean(src)
   );
-  const context = extractContext(card, idx);
+  const context = extractContext(card, idx, label);
   return {
     index: idx,
     key: String(key),
@@ -428,7 +566,24 @@ const videos = rawList.map((card, idx) => {
 });
 
 // Toàn bộ văn bản câu trả lời của Muse sau `marker` (tối đa 6000 ký tự cuối để luôn giữ thông báo hạn mức / hoàn tất).
-const tailText = textBlocks.map(el => flat(el.innerText || el.textContent || '')).filter(Boolean).join('\n');
+const assistantTurns = allTurns.filter(t => inside(t) && !isUserTurn(t));
+let tailText = '';
+if (assistantTurns.length) {
+  const turnLines = [];
+  for (const t of assistantTurns) {
+    const blocks = textBlocks.filter(el => t.contains(el));
+    if (blocks.length) {
+      turnLines.push(blocks.map(el => flat(el.innerText || el.textContent || '')).filter(Boolean).join('\n'));
+    } else {
+      const tClean = cleanNodeText(t);
+      if (tClean) turnLines.push(tClean);
+    }
+  }
+  tailText = turnLines.filter(Boolean).join('\n');
+}
+if (!tailText) {
+  tailText = textBlocks.map(el => flat(el.innerText || el.textContent || '')).filter(Boolean).join('\n');
+}
 const tail = tailText.length > 6000 ? tailText.slice(-6000) : tailText;
 
 return {found: true, videos, tail, working, quotaText, alerts};
@@ -759,6 +914,7 @@ class MuseVideoNetworkRunner:
     DOWNLOAD_RETRY_DELAY = 0.5
     STABLE_TICKS_DONE = 2
     WAVE_TIMEOUT_SECONDS = 2400.0
+    ASYNC_IDLE_TIMEOUT_SECONDS = 300.0
 
     def __init__(self, store: Any, engine: Any, data_dir: str | Path, browser_factory: Any = None) -> None:
         self.store = store
@@ -1510,6 +1666,11 @@ class MuseVideoNetworkRunner:
             # 4. Theo dõi kết quả, kiểm tra hạn mức đệ vs tài khoản chính, và TẢI NGAY từng video sẵn sàng.
             deadline = time.monotonic() + float(self.WAVE_TIMEOUT_SECONDS)
             poll_started = time.monotonic()
+            last_activity = time.monotonic()
+            clicked_choices: set[str] = set()
+            last_tail_len = 0
+            last_tail = ""
+            last_video_count = 0
             stable_ticks = 0
             last_sig: Any = None
             poll_count = 0
@@ -1529,11 +1690,26 @@ class MuseVideoNetworkRunner:
                             j["source_url"] = seen_chat_url
                             self._set_network_fields(j["id"], source_url=seen_chat_url)
 
+                clicked_approvals = self._click_network_approvals(browser)
+                interacted = False
+                if clicked_approvals > 0:
+                    last_activity = time.monotonic()
+                    stable_ticks = 0
+                    interacted = True
+                    _LOG.info("Muse Network tự bấm Chấp nhận (%d thẻ video)", clicked_approvals)
+
                 polled = self._poll_video_wave(browser, marker)
                 videos = [v for v in (polled.get("videos") or []) if isinstance(v, dict)]
                 tail = str(polled.get("tail") or "")
                 working = bool(polled.get("working", False))
                 quota_banner_text = str(polled.get("quotaText") or "")
+                async_active = self._is_async_network_in_progress(tail)
+
+                if working or len(tail) != last_tail_len or tail != last_tail or len(videos) != last_video_count:
+                    last_activity = time.monotonic()
+                    last_tail_len = len(tail)
+                    last_tail = tail
+                    last_video_count = len(videos)
 
                 # 4a. Tải ngay mọi video đã sẵn sàng khớp đúng Cảnh số N trước khi xét hạn mức cho các cảnh còn lại.
                 ready_entries = [v for v in videos if v.get("ready")]
@@ -1626,6 +1802,7 @@ class MuseVideoNetworkRunner:
                                 self._prev_durations.pop(job_id, None)
                                 self._active_job_ids = [jid for jid in self._active_job_ids if jid != job_id]
                                 self._updated_at = time.time()
+                        last_activity = time.monotonic()
                         self._notify_changed()
 
                 # Tất cả cảnh trong đợt đã có kết quả rõ ràng!
@@ -1694,23 +1871,61 @@ class MuseVideoNetworkRunner:
                     if working:
                         stable_ticks = 0
 
+                if self._mentions_main_chat_approval(tail):
+                    with self._lock:
+                        self._last_note = PHASE_APPROVAL_WAIT
+                        phase_changed = self._phase != PHASE_APPROVAL_WAIT
+                        self._phase = PHASE_APPROVAL_WAIT
+                        self._updated_at = time.time()
+                    for s_num, j in scene_to_job.items():
+                        if s_num not in resolved_scenes:
+                            self._set_network_fields(j["id"], phase=PHASE_APPROVAL_WAIT)
+                    if phase_changed:
+                        self._notify_changed()
+
+                if (
+                    not working
+                    and len(resolved_scenes) < len(expected_scene_nums)
+                    and (time.monotonic() - last_activity) >= 8.0
+                ):
+                    picked = self._click_network_handoff_choice(browser, clicked_choices)
+                    if picked:
+                        clicked_choices.add(picked)
+                        last_activity = time.monotonic()
+                        stable_ticks = 0
+                        interacted = True
+                        _LOG.info("Muse Network tự chọn chuyển giao đệ: %s", picked)
+
                 # 4c. Kiểm tra phản hồi đã kết thúc và ổn định (`not working` và không đổi qua STABLE_TICKS_DONE lần).
                 sig = (
                     len(videos),
                     tuple((str(v.get("key") or ""), bool(v.get("ready")), str(v.get("src") or "")) for v in videos),
                     len(tail),
                 )
-                if not working:
-                    if sig == last_sig:
-                        stable_ticks += 1
-                    else:
-                        stable_ticks = 1
+                if interacted:
+                    stable_ticks = 0
+                    last_sig = None
+                elif not working:
+                    if async_active and len(expected_scene_nums) > 1 and len(resolved_scenes) < len(expected_scene_nums):
+                        # Mạng lưới nhiều đệ chạy bất đồng bộ qua nhiều lượt chat:
+                        # KHÔNG thoát sớm sau ~6s (`STABLE_TICKS_DONE`) — giữ nguyên chờ các đệ giao đủ video,
+                        # chỉ kết thúc khi hoàn tất hết, main_quota, dừng thủ công, deadline hoặc rảnh quá ASYNC_IDLE_TIMEOUT_SECONDS.
+                        stable_ticks = 0
                         last_sig = sig
-                    has_reply_signal = bool(polled.get("found") or videos or tail)
-                    grace_elapsed = (time.monotonic() - poll_started) >= min(6.0, max(0.0, self.POLL_INTERVAL_SECONDS * 3.0))
-                    if stable_ticks >= self.STABLE_TICKS_DONE and (has_reply_signal or (poll_count >= 2 and grace_elapsed)):
-                        reply_finished = True
-                        break
+                        if (time.monotonic() - last_activity) >= float(self.ASYNC_IDLE_TIMEOUT_SECONDS):
+                            reply_finished = True
+                            break
+                    else:
+                        if sig == last_sig:
+                            stable_ticks += 1
+                        else:
+                            stable_ticks = 1
+                            last_sig = sig
+                        has_reply_signal = bool(polled.get("found") or videos or tail)
+                        grace_elapsed = (time.monotonic() - poll_started) >= min(6.0, max(0.0, self.POLL_INTERVAL_SECONDS * 3.0))
+                        if stable_ticks >= self.STABLE_TICKS_DONE and (has_reply_signal or (poll_count >= 2 and grace_elapsed)):
+                            reply_finished = True
+                            break
                 else:
                     stable_ticks = 0
                     last_sig = sig
@@ -2312,6 +2527,65 @@ class MuseVideoNetworkRunner:
             return fn()
         except Exception:
             return None
+
+    @staticmethod
+    def _click_network_approvals(browser: Any) -> int:
+        fn = getattr(muse_network, "click_network_approvals", None)
+        if not callable(fn):
+            return 0
+        try:
+            res = fn(browser)
+        except Exception as exc:
+            _LOG.debug("click_network_approvals failed: %s", exc)
+            return 0
+        if isinstance(res, dict):
+            raw_clicked = res.get("clicked", 0)
+            if isinstance(raw_clicked, bool):
+                return 1 if raw_clicked else 0
+            if isinstance(raw_clicked, (int, float)):
+                return max(0, int(raw_clicked))
+            return 0
+        if isinstance(res, bool):
+            return 1 if res else 0
+        if isinstance(res, (int, float)):
+            return max(0, int(res))
+        return 0
+
+    @staticmethod
+    def _is_async_network_in_progress(tail: str) -> bool:
+        fn = getattr(muse_network, "is_async_network_in_progress", None)
+        if not callable(fn):
+            return False
+        try:
+            return bool(fn(tail))
+        except Exception as exc:
+            _LOG.debug("is_async_network_in_progress failed: %s", exc)
+            return False
+
+    @staticmethod
+    def _click_network_handoff_choice(browser: Any, clicked_choices: set[str]) -> str:
+        fn = getattr(muse_network, "click_network_handoff_choice", None)
+        if not callable(fn):
+            return ""
+        try:
+            res = fn(browser, clicked_choices)
+        except Exception as exc:
+            _LOG.debug("click_network_handoff_choice failed: %s", exc)
+            return ""
+        if isinstance(res, str):
+            return res.strip()
+        return ""
+
+    @staticmethod
+    def _mentions_main_chat_approval(tail: str) -> bool:
+        fn = getattr(muse_network, "mentions_main_chat_approval", None)
+        if not callable(fn):
+            return False
+        try:
+            return bool(fn(tail))
+        except Exception as exc:
+            _LOG.debug("mentions_main_chat_approval failed: %s", exc)
+            return False
 
     def _sleep_poll(self, browser: Any) -> None:
         interval = max(0.0, float(self.POLL_INTERVAL_SECONDS))

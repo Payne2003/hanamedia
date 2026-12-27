@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-27-muse-network-batch-image-video"
+LATEST_RELEASE_ID = "2026-12-27-muse-network-live-async-fix"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -25,43 +25,40 @@ CURRENT_RELEASE: dict[str, Any] = {
     ),
     "items": [
         {
-            "badge": "Mới",
-            "title": "ĐỌC KỸ: Thêm «Tạo ảnh hàng loạt» bằng Muse Network (N đệ chạy song song, tự tải vào Anh/)",
+            "badge": "Sửa lỗi",
+            "title": "ĐỌC KỸ: Sửa «Tạo ảnh hàng loạt» Muse Network nhận đủ ảnh 16:9, chờ đủ N đệ, tự bấm duyệt file & gọn cột Hàng đợi",
             "summary": (
-                "Thêm mục «Tạo ảnh hàng loạt» gồm 4 phần ngang (1. Nhập dữ liệu · 2. Thiết lập · 3. Hàng đợi · 4. Kết quả). "
-                "Tool gọi đoạn chat phụ (open_side_chat) trên Muse Network để chạy song song N đệ mà không ảnh hưởng luồng tạo video. "
-                "Ảnh tạo xong được kiểm tra định dạng hợp lệ và tự tải vào <thư mục lưu>/Anh/ theo thứ tự 001_, 002_… "
-                "Lỗi tải sẽ tự thử lại 3 lần (không gửi lại prompt), tự tải bù file còn thiếu khi mở lại app; "
-                "tác vụ chưa rõ kết quả được đánh dấu «cần kiểm tra» (không tự gửi lại) và lỗi tạo ảnh không làm dừng luồng video. Đọc và làm theo các bước."
+                "Khắc phục lỗi Muse đã trả ảnh (Ảnh số 4, 7, 8…) nhưng mục «4. Kết quả» vẫn hiện 0 ảnh: "
+                "đã nhận được ảnh thu nhỏ tỉ lệ 16:9/9:16 trong chat, không thoát vòng chờ sớm khi các đệ gửi ảnh rời nhiều tin, "
+                "không bị ngắt quét sau lượt bấm chọn chuyển đệ, tự bấm «Chấp nhận»/«Nhận» trên thẻ duyệt file (kể cả chat chính) và tự bấm chuyển đệ khi Muse hỏi; "
+                "đồng thời bố cục lại thanh nút & bộ lọc 2 dòng ở cột «3. Hàng đợi» không còn bị cắt chữ. Đọc và làm theo các bước."
             ),
             "steps": [
-                "BƯỚC 1 — Mở mục «Tạo ảnh hàng loạt» ở thanh bên. Ở phần «1. Nhập dữ liệu», dán danh sách prompt (mỗi dòng 1 ảnh) hoặc nhập tệp .txt, có thể đính kèm ảnh tham chiếu nếu cần.",
-                "BƯỚC 2 — Sang phần «2. Thiết lập»: chọn tài khoản Muse đang bật, đặt «Số đệ (N)» (1–50), chọn tỉ lệ khung hình và thư mục lưu (ảnh tự lưu vào thư mục con <thư mục lưu>/Anh/).",
-                "BƯỚC 3 — Bấm thêm vào hàng đợi rồi bấm «Chạy». Tool mở đoạn chat phụ (open_side_chat) riêng cho từng đợt N đệ, không chiếm cửa sổ tạo video và lỗi ảnh không làm dừng các video đang chạy.",
-                "BƯỚC 4 — Theo dõi tiến độ ở phần «3. Hàng đợi» và xem ảnh đã tải ở phần «4. Kết quả». File hợp lệ tự tải vào <thư mục lưu>/Anh/ theo tiền tố 001_, 002_…; bấm «Mở thư mục ảnh» để mở nhanh.",
-                "BƯỚC 5 — Nếu tải ảnh bị lỗi, app tự thử tải lại 3 lần mà KHÔNG gửi lại prompt; mở lại app sẽ tự tải bù file còn thiếu. Bấm «Tải lại» để chỉ tải lại ảnh; tác vụ báo «cần kiểm tra» không tự gửi lại khi chưa rõ kết quả.",
-                "BƯỚC 6 — Chưa thử với Muse thật: chạy thử 1–2 prompt trước khi chạy hàng loạt.",
+                "BƯỚC 1 — Mở mục «Tạo ảnh hàng loạt» ở thanh bên. Dán danh sách prompt (mỗi dòng 1 ảnh) hoặc bấm «Nhập file TXT», có thể thêm ảnh tham chiếu.",
+                "BƯỚC 2 — Ở mục «2. Thiết lập», chọn tài khoản Muse, đặt «Số đệ (N)», chọn tỉ lệ khung hình và thư mục lưu (ảnh tự lưu vào <thư mục lưu>/Anh/).",
+                "BƯỚC 3 — Bấm «Chạy»: tool mở đoạn chat phụ (open_side_chat), giữ chờ đủ các đệ trả ảnh lần lượt (không thoát sớm sau 6s), tự bấm duyệt file khi Muse hiện thẻ phê duyệt ở chat chính và tự chọn chuyển đệ nếu Muse hỏi.",
+                "BƯỚC 4 — Ảnh nào xong tải ngay vào <thư mục lưu>/Anh/ (001_, 002_…) và hiện trên lưới «4. Kết quả»; bấm «Mở thư mục ảnh» để xem file thật.",
+                "BƯỚC 5 — Nếu tải ảnh bị lỗi, app tự thử lại 3 lần mà KHÔNG gửi lại prompt; vẫn lỗi có nút «Tải lại» và tự tải tiếp khi mở lại app; lỗi ảnh không làm dừng video đang chạy.",
+                "BƯỚC 6 — Nếu Muse yêu cầu duyệt file thủ công trên thẻ khác, thanh trạng thái sẽ báo rõ; chạy thử 1–2 ảnh trước khi chạy đợt lớn.",
             ],
             "action_page": "batch_images",
             "action_label": "Mở Tạo ảnh hàng loạt",
         },
         {
-            "badge": "Mới",
-            "title": "ĐỌC KỸ: Thêm tạo đồng thời N video (Muse Network) & thời lượng 30 giây, tự tải vào Video/",
+            "badge": "Sửa lỗi",
+            "title": "ĐỌC KỸ: Sửa tạo đồng thời N video (Muse Network) chờ đủ nhiều tin trả về, tự duyệt file & giữ mốc 30 giây riêng",
             "summary": (
-                "Tab Muse trong «Tạo video hàng loạt» có thêm nút «Tạo cùng lúc N video» dùng Muse Network, tự lưu «Số đệ (N)» giữa các lần mở app, "
-                "và bổ sung thời lượng «30 giây (Muse Network)» dành riêng cho chế độ này (chế độ tạo video thường vẫn giữ tối đa 10 giây). "
-                "Video hoàn tất tự động tải về <thư mục lưu>/Video/ theo thứ tự 001_, 002_…; lỗi tải tự thử lại 3 lần không gửi lại prompt, "
-                "có nút «Tải lại» và «Mở thư mục video». Đệ lẻ chạm giới hạn sẽ không kéo đổi tài khoản chính — chỉ chuyển tài khoản khi tài khoản chính hết hạn mức; "
-                "cảnh chưa rõ kết quả được đánh dấu «cần kiểm tra» để tránh gửi trùng. Đọc và làm theo các bước."
+                "Tab Muse trong «Tạo video hàng loạt» bổ sung chờ bất đồng bộ nhiều tin cho nút «Tạo cùng lúc N video» (không thoát sớm sau 6s khi các đệ đang dựng), "
+                "tự bấm «Chấp nhận»/«Nhận» thẻ duyệt file ngay trong chat chính và tự bấm nút chuyển đệ; giữ nguyên mốc «30 giây (Muse Network)» riêng (chế độ thường tối đa 10 giây), "
+                "tự tải vào <thư mục lưu>/Video/ (001_, 002_…) với 3 lần thử tải lại không gửi lại prompt. Đọc và làm theo các bước."
             ),
             "steps": [
                 "BƯỚC 1 — Mở «Tạo video hàng loạt» → tab «Muse». Chuẩn bị danh sách cảnh trong hàng đợi như bình thường.",
-                "BƯỚC 2 — Tại thanh điều khiển Muse Network, đặt «Số đệ (N)» (tự lưu cho lần sau) và chọn thời lượng 5 giây, 8 giây, 10 giây hoặc «30 giây (Muse Network)» (mốc 30 giây chỉ áp dụng cho Muse Network; chế độ chạy thường vẫn tối đa 10 giây).",
-                "BƯỚC 3 — Bấm nút «Tạo cùng lúc N video» để gửi song song từng đợt N cảnh qua Muse Network.",
+                "BƯỚC 2 — Tại thanh điều khiển Muse Network, đặt «Số đệ (N)» (tự lưu cho lần sau) và chọn thời lượng 5 giây, 8 giây, 10 giây hoặc «30 giây (Muse Network)» (chế độ thường vẫn tối đa 10 giây).",
+                "BƯỚC 3 — Bấm «Tạo cùng lúc N video»: tool gửi 1 tin trên đoạn chat chính, tự duyệt thẻ nhận file và chờ đủ các cảnh trong đợt rồi mới gửi đợt tiếp theo.",
                 "BƯỚC 4 — Video hoàn tất tự tải vào <thư mục lưu>/Video/ với tiền tố 001_, 002_…; bấm «Mở thư mục video» để mở nhanh thư mục lưu.",
-                "BƯỚC 5 — Khi tải lỗi, tool tự thử tải lại 3 lần mà KHÔNG gửi lại prompt; có thể bấm «Tải lại» trên từng thẻ video. Đệ lẻ chạm giới hạn chỉ dừng riêng đệ đó, chỉ đổi tài khoản khi tài khoản chính hết hạn mức; cảnh chưa rõ trạng thái ghi «cần kiểm tra» (không tự gửi lại).",
-                "BƯỚC 6 — Chưa thử với Muse thật: chạy thử đợt nhỏ 2 cảnh trước khi chạy hàng loạt.",
+                "BƯỚC 5 — Khi tải lỗi, tool tự thử tải lại 3 lần mà KHÔNG gửi lại prompt; vẫn lỗi có nút «Tải lại». Đệ lẻ hết lượt không tính là tài khoản chính hết lượt; chỉ đổi tài khoản khi tài khoản chính hết hạn mức.",
+                "BƯỚC 6 — Chạy thử đợt nhỏ 2 cảnh trên Muse Network trước khi chạy hàng loạt.",
             ],
             "action_page": "studio",
             "action_label": "Mở Tạo video hàng loạt",
