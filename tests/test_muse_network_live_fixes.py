@@ -886,5 +886,216 @@ class BatchImagesPageLayoutTests(unittest.TestCase):
             qapp.processEvents()
 
 
+class StrictWaveWaitAndUserConfirmTests(unittest.TestCase):
+    """Kiểm thử chờ đủ N video/ảnh, không tự bấm xác nhận đổi đệ, và chỉ sang đợt mới khi đủ N/N."""
+
+    def test_video_wave_waits_with_plain_text_and_never_auto_clicks_handoff(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            save_dir = root / "save"
+            save_dir.mkdir(parents=True, exist_ok=True)
+            mp4_bytes = _make_valid_mp4(root / "seed.mp4").read_bytes()
+
+            store = Store(root / "studio.sqlite3")
+            store.save_setting("output_folder", str(save_dir))
+            store.add_account("strict@tuan89.site", "", 100)
+            store.enqueue(["Scene one", "Scene two"], 1, uuid.uuid4().hex)
+            jobs = sorted(store.snapshot()["jobs"], key=lambda j: j["ordinal"])
+
+            # Phản hồi chữ bình thường (không khớp từ khóa async) + câu hỏi xác nhận đổi đệ ->
+            # tool KHÔNG được thoát sau 6s và KHÔNG được tự bấm chọn đổi đệ thay người dùng.
+            polls = [
+                {"found": True, "videos": [], "tail": "OK đã nhận 2 cảnh.", "working": False, "quotaText": "", "alerts": ""},
+                {"found": True, "videos": [], "tail": "OK đã nhận 2 cảnh.", "working": False, "quotaText": "", "alerts": ""},
+                {"found": True, "videos": [], "tail": "OK đã nhận 2 cảnh.", "working": False, "quotaText": "", "alerts": ""},
+                {
+                    "found": True,
+                    "videos": [],
+                    "tail": "Duy muốn mình chuyển sớm Cảnh số 1 sang đệ 2 ngay, hay giữ chờ đệ 1 xác nhận?",
+                    "working": False,
+                    "quotaText": "",
+                    "alerts": "",
+                },
+                {
+                    "found": True,
+                    "videos": [
+                        {
+                            "index": 0,
+                            "key": "v1",
+                            "src": "https://cdn.muse.test/v1.mp4",
+                            "videoSrc": "https://cdn.muse.test/v1.mp4",
+                            "fiberUrls": [],
+                            "domUrls": [],
+                            "ready": True,
+                            "label": "scene_001.mp4",
+                            "context": "Đệ 2 | Cảnh số 1 xong rồi",
+                        },
+                        {
+                            "index": 1,
+                            "key": "v2",
+                            "src": "https://cdn.muse.test/v2.mp4",
+                            "videoSrc": "https://cdn.muse.test/v2.mp4",
+                            "fiberUrls": [],
+                            "domUrls": [],
+                            "ready": True,
+                            "label": "scene_002.mp4",
+                            "context": "Đệ 2 | Cảnh số 2 xong rồi",
+                        },
+                    ],
+                    "tail": "Xong đủ 2 cảnh.",
+                    "working": False,
+                    "quotaText": "",
+                    "alerts": "",
+                },
+            ]
+            browser = _FakeAsyncMainVideoBrowser(polls)
+            runner = MuseVideoNetworkRunner(store, engine=None, data_dir=root, browser_factory=lambda _a: browser)
+            runner.POLL_INTERVAL_SECONDS = 0.005
+            runner.STABLE_TICKS_DONE = 2
+            try:
+                with (
+                    mock.patch.object(muse_network, "fetch_url_bytes", return_value=(mp4_bytes, ".mp4")),
+                    mock.patch.object(muse_network, "click_network_handoff_choice") as spy_handoff,
+                ):
+                    outcome = runner._run_wave(jobs, agent_count=2, duration=30, aspect="9:16")
+
+                self.assertEqual(outcome["status"], "done")
+                self.assertEqual(len(outcome["done"]), 2)
+                self.assertEqual(outcome["needs_review"], [])
+                spy_handoff.assert_not_called()
+            finally:
+                runner.shutdown()
+
+    def test_video_worker_loop_never_starts_wave_2_when_wave_1_incomplete(self) -> None:
+        import time
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            save_dir = root / "save"
+            save_dir.mkdir(parents=True, exist_ok=True)
+            mp4_bytes = _make_valid_mp4(root / "seed.mp4").read_bytes()
+
+            store = Store(root / "studio.sqlite3")
+            store.save_setting("output_folder", str(save_dir))
+            store.add_account("gate@tuan89.site", "", 100)
+            store.enqueue(["Scene 1", "Scene 2", "Scene 3", "Scene 4"], 1, uuid.uuid4().hex)
+
+            # Đợt 1 trả 2 thẻ video nhưng 1 thẻ không ghi rõ số -> mới tải xong 1/2 video (1 needs_review).
+            # Vòng lặp TUYỆT ĐỐI không được sang Đợt 2 (Scene 3, Scene 4 phải giữ nguyên waiting!).
+            polls = [
+                {
+                    "found": True,
+                    "videos": [
+                        {
+                            "index": 0,
+                            "key": "v1",
+                            "src": "https://cdn.muse.test/w1_1.mp4",
+                            "videoSrc": "https://cdn.muse.test/w1_1.mp4",
+                            "fiberUrls": [],
+                            "domUrls": [],
+                            "ready": True,
+                            "label": "s1.mp4",
+                            "context": "Đệ 1 | Cảnh số 1",
+                        },
+                        {
+                            "index": 1,
+                            "key": "v2_nolabel",
+                            "src": "https://cdn.muse.test/w1_unlabeled.mp4",
+                            "videoSrc": "https://cdn.muse.test/w1_unlabeled.mp4",
+                            "fiberUrls": [],
+                            "domUrls": [],
+                            "ready": True,
+                            "label": "clip.mp4",
+                            "context": "Đệ 2 hoàn tất",
+                        },
+                    ],
+                    "tail": "Đã xong.",
+                    "working": False,
+                    "quotaText": "",
+                    "alerts": "",
+                }
+            ]
+            browsers_created = []
+
+            def make_browser(_acc):
+                b = _FakeAsyncMainVideoBrowser(polls)
+                browsers_created.append(b)
+                return b
+
+            runner = MuseVideoNetworkRunner(store, engine=None, data_dir=root, browser_factory=make_browser)
+            runner.POLL_INTERVAL_SECONDS = 0.005
+            runner.STABLE_TICKS_DONE = 2
+            try:
+                with mock.patch.object(muse_network, "fetch_url_bytes", return_value=(mp4_bytes, ".mp4")):
+                    runner.start_batch(agent_count=2, duration=30, aspect="9:16")
+                    deadline = time.monotonic() + 10.0
+                    while runner.is_running() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                self.assertFalse(runner.is_running())
+                self.assertEqual(len(browsers_created), 1, "Không được mở đợt 2 khi đợt 1 chưa đủ 2/2 video!")
+                jobs_by_ord = {j["ordinal"]: j for j in store.snapshot()["jobs"]}
+                self.assertEqual(jobs_by_ord[0]["status"], "done")
+                self.assertEqual(jobs_by_ord[1]["status"], "needs_review")
+                self.assertEqual(jobs_by_ord[2]["status"], "waiting")
+                self.assertEqual(jobs_by_ord[3]["status"], "waiting")
+            finally:
+                runner.shutdown()
+
+    def test_image_worker_loop_never_starts_wave_2_when_wave_1_incomplete(self) -> None:
+        import time
+        from runner.batch_image_engine import BatchImageEngine
+        from runner.batch_image_store import BatchImageStore
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            save_dir = root / "save"
+            save_dir.mkdir(parents=True, exist_ok=True)
+            store = Store(root / "studio.sqlite3")
+            store.add_account("imggate@tuan89.site", "", 100)
+            bstore = BatchImageStore(store)
+            bstore.save_settings({"save_dir": str(save_dir), "agent_count": 2, "aspect": "16:9"})
+            bstore.enqueue(["Ảnh A", "Ảnh B", "Ảnh C", "Ảnh D"])
+
+            waves_called = []
+
+            def fake_batch(browser, items, *args, **kwargs):
+                waves_called.append(list(items))
+                return {
+                    "send_uncertain": False,
+                    "chat_url": "https://muse.ai/thread/partial",
+                    "matched": {1: {"src": _make_png_data_url(), "worker": "Đệ 1"}},
+                    "unmatched": [{"src": "https://cdn.muse.test/x.png", "label": "Ảnh", "reason": "Không rõ số (cần kiểm tra)"}],
+                    "missing": [2],
+                    "duplicate_indices": [],
+                    "main_quota": False,
+                    "quota_error": "",
+                    "subagent_notes": [],
+                }
+
+            class _DummyBrowser:
+                downloads = root / "dl"
+
+                def open_side_chat(self):
+                    return True
+
+            eng = BatchImageEngine(
+                store, video_engine=None, data_dir=root, images=bstore, browser_factory=lambda _a: _DummyBrowser()
+            )
+            try:
+                with mock.patch.object(muse_image, "generate_image_batch", side_effect=fake_batch):
+                    eng.start(agent_count=2)
+                    deadline = time.monotonic() + 10.0
+                    while eng.snapshot()["running"] and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                self.assertEqual(len(waves_called), 1, "Không được mở đợt ảnh 2 khi đợt 1 chưa tải đủ 2/2 ảnh!")
+                jobs = bstore.list_jobs()
+                self.assertEqual(jobs[0]["status"], "done")
+                self.assertEqual(jobs[1]["status"], "needs_review")
+                self.assertEqual(jobs[2]["status"], "waiting")
+                self.assertEqual(jobs[3]["status"], "waiting")
+            finally:
+                eng.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()

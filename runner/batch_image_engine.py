@@ -1121,6 +1121,18 @@ class BatchImageEngine:
                     consecutive_unsent = 0
                     quota_accounts.clear()
                     continue
+                if outcome in ("incomplete", "error", "uncertain"):
+                    pause_note = (
+                        "Đợt ảnh hiện tại chưa tải đủ — tạm dừng, chưa chuyển sang đợt mới để bạn kiểm tra."
+                    )
+                    with self._lock:
+                        if outcome == "incomplete" or not self._last_error:
+                            self._last_error = pause_note
+                    if _commit_exit_or_continue():
+                        break
+                    consecutive_unsent = 0
+                    quota_accounts.clear()
+                    continue
                 consecutive_unsent = 0
         except Exception as exc:
             _LOG.exception("BatchImageEngine worker loop failure (isolated): %s", exc)
@@ -1420,6 +1432,14 @@ class BatchImageEngine:
                             "Muse không trả đủ ảnh cho dòng này — cần kiểm tra",
                             chat_url=chat_url,
                         )
+
+            done_count = 0
+            for jid in wave_ids:
+                row = self.images.get_job(jid)
+                if isinstance(row, dict) and row.get("status") == "done":
+                    done_count += 1
+            if done_count < len(wave):
+                return "incomplete"
 
             return "ok"
 

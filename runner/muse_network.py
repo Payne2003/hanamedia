@@ -1135,6 +1135,22 @@ def _fold_vietnamese(text: str) -> str:
     return "\n".join(lines).lower()
 
 
+_NON_SUBAGENT_DE_RE = re.compile(
+    r"\b(?:để|đề|đế|đẻ|đẽ|đè|đé|đẹ|đe|dễ|dế|dề|dể|dè|dé|dẻ|dẹ)(?=\b|\d)"
+)
+_SUBAGENT_DE_RE = re.compile(r"\bde(?:\b|\d)")
+_WAIT_CONFIRMATION_RE = re.compile(r"\bcho[^\n]*?(?<!\bda )\bxac\s+nhan\b")
+
+
+def _fold_vietnamese_subagent(text: str) -> str:
+    """Fold Vietnamese text while keeping `đệ`/ASCII `de` distinct from words like `để`/`đề`/`dễ`."""
+    raw = unicodedata.normalize("NFC", str(text or "")).lower()
+    if not raw.strip():
+        return ""
+    sanitized = _NON_SUBAGENT_DE_RE.sub("_", raw)
+    return _fold_vietnamese(sanitized)
+
+
 _MAIN_CHAT_APPROVAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bthe\s+phe\s+duyet\b"),
     re.compile(r"\bthe\s+duyet\s+file\b"),
@@ -1145,11 +1161,26 @@ _MAIN_CHAT_APPROVAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bduyet\s+file[^\n]*\bchat\s+chinh\b"),
 )
 
+_HANDOFF_CONFIRMATION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bmuon\s+minh\s+chuyen\b"),
+    re.compile(r"\bchuyen\s+som[^\n]*\bsang\s+de(?:\b|\d)"),
+    re.compile(r"\bhay\s+giu[^\n]*\bcho\s+de(?:\b|\d)"),
+    re.compile(r"\bgiu[^\n]*\bcho\s+de(?:\b|\d)[^\n]*\bxac\s+nhan\b"),
+    re.compile(r"\bxac\s+nhan[^\n]*\bdoi\s+(?:sang\s+)?de(?:\b|\d)"),
+    re.compile(r"\bdoi\s+(?:sang\s+)?de(?:\b|\d)[^\n]*\bxac\s+nhan\b"),
+    re.compile(r"\b(?:chuyen|doi)[^\n]*\bsang\s+de\s+khac\s+khong\b"),
+    re.compile(r"\b(?:co\s+)?muon\s+(?:minh\s+)?(?:chuyen|doi)[^\n]*\bsang\s+de(?:\b|\d)"),
+)
+
 _ASYNC_NETWORK_IN_PROGRESS_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bdang\s+chuyen\s+viec\b"),
     re.compile(r"\bdang\s+giao\b"),
     re.compile(r"\bchuyen\s+viec\s+cho\b"),
     re.compile(r"\bgiao\s+ca\s+\d+\s+de(?:\b|\d)"),
+    re.compile(r"\bda\s+gui\s+cho[^\n]*\bde(?:\b|\d)"),
+    re.compile(r"\bda\s+giao[^\n]*\bde(?:\b|\d)"),
+    re.compile(r"\bcac\s+de\s+dang\b"),
+    re.compile(r"\bdang\s+cho\s+(?:cac\s+)?de(?:\b|\d)"),
     re.compile(r"\bxong\s+(?:anh|canh|video)\s+nao\b"),
     re.compile(r"\bgui\s+ngay\s+ve\s+day\b"),
     re.compile(r"\bgui\s+tiep\s+(?:anh|video|canh)\b"),
@@ -1173,12 +1204,22 @@ def mentions_main_chat_approval(text: str) -> bool:
     return any(pattern.search(folded) for pattern in _MAIN_CHAT_APPROVAL_PATTERNS)
 
 
-def is_async_network_in_progress(text: str) -> bool:
-    """Return True when Muse indicates sub-agents are still working or delivering across turns."""
-    folded = _fold_vietnamese(text)
+def mentions_handoff_confirmation(text: str) -> bool:
+    """Return True when Muse asks the user to confirm reassigning or switching a sub-agent."""
+    folded = _fold_vietnamese_subagent(text)
     if not folded:
         return False
-    if any(pattern.search(folded) for pattern in _MAIN_CHAT_APPROVAL_PATTERNS):
+    if any(pattern.search(folded) for pattern in _HANDOFF_CONFIRMATION_PATTERNS):
+        return True
+    return bool(_WAIT_CONFIRMATION_RE.search(folded) and _SUBAGENT_DE_RE.search(folded))
+
+
+def is_async_network_in_progress(text: str) -> bool:
+    """Return True when Muse indicates sub-agents are still working or delivering across turns."""
+    folded = _fold_vietnamese_subagent(text)
+    if not folded:
+        return False
+    if mentions_main_chat_approval(text) or mentions_handoff_confirmation(text):
         return True
     return any(pattern.search(folded) for pattern in _ASYNC_NETWORK_IN_PROGRESS_PATTERNS)
 
