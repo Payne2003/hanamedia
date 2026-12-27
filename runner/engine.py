@@ -622,8 +622,9 @@ class Engine:
                         if time.monotonic() >= self.quota_next:
                             self.quota_next = time.monotonic() + 60.0
                             try:
-                                from . import muse_quota
-                                muse_quota.enqueue_due(self.store)  # tự hỏi Muse hạn mức khi rảnh
+                                if self.store.setting("auto_quota", False) is True:
+                                    from . import muse_quota
+                                    muse_quota.enqueue_due(self.store)  # chỉ tự hỏi Muse hạn mức khi người dùng bật rõ
                             except Exception:
                                 pass
                         training = self.store.training.claim()  # Huấn luyện Muse: tin nhắn chữ, khi tài khoản rảnh

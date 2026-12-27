@@ -2846,6 +2846,16 @@ class Handler(BaseHTTPRequestHandler):
                 if "parallel" in body:
                     engine.health.set_parallel(body["parallel"])
                 return self.reply({"ok": True, **engine.health.check_daily_limits_on_startup(force=True)})
+            elif path == "/api/accounts/clear-limits":
+                ids = body.get("ids") or None
+                if ids is not None and (
+                    not isinstance(ids, list)
+                    or any(not re.fullmatch(r"[a-f0-9]{32}", str(i)) for i in ids)
+                ):
+                    raise ValueError("Tài khoản không hợp lệ.")
+                released = store.clear_limited([str(i) for i in ids] if ids else None)
+                engine.changed.set()
+                return self.reply({"ok": True, "released": released})
             elif path == "/api/accounts/ask-quota":
                 from runner import muse_quota
                 ids = body.get("ids")
@@ -3400,8 +3410,9 @@ def start_runner(port=8765):
             pass
         engine = Engine(store, DATA)
         engine.auto_plan = True  # mở lại app: tự chia prompt đang chờ cho các tài khoản ngay
-        try:  # mỗi khi mở app: tự mở lại các tài khoản đã hết hạn nghỉ 24h & kiểm tra nền giới hạn ngày
-            engine.health.check_daily_limits_on_startup()
+        try:  # mở app: KHÔNG tự kiểm tra hạn mức nền gây khóa LIMIT; chỉ mở khóa tài khoản hết hạn nghỉ & mở khóa 1 lần các nick từng bị khóa nhầm
+            store.release_limits()
+            store.clear_all_limits_once("muse_network_clear_limits_v1")
         except Exception:
             pass
         server = None

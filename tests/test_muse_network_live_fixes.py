@@ -1097,5 +1097,278 @@ class StrictWaveWaitAndUserConfirmTests(unittest.TestCase):
                 eng.shutdown()
 
 
+class NoFalseLimitAndQuotaUnlockTests(unittest.TestCase):
+    """Kiểm thử tắt kiểm tra hạn mức tự động, không khóa nhầm LIMIT trên câu nhắc luật Muse Network và tự mở khóa."""
+
+    def test_classify_network_quota_ignores_real_rule_echo_and_negations(self) -> None:
+        # Hai câu thật từ ảnh chụp `image_2.png` từng gây khóa nhầm LIMIT 24h!
+        non_quota_samples = [
+            "Đệ nào hết lượt/không làm được mình sẽ chuyển ảnh đó cho đệ khác, không làm lại ảnh đã xong.",
+            "Đệ 1 chưa báo hết lượt/không làm được, đang xử lý ảnh số 1.",
+            "Đệ hết lượt thì chuyển cho đệ khác, không làm lại cảnh đã xong.",
+            "Nếu đệ 2 hết lượt mình sẽ tự chuyển sang đệ 3.",
+            "Tài khoản này chưa bị giới hạn và chưa đạt giới hạn ngày.",
+            "Hasn't reached daily limit yet; workers are generating.",
+            "Mình đã nhận 8 ảnh, hiện không bị giới hạn lượt.",
+        ]
+        for text in non_quota_samples:
+            with self.subTest(non_quota=text):
+                self.assertEqual(muse_network.classify_network_quota_text(text), "")
+
+        # Đệ lẻ hết lượt -> CHỈ `subagent_quota`, tuyệt đối không bao giờ thành `main_quota`.
+        subagent_samples = [
+            "Đệ 3 đã hết lượt tạo video hôm nay, đang chuyển cảnh 3 cho đệ 4.",
+            "Sub-agent 2 hit its daily quota, switching to sub-agent 5.",
+        ]
+        for text in subagent_samples:
+            with self.subTest(subagent=text):
+                self.assertEqual(muse_network.classify_network_quota_text(text), "subagent_quota")
+
+        # Tài khoản chính hết lượt thật sự -> `main_quota`.
+        main_samples = [
+            "Tài khoản chính đã hết lượt tạo video hôm nay.",
+            "Cả 8 đệ đều đã hết lượt tạo video hôm nay.",
+            "You've reached your daily video generation limit.",
+        ]
+        for text in main_samples:
+            with self.subTest(main=text):
+                self.assertEqual(muse_network.classify_network_quota_text(text), "main_quota")
+
+    def test_store_clear_limited_and_clear_all_limits_once(self) -> None:
+        import time
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            store = Store(Path(tmp) / "studio.sqlite3")
+            store.add_accounts("acc1@tuan89.site\nacc2@tuan89.site", 100)
+            accs = {a["email"]: a["id"] for a in store.snapshot()["accounts"]}
+            future = time.time() + 86400
+            store.mark_limited(accs["acc1@tuan89.site"], future, "Khóa nhầm 1")
+            store.mark_limited(accs["acc2@tuan89.site"], future, "Khóa nhầm 2")
+            with store.connect() as db:
+                db.execute("UPDATE accounts SET health='QUOTA_LIMITED', last_error='Hết lượt hôm nay'")
+
+            # Mở khóa riêng acc1 -> acc2 vẫn limited
+            self.assertEqual(store.clear_limited([accs["acc1@tuan89.site"]]), 1)
+            snap = {a["email"]: a for a in store.snapshot()["accounts"]}
+            self.assertEqual(snap["acc1@tuan89.site"]["state"], "ready")
+            self.assertEqual(snap["acc1@tuan89.site"]["health"], "LIVE")
+            self.assertEqual(snap["acc1@tuan89.site"]["limited_until"], 0)
+            self.assertEqual(snap["acc2@tuan89.site"]["state"], "limited")
+            self.assertEqual(snap["acc2@tuan89.site"]["health"], "QUOTA_LIMITED")
+
+            # `clear_all_limits_once` chạy đúng 1 lần theo sentinel_key để mở khóa phần còn lại
+            self.assertEqual(store.clear_all_limits_once("test_clear_once_v1"), 1)
+            snap2 = {a["email"]: a for a in store.snapshot()["accounts"]}
+            self.assertEqual(snap2["acc2@tuan89.site"]["state"], "ready")
+            self.assertEqual(snap2["acc2@tuan89.site"]["health"], "LIVE")
+            self.assertEqual(snap2["acc2@tuan89.site"]["limited_until"], 0)
+
+            # Lần 2 gọi cùng sentinel_key không chạy lại nữa
+            store.mark_limited(accs["acc2@tuan89.site"], future, "Khóa lần sau")
+            self.assertEqual(store.clear_all_limits_once("test_clear_once_v1"), 0)
+
+    def test_video_network_allows_limited_account_and_ignores_quota_notice(self) -> None:
+        import time
+        from runner.muse import MuseFailure
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            save_dir = root / "save"
+            save_dir.mkdir(parents=True, exist_ok=True)
+            mp4_bytes = _make_valid_mp4(root / "seed.mp4").read_bytes()
+
+            store = Store(root / "studio.sqlite3")
+            store.save_setting("output_folder", str(save_dir))
+            store.add_accounts("lim@tuan89.site\nready@tuan89.site", 100)
+            by_email = {a["email"]: a["id"] for a in store.snapshot()["accounts"]}
+            store.mark_limited(by_email["lim@tuan89.site"], time.time() + 86400, "Khóa nhầm LIMIT")
+            store.set_account(by_email["ready@tuan89.site"], "ready", "")
+
+            store.enqueue(["Scene 1"], 1, uuid.uuid4().hex)
+            jobs = sorted(store.snapshot()["jobs"], key=lambda j: j["ordinal"])
+
+            runner = MuseVideoNetworkRunner(store, engine=None, data_dir=root)
+            try:
+                # Khi có cả `ready` lẫn `limited`, ưu tiên `ready` trước
+                picked = runner._pick_account(jobs)
+                self.assertIsNotNone(picked)
+                self.assertEqual(picked["email"], "ready@tuan89.site")
+
+                # Khi chỉ còn tài khoản `limited` đang bật -> vẫn được chọn (không từ chối)
+                store.configure_account(by_email["ready@tuan89.site"], False, 100)
+                picked_lim = runner._pick_account(jobs)
+                self.assertIsNotNone(picked_lim)
+                self.assertEqual(picked_lim["email"], "lim@tuan89.site")
+            finally:
+                runner.shutdown()
+
+            # Chạy _run_wave với browser báo `quota_notice()` giả + câu nhắc luật `image_2.png` -> vẫn tải xong bình thường!
+            polls = [
+                {
+                    "found": True,
+                    "videos": [],
+                    "tail": "Đệ nào hết lượt/không làm được mình sẽ chuyển cho đệ khác. Đệ 1 chưa báo hết lượt.",
+                    "working": False,
+                    "quotaText": "You've reached your daily limit",
+                    "alerts": "",
+                },
+                {
+                    "found": True,
+                    "videos": [
+                        {
+                            "index": 0,
+                            "key": "v1",
+                            "src": "https://cdn.muse.test/v1.mp4",
+                            "videoSrc": "https://cdn.muse.test/v1.mp4",
+                            "fiberUrls": [],
+                            "domUrls": [],
+                            "ready": True,
+                            "label": "scene_001.mp4",
+                            "context": "Đệ 1 | Cảnh số 1 xong rồi",
+                        }
+                    ],
+                    "tail": "Đệ nào hết lượt/không làm được mình sẽ chuyển cho đệ khác.\nCảnh số 1 xong rồi.",
+                    "working": False,
+                    "quotaText": "You've reached your daily limit",
+                    "alerts": "",
+                },
+            ]
+            browser = _FakeAsyncMainVideoBrowser(polls)
+            browser.quota_notice = lambda: MuseFailure("Banner quota giả", "limited", kind="quota")
+            runner2 = MuseVideoNetworkRunner(store, engine=None, data_dir=root, browser_factory=lambda _a: browser)
+            runner2.POLL_INTERVAL_SECONDS = 0.005
+            try:
+                with mock.patch.object(muse_network, "fetch_url_bytes", return_value=(mp4_bytes, ".mp4")):
+                    outcome = runner2._run_wave(jobs, agent_count=1, duration=5, aspect="16:9")
+                self.assertEqual(outcome["status"], "done", outcome)
+                self.assertEqual(len(outcome["done"]), 1, outcome)
+            finally:
+                runner2.shutdown()
+
+    def test_batch_image_allows_limited_account_and_ignores_quota_notice(self) -> None:
+        import time
+        from runner.batch_image_engine import BatchImageEngine
+        from runner.batch_image_store import BatchImageStore
+        from runner.muse import MuseFailure
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            store = Store(root / "studio.sqlite3")
+            store.add_accounts("lim@tuan89.site\nready@tuan89.site", 100)
+            by_email = {a["email"]: a["id"] for a in store.snapshot()["accounts"]}
+            store.mark_limited(by_email["lim@tuan89.site"], time.time() + 86400, "Khóa nhầm LIMIT")
+            store.set_account(by_email["ready@tuan89.site"], "ready", "")
+
+            eng = BatchImageEngine(store, video_engine=None, data_dir=root, images=BatchImageStore(store))
+            try:
+                picked = eng._pick_account("")
+                self.assertIsNotNone(picked)
+                self.assertEqual(picked["email"], "ready@tuan89.site")
+
+                store.configure_account(by_email["ready@tuan89.site"], False, 100)
+                picked_lim = eng._pick_account("")
+                self.assertIsNotNone(picked_lim)
+                self.assertEqual(picked_lim["email"], "lim@tuan89.site")
+            finally:
+                eng.shutdown()
+
+            # `generate_image_batch` bỏ qua `browser.quota_notice()` & câu nhắc luật `image_2.png`
+            data_url = _make_png_data_url()
+            responses = [
+                {"found": False, "images": [], "videos": 0, "tail": ""},
+                {
+                    "found": True,
+                    "images": [],
+                    "videos": 0,
+                    "tail": "Đệ nào hết lượt/không làm được mình sẽ chuyển ảnh đó cho đệ khác. Đệ 1 chưa báo hết lượt.",
+                },
+                {
+                    "found": True,
+                    "images": [
+                        {
+                            "src": data_url,
+                            "alt": "Ảnh số 1",
+                            "context": "Đệ 1 | Ảnh số 1 xong rồi",
+                            "done": True,
+                        }
+                    ],
+                    "videos": 0,
+                    "tail": "Đệ nào hết lượt/không làm được mình sẽ chuyển ảnh đó cho đệ khác.\nẢnh số 1 xong rồi.",
+                },
+            ]
+            browser = _FakeAsyncSideChatBrowser(root / "dl", responses)
+            browser.quota_notice = lambda: MuseFailure("Banner quota giả", "limited", kind="quota")
+            with mock.patch.object(muse_image.time, "sleep", return_value=None):
+                res = muse_image.generate_image_batch(
+                    browser,
+                    [(1, "Mèo cam ngồi cạnh cửa sổ")],
+                    agent_count=1,
+                    aspect="16:9",
+                    timeout=30,
+                )
+            self.assertFalse(res["main_quota"])
+            self.assertIn(1, res["matched"])
+
+    def test_http_clear_limits_endpoint_unlocks_accounts(self) -> None:
+        import http.client
+        import json
+        import threading
+        import time
+        from app import AppServer
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            store = Store(Path(tmp) / "studio.sqlite3")
+            store.add_accounts("x@tuan89.site\ny@tuan89.site", 100)
+            accs = [a["id"] for a in store.snapshot()["accounts"]]
+            store.mark_limited(accs[0], time.time() + 86400, "Khóa nhầm")
+            store.mark_limited(accs[1], time.time() + 86400, "Khóa nhầm")
+            with store.connect() as db:
+                db.execute("UPDATE accounts SET health='QUOTA_LIMITED', last_error='Hết lượt hôm nay'")
+
+            fake_engine = type("E", (), {"snapshot": lambda self: {}, "changed": threading.Event()})()
+            server = AppServer(0, store, fake_engine)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+
+            def post(path: str, body: dict):
+                conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    conn.request(
+                        "POST",
+                        path,
+                        body=json.dumps(body),
+                        headers={
+                            "Content-Type": "application/json",
+                            "Origin": server.origin,
+                            "X-Runner-Key": server.secret,
+                        },
+                    )
+                    resp = conn.getresponse()
+                    return resp.status, json.loads(resp.read() or b"{}")
+                finally:
+                    conn.close()
+
+            try:
+                status_bad, _ = post("/api/accounts/clear-limits", {"ids": ["../invalid"]})
+                self.assertEqual(status_bad, 400)
+
+                status_ok, payload = post("/api/accounts/clear-limits", {})
+                self.assertEqual(status_ok, 200)
+                self.assertEqual(payload, {"ok": True, "released": 2})
+                self.assertTrue(fake_engine.changed.is_set())
+
+                for acc in store.snapshot()["accounts"]:
+                    self.assertEqual(acc["state"], "ready")
+                    self.assertEqual(acc["health"], "LIVE")
+                    self.assertEqual(acc["limited_until"], 0)
+            finally:
+                if hasattr(server, "_stop"):
+                    server._stop.set()
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+
+
 if __name__ == "__main__":
     unittest.main()
+

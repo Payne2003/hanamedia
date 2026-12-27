@@ -838,12 +838,12 @@ def generate_image_batch(
         if not opened:
             raise MuseFailure("Không mở được đoạn chat phụ (side chat) để tạo ảnh.", unsent=True)
 
-    # 2. Kiểm tra guard / hạn mức / nút Dừng trước khi gửi.
-    browser.guard()
-    notice = browser.quota_notice()
-    if notice:
-        notice.unsent = True
-        raise notice
+    # 2. Kiểm tra guard (chỉ chặn captcha/xác minh; không chặn theo hạn mức/credit) & nút Dừng trước khi gửi.
+    try:
+        browser.guard()
+    except MuseFailure as err:
+        if getattr(err, "state", "") == "attention":
+            raise
     if browser.named("button", {"Dừng", "Stop"}):
         browser.wait_previous()
 
@@ -998,18 +998,9 @@ def generate_image_batch(
                     subagent_notes[-1] = note
                 else:
                     subagent_notes.append(note)
-        elif quota_cls == "main_quota":
+        elif quota_cls == "main_quota" and not fresh:
             main_quota = True
             quota_error = " ".join(tail.split())[:300] or "Tài khoản Muse chính hết hạn mức tạo ảnh."
-
-        notice = None
-        try:
-            notice = browser.quota_notice()
-        except Exception:
-            notice = None
-        if notice:
-            main_quota = True
-            quota_error = str(notice) or quota_error or "Tài khoản Muse chính hết hạn mức tạo ảnh."
 
         done_fresh = [img for img in fresh if img.get("done")]
         parsed = muse_network.parse_labeled_media_results(done_fresh, expected_indices, kind="image") or {
