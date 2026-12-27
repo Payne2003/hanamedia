@@ -6,10 +6,11 @@ import re
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QPushButton,
     QSizePolicy,
     QSpinBox,
     QSplitter,
@@ -41,7 +43,6 @@ from ..i18n import i18n
 from ..settings_store import prefs
 from ..widgets import (
     Pill,
-    Segmented,
     button,
     confirm,
     field,
@@ -117,6 +118,17 @@ MAX_REF_IMAGES = 10
 MAX_IMAGE_BYTES = 10_000_000
 MAX_TXT_BYTES = 2_000_000
 MAX_THUMB_CACHE = 120
+
+DEFAULT_WARN_NOTE = "Lỗi tạo ảnh được tách biệt hoàn toàn — không làm dừng hàng đợi video đang chạy."
+APPROVAL_PHASE_KEYWORDS = ("phê duyệt", "chat chính", "chấp nhận")
+
+
+def _is_approval_phase(text: str) -> bool:
+    """Nhận biết chuỗi phase đang chờ phê duyệt / chấp nhận gửi file ở Đoạn chat chính."""
+    lower = str(text or "").strip().lower()
+    if not lower:
+        return False
+    return any(kw in lower for kw in APPROVAL_PHASE_KEYWORDS)
 
 
 def parse_prompts(text: str) -> list[str]:
@@ -211,6 +223,96 @@ class _ElidedLabel(QLabel):
 
     def _elide(self) -> None:
         self.setText(self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(10, self.width())))
+
+
+def _compact_tool_button(
+    text: str,
+    *,
+    primary: bool = False,
+    icon: str | None = None,
+    slot=None,
+    tip: str | None = None,
+) -> QPushButton:
+    """Nút thao tác gọn cho thanh công cụ Hàng đợi — không bị cắt chữ ở bề rộng 290px+."""
+    btn = button(text, primary=primary, icon=icon, slot=slot, tip=tip)
+    btn.setProperty("small", True)
+    if icon:
+        set_icon(btn, icon, "accent_text" if primary else "text", size=11)
+        btn.setText(text)
+    btn.setStyleSheet('QPushButton[small="true"] { padding: 4px 4px; font-size: 11px; }')
+    return btn
+
+
+class _CompactFilterBar(QFrame):
+    """Thanh lọc 2 hàng × 3 cột theo theme (không thanh cuộn ngang, không cắt chữ ở màn 1280px)."""
+
+    changed = Signal(str)
+
+    def __init__(
+        self,
+        options,
+        current: str | None = None,
+        columns: int = 3,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("segmented")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._columns = max(1, int(columns))
+        self.lay = QGridLayout(self)
+        self.lay.setContentsMargins(4, 4, 4, 4)
+        self.lay.setHorizontalSpacing(3)
+        self.lay.setVerticalSpacing(3)
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.buttons: dict[str, QPushButton] = {}
+        self.setStyleSheet("QFrame#segmented QPushButton { padding: 4px 5px; font-size: 11px; }")
+        self.set_options(options, current)
+
+    def set_options(self, options, current: str | None = None) -> None:
+        keep = current or self.current()
+        for btn in self.buttons.values():
+            self.group.removeButton(btn)
+            self.lay.removeWidget(btn)
+            btn.deleteLater()
+        self.buttons = {}
+        for idx, opt in enumerate(options):
+            key, text = opt if isinstance(opt, (tuple, list)) else (opt, opt)
+            btn = QPushButton(str(text), self)
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            btn.clicked.connect(lambda _=False, k=key: self.changed.emit(k))
+            self.group.addButton(btn)
+            row_idx, col_idx = divmod(idx, self._columns)
+            self.lay.addWidget(btn, row_idx, col_idx)
+            self.buttons[key] = btn
+        if self._columns == 3:
+            # Cột 2 chứa nhãn dài nhất ("Đang chạy", "Cần kiểm tra") nên ưu tiên bề rộng hơn.
+            self.lay.setColumnStretch(0, 10)
+            self.lay.setColumnStretch(1, 8)
+            self.lay.setColumnStretch(2, 14)
+        else:
+            for col_idx in range(self._columns):
+                self.lay.setColumnStretch(col_idx, 1)
+        if self.buttons:
+            self.set_current(keep if keep in self.buttons else next(iter(self.buttons)))
+
+    def set_text(self, key: str, text: str) -> None:
+        btn = self.buttons.get(key)
+        if btn is not None:
+            btn.setText(str(text))
+
+    def current(self) -> str | None:
+        for key, btn in self.buttons.items():
+            if btn.isChecked():
+                return key
+        return None
+
+    def set_current(self, key: str) -> None:
+        btn = self.buttons.get(key)
+        if btn is not None:
+            btn.setChecked(True)
 
 
 class ResultImageCard(QFrame):
@@ -392,15 +494,15 @@ class BatchImagesPage(Page):
         status_bar.setSpacing(10)
         self.status_pill = Pill("Sẵn sàng", "muted")
         self.stats_label = label("Chờ: 0 · Đang chạy: 0 · Xong: 0 · Lỗi: 0 · Cần kiểm tra: 0", "small", wrap=False)
-        self.warn_note = label(
-            "Lỗi tạo ảnh được tách biệt hoàn toàn — không làm dừng hàng đợi video đang chạy.",
-            "small",
-            wrap=False,
-        )
+        self._warn_note_mode: str = "default"
+        self.warn_note = label(DEFAULT_WARN_NOTE, "small", wrap=True)
+        self.warn_note.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.warn_note.setMinimumWidth(0)
+        self.warn_note.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        themed(self.warn_note, self._refresh_warn_note_style)
         status_bar.addWidget(self.status_pill)
         status_bar.addWidget(self.stats_label)
-        status_bar.addStretch(1)
-        status_bar.addWidget(self.warn_note)
+        status_bar.addWidget(self.warn_note, 1)
         root.addLayout(status_bar)
 
         # ---- 4 mục ngang ----
@@ -415,15 +517,15 @@ class BatchImagesPage(Page):
         self.section_results = self._build_section_results()
 
         for idx, (panel, stretch, min_w) in enumerate((
-            (self.section_input, 24, 150),
-            (self.section_settings, 20, 145),
-            (self.section_queue, 30, 200),
-            (self.section_results, 26, 175),
+            (self.section_input, 22, 190),
+            (self.section_settings, 18, 170),
+            (self.section_queue, 34, 290),
+            (self.section_results, 26, 210),
         )):
             panel.setMinimumWidth(min_w)
             self.splitter.addWidget(panel)
             self.splitter.setStretchFactor(idx, stretch)
-        self.splitter.setSizes([280, 230, 360, 310])
+        self.splitter.setSizes([250, 210, 420, 320])
         root.addWidget(self.splitter, 1)
 
         # ---- đồng hồ làm mới nhẹ khi trang đang mở ----
@@ -594,17 +696,26 @@ class BatchImagesPage(Page):
         panel = QFrame()
         panel.setObjectName("section")
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(14, 14, 14, 12)
+        lay.setContentsMargins(10, 12, 10, 10)
         lay.setSpacing(8)
 
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(6)
+        head.setSpacing(4)
         self.sec3_title = label("3. Hàng đợi", "h2", wrap=False)
-        self.queue_run_btn = button("Chạy", primary=True, icon="play", slot=self.start_queue)
-        self.queue_run_btn.setProperty("small", True)
-        self.queue_stop_btn = button("Dừng", icon="pause", slot=self.stop_queue)
-        self.queue_stop_btn.setProperty("small", True)
+        self.queue_run_btn = _compact_tool_button(
+            "Chạy",
+            primary=True,
+            icon="play",
+            slot=self.start_queue,
+            tip="Bắt đầu chạy hàng đợi tạo ảnh",
+        )
+        self.queue_stop_btn = _compact_tool_button(
+            "Dừng",
+            icon="pause",
+            slot=self.stop_queue,
+            tip="Dừng hàng đợi tạo ảnh",
+        )
         head.addWidget(self.sec3_title, 1)
         head.addWidget(self.queue_run_btn)
         head.addWidget(self.queue_stop_btn)
@@ -612,30 +723,34 @@ class BatchImagesPage(Page):
 
         tools = QHBoxLayout()
         tools.setContentsMargins(0, 0, 0, 0)
-        tools.setSpacing(6)
-        self.retry_failed_btn = button("Chạy lại ảnh lỗi", icon="refresh", slot=self.retry_failed)
-        self.retry_failed_btn.setProperty("small", True)
-        self.delete_selected_btn = button("Xóa đã chọn", icon="trash", slot=self.delete_selected)
-        self.delete_selected_btn.setProperty("small", True)
-        self.clear_done_btn = button("Xóa xong", icon="x", slot=self.clear_done)
-        self.clear_done_btn.setProperty("small", True)
+        tools.setSpacing(3)
+        self.retry_failed_btn = _compact_tool_button(
+            "Chạy lại lỗi",
+            icon="refresh",
+            slot=self.retry_failed,
+            tip="Chạy lại các ảnh bị lỗi",
+        )
+        self.delete_selected_btn = _compact_tool_button(
+            "Xóa chọn",
+            icon="trash",
+            slot=self.delete_selected,
+            tip="Xóa các tác vụ đã chọn khỏi hàng đợi",
+        )
+        self.clear_done_btn = _compact_tool_button(
+            "Xóa xong",
+            icon="x",
+            slot=self.clear_done,
+            tip="Xóa các tác vụ đã xong khỏi danh sách",
+        )
         tools.addWidget(self.retry_failed_btn)
         tools.addWidget(self.delete_selected_btn)
         tools.addWidget(self.clear_done_btn)
         tools.addStretch(1)
         lay.addLayout(tools)
 
-        self.filter_tabs = Segmented(FILTER_OPTIONS, current="all")
-        self.filter_tabs.setStyleSheet("QPushButton { padding: 4px 7px; font-size: 11px; }")
+        self.filter_tabs = _CompactFilterBar(FILTER_OPTIONS, current="all", columns=3, parent=panel)
         self.filter_tabs.changed.connect(self.set_filter)
-        filter_wrap = scroll(self.filter_tabs)
-        filter_wrap.setFrameShape(QFrame.NoFrame)
-        filter_wrap.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        filter_wrap.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        filter_wrap.setFixedHeight(36)
-        filter_wrap.setStyleSheet("QScrollArea { background: transparent; border: 0; }")
-        filter_wrap.viewport().setAutoFillBackground(False)
-        lay.addWidget(filter_wrap)
+        lay.addWidget(self.filter_tabs)
 
         self.queue_table = table(["#", "Prompt", "Trạng thái", "Đệ làm", "Thao tác"], stretch_col=1)
         self.queue_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -651,7 +766,7 @@ class BatchImagesPage(Page):
         panel = QFrame()
         panel.setObjectName("section")
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(14, 14, 14, 12)
+        lay.setContentsMargins(12, 12, 12, 10)
         lay.setSpacing(8)
 
         head = QHBoxLayout()
@@ -659,14 +774,19 @@ class BatchImagesPage(Page):
         head.setSpacing(6)
         self.sec4_title = label("4. Kết quả", "h2", wrap=False)
         self.result_count = label("0 ảnh", "small", wrap=False)
-        self.result_open_btn = button("Mở thư mục ảnh", icon="folder", slot=self.open_folder)
-        self.result_open_btn.setText("Mở thư mục ảnh")
-        self.result_open_btn.setProperty("small", True)
         head.addWidget(self.sec4_title)
-        head.addWidget(self.result_count)
         head.addStretch(1)
-        head.addWidget(self.result_open_btn)
+        head.addWidget(self.result_count)
         lay.addLayout(head)
+
+        res_tools = QHBoxLayout()
+        res_tools.setContentsMargins(0, 0, 0, 0)
+        res_tools.setSpacing(4)
+        self.result_open_btn = _compact_tool_button("Mở thư mục ảnh", icon="folder", slot=self.open_folder)
+        self.result_open_btn.setText("Mở thư mục ảnh")
+        res_tools.addWidget(self.result_open_btn)
+        res_tools.addStretch(1)
+        lay.addLayout(res_tools)
 
         self._result_host = QWidget()
         self.result_grid = QGridLayout(self._result_host)
@@ -1358,9 +1478,75 @@ class BatchImagesPage(Page):
         self.filter_tabs.set_current(self._filter)
         self._render_queue_table(force=True)
 
+    def _refresh_warn_note_style(self, palette: dict) -> None:
+        mode = getattr(self, "_warn_note_mode", "default")
+        if mode == "approval":
+            self.warn_note.setStyleSheet(
+                f"color: {palette['warn']}; font-size: 11px; font-weight: 600;"
+            )
+        elif mode == "live":
+            self.warn_note.setStyleSheet(
+                f"color: {palette['accent_fg']}; font-size: 11px; font-weight: 600;"
+            )
+        else:
+            self.warn_note.setStyleSheet("")
+
+    def _set_warn_note(self, text: str, mode: str = "default") -> None:
+        self._warn_note_mode = mode
+        self.warn_note.setText(text)
+        self.warn_note.setToolTip(text if mode != "default" else "")
+        self._refresh_warn_note_style(self._palette())
+
+    def _live_phase(self, running_flag: bool) -> tuple[str, bool]:
+        """Trích phase đang hoạt động (ưu tiên phase chờ phê duyệt file ở Đoạn chat chính)."""
+        top_phase = str(self._batch_state.get("phase") or "").strip()
+        if _is_approval_phase(top_phase):
+            return top_phase, True
+
+        active_ids = {str(jid) for jid in (self._batch_state.get("active_wave") or []) if jid}
+        active_phases: list[str] = []
+        for job in self._jobs_all:
+            phase = str(job.get("phase") or "").strip()
+            if not phase:
+                continue
+            grp = status_group(job.get("status", ""))
+            in_wave = bool(active_ids and str(job.get("id") or "") in active_ids)
+            if grp == "running" or in_wave:
+                if _is_approval_phase(phase):
+                    return phase, True
+                active_phases.append(phase)
+
+        if running_flag:
+            for job in self._jobs_all:
+                phase = str(job.get("phase") or "").strip()
+                if _is_approval_phase(phase):
+                    return phase, True
+            if top_phase:
+                return top_phase, False
+            for phase in active_phases:
+                if phase.lower() not in ("chờ", "chờ tạo ảnh"):
+                    return phase, False
+        return "", False
+
     def _apply_summary_hint(self, bi: dict) -> None:
         running = bool(bi.get("running") or bi.get("enabled") or bi.get("is_running"))
-        self.status_pill.set("● Đang chạy" if running else "Sẵn sàng", "ok" if running else "muted")
+        live_phase = str(bi.get("phase") or "").strip()
+        last_err = str(bi.get("last_error") or "").strip()
+        if _is_approval_phase(live_phase):
+            self.status_pill.set(f"● {short_prompt(live_phase, 40)}", "warn")
+            self.status_pill.setToolTip("\n".join(p for p in (live_phase, last_err) if p))
+            self._set_warn_note(live_phase, mode="approval")
+        elif running:
+            self.status_pill.set("● Đang chạy", "ok")
+            self.status_pill.setToolTip("\n".join(p for p in (live_phase, last_err) if p))
+            if live_phase:
+                self._set_warn_note(live_phase, mode="live")
+            else:
+                self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
+        else:
+            self.status_pill.set("Sẵn sàng", "muted")
+            self.status_pill.setToolTip(last_err)
+            self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
 
     def _apply_batch_state(self, data: dict) -> None:
         self._batch_state = dict(data)
@@ -1411,19 +1597,30 @@ class BatchImagesPage(Page):
             or self._batch_state.get("is_running")
             or counts["running"] > 0
         )
-        if running_flag:
+        live_phase, is_approval = self._live_phase(running_flag)
+        if is_approval:
+            self.status_pill.set(f"● {short_prompt(live_phase, 40)}", "warn")
+            self._set_warn_note(live_phase, mode="approval")
+        elif running_flag:
             active_n = counts["running"]
             pill_text = f"● Đang chạy ({active_n})" if active_n else "● Đang chạy"
             self.status_pill.set(pill_text, "ok")
+            if live_phase:
+                self._set_warn_note(live_phase, mode="live")
+            else:
+                self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
         elif counts["error"] > 0 or counts["needs_review"] > 0:
             self.status_pill.set("Cần kiểm tra" if counts["needs_review"] else "Có ảnh lỗi", "warn")
+            self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
         elif total > 0 and counts["done"] == total:
             self.status_pill.set("Hoàn tất", "ok")
+            self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
         else:
             self.status_pill.set("Sẵn sàng", "muted")
+            self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
 
         last_err = str(self._batch_state.get("last_error") or "").strip()
-        self.status_pill.setToolTip(last_err)
+        self.status_pill.setToolTip("\n".join(p for p in (live_phase, last_err) if p))
 
         self.stats_label.setText(
             f"Chờ: {counts['waiting']} · Đang chạy: {counts['running']} · "

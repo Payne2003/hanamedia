@@ -24,6 +24,7 @@ IMAGE_PREFIX = ("Tạo đúng MỘT ảnh tĩnh (hình ảnh, KHÔNG phải vide
 IMAGE_REPLY_TAG = "Đồng ý, hãy tạo ảnh tĩnh ngay"
 IMAGE_REPLY = IMAGE_REPLY_TAG + " theo đúng mô tả ở trên (một ảnh, không phải video). Phần chưa rõ bạn tự chọn, không hỏi lại."
 MIN_SIDE = 120  # ảnh hiển thị nhỏ hơn thế là ảnh đại diện / biểu tượng / ảnh đính kèm thu nhỏ
+ASYNC_IDLE_TIMEOUT = 300.0  # 5 phút không có hoạt động mới khi các đệ Muse Network đang chạy bất đồng bộ
 
 # Ảnh nằm sau tin nhắn của tác vụ (dấu nhận dạng = đoạn đầu tin nhắn) và trước tin nhắn người dùng kế tiếp; bỏ ảnh trong
 # chính tin nhắn người dùng (ảnh Master đính kèm) và ảnh nhỏ.
@@ -91,15 +92,19 @@ if (!own) return {found: false, images: [], videos: 0, tail: ''};
 
 const follows = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 const myTurn = own.closest('[data-message-turn-id]') || own.closest('[data-message-role]');
+const myRole = myTurn ? myTurn.getAttribute('data-message-role') : null;
 let next = null;
 if (myTurn) {
-  const role = myTurn.getAttribute('data-message-role');
   const myTurnId = myTurn.getAttribute('data-message-turn-id');
   const turnSelector = myTurnId ? '[data-message-turn-id]' : '[data-message-role]';
-  next = [...root.querySelectorAll(turnSelector)].find(t => t !== myTurn && follows(myTurn, t) &&
-    (!myTurnId || t.getAttribute('data-message-turn-id') !== myTurnId) &&
-    (role ? t.getAttribute('data-message-role') === role : t.className === myTurn.className) &&
-    !(t.innerText || '').includes(replyTag)) || null;
+  next = [...root.querySelectorAll(turnSelector)].find(t => {
+    if (t === myTurn || !follows(myTurn, t)) return false;
+    if (myTurnId && t.getAttribute('data-message-turn-id') === myTurnId) return false;
+    if (myRole ? t.getAttribute('data-message-role') !== myRole : t.className !== myTurn.className) return false;
+    const turnText = t.innerText || t.textContent || '';
+    if (turnText.includes(replyTag)) return false;
+    return /đệ\s+trong\s+muse\s+network/i.test(turnText);
+  }) || null;
 }
 const inside = e => {
   if (!e || e === own) return false;
@@ -114,7 +119,16 @@ const resultImgs = [];
 for (const img of root.querySelectorAll('img')) {
   if (!inside(img)) continue;
   const r = img.getBoundingClientRect();
-  if (r.width < minSide || r.height < minSide) continue;
+  const bigSide = Math.max(r.width, r.height);
+  const smallSide = Math.min(r.width, r.height);
+  const natBig = Math.max(img.naturalWidth || 0, img.naturalHeight || 0);
+  const meta = ((img.className || '') + ' ' + (img.alt || '') + ' ' + (img.getAttribute('aria-label') || '')).toLowerCase();
+  const isTinyOrIcon = (r.width <= 48 && r.height <= 48) || /\b(avatar|emoji|icon|logo)\b/.test(meta);
+  if (isTinyOrIcon) continue;
+  const minBig = Math.min(Number(minSide) || 120, 100);
+  const okRender = bigSide >= minBig && smallSide >= 56;
+  const okNatural = natBig >= 200 && r.width >= 60 && r.height >= 40;
+  if (!okRender && !okNatural) continue;
   resultImgs.push(img);
 }
 
@@ -129,6 +143,16 @@ const countResultImgs = el => {
 
 const hasIndex = s => /(?:ảnh|anh|hình|hinh|image|cảnh|canh|scene|video|clip)\s*(?:(?:số|so)\s*)?#?\s*\d+|(?:^|\s)#\s*\d+/i.test(s);
 const hasWorker = s => /(?:đệ|de|sub[\s-]?agent|agent|worker)\s*(?:(?:số|so)\s*)?#?\s*\d+/i.test(s);
+const isUserTurn = el => {
+  if (!myRole || !el) return false;
+  if (el.getAttribute && el.getAttribute('data-message-role') === myRole) return true;
+  if (el.querySelectorAll) {
+    for (const child of el.querySelectorAll('[data-message-role]')) {
+      if (child.getAttribute('data-message-role') === myRole) return true;
+    }
+  }
+  return false;
+};
 
 const images = [];
 for (const img of resultImgs) {
@@ -149,17 +173,21 @@ for (const img of resultImgs) {
 
   const ownText = card !== img ? clean(card.innerText || card.textContent) : '';
   let sibBase = card;
-  if (!sibBase.previousElementSibling && sibBase.parentElement && inside(sibBase.parentElement) &&
-      sibBase.parentElement.childElementCount === 1 && countResultImgs(sibBase.parentElement) === 1) {
+  for (let up = 0; up < 6 && !sibBase.previousElementSibling && sibBase.parentElement &&
+      sibBase.parentElement !== root && sibBase.parentElement !== document.body &&
+      sibBase.parentElement !== document.documentElement &&
+      inside(sibBase.parentElement) && countResultImgs(sibBase.parentElement) === 1; up++) {
     sibBase = sibBase.parentElement;
   }
   const prevParts = [];
+  const visitedSibs = new Set();
   let prevLen = 0;
   let foundIdx = hasIndex(label) || hasIndex(ownText);
   let foundWorker = hasWorker(label) || hasWorker(ownText);
   let sib = sibBase.previousElementSibling;
   for (let steps = 0; steps < 4 && sib; steps++, sib = sib.previousElementSibling) {
-    if (!inside(sib) || countResultImgs(sib) > 0) break;
+    if (!inside(sib) || countResultImgs(sib) > 0 || isUserTurn(sib)) break;
+    visitedSibs.add(sib);
     const txt = clean(sib.innerText || sib.textContent);
     if (!txt) continue;
     if (foundIdx) {
@@ -174,6 +202,39 @@ for (const img of resultImgs) {
     if (hasIndex(txt)) foundIdx = true;
     if (hasWorker(txt)) foundWorker = true;
     if (prevLen >= 220) break;
+  }
+
+  if (!foundIdx) {
+    let cardTurn = card.closest('[data-message-turn-id]') || card.closest('[data-message-role]') || null;
+    if (cardTurn && countResultImgs(cardTurn) === 1) {
+      for (let up = 0; up < 4 && !cardTurn.previousElementSibling && cardTurn.parentElement &&
+          cardTurn.parentElement !== root && cardTurn.parentElement !== document.body &&
+          cardTurn.parentElement !== document.documentElement &&
+          inside(cardTurn.parentElement) && countResultImgs(cardTurn.parentElement) === 1; up++) {
+        cardTurn = cardTurn.parentElement;
+      }
+      let prevTurn = cardTurn.previousElementSibling;
+      for (let tSteps = 0; tSteps < 2 && prevTurn; tSteps++, prevTurn = prevTurn.previousElementSibling) {
+        if (prevTurn === myTurn || (myTurn && (prevTurn.contains(myTurn) || myTurn.contains(prevTurn)))) break;
+        if (!inside(prevTurn) || countResultImgs(prevTurn) > 0 || isUserTurn(prevTurn)) break;
+        if (visitedSibs.has(prevTurn)) continue;
+        visitedSibs.add(prevTurn);
+        const txt = clean(prevTurn.innerText || prevTurn.textContent);
+        if (!txt) continue;
+        if (foundIdx) {
+          if (!foundWorker && hasWorker(txt) && !hasIndex(txt) && txt.length <= 80) {
+            prevParts.unshift(txt);
+            foundWorker = true;
+          }
+          break;
+        }
+        prevParts.unshift(txt);
+        prevLen += txt.length + 1;
+        if (hasIndex(txt)) foundIdx = true;
+        if (hasWorker(txt)) foundWorker = true;
+        if (prevLen >= 220) break;
+      }
+    }
   }
 
   const combined = [];
@@ -881,8 +942,13 @@ def generate_image_batch(
         "missing": list(expected_indices),
         "duplicate_indices": [],
     }
+    now_init = time.monotonic()
     last_tail = None
-    tail_since = time.monotonic()
+    tail_since = now_init
+    last_activity = now_init
+    last_approval_check = 0.0
+    clicked_choices: set[str] = set()
+    prev_fresh_count = 0
     answered = 0
     stable = 0
     prev_signature = None
@@ -900,6 +966,23 @@ def generate_image_batch(
                     browser.url_seen(cur_url)
                 except Exception:
                     pass
+
+        try:
+            approval_res = muse_network.click_network_approvals(browser)
+        except Exception:
+            approval_res = 0
+        if isinstance(approval_res, dict):
+            clicked_approvals = int(approval_res.get("clicked") or 0)
+        elif isinstance(approval_res, (int, float)):
+            clicked_approvals = int(approval_res)
+        else:
+            clicked_approvals = 0
+        if clicked_approvals > 0:
+            now_act = time.monotonic()
+            last_activity = now_act
+            tail_since = now_act
+            stable = 0
+            prev_signature = None
 
         state = result_images_labeled(browser, marker)
         fresh = [
@@ -937,6 +1020,7 @@ def generate_image_batch(
             "duplicate_indices": [],
         }
 
+        dispatched_before = len(dispatched)
         for idx, entry in (parsed.get("matched") or {}).items():
             if idx in dispatched:
                 continue
@@ -946,70 +1030,139 @@ def generate_image_batch(
                     on_image_ready(idx, entry, chat_url)
                 except Exception:
                     pass
+        if len(dispatched) > dispatched_before:
+            last_activity = time.monotonic()
 
         if main_quota:
             break
 
+        if len(dispatched) >= len(expected_indices):
+            break
+
+        try:
+            needs_main_approval = bool(muse_network.mentions_main_chat_approval(tail))
+        except Exception:
+            needs_main_approval = False
+        if needs_main_approval and (time.monotonic() - last_approval_check) >= 20.0:
+            browser.phase("Muse chờ bấm Chấp nhận file ở chat chính — đang tự duyệt...")
+            last_approval_check = time.monotonic()
+            try:
+                accepted_res = muse_network.auto_accept_main_chat_approvals(browser)
+            except Exception:
+                accepted_res = 0
+            if isinstance(accepted_res, dict):
+                accepted = int(accepted_res.get("clicked") or 0)
+            elif isinstance(accepted_res, (int, float)):
+                accepted = int(accepted_res)
+            else:
+                accepted = 0
+            if accepted > 0:
+                now_acc = time.monotonic()
+                last_activity = now_acc
+                tail_since = now_acc
+                stable = 0
+                prev_signature = None
+
         working = bool(browser.named("button", {"Dừng", "Stop"}))
-        if not working:
-            if len(dispatched) >= len(expected_indices):
+        try:
+            async_active = bool(muse_network.is_async_network_in_progress(tail))
+        except Exception:
+            async_active = False
+
+        now = time.monotonic()
+        tail_changed_or_working = (tail != last_tail or working)
+        if tail_changed_or_working or len(fresh) != prev_fresh_count:
+            last_activity = now
+            prev_fresh_count = len(fresh)
+        if tail_changed_or_working:
+            last_tail, tail_since = tail, now
+
+        if not working and len(dispatched) < len(expected_indices):
+            if (now - tail_since) >= 8:
+                try:
+                    picked = muse_network.click_network_handoff_choice(browser, clicked_choices)
+                except Exception:
+                    picked = ""
+                if picked:
+                    picked_text = str(picked)
+                    clicked_choices.add(picked_text)
+                    now_picked = time.monotonic()
+                    last_activity = now_picked
+                    tail_since = now_picked
+                    tail_changed_or_working = True
+                    stable = 0
+                    prev_signature = None
+                    browser.phase(f"Đã chọn tự động: {picked_text[:60]}")
+
+        waiting_async = (
+            async_active
+            and len(dispatched) < len(expected_indices)
+            and (len(expected_indices) > 1 or not fresh)
+        )
+
+        if waiting_async:
+            stable = 0
+            prev_signature = None
+            if (time.monotonic() - last_activity) >= ASYNC_IDLE_TIMEOUT:
                 break
-            if fresh:
-                signature = tuple((img.get("src"), bool(img.get("done"))) for img in fresh)
-                stable = stable + 1 if signature == prev_signature else 0
-                prev_signature = signature
-                if all(img.get("done") for img in fresh) and stable >= 2:
+        else:
+            if not working:
+                if len(dispatched) >= len(expected_indices):
                     break
-                if stable >= 6:
-                    break
+                if fresh:
+                    signature = tuple((img.get("src"), bool(img.get("done"))) for img in fresh)
+                    stable = stable + 1 if signature == prev_signature else 0
+                    prev_signature = signature
+                    if all(img.get("done") for img in fresh) and stable >= 2:
+                        break
+                    if stable >= 6:
+                        break
+                else:
+                    stable = 0
+                    prev_signature = None
             else:
                 stable = 0
                 prev_signature = None
-        else:
-            stable = 0
-            prev_signature = None
 
-        reply_tail = tail.split(IMAGE_REPLY_TAG)[-1]
-        if tail != last_tail or working:
-            last_tail, tail_since = tail, time.monotonic()
-        elif not fresh and not working and tail.strip():
-            stable_for = time.monotonic() - tail_since
-            problem = None
-            if quota_cls == "":
-                problem = reply_problem(reply_tail)
-                if not problem and _IMAGE_REFUSAL_RE.search(reply_tail):
-                    problem = ("Muse từ chối tạo ảnh cho yêu cầu này.",)
-            if problem and stable_for >= 10:
-                snippet = " ".join(reply_tail.split())[:300] or " ".join(tail.split())[:300]
-                problem_msg = (
-                    str(problem[0])[:300]
-                    if isinstance(problem, (tuple, list)) and problem
-                    else str(problem)[:300]
-                )
-                note = f"Muse trả lời bằng chữ, không tạo ảnh: {snippet}" if snippet else problem_msg
-                if not quota_error:
-                    quota_error = note
-                if note and note not in subagent_notes:
-                    subagent_notes.append(note)
-                break
-            if (
-                answered < 1
-                and stable_for >= 10
-                and needs_answer(reply_tail)
-                and send_reply(browser)
-            ):
-                answered += 1
-                browser.phase("Muse hỏi lại — tool đã trả lời: tạo ảnh ngay")
-                last_tail, tail_since = None, time.monotonic()
-            elif stable_for >= 90 and (answered >= 1 or not needs_answer(reply_tail)):
-                snippet = " ".join(reply_tail.split())[:300] or " ".join(tail.split())[:300]
-                if snippet:
-                    note = f"Muse trả lời bằng chữ, không tạo ảnh: {snippet}"
+            reply_tail = tail.split(IMAGE_REPLY_TAG)[-1]
+            if not tail_changed_or_working and not fresh and not working and tail.strip() and not async_active:
+                stable_for = time.monotonic() - tail_since
+                problem = None
+                if quota_cls == "":
+                    problem = reply_problem(reply_tail)
+                    if not problem and _IMAGE_REFUSAL_RE.search(reply_tail):
+                        problem = ("Muse từ chối tạo ảnh cho yêu cầu này.",)
+                if problem and stable_for >= 10:
+                    snippet = " ".join(reply_tail.split())[:300] or " ".join(tail.split())[:300]
+                    problem_msg = (
+                        str(problem[0])[:300]
+                        if isinstance(problem, (tuple, list)) and problem
+                        else str(problem)[:300]
+                    )
+                    note = f"Muse trả lời bằng chữ, không tạo ảnh: {snippet}" if snippet else problem_msg
                     if not quota_error:
                         quota_error = note
-                    if note not in subagent_notes:
+                    if note and note not in subagent_notes:
                         subagent_notes.append(note)
-                break
+                    break
+                if (
+                    answered < 1
+                    and stable_for >= 10
+                    and needs_answer(reply_tail)
+                    and send_reply(browser)
+                ):
+                    answered += 1
+                    browser.phase("Muse hỏi lại — tool đã trả lời: tạo ảnh ngay")
+                    last_tail, tail_since = None, time.monotonic()
+                elif stable_for >= 90 and (answered >= 1 or not needs_answer(reply_tail)):
+                    snippet = " ".join(reply_tail.split())[:300] or " ".join(tail.split())[:300]
+                    if snippet:
+                        note = f"Muse trả lời bằng chữ, không tạo ảnh: {snippet}"
+                        if not quota_error:
+                            quota_error = note
+                        if note not in subagent_notes:
+                            subagent_notes.append(note)
+                    break
 
         remaining = until - time.monotonic()
         if remaining <= 0:

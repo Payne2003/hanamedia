@@ -5,6 +5,7 @@ bảo vệ chống gửi trùng khi trạng thái gửi chưa rõ, và bộ tả
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 import os
@@ -1116,3 +1117,453 @@ def download_with_retries(
         "error": last_error,
         "skipped_duplicate": False,
     }
+
+
+# ---------------------------------------------------------------------------
+# 7. Live Multi-Turn Async Status, Approval Cards & Handoff Choices
+# ---------------------------------------------------------------------------
+
+def _fold_vietnamese(text: str) -> str:
+    """Normalize Vietnamese text to lowercase ASCII while preserving line breaks."""
+    raw = unicodedata.normalize("NFC", str(text or ""))
+    if not raw.strip():
+        return ""
+    raw = raw.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFKD", raw)
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    lines = [re.sub(r"[ \t\f\v]+", " ", line).strip() for line in stripped.splitlines()]
+    return "\n".join(lines).lower()
+
+
+_MAIN_CHAT_APPROVAL_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bthe\s+phe\s+duyet\b"),
+    re.compile(r"\bthe\s+duyet\s+file\b"),
+    re.compile(r"\bbam\s+nhan\s+tren\s+the\b"),
+    re.compile(r"\bbam\s+chap\s+nhan\s+tren\s+the\b"),
+    re.compile(r"\bcho[^\n]*\bbam\s*(?:nhan|chap\s+nhan)[^\n]*\bfile\b"),
+    re.compile(r"\bphe\s+duyet[^\n]*\bchat\s+chinh\b"),
+    re.compile(r"\bduyet\s+file[^\n]*\bchat\s+chinh\b"),
+)
+
+_ASYNC_NETWORK_IN_PROGRESS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bdang\s+chuyen\s+viec\b"),
+    re.compile(r"\bdang\s+giao\b"),
+    re.compile(r"\bchuyen\s+viec\s+cho\b"),
+    re.compile(r"\bgiao\s+ca\s+\d+\s+de(?:\b|\d)"),
+    re.compile(r"\bxong\s+(?:anh|canh|video)\s+nao\b"),
+    re.compile(r"\bgui\s+ngay\s+ve\s+day\b"),
+    re.compile(r"\bgui\s+tiep\s+(?:anh|video|canh)\b"),
+    re.compile(r"\bcac\s+(?:anh|canh|video)\s+con\s+lai\b"),
+    re.compile(
+        r"\bde\s*(?:so\s*)?#?\s*\d+\b[^\n]*"
+        r"(?:dang\s+tao|dang\s+lam|xong\s+minh\s+gui|dang\s+xu\s+l[yi]|dang\s+theo\s+doi)\b"
+    ),
+    re.compile(r"\bse\s+chuyen\s+som\b"),
+    re.compile(r"\bchuyen\s+som\s*(?:anh|canh|video)\b"),
+    re.compile(r"\bchuyen\s*(?:anh|canh|video)\s*(?:so\s*)?#?\s*\d+\s*sang\s*de(?:\b|\d)"),
+    re.compile(r"\bdang\s+cho[^\n]*\bbam\s*(?:nhan|chap\s+nhan)\b"),
+)
+
+
+def mentions_main_chat_approval(text: str) -> bool:
+    """Return True when Muse mentions waiting for user approval on a file-transfer card."""
+    folded = _fold_vietnamese(text)
+    if not folded:
+        return False
+    return any(pattern.search(folded) for pattern in _MAIN_CHAT_APPROVAL_PATTERNS)
+
+
+def is_async_network_in_progress(text: str) -> bool:
+    """Return True when Muse indicates sub-agents are still working or delivering across turns."""
+    folded = _fold_vietnamese(text)
+    if not folded:
+        return False
+    if any(pattern.search(folded) for pattern in _MAIN_CHAT_APPROVAL_PATTERNS):
+        return True
+    return any(pattern.search(folded) for pattern in _ASYNC_NETWORK_IN_PROGRESS_PATTERNS)
+
+
+JS_CLICK_NETWORK_APPROVALS = r"""
+const flat = s => String(s || '').replace(/\s+/g, ' ').trim();
+const norm = s => flat(s).normalize('NFC');
+const vis = el => {
+  if (!el || !el.isConnected || !el.getBoundingClientRect) return false;
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return false;
+  const cs = getComputedStyle(el);
+  return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';
+};
+const isDisabled = el => Boolean(
+  el.disabled
+  || (el.hasAttribute && el.hasAttribute('disabled'))
+  || String((el.getAttribute && el.getAttribute('aria-disabled')) || '').toLowerCase() === 'true'
+);
+const getLabel = el => {
+  const txt = norm(el.innerText || el.textContent || '');
+  if (txt) return txt;
+  return norm((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '');
+};
+const getBtnMeta = el => norm([
+  el.innerText || el.textContent || '',
+  (el.getAttribute && el.getAttribute('aria-label')) || '',
+  (el.getAttribute && el.getAttribute('title')) || '',
+].join(' '));
+
+const APPROVAL_RE = /^(chấp nhận|nhận|nhận file|nhận ảnh|nhận video|phê duyệt|duyệt|accept|accept file|approve)$/i;
+const CTX_RE = /file|ảnh|(?:^|[^a-z])anh(?:$|[^a-z])|video|đệ|(?:^|[^a-z])de(?:$|[^a-z])|phê duyệt|duyệt|gửi|nhận|muse|@/i;
+const BAD_RE = /xóa|xoá|delete|đăng xuất|logout|hủy|huỷ|cancel|từ chối|reject|thanh toán|nâng cấp|upgrade|cookie/i;
+const DISMISS_BTN_RE = /^(từ chối|reject|hủy|huỷ|cancel|decline|dismiss|bỏ qua|đóng|close)$/i;
+
+const getContextText = (container, selfBtn) => {
+  const parts = [];
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let cur;
+  while ((cur = walker.nextNode())) {
+    const parent = cur.parentElement;
+    if (!parent) continue;
+    const tag = (parent.tagName || '').toUpperCase();
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') continue;
+    if (selfBtn.contains(parent)) continue;
+    const btn = parent.closest ? parent.closest('button, [role="button"]') : null;
+    if (btn && btn !== selfBtn && DISMISS_BTN_RE.test(getLabel(btn))) continue;
+    const v = flat(cur.nodeValue || '');
+    if (v) parts.push(v);
+  }
+  return norm(parts.join(' '));
+};
+
+const isBoundaryStopBefore = (node, depth) => {
+  if (!node) return true;
+  if (depth === 0) return false;
+  const tag = (node.tagName || '').toUpperCase();
+  if (tag === 'BODY' || tag === 'HTML' || tag === 'MAIN') return true;
+  const role = String((node.getAttribute && node.getAttribute('role')) || '').toLowerCase();
+  return role === 'log';
+};
+
+const isBoundaryStopAfter = node => {
+  if (!node || !node.getAttribute) return false;
+  if (node.hasAttribute && node.hasAttribute('data-message-turn-id')) return true;
+  const role = String(node.getAttribute('role') || '').toLowerCase();
+  return role === 'dialog' || role === 'alertdialog' || role === 'alert' || role === 'status';
+};
+
+const labels = [];
+const buttons = [...document.querySelectorAll('button, [role="button"]')];
+for (const el of buttons) {
+  if (!vis(el) || isDisabled(el)) continue;
+  const lbl = getLabel(el);
+  if (!lbl || !APPROVAL_RE.test(lbl)) continue;
+  if (BAD_RE.test(getBtnMeta(el))) continue;
+
+  let hasContext = false;
+  let blocked = false;
+  let cur = el.parentElement;
+  for (let depth = 0; depth < 6 && cur; depth++, cur = cur.parentElement) {
+    if (isBoundaryStopBefore(cur, depth)) break;
+    const ctxText = getContextText(cur, el);
+    if (ctxText.length > 3000) break;
+    if (BAD_RE.test(ctxText)) {
+      blocked = true;
+      break;
+    }
+    if (CTX_RE.test(ctxText)) {
+      hasContext = true;
+    }
+    if (isBoundaryStopAfter(cur)) break;
+  }
+
+  if (!hasContext || blocked) continue;
+  try {
+    el.click();
+    labels.push(lbl);
+  } catch (_) {}
+}
+return {clicked: labels.length, labels};
+"""
+
+JS_CLICK_NETWORK_HANDOFF_CHOICE = r"""
+const alreadyRaw = Array.isArray(arguments[0]) ? arguments[0] : [];
+const flat = s => String(s || '').replace(/\s+/g, ' ').trim();
+const norm = s => flat(s).normalize('NFC');
+const already = new Set(alreadyRaw.map(x => norm(x).toLowerCase()).filter(Boolean));
+
+const vis = el => {
+  if (!el || !el.isConnected || !el.getBoundingClientRect) return false;
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return false;
+  const cs = getComputedStyle(el);
+  return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';
+};
+const isDisabled = el => Boolean(
+  el.disabled
+  || (el.hasAttribute && el.hasAttribute('disabled'))
+  || String((el.getAttribute && el.getAttribute('aria-disabled')) || '').toLowerCase() === 'true'
+);
+const getLabel = el => {
+  const txt = norm(el.innerText || el.textContent || '');
+  if (txt) return txt;
+  return norm((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '');
+};
+
+const root = document.querySelector('[role="log"][aria-label="Tin nhắn chat"]')
+  || document.querySelector('[role="log"]')
+  || document.querySelector('main');
+if (!root) return {clicked: false, label: ''};
+
+const follows = (a, b) => Boolean(a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+
+let candidates = [];
+let lastRole = '';
+const turns = [...root.querySelectorAll('[data-message-turn-id]')].filter(t => norm(t.innerText || t.textContent || ''));
+const roleTurns = turns.length ? turns : [...root.querySelectorAll('[data-message-role]')].filter(t => norm(t.innerText || t.textContent || ''));
+const articleTurns = roleTurns.length ? roleTurns : [...root.querySelectorAll('article, [role="article"]')].filter(t => norm(t.innerText || t.textContent || ''));
+
+if (articleTurns.length) {
+  const lastTurn = articleTurns[articleTurns.length - 1];
+  lastRole = String((lastTurn.getAttribute && lastTurn.getAttribute('data-message-role')) || '').toLowerCase();
+  const inLast = lastRole === 'user' ? [] : [...lastTurn.querySelectorAll('button, [role="button"]')];
+  const afterLast = [...root.querySelectorAll('button, [role="button"]')].filter(
+    b => !lastTurn.contains(b) && follows(lastTurn, b) && !(b.closest && b.closest('form'))
+  );
+  candidates = [...inLast, ...afterLast];
+} else {
+  const directBtns = [...root.children].filter(
+    c => (c.tagName || '').toUpperCase() === 'BUTTON'
+      || String((c.getAttribute && c.getAttribute('role')) || '').toLowerCase() === 'button'
+  );
+  if (directBtns.length) {
+    candidates = [...root.querySelectorAll('button, [role="button"]')].filter(b => !(b.closest && b.closest('form')));
+  } else {
+    const blocks = [...root.children].filter(c => {
+      const tag = (c.tagName || '').toUpperCase();
+      if (tag === 'FORM' || tag === 'SCRIPT' || tag === 'STYLE') return false;
+      return Boolean(norm(c.innerText || c.textContent || ''));
+    });
+    const lastBlock = blocks[blocks.length - 1] || null;
+    if (lastBlock) {
+      candidates = [...lastBlock.querySelectorAll('button, [role="button"]')];
+    }
+  }
+}
+
+const mainEl = document.querySelector('main');
+if (lastRole !== 'user' && mainEl && root !== mainEl && mainEl.contains(root)) {
+  const afterRoot = [...mainEl.querySelectorAll('button, [role="button"]')].filter(
+    b => !root.contains(b)
+      && follows(root, b)
+      && !(b.closest && b.closest('form, nav, header, footer, aside'))
+  );
+  candidates.push(...afterRoot);
+}
+
+const POS_RE = /^(chuyển sớm|chuyển\s+(?:ảnh|cảnh|video)|tiếp tục|tạo ngay|gửi ngay|đồng ý)/i;
+const NEG_RE = /giữ|chờ|hủy|huỷ|dừng|xóa|xoá|từ chối/i;
+
+const seenEls = new Set();
+for (const el of candidates) {
+  if (!el || seenEls.has(el)) continue;
+  seenEls.add(el);
+  if (!vis(el) || isDisabled(el)) continue;
+  const lbl = getLabel(el);
+  if (!lbl) continue;
+  if (already.has(lbl.toLowerCase())) continue;
+  if (NEG_RE.test(lbl)) continue;
+  if (!POS_RE.test(lbl)) continue;
+  try {
+    el.click();
+    return {clicked: true, label: lbl};
+  } catch (_) {
+    return {clicked: false, label: ''};
+  }
+}
+return {clicked: false, label: ''};
+"""
+
+
+def _get_browser_driver(browser: Any) -> Any:
+    if browser is None:
+        return None
+    drv = getattr(browser, "driver", None)
+    if drv is not None:
+        return drv
+    if hasattr(browser, "execute_script"):
+        return browser
+    return None
+
+
+def _parse_approval_result(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {"clicked": 0, "labels": []}
+    raw_labels = raw.get("labels")
+    labels = [str(x) for x in raw_labels if str(x or "").strip()] if isinstance(raw_labels, list) else []
+    raw_clicked = raw.get("clicked", len(labels))
+    try:
+        clicked = max(0, int(raw_clicked))
+    except (TypeError, ValueError):
+        clicked = len(labels)
+    return {"clicked": clicked, "labels": labels}
+
+
+def click_network_approvals(browser: Any) -> dict[str, Any]:
+    """Safely click visible Muse Network file-approval buttons on the current page."""
+    default: dict[str, Any] = {"clicked": 0, "labels": []}
+    try:
+        driver = _get_browser_driver(browser)
+        exec_fn = getattr(driver, "execute_script", None)
+        if not callable(exec_fn):
+            return default
+        return _parse_approval_result(exec_fn(JS_CLICK_NETWORK_APPROVALS))
+    except Exception:
+        return default
+
+
+def click_network_handoff_choice(
+    browser: Any,
+    already_clicked: set[str] | None = None,
+) -> str:
+    """Safely click at most one positive sub-agent handoff/continue choice button."""
+    try:
+        driver = _get_browser_driver(browser)
+        exec_fn = getattr(driver, "execute_script", None)
+        if not callable(exec_fn):
+            return ""
+        seen_list = [str(x) for x in (already_clicked or ()) if str(x or "").strip()]
+        res = exec_fn(JS_CLICK_NETWORK_HANDOFF_CHOICE, seen_list)
+        if not isinstance(res, dict) or not res.get("clicked"):
+            return ""
+        label = str(res.get("label") or "").strip()
+        if label and isinstance(already_clicked, set):
+            already_clicked.add(label)
+        return label
+    except Exception:
+        return ""
+
+
+def _resolve_playwright_context(driver: Any) -> Any:
+    ctx = getattr(driver, "_context", None)
+    if ctx is not None:
+        return ctx
+    active_page_attr = getattr(driver, "_active_page", None)
+    try:
+        page = active_page_attr() if callable(active_page_attr) else active_page_attr
+    except Exception:
+        page = None
+    if page is not None:
+        return getattr(page, "context", None)
+    return None
+
+
+def _has_playwright_runner(driver: Any) -> bool:
+    if callable(getattr(driver, "_run_coro", None)):
+        return True
+    loop_holder = getattr(driver, "_loop", None)
+    if loop_holder is None:
+        return False
+    if callable(getattr(loop_holder, "run", None)):
+        return True
+    return isinstance(loop_holder, asyncio.AbstractEventLoop) and loop_holder.is_running()
+
+
+def _run_playwright_coro(driver: Any, coro: Any, timeout_s: float = 10.0) -> Any:
+    run_coro = getattr(driver, "_run_coro", None)
+    if callable(run_coro):
+        try:
+            return run_coro(coro, timeout_s=timeout_s)
+        except TypeError:
+            return run_coro(coro)
+    loop_holder = getattr(driver, "_loop", None)
+    if loop_holder is not None:
+        run_fn = getattr(loop_holder, "run", None)
+        if callable(run_fn):
+            try:
+                return run_fn(coro, timeout_s=timeout_s)
+            except TypeError:
+                return run_fn(coro)
+        if isinstance(loop_holder, asyncio.AbstractEventLoop) and loop_holder.is_running():
+            fut = asyncio.run_coroutine_threadsafe(coro, loop_holder)
+            return fut.result(timeout=timeout_s)
+    coro.close()
+    return None
+
+
+def auto_accept_main_chat_approvals(browser: Any) -> int:
+    """Click approval cards on the current page and, from a side chat on Playwright, briefly check main chat."""
+    try:
+        local_res = click_network_approvals(browser)
+        total = int(local_res.get("clicked", 0) or 0)
+
+        driver = _get_browser_driver(browser)
+        if driver is None:
+            return total
+
+        current_url = ""
+        try:
+            current_url = str(getattr(driver, "current_url", "") or "")
+        except Exception:
+            current_url = ""
+        if not current_url and browser is not driver:
+            try:
+                current_url = str(getattr(browser, "current_url", "") or "")
+            except Exception:
+                current_url = ""
+
+        parsed_url = urllib.parse.urlparse(current_url)
+        if "/thread/" not in (parsed_url.path or "").lower():
+            return total
+
+        ctx = _resolve_playwright_context(driver)
+        if ctx is None or not callable(getattr(ctx, "new_page", None)) or not _has_playwright_runner(driver):
+            return total
+
+        eval_wrapper = f"() => {{\n{JS_CLICK_NETWORK_APPROVALS}\n}}"
+
+        async def _accept_on_main_chat() -> int:
+            tmp_page = None
+            try:
+                deadline = time.monotonic() + 4.0
+                tmp_page = await ctx.new_page()
+                try:
+                    await tmp_page.goto("https://muse.ai", wait_until="domcontentloaded", timeout=4000)
+                except TypeError:
+                    await tmp_page.goto("https://muse.ai")
+
+                wait_sel = getattr(tmp_page, "wait_for_selector", None)
+                if callable(wait_sel):
+                    rem_ms = int((deadline - time.monotonic()) * 1000)
+                    if rem_ms > 200:
+                        try:
+                            await wait_sel('button, [role="button"]', timeout=min(rem_ms, 2000))
+                        except Exception:
+                            pass
+
+                res1 = _parse_approval_result(await tmp_page.evaluate(eval_wrapper))
+                clicked = int(res1.get("clicked", 0) or 0)
+
+                if clicked == 0 and callable(wait_sel):
+                    rem_s = deadline - time.monotonic()
+                    if rem_s > 0.35:
+                        await asyncio.sleep(min(0.6, rem_s - 0.1))
+                        res2 = _parse_approval_result(await tmp_page.evaluate(eval_wrapper))
+                        clicked += int(res2.get("clicked", 0) or 0)
+                return clicked
+            except Exception:
+                return 0
+            finally:
+                if tmp_page is not None:
+                    try:
+                        await tmp_page.close()
+                    except Exception:
+                        pass
+
+        try:
+            extra = _run_playwright_coro(driver, _accept_on_main_chat(), timeout_s=8.0)
+            if isinstance(extra, int) and extra > 0:
+                total += extra
+        except Exception:
+            pass
+
+        return total
+    except Exception:
+        return 0
+
