@@ -445,10 +445,14 @@ def parse_labeled_media_results(
 
 _NON_QUOTA_RULE_OR_NEGATION_RE = re.compile(
     r"(?:"
-    # Conditional/hypothetical rule echo: "Đệ nào hết lượt/không làm được mình sẽ chuyển..."
-    r"(?<!không còn )(?<!khong con )(?<![A-Za-zÀ-ỹ])(?:đệ|de)\s+(?:nào|nao)\b[^.,!?;\n]{0,40}?"
+    # Conditional/hypothetical rule echo: "Đệ nào / Bạn nào / Ai / Người nào hết lượt/không làm được mình sẽ chuyển..."
+    r"(?<!không còn )(?<!khong con )(?<![A-Za-zÀ-ỹ])(?:đệ|de|bạn|ban|người|nguoi)\s+(?:nào|nao)\b[^.,!?;\n]{0,40}?"
     r"(?:(?:hết|het)\s*(?:lượt|luot|hạn mức|han muc|credit|tín dụng|tin dung)"
     r"|không làm được|khong lam duoc|giới hạn|gioi han|limit|quota)"
+    # Rule echo with "Ai hết lượt..." / "Trường hợp hết lượt..."
+    r"|(?<![A-Za-zÀ-ỹ])(?:ai|trường hợp|truong hop)\b[^.,!?;\n]{0,30}?"
+    r"(?:(?:hết|het)\s*(?:lượt|luot|hạn mức|han muc|credit|tín dụng|tin dung)|giới hạn|gioi han|limit|quota)"
+    r"[^.,!?;\n]{0,30}?(?:chuyển|chuyen|đổi|doi|giao|báo|bao)"
     # Prompt rule echo: "Đệ hết lượt thì chuyển cho đệ khác..."
     r"|(?<![A-Za-zÀ-ỹ])(?:đệ|de)\s*(?:(?:số|so)\s*)?\d*\s*(?:(?:mà|ma)\s+)?"
     r"(?:hết|het)\s*(?:lượt|luot|hạn mức|han muc|credit|tín dụng|tin dung)"
@@ -465,7 +469,7 @@ _NON_QUOTA_RULE_OR_NEGATION_RE = re.compile(
     r"|(?:limits?|limited|quotas?)\b)"
     # Conditional Vietnamese clause: "Nếu/Khi [có] [đệ/ai/cái nào/tài khoản] ... hết lượt/giới hạn"
     r"|(?<![A-Za-zÀ-ỹ])(?:nếu|neu|(?<!trong )(?<!sau )khi(?!\s+(?:đó|do)\b))\s+(?:(?:có|co)\s+)?"
-    r"(?:(?:đệ|de|ai|cái nào|cai nao|tài khoản|tai khoan)\b)?[^.,!?;:\n]{0,40}?"
+    r"(?:(?:đệ|de|ai|bạn|ban|cái nào|cai nao|tài khoản|tai khoan)\b)?[^.,!?;:\n]{0,40}?"
     r"(?:(?:hết|het)\s*(?:lượt|luot|hạn mức|han muc|credit|tín dụng|tin dung)"
     r"|(?:giới hạn|gioi han|limit|quota)(?!\s*(?:(?:sẽ|se)\s*)?(?:(?:được|duoc)\s*)?(?:đặt lại|dat lai|làm mới|lam moi|reset)))"
     # Negated English statement: "hasn't reached limit", "not hit quota", "never exhausted credits"
@@ -521,7 +525,10 @@ _SUBAGENT_QUOTA_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"limit|quota|reached (?:your|the|its)? ?(?:\w+ )?limit|daily limit|usage limit|out of credits?)",
         re.IGNORECASE,
     ),
-    re.compile(r"chuyển\s*(?:(?:cho|sang)\s*)?(?:đệ|de)\s*khác", re.IGNORECASE),
+    re.compile(
+        r"(?:chuyển|đổi|giao)\s*(?:lại\s*)?(?:(?:cho|sang)\s*)?(?:đệ|de|bạn|người)\s*khác",
+        re.IGNORECASE,
+    ),
     re.compile(
         r"(?<![A-Za-zÀ-ỹ])(?:sub-?agent|worker)\s*(?:#\s*|no\.?\s*)?\d*\b[^.,!?\n]{0,40}?"
         r"(?:(?:reached|hit|out of|exhausted)[^.,!?\n]{0,40}?(?:limit|quota|credits?)"
@@ -617,6 +624,31 @@ def _classify_quota_segment(segment: str, muse_quota: re.Pattern[str] | None) ->
         return "main_quota"
 
     return ""
+
+
+def is_explicit_main_quota_text(text: str) -> bool:
+    """Return True ONLY when Muse explicitly states the MAIN account or ALL sub-agents are exhausted.
+
+    Unlike `classify_network_quota_text`, standalone/generic phrases like "hết lượt" or "giới hạn"
+    without explicitly naming the main account or all sub-agents return False so multi-agent waves
+    never abort prematurely on ambiguous chatter.
+    """
+    normalized = unicodedata.normalize("NFC", str(text or "")).strip()
+    if not normalized:
+        return False
+    for segment in reversed(_split_quota_segments(normalized)):
+        normalized_seg = re.sub(r"[ \t\f\v]+", " ", segment).strip()
+        if not normalized_seg:
+            continue
+        folded = _fold_vietnamese_subagent(normalized_seg)
+        if _NON_QUOTA_RULE_OR_NEGATION_RE.search(normalized_seg) or (
+            folded and _NON_QUOTA_RULE_OR_NEGATION_RE.search(folded)
+        ):
+            continue
+        for pattern in _MAIN_QUOTA_PATTERNS:
+            if pattern.search(normalized_seg):
+                return True
+    return False
 
 
 def classify_network_quota_text(text: str) -> str:
@@ -1246,18 +1278,20 @@ _ASYNC_NETWORK_IN_PROGRESS_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bdang\s+chuyen\s+viec\b"),
     re.compile(r"\bdang\s+giao\b"),
     re.compile(r"\bchuyen\s+viec\s+cho\b"),
-    re.compile(r"\bgiao\s+ca\s+\d+\s+de(?:\b|\d)"),
+    re.compile(r"\bgiao\s+(?:ca\s+)?\d+\s+de(?:\b|\d)"),
     re.compile(r"\bda\s+gui\s+cho[^\n]*\bde(?:\b|\d)"),
     re.compile(r"\bda\s+giao[^\n]*\bde(?:\b|\d)"),
+    re.compile(r"\bda\s+nhan\s+\d+\s+(?:anh|canh|video)\b"),
     re.compile(r"\bcac\s+de\s+dang\b"),
     re.compile(r"\bdang\s+cho\s+(?:cac\s+)?de(?:\b|\d)"),
+    re.compile(r"\b(?:chuyen|doi)\s+(?:sang|cho)\s+de(?:\b|\d)"),
     re.compile(r"\bxong\s+(?:anh|canh|video)\s+nao\b"),
     re.compile(r"\bgui\s+ngay\s+ve\s+day\b"),
     re.compile(r"\bgui\s+tiep\s+(?:anh|video|canh)\b"),
     re.compile(r"\bcac\s+(?:anh|canh|video)\s+con\s+lai\b"),
     re.compile(
         r"\bde\s*(?:so\s*)?#?\s*\d+\b[^\n]*"
-        r"(?:dang\s+tao|dang\s+lam|xong\s+minh\s+gui|dang\s+xu\s+l[yi]|dang\s+theo\s+doi)\b"
+        r"(?:dang\s+tao|dang\s+san\s+xuat|dang\s+chay|dang\s+lam|xong\s+minh\s+gui|dang\s+xu\s+l[yi]|dang\s+theo\s+doi)\b"
     ),
     re.compile(r"\bse\s+chuyen\s+som\b"),
     re.compile(r"\bchuyen\s+som\s*(?:anh|canh|video)\b"),

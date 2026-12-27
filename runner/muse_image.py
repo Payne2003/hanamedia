@@ -60,14 +60,31 @@ return {found: true, images, videos};
 # ngữ cảnh lân cận (tiêu đề/đoạn văn/caption phía trước hoặc thẻ bao quanh tối đa 320 ký tự, dừng trước ảnh khác)
 # và toàn bộ chữ trả lời (tail) để phân loại hạn mức và ghép đúng "Ảnh số 1", "Ảnh số 2", "Đệ 1"...
 JS_RESULT_IMAGES_LABELED = r"""
-const marker = String(arguments[0] || ''), minSide = arguments[1], replyTag = arguments[2];
+const marker = String(arguments[0] || ''), minSide = arguments[1], replyTag = arguments[2], itemMarker = String(arguments[3] || '');
 const root = document.querySelector('[role="log"]') || document.querySelector('main') || document.body;
 const clean = t => String(t || '').replace(/\s+/g, ' ').trim();
 const normMarker = clean(marker);
+const normItem = clean(itemMarker);
 if (!root || !normMarker) return {found: false, images: [], videos: 0, tail: ''};
 
-let own = [...root.querySelectorAll('p,div,span,li,pre')]
-  .filter(e => e.childElementCount === 0 && clean(e.innerText || e.textContent).includes(normMarker)).pop() || null;
+const shortMarker = normMarker.slice(0, 48).trim();
+const matchPair = txt => (txt.includes(normMarker) || (shortMarker.length >= 12 && txt.includes(shortMarker)))
+  && normItem.length >= 6 && txt.includes(normItem);
+
+let own = null;
+if (normItem.length >= 6) {
+  own = [...root.querySelectorAll('[data-message-turn-id]')]
+    .filter(t => matchPair(clean(t.innerText || t.textContent))).pop() || null;
+  if (!own) {
+    const pairCands = [...root.querySelectorAll('article,section,div,p,li,pre')]
+      .filter(e => e !== root && matchPair(clean(e.innerText || e.textContent)));
+    own = pairCands.filter(e => !pairCands.some(o => o !== e && e.contains(o))).pop() || null;
+  }
+}
+if (!own) {
+  own = [...root.querySelectorAll('p,div,span,li,pre')]
+    .filter(e => e.childElementCount === 0 && clean(e.innerText || e.textContent).includes(normMarker)).pop() || null;
+}
 if (!own) {
   own = [...root.querySelectorAll('[data-message-turn-id]')]
     .filter(t => clean(t.innerText || t.textContent).includes(normMarker)).pop() || null;
@@ -77,15 +94,12 @@ if (!own) {
     .filter(e => e !== root && clean(e.innerText || e.textContent).includes(normMarker));
   own = cands.filter(e => !cands.some(o => o !== e && e.contains(o))).pop() || null;
 }
-if (!own) {
-  const shortMarker = normMarker.slice(0, 48).trim();
-  if (shortMarker.length >= 12) {
-    own = [...root.querySelectorAll('p,div,span,li,pre')]
-      .filter(e => e.childElementCount === 0 && clean(e.innerText || e.textContent).includes(shortMarker)).pop() || null;
-    if (!own) {
-      own = [...root.querySelectorAll('[data-message-turn-id]')]
-        .filter(t => clean(t.innerText || t.textContent).includes(shortMarker)).pop() || null;
-    }
+if (!own && shortMarker.length >= 12) {
+  own = [...root.querySelectorAll('p,div,span,li,pre')]
+    .filter(e => e.childElementCount === 0 && clean(e.innerText || e.textContent).includes(shortMarker)).pop() || null;
+  if (!own) {
+    own = [...root.querySelectorAll('[data-message-turn-id]')]
+      .filter(t => clean(t.innerText || t.textContent).includes(shortMarker)).pop() || null;
   }
 }
 if (!own) return {found: false, images: [], videos: 0, tail: ''};
@@ -488,10 +502,13 @@ def result_images(browser, marker):
         return {}
 
 
-def result_images_labeled(browser, marker):
+def result_images_labeled(browser, marker, item_marker=""):
     """Đọc TẤT CẢ ảnh Muse trả về sau tin nhắn chứa `marker` (không giới hạn 6 ảnh), kèm nhãn, ngữ cảnh lân cận và chữ trả lời."""
     try:
-        raw = browser.driver.execute_script(JS_RESULT_IMAGES_LABELED, marker, MIN_SIDE, IMAGE_REPLY_TAG)
+        if item_marker:
+            raw = browser.driver.execute_script(JS_RESULT_IMAGES_LABELED, marker, MIN_SIDE, IMAGE_REPLY_TAG, item_marker)
+        else:
+            raw = browser.driver.execute_script(JS_RESULT_IMAGES_LABELED, marker, MIN_SIDE, IMAGE_REPLY_TAG)
     except Exception:
         raw = None
     if not isinstance(raw, dict):
@@ -868,9 +885,10 @@ def generate_image_batch(
 
     # 6. Tạo dấu nhận dạng duy nhất và chụp snapshot ảnh hiện có trước khi gửi.
     marker = prompt_marker(request)
+    item_marker = re.sub(r"\s+", " ", str(normalized_items[0][1] or "")).strip()[:40]
     before_srcs = {
         img["src"]
-        for img in (result_images_labeled(browser, marker).get("images") or [])
+        for img in (result_images_labeled(browser, marker, item_marker).get("images") or [])
         if img.get("src")
     }
 
@@ -926,9 +944,17 @@ def generate_image_batch(
         except Exception:
             pass
 
-    browser.phase("Muse Network đang tạo ảnh hàng loạt")
+    def _safe_phase(msg: str) -> None:
+        try:
+            browser.phase(msg)
+        except Exception:
+            pass
+
+    _safe_phase("Muse Network đang tạo ảnh hàng loạt")
 
     # 8. Poll mỗi 3 giây và gọi on_image_ready ngay khi từng ảnh hoàn tất.
+    # TUYỆT ĐỐI KHÔNG thoát sớm vì chữ trả lời của Muse (hết lượt/lỗi đệ lẻ/nhắc quy tắc/chưa tạo được ảnh...):
+    # chỉ thoát khi đủ N ảnh đã tải, hoặc người dùng bấm Dừng, hoặc đủ >= N ảnh thật đã dừng hẳn, hoặc hết timeout 30 phút.
     timeout = max(1, int(timeout or 1800))
     until = time.monotonic() + timeout
     seen_url = None
@@ -944,11 +970,9 @@ def generate_image_batch(
     }
     now_init = time.monotonic()
     last_tail = None
-    tail_since = now_init
     last_activity = now_init
     last_approval_check = 0.0
     prev_fresh_count = 0
-    answered = 0
     stable = 0
     prev_signature = None
 
@@ -977,13 +1001,11 @@ def generate_image_batch(
         else:
             clicked_approvals = 0
         if clicked_approvals > 0:
-            now_act = time.monotonic()
-            last_activity = now_act
-            tail_since = now_act
+            last_activity = time.monotonic()
             stable = 0
             prev_signature = None
 
-        state = result_images_labeled(browser, marker)
+        state = result_images_labeled(browser, marker, item_marker)
         fresh = [
             img for img in (state.get("images") or [])
             if img.get("src") and img["src"] not in before_srcs
@@ -998,9 +1020,6 @@ def generate_image_batch(
                     subagent_notes[-1] = note
                 else:
                     subagent_notes.append(note)
-        elif quota_cls == "main_quota" and not fresh:
-            main_quota = True
-            quota_error = " ".join(tail.split())[:300] or "Tài khoản Muse chính hết hạn mức tạo ảnh."
 
         done_fresh = [img for img in fresh if img.get("done")]
         parsed = muse_network.parse_labeled_media_results(done_fresh, expected_indices, kind="image") or {
@@ -1023,9 +1042,6 @@ def generate_image_batch(
         if len(dispatched) > dispatched_before:
             last_activity = time.monotonic()
 
-        if main_quota:
-            break
-
         if len(dispatched) >= len(expected_indices):
             break
 
@@ -1034,7 +1050,7 @@ def generate_image_batch(
         except Exception:
             needs_main_approval = False
         if needs_main_approval and (time.monotonic() - last_approval_check) >= 20.0:
-            browser.phase("Muse chờ bấm Chấp nhận file ở chat chính — đang tự duyệt...")
+            _safe_phase("Muse chờ bấm Chấp nhận file ở chat chính — đang tự duyệt...")
             last_approval_check = time.monotonic()
             try:
                 accepted_res = muse_network.auto_accept_main_chat_approvals(browser)
@@ -1047,13 +1063,19 @@ def generate_image_batch(
             else:
                 accepted = 0
             if accepted > 0:
-                now_acc = time.monotonic()
-                last_activity = now_acc
-                tail_since = now_acc
+                last_activity = time.monotonic()
                 stable = 0
                 prev_signature = None
 
-        working = bool(browser.named("button", {"Dừng", "Stop"}))
+        try:
+            working = bool(
+                browser.named(
+                    "button,[role='button']",
+                    {"Dừng", "Dừng tạo", "Dừng phản hồi", "Stop", "Stop generating", "Stop response"},
+                )
+            )
+        except Exception:
+            working = False
         try:
             async_active = bool(muse_network.is_async_network_in_progress(tail))
         except Exception:
@@ -1071,103 +1093,45 @@ def generate_image_batch(
             last_activity = now
             prev_fresh_count = len(fresh)
         if tail_changed_or_working:
-            last_tail, tail_since = tail, now
+            last_tail = tail
 
         if handoff_waiting and len(done_fresh) < len(expected_indices):
             # Không tự bấm nút đổi đệ sau lưng người dùng — giữ nguyên Chrome và chờ người dùng xác nhận.
-            now_handoff = time.monotonic()
-            last_activity = now_handoff
-            tail_since = now_handoff
+            last_activity = time.monotonic()
             stable = 0
             prev_signature = None
-            browser.phase(
+            _safe_phase(
                 f"Muse đang hỏi xác nhận đổi đệ — hãy bấm xác nhận trong Chrome "
                 f"(đã tải {len(dispatched)}/{len(expected_indices)} ảnh)..."
             )
         elif not working:
             if len(dispatched) >= len(expected_indices):
                 break
-            if len(done_fresh) >= len(expected_indices):
-                # Đủ N ảnh đã xuất hiện (kể cả khi có ảnh thiếu nhãn -> kết thúc sạch để đánh dấu Cần kiểm tra).
+            if (
+                len(done_fresh) >= len(expected_indices)
+                and not async_active
+                and not handoff_waiting
+                and not needs_main_approval
+            ):
+                # Đủ N ảnh đã xuất hiện thật trên DOM (kể cả khi có ảnh thiếu nhãn) -> chờ ổn định rõ ràng rồi mới kết thúc.
                 signature = tuple((img.get("src"), bool(img.get("done"))) for img in fresh)
                 stable = stable + 1 if signature == prev_signature else 0
                 prev_signature = signature
-                if all(img.get("done") for img in fresh) and stable >= 2:
+                if all(img.get("done") for img in fresh) and stable >= 6:
                     break
-                if stable >= 6:
+                if stable >= 10:
                     break
-            elif len(expected_indices) == 1:
-                if fresh and not async_active:
-                    signature = tuple((img.get("src"), bool(img.get("done"))) for img in fresh)
-                    stable = stable + 1 if signature == prev_signature else 0
-                    prev_signature = signature
-                    if all(img.get("done") for img in fresh) and stable >= 2:
-                        break
-                    if stable >= 6:
-                        break
-                else:
-                    stable = 0
-                    prev_signature = None
             else:
-                # Đợt nhiều ảnh chưa đủ N ảnh tải xong: tuyệt đối KHÔNG thoát sớm sau 6s (stable >= 2).
-                # Giữ nguyên đoạn chat phụ, chờ kiên nhẫn cho tới khi đủ N ảnh hoặc hết timeout của đợt.
+                # Chưa đủ N ảnh: TUYỆT ĐỐI KHÔNG thoát sớm — giữ nguyên đoạn chat phụ, chờ kiên nhẫn các đệ trả ảnh!
                 stable = 0
                 prev_signature = None
                 if (now - last_activity) >= 30.0:
-                    browser.phase(
+                    _safe_phase(
                         f"Muse Network đang chờ đủ ảnh ({len(dispatched)}/{len(expected_indices)} ảnh đã tải)..."
                     )
         else:
             stable = 0
             prev_signature = None
-
-        reply_tail = tail.split(IMAGE_REPLY_TAG)[-1]
-        if (
-            not handoff_waiting
-            and not tail_changed_or_working
-            and not fresh
-            and not working
-            and tail.strip()
-            and not async_active
-        ):
-            stable_for = time.monotonic() - tail_since
-            problem = None
-            if quota_cls == "":
-                problem = reply_problem(reply_tail)
-                if not problem and _IMAGE_REFUSAL_RE.search(reply_tail):
-                    problem = ("Muse từ chối tạo ảnh cho yêu cầu này.",)
-            if problem and stable_for >= 10:
-                snippet = " ".join(reply_tail.split())[:300] or " ".join(tail.split())[:300]
-                problem_msg = (
-                    str(problem[0])[:300]
-                    if isinstance(problem, (tuple, list)) and problem
-                    else str(problem)[:300]
-                )
-                note = f"Muse trả lời bằng chữ, không tạo ảnh: {snippet}" if snippet else problem_msg
-                if not quota_error:
-                    quota_error = note
-                if note and note not in subagent_notes:
-                    subagent_notes.append(note)
-                break
-            if len(expected_indices) == 1:
-                if (
-                    answered < 1
-                    and stable_for >= 10
-                    and needs_answer(reply_tail)
-                    and send_reply(browser)
-                ):
-                    answered += 1
-                    browser.phase("Muse hỏi lại — tool đã trả lời: tạo ảnh ngay")
-                    last_tail, tail_since = None, time.monotonic()
-                elif stable_for >= 90 and (answered >= 1 or not needs_answer(reply_tail)):
-                    snippet = " ".join(reply_tail.split())[:300] or " ".join(tail.split())[:300]
-                    if snippet:
-                        note = f"Muse trả lời bằng chữ, không tạo ảnh: {snippet}"
-                        if not quota_error:
-                            quota_error = note
-                        if note not in subagent_notes:
-                            subagent_notes.append(note)
-                    break
 
         remaining = until - time.monotonic()
         if remaining <= 0:

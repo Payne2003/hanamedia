@@ -1045,6 +1045,7 @@ class Handler(BaseHTTPRequestHandler):
                 "stats": bi_stats,
                 "counts": bi_stats,
                 "last_error": str(bi_snap.get("last_error") or ""),
+                "phase": str(bi_snap.get("phase") or ""),
             }
             data["batch_images_summary"] = bi_compact
             data["batch_images"] = bi_compact

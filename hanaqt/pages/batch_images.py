@@ -1544,9 +1544,12 @@ class BatchImagesPage(Page):
             else:
                 self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
         else:
-            self.status_pill.set("Sẵn sàng", "muted")
+            self.status_pill.set("Tạm dừng" if last_err else "Sẵn sàng", "warn" if last_err else "muted")
             self.status_pill.setToolTip(last_err)
-            self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
+            if last_err:
+                self._set_warn_note(last_err, mode="approval")
+            else:
+                self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
 
     def _apply_batch_state(self, data: dict) -> None:
         self._batch_state = dict(data)
@@ -1597,6 +1600,7 @@ class BatchImagesPage(Page):
             or self._batch_state.get("is_running")
             or counts["running"] > 0
         )
+        last_err = str(self._batch_state.get("last_error") or "").strip()
         live_phase, is_approval = self._live_phase(running_flag)
         if is_approval:
             self.status_pill.set(f"● {short_prompt(live_phase, 40)}", "warn")
@@ -1611,15 +1615,17 @@ class BatchImagesPage(Page):
                 self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
         elif counts["error"] > 0 or counts["needs_review"] > 0:
             self.status_pill.set("Cần kiểm tra" if counts["needs_review"] else "Có ảnh lỗi", "warn")
-            self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
+            self._set_warn_note(last_err or DEFAULT_WARN_NOTE, mode="approval" if last_err else "default")
         elif total > 0 and counts["done"] == total:
             self.status_pill.set("Hoàn tất", "ok")
             self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
+        elif last_err:
+            self.status_pill.set("Tạm dừng", "warn")
+            self._set_warn_note(last_err, mode="approval")
         else:
             self.status_pill.set("Sẵn sàng", "muted")
             self._set_warn_note(DEFAULT_WARN_NOTE, mode="default")
 
-        last_err = str(self._batch_state.get("last_error") or "").strip()
         self.status_pill.setToolTip("\n".join(p for p in (live_phase, last_err) if p))
 
         self.stats_label.setText(

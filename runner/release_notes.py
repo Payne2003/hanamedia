@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-27-muse-network-no-false-limit"
+LATEST_RELEASE_ID = "2026-12-27-muse-network-never-exit-early"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -26,41 +26,38 @@ CURRENT_RELEASE: dict[str, Any] = {
     "items": [
         {
             "badge": "Sửa lỗi",
-            "title": "ĐỌC KỸ: Sửa «Tạo ảnh hàng loạt» Muse Network — không còn khóa nhầm tài khoản LIMIT, tắt tự kiểm tra giới hạn lúc mở app & chờ đủ N ảnh",
+            "title": "ĐỌC KỸ: Sửa triệt để lỗi «Tạo ảnh hàng loạt» tự dừng khi Muse chưa trả ảnh — bỏ hoàn toàn thoát sớm 10 giây & tăng thời gian xác nhận gửi prompt dài",
             "summary": (
-                "Đã tắt kiểm tra giới hạn tự động lúc mở app & sửa lỗi nhận nhầm câu \"Đệ nào hết lượt...\" thành khóa tài khoản LIMIT, tự mở khóa lại tài khoản khi mở app! "
-                "Đồng thời giữ chặt cổng chờ đủ tất cả N ảnh tải xong và xác minh trên máy (tối đa 30 phút/đợt) mới chuyển sang đợt mới; "
-                "nếu đợt hiện tại chưa tải đủ ảnh sẽ tạm dừng để bạn kiểm tra thay vì mở đợt sau. "
-                "Khi Muse hỏi xác nhận đổi đệ, tool giữ nguyên cửa sổ Chrome và chờ bạn bấm xác nhận trực tiếp (không tự hủy đợt hay tự nhảy sang chat mới), "
-                "vẫn tự bấm «Chấp nhận»/«Nhận» thẻ duyệt file và nhận đủ ảnh 16:9/9:16. Đọc và làm theo các bước."
+                "Đã sửa triệt để 3 nguyên nhân khiến «Tạo ảnh hàng loạt» dừng ngang rồi trả các dòng về Chờ dù Muse vẫn đang tạo ảnh trong Chrome: "
+                "(1) tăng thời gian xác nhận đã gửi cho prompt 8 dòng dài (~10 giây thay vì 1,95 giây) và chống bấm nhầm nút Dừng; "
+                "(2) gỡ hoàn toàn nhánh thoát sớm sau 10 giây theo chữ phản hồi của Muse (reply_problem / nhắc quy tắc đệ) và không còn ngắt sóng ảnh theo text; "
+                "(3) hiển thị trực tiếp trạng thái đang chờ từng ảnh & lý do nếu tạm dừng ngay trên thanh trên cùng thay vì giấu sau nhãn Sẵn sàng."
             ),
             "steps": [
-                "BƯỚC 1 — Đã tắt kiểm tra giới hạn tự động lúc mở app & sửa lỗi nhận nhầm câu \"Đệ nào hết lượt...\" thành khóa tài khoản LIMIT: ngay khi mở bản cập nhật này, app tự mở khóa lại các tài khoản từng bị gắn nhầm LIMIT và không tự chat hỏi lượt nền.",
-                "BƯỚC 2 — Mở mục «Tạo ảnh hàng loạt» ở thanh bên. Dán danh sách prompt (mỗi dòng 1 ảnh) hoặc bấm «Nhập file TXT», có thể thêm ảnh tham chiếu.",
-                "BƯỚC 3 — Ở mục «2. Thiết lập», chọn tài khoản Muse, đặt «Số đệ (N)», chọn tỉ lệ khung hình và thư mục lưu (ảnh tự lưu vào <thư mục lưu>/Anh/).",
-                "BƯỚC 4 — Bấm «Chạy»: tool mở đoạn chat phụ (open_side_chat) và chờ đủ tất cả N ảnh tải xong về máy mới chuyển sang đợt mới (không còn thoát sớm sau 6 giây).",
-                "BƯỚC 5 — Khi Muse hỏi xác nhận đổi đệ, thanh trạng thái báo rõ và tool giữ nguyên cửa sổ Chrome chờ bạn xác nhận trực tiếp, không tự hủy đợt hay tự nhảy sang chat mới.",
-                "BƯỚC 6 — Ảnh nào xong tải ngay vào <thư mục lưu>/Anh/ (001_, 002_…) và hiện trên lưới «4. Kết quả»; nếu đợt chưa tải đủ ảnh, tool tạm dừng để bạn kiểm tra và bấm «Tải lại» mà KHÔNG gửi lại prompt.",
+                "BƯỚC 1 — Mở mục «Tạo ảnh hàng loạt» ở thanh bên. Dán danh sách prompt (mỗi dòng 1 ảnh) hoặc bấm «Nhập file TXT», có thể thêm ảnh tham chiếu.",
+                "BƯỚC 2 — Ở mục «2. Thiết lập», chọn tài khoản Muse, đặt «Số đệ (N)», chọn tỉ lệ khung hình và thư mục lưu (ảnh tự lưu vào <thư mục lưu>/Anh/).",
+                "BƯỚC 3 — Bấm «Chạy»: tool chờ xác nhận gửi gọn cho prompt dài (tối đa 10 giây), giữ nguyên đoạn chat phụ và CHỜ ĐỦ TẤT CẢ N ẢNH tải xong về máy mới chuyển sang đợt mới — không còn tự dừng sau 2–10 giây khi Muse đang chạy.",
+                "BƯỚC 4 — Thanh trạng thái phía trên nay cập nhật trực tiếp tiến độ từng ảnh (ví dụ: đang chờ đủ ảnh 3/8, hoặc đang chờ bạn xác nhận đổi đệ trong Chrome).",
+                "BƯỚC 5 — Ảnh nào xong tải ngay vào <thư mục lưu>/Anh/ (001_, 002_…) và hiện trên lưới «4. Kết quả»; nếu đợt chưa tải đủ ảnh, tool tạm dừng để bạn kiểm tra và bấm «Tải lại» mà KHÔNG gửi lại prompt.",
             ],
             "action_page": "batch_images",
             "action_label": "Mở Tạo ảnh hàng loạt",
         },
         {
             "badge": "Sửa lỗi",
-            "title": "ĐỌC KỸ: Sửa tạo đồng thời N video (Muse Network) — tắt tự kiểm tra giới hạn & không khóa nhầm tài khoản LIMIT, chờ đủ N video tải về",
+            "title": "ĐỌC KỸ: Sửa triệt để lỗi tạo đồng thời N video (Muse Network) không chờ đủ video — chọn đúng đợt mới nhất trên Đoạn chat chính & bỏ thoát sớm 4 giây",
             "summary": (
-                "Đã tắt kiểm tra giới hạn tự động lúc mở app & sửa lỗi nhận nhầm câu \"Đệ nào hết lượt...\" thành khóa tài khoản LIMIT, tự mở khóa lại tài khoản khi mở app! "
-                "Tab Muse trong «Tạo video hàng loạt» siết chặt cổng hoàn thành đợt cho nút «Tạo cùng lúc N video»: "
-                "tool chờ đủ tất cả N video trong đợt tải xong về máy (xác minh MP4 hợp lệ) mới chuyển sang đợt mới, không còn thoát sớm rồi nhảy sang đợt tiếp theo khi chưa thấy video; "
-                "khi Muse hỏi xác nhận đổi đệ, tool giữ nguyên cửa sổ Chrome chờ bạn xác nhận trực tiếp và giữ nguyên mốc «30 giây (Muse Network)» riêng, tự tải vào <thư mục lưu>/Video/ (001_, 002_…). Đọc và làm theo các bước."
+                "Đã sửa triệt để 3 nguyên nhân khiến nút «Tạo cùng lúc N video» dừng sớm hoặc báo «Không thấy video trả về» khi Muse vẫn đang sản xuất video: "
+                "(1) bộ đọc DOM Đoạn chat chính nay chọn ĐÚNG lượt mới nhất theo cả tiêu đề lẫn prompt cảnh đầu tiên (không còn đọc nhầm lượt cũ khi Đoạn chat chính còn lịch sử); "
+                "(2) bỏ hoàn toàn nhánh thoát sớm 4 giây khi Muse nhắc lỗi/đổi đệ lẻ và tăng thời gian xác nhận gửi prompt dài; "
+                "(3) chờ đủ tất cả N video tải xong và xác minh MP4 trong <thư mục lưu>/Video/ mới sang đợt tiếp theo."
             ),
             "steps": [
-                "BƯỚC 1 — Đã tắt kiểm tra giới hạn tự động lúc mở app & sửa lỗi nhận nhầm câu \"Đệ nào hết lượt...\" thành khóa tài khoản LIMIT: ngay khi mở bản cập nhật này, app tự mở khóa lại tài khoản bị gắn nhầm LIMIT và không tự chat hỏi lượt nền.",
-                "BƯỚC 2 — Mở «Tạo video hàng loạt» → tab «Muse». Chuẩn bị danh sách cảnh trong hàng đợi như bình thường.",
-                "BƯỚC 3 — Tại thanh điều khiển Muse Network, đặt «Số đệ (N)» (tự lưu cho lần sau) và chọn thời lượng 5 giây, 8 giây, 10 giây hoặc «30 giây (Muse Network)» (chế độ thường vẫn tối đa 10 giây).",
-                "BƯỚC 4 — Bấm «Tạo cùng lúc N video»: tool gửi 1 tin trên đoạn chat chính, tự duyệt thẻ nhận file và chờ đủ tất cả N video tải xong về máy mới chuyển sang đợt mới.",
-                "BƯỚC 5 — Khi Muse hỏi xác nhận đổi đệ, tool giữ nguyên cửa sổ Chrome và chờ bạn bấm xác nhận trực tiếp, không tự hủy đợt hay tự nhảy sang chat mới.",
-                "BƯỚC 6 — Video hoàn tất tự tải vào <thư mục lưu>/Video/ với tiền tố 001_, 002_…; khi tải lỗi, tool tự thử tải lại 3 lần mà KHÔNG gửi lại prompt, và tạm dừng nếu đợt chưa đủ N video để bạn kiểm tra.",
+                "BƯỚC 1 — Mở «Tạo video hàng loạt» → tab «Muse». Chuẩn bị danh sách cảnh trong hàng đợi như bình thường.",
+                "BƯỚC 2 — Tại thanh điều khiển Muse Network, đặt «Số đệ (N)» (tự lưu cho lần sau) và chọn thời lượng 5 giây, 8 giây, 10 giây hoặc «30 giây (Muse Network)» (chế độ thường vẫn tối đa 10 giây).",
+                "BƯỚC 3 — Bấm «Tạo cùng lúc N video»: tool gửi 1 tin trên Đoạn chat chính, bám đúng lượt mới nhất của đợt hiện tại và kiên nhẫn chờ các đệ trả đủ toàn bộ N video về máy.",
+                "BƯỚC 4 — Khi Muse hỏi xác nhận đổi đệ, tool giữ nguyên cửa sổ Chrome và chờ bạn bấm xác nhận trực tiếp, không tự hủy đợt hay tự nhảy sang chat mới.",
+                "BƯỚC 5 — Video hoàn tất tự tải vào <thư mục lưu>/Video/ với tiền tố 001_, 002_…; khi tải lỗi, tool tự thử tải lại 3 lần mà KHÔNG gửi lại prompt, và chỉ sang đợt mới sau khi đủ N/N video đã tải về máy.",
             ],
             "action_page": "studio",
             "action_label": "Mở Tạo video hàng loạt",
