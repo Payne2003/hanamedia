@@ -24,7 +24,7 @@ IMAGE_PREFIX = ("Tạo đúng MỘT ảnh tĩnh (hình ảnh, KHÔNG phải vide
 IMAGE_REPLY_TAG = "Đồng ý, hãy tạo ảnh tĩnh ngay"
 IMAGE_REPLY = IMAGE_REPLY_TAG + " theo đúng mô tả ở trên (một ảnh, không phải video). Phần chưa rõ bạn tự chọn, không hỏi lại."
 MIN_SIDE = 120  # ảnh hiển thị nhỏ hơn thế là ảnh đại diện / biểu tượng / ảnh đính kèm thu nhỏ
-ASYNC_IDLE_TIMEOUT = 300.0  # 5 phút không có hoạt động mới khi các đệ Muse Network đang chạy bất đồng bộ
+ASYNC_IDLE_TIMEOUT = 1800.0  # 30 phút tối đa chờ các đệ Muse Network trả đủ ảnh trong cùng đợt
 
 # Ảnh nằm sau tin nhắn của tác vụ (dấu nhận dạng = đoạn đầu tin nhắn) và trước tin nhắn người dùng kế tiếp; bỏ ảnh trong
 # chính tin nhắn người dùng (ảnh Master đính kèm) và ảnh nhỏ.
@@ -790,7 +790,7 @@ def generate_image_batch(
     before_submit=None,
     on_image_ready=None,
     images=None,
-    timeout=900,
+    timeout=1800,
     stop_event=None,
     on_sent=None,
 ) -> dict:
@@ -929,7 +929,7 @@ def generate_image_batch(
     browser.phase("Muse Network đang tạo ảnh hàng loạt")
 
     # 8. Poll mỗi 3 giây và gọi on_image_ready ngay khi từng ảnh hoàn tất.
-    timeout = max(1, int(timeout or 900))
+    timeout = max(1, int(timeout or 1800))
     until = time.monotonic() + timeout
     seen_url = None
     dispatched = set()
@@ -947,7 +947,6 @@ def generate_image_batch(
     tail_since = now_init
     last_activity = now_init
     last_approval_check = 0.0
-    clicked_choices: set[str] = set()
     prev_fresh_count = 0
     answered = 0
     stable = 0
@@ -1068,6 +1067,12 @@ def generate_image_batch(
             async_active = bool(muse_network.is_async_network_in_progress(tail))
         except Exception:
             async_active = False
+        try:
+            handoff_waiting = bool(
+                getattr(muse_network, "mentions_handoff_confirmation", lambda _t: False)(tail)
+            )
+        except Exception:
+            handoff_waiting = False
 
         now = time.monotonic()
         tail_changed_or_working = (tail != last_tail or working)
@@ -1077,39 +1082,31 @@ def generate_image_batch(
         if tail_changed_or_working:
             last_tail, tail_since = tail, now
 
-        if not working and len(dispatched) < len(expected_indices):
-            if (now - tail_since) >= 8:
-                try:
-                    picked = muse_network.click_network_handoff_choice(browser, clicked_choices)
-                except Exception:
-                    picked = ""
-                if picked:
-                    picked_text = str(picked)
-                    clicked_choices.add(picked_text)
-                    now_picked = time.monotonic()
-                    last_activity = now_picked
-                    tail_since = now_picked
-                    tail_changed_or_working = True
-                    stable = 0
-                    prev_signature = None
-                    browser.phase(f"Đã chọn tự động: {picked_text[:60]}")
-
-        waiting_async = (
-            async_active
-            and len(dispatched) < len(expected_indices)
-            and (len(expected_indices) > 1 or not fresh)
-        )
-
-        if waiting_async:
+        if handoff_waiting and len(done_fresh) < len(expected_indices):
+            # Không tự bấm nút đổi đệ sau lưng người dùng — giữ nguyên Chrome và chờ người dùng xác nhận.
+            now_handoff = time.monotonic()
+            last_activity = now_handoff
+            tail_since = now_handoff
             stable = 0
             prev_signature = None
-            if (time.monotonic() - last_activity) >= ASYNC_IDLE_TIMEOUT:
+            browser.phase(
+                f"Muse đang hỏi xác nhận đổi đệ — hãy bấm xác nhận trong Chrome "
+                f"(đã tải {len(dispatched)}/{len(expected_indices)} ảnh)..."
+            )
+        elif not working:
+            if len(dispatched) >= len(expected_indices):
                 break
-        else:
-            if not working:
-                if len(dispatched) >= len(expected_indices):
+            if len(done_fresh) >= len(expected_indices):
+                # Đủ N ảnh đã xuất hiện (kể cả khi có ảnh thiếu nhãn -> kết thúc sạch để đánh dấu Cần kiểm tra).
+                signature = tuple((img.get("src"), bool(img.get("done"))) for img in fresh)
+                stable = stable + 1 if signature == prev_signature else 0
+                prev_signature = signature
+                if all(img.get("done") for img in fresh) and stable >= 2:
                     break
-                if fresh:
+                if stable >= 6:
+                    break
+            elif len(expected_indices) == 1:
+                if fresh and not async_active:
                     signature = tuple((img.get("src"), bool(img.get("done"))) for img in fresh)
                     stable = stable + 1 if signature == prev_signature else 0
                     prev_signature = signature
@@ -1121,30 +1118,47 @@ def generate_image_batch(
                     stable = 0
                     prev_signature = None
             else:
+                # Đợt nhiều ảnh chưa đủ N ảnh tải xong: tuyệt đối KHÔNG thoát sớm sau 6s (stable >= 2).
+                # Giữ nguyên đoạn chat phụ, chờ kiên nhẫn cho tới khi đủ N ảnh hoặc hết timeout của đợt.
                 stable = 0
                 prev_signature = None
-
-            reply_tail = tail.split(IMAGE_REPLY_TAG)[-1]
-            if not tail_changed_or_working and not fresh and not working and tail.strip() and not async_active:
-                stable_for = time.monotonic() - tail_since
-                problem = None
-                if quota_cls == "":
-                    problem = reply_problem(reply_tail)
-                    if not problem and _IMAGE_REFUSAL_RE.search(reply_tail):
-                        problem = ("Muse từ chối tạo ảnh cho yêu cầu này.",)
-                if problem and stable_for >= 10:
-                    snippet = " ".join(reply_tail.split())[:300] or " ".join(tail.split())[:300]
-                    problem_msg = (
-                        str(problem[0])[:300]
-                        if isinstance(problem, (tuple, list)) and problem
-                        else str(problem)[:300]
+                if (now - last_activity) >= 30.0:
+                    browser.phase(
+                        f"Muse Network đang chờ đủ ảnh ({len(dispatched)}/{len(expected_indices)} ảnh đã tải)..."
                     )
-                    note = f"Muse trả lời bằng chữ, không tạo ảnh: {snippet}" if snippet else problem_msg
-                    if not quota_error:
-                        quota_error = note
-                    if note and note not in subagent_notes:
-                        subagent_notes.append(note)
-                    break
+        else:
+            stable = 0
+            prev_signature = None
+
+        reply_tail = tail.split(IMAGE_REPLY_TAG)[-1]
+        if (
+            not handoff_waiting
+            and not tail_changed_or_working
+            and not fresh
+            and not working
+            and tail.strip()
+            and not async_active
+        ):
+            stable_for = time.monotonic() - tail_since
+            problem = None
+            if quota_cls == "":
+                problem = reply_problem(reply_tail)
+                if not problem and _IMAGE_REFUSAL_RE.search(reply_tail):
+                    problem = ("Muse từ chối tạo ảnh cho yêu cầu này.",)
+            if problem and stable_for >= 10:
+                snippet = " ".join(reply_tail.split())[:300] or " ".join(tail.split())[:300]
+                problem_msg = (
+                    str(problem[0])[:300]
+                    if isinstance(problem, (tuple, list)) and problem
+                    else str(problem)[:300]
+                )
+                note = f"Muse trả lời bằng chữ, không tạo ảnh: {snippet}" if snippet else problem_msg
+                if not quota_error:
+                    quota_error = note
+                if note and note not in subagent_notes:
+                    subagent_notes.append(note)
+                break
+            if len(expected_indices) == 1:
                 if (
                     answered < 1
                     and stable_for >= 10

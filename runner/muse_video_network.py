@@ -32,7 +32,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from . import muse_network, video_tools
-from .muse import MuseFailure, prompt_marker, quota_reset
+from .muse import MuseFailure, prompt_marker, quota_reset, reply_problem
 
 _LOG = logging.getLogger(__name__)
 
@@ -913,8 +913,8 @@ class MuseVideoNetworkRunner:
     POLL_INTERVAL_SECONDS = 2.0
     DOWNLOAD_RETRY_DELAY = 0.5
     STABLE_TICKS_DONE = 2
-    WAVE_TIMEOUT_SECONDS = 2400.0
-    ASYNC_IDLE_TIMEOUT_SECONDS = 300.0
+    WAVE_TIMEOUT_SECONDS = 1800
+    WAVE_TIMEOUT_30S_SECONDS = 2700
 
     def __init__(self, store: Any, engine: Any, data_dir: str | Path, browser_factory: Any = None) -> None:
         self.store = store
@@ -1290,6 +1290,10 @@ class MuseVideoNetworkRunner:
         restricted: bool,
     ) -> None:
         current_wave = initial_wave
+        final_phase = ""
+        wave_target_total = len(initial_wave)
+        wave_done_total = 0
+        wave_had_incomplete = False
         try:
             while current_wave and not self._stop.is_set() and not self._closing:
                 with self._lock:
@@ -1312,26 +1316,63 @@ class MuseVideoNetworkRunner:
                 if self._stop.is_set() or self._closing:
                     break
 
-                # Xong hoàn toàn đợt hiện tại rồi mới quyết định đợt tiếp theo ("xong đợt này mới gửi đợt tiếp").
+                # Xong hoàn toàn đợt hiện tại rồi mới quyết định đợt tiếp theo ("khi nào đủ N video tải về rồi thì mới sang cái mới").
                 status = outcome.get("status", "")
                 if status == "no_account":
                     break
 
-                if restricted:
-                    failover_ids = list(outcome.get("failover_ids") or [])
-                    if status == "main_quota" and failover_ids:
-                        next_wave = self._pick_waiting_jobs(agent_count, job_ids=failover_ids)
-                        if next_wave and self._pick_account(next_wave) is not None:
-                            with self._lock:
-                                for j in next_wave:
-                                    jid = str(j["id"])
-                                    if jid not in self._prev_durations:
-                                        self._prev_durations[jid] = j.get("duration", 0)
-                            current_wave = next_wave
-                            continue
+                done_count = len(outcome.get("done") or [])
+                wave_done_total += done_count
+                failover_ids = list(outcome.get("failover_ids") or [])
+
+                if status == "main_quota" and failover_ids:
+                    if outcome.get("needs_review") or outcome.get("download_failed"):
+                        wave_had_incomplete = True
+                    next_wave = self._pick_waiting_jobs(agent_count, job_ids=failover_ids)
+                    if next_wave and self._pick_account(next_wave) is not None:
+                        with self._lock:
+                            for j in next_wave:
+                                jid = str(j["id"])
+                                if jid not in self._prev_durations:
+                                    self._prev_durations[jid] = j.get("duration", 0)
+                        current_wave = next_wave
+                        continue
+                    note = (
+                        f"Đợt hiện tại mới tải xong {wave_done_total}/{wave_target_total} video — "
+                        "không còn tài khoản Muse khả dụng để chuyển tiếp, dừng lại để bạn kiểm tra."
+                    )
+                    final_phase = note
+                    with self._lock:
+                        self._last_note = note
+                        self._phase = note
+                        self._updated_at = time.time()
                     break
 
-                # Chế độ tự động liên tục: chỉ lấy đợt kế tiếp SAU KHI đợt hiện tại hoàn tất 100%.
+                all_downloaded = (
+                    status == "done"
+                    and done_count == len(current_wave)
+                    and not outcome.get("needs_review")
+                    and not outcome.get("download_failed")
+                    and not wave_had_incomplete
+                )
+                if not all_downloaded:
+                    shown_done = wave_done_total if wave_had_incomplete else done_count
+                    shown_total = wave_target_total if wave_had_incomplete else len(current_wave)
+                    note = (
+                        f"Đợt hiện tại mới tải xong {shown_done}/{shown_total} video — "
+                        "dừng lại, chưa chuyển sang đợt mới để bạn kiểm tra."
+                    )
+                    final_phase = note
+                    with self._lock:
+                        self._last_note = note
+                        self._phase = note
+                        self._updated_at = time.time()
+                    break
+
+                if restricted:
+                    break
+
+                # Chế độ tự động liên tục: CHỈ lấy đợt kế tiếp SAU KHI đủ 100% video đợt hiện tại đã tải về & xác minh.
                 next_wave = self._pick_waiting_jobs(agent_count, job_ids=None)
                 if not next_wave:
                     break
@@ -1346,6 +1387,9 @@ class MuseVideoNetworkRunner:
                         if jid not in self._prev_durations:
                             self._prev_durations[jid] = j.get("duration", 0)
                 current_wave = next_wave
+                wave_target_total = len(next_wave)
+                wave_done_total = 0
+                wave_had_incomplete = False
         except Exception as exc:
             _LOG.exception("MuseVideoNetworkRunner worker loop failed: %s", exc)
             with self._lock:
@@ -1359,7 +1403,12 @@ class MuseVideoNetworkRunner:
                 self._wave_duration = 0
                 self._current_account_id = ""
                 self._current_account_email = ""
-                self._phase = "Đã xong đợt Muse Network" if not self._stop.is_set() else "Đã dừng Muse Network"
+                if self._stop.is_set():
+                    self._phase = "Đã dừng Muse Network"
+                elif final_phase:
+                    self._phase = final_phase
+                else:
+                    self._phase = "Đã xong đợt Muse Network"
                 self._updated_at = time.time()
             self._notify_changed()
 
@@ -1664,16 +1713,17 @@ class MuseVideoNetworkRunner:
             self._notify_changed()
 
             # 4. Theo dõi kết quả, kiểm tra hạn mức đệ vs tài khoản chính, và TẢI NGAY từng video sẵn sàng.
-            deadline = time.monotonic() + float(self.WAVE_TIMEOUT_SECONDS)
-            poll_started = time.monotonic()
-            last_activity = time.monotonic()
-            clicked_choices: set[str] = set()
-            last_tail_len = 0
-            last_tail = ""
-            last_video_count = 0
+            try:
+                eff_dur_val = float(eff_duration or DEFAULT_DURATION)
+            except (TypeError, ValueError):
+                eff_dur_val = float(DEFAULT_DURATION)
+            wave_timeout = float(
+                self.WAVE_TIMEOUT_30S_SECONDS if eff_dur_val >= 15 else self.WAVE_TIMEOUT_SECONDS
+            )
+            deadline = time.monotonic() + wave_timeout
             stable_ticks = 0
             last_sig: Any = None
-            poll_count = 0
+            last_wait_phase = ""
             latest_unmatched_entries: list[dict[str, Any]] = []
             latest_ambiguous_entries: list[dict[str, Any]] = []
             latest_ambiguous_scenes: set[int] = set()
@@ -1681,7 +1731,6 @@ class MuseVideoNetworkRunner:
             reply_finished = False
 
             while time.monotonic() < deadline and not self._stop.is_set() and not self._closing:
-                poll_count += 1
                 cur_url = self._current_url(browser)
                 if cur_url.startswith("https://") and cur_url != seen_chat_url:
                     seen_chat_url = cur_url
@@ -1693,7 +1742,6 @@ class MuseVideoNetworkRunner:
                 clicked_approvals = self._click_network_approvals(browser)
                 interacted = False
                 if clicked_approvals > 0:
-                    last_activity = time.monotonic()
                     stable_ticks = 0
                     interacted = True
                     _LOG.info("Muse Network tự bấm Chấp nhận (%d thẻ video)", clicked_approvals)
@@ -1704,12 +1752,8 @@ class MuseVideoNetworkRunner:
                 working = bool(polled.get("working", False))
                 quota_banner_text = str(polled.get("quotaText") or "")
                 async_active = self._is_async_network_in_progress(tail)
-
-                if working or len(tail) != last_tail_len or tail != last_tail or len(videos) != last_video_count:
-                    last_activity = time.monotonic()
-                    last_tail_len = len(tail)
-                    last_tail = tail
-                    last_video_count = len(videos)
+                handoff_wait = self._mentions_handoff_confirmation(tail)
+                approval_wait = self._mentions_main_chat_approval(tail)
 
                 # 4a. Tải ngay mọi video đã sẵn sàng khớp đúng Cảnh số N trước khi xét hạn mức cho các cảnh còn lại.
                 ready_entries = [v for v in videos if v.get("ready")]
@@ -1802,7 +1846,6 @@ class MuseVideoNetworkRunner:
                                 self._prev_durations.pop(job_id, None)
                                 self._active_job_ids = [jid for jid in self._active_job_ids if jid != job_id]
                                 self._updated_at = time.time()
-                        last_activity = time.monotonic()
                         self._notify_changed()
 
                 # Tất cả cảnh trong đợt đã có kết quả rõ ràng!
@@ -1860,73 +1903,71 @@ class MuseVideoNetworkRunner:
                         subagent_logged = True
                         with self._lock:
                             self._subagent_quota_events += 1
-                    with self._lock:
-                        self._last_note = NOTE_SUBAGENT_QUOTA
-                        self._phase = NOTE_SUBAGENT_QUOTA
-                        self._updated_at = time.time()
-                    for s_num, j in scene_to_job.items():
-                        if s_num not in resolved_scenes:
-                            self._set_network_fields(j["id"], phase=NOTE_SUBAGENT_QUOTA)
-                    # Không coi câu trả lời là kết thúc vội khi đệ đang chuyển giao nếu vẫn đang working.
                     if working:
                         stable_ticks = 0
 
-                if self._mentions_main_chat_approval(tail):
+                # Cập nhật trạng thái chờ rõ ràng cho người dùng.
+                # KHÔNG tự bấm câu hỏi đổi đệ — để người dùng tự xác nhận trong Chrome!
+                update_note = False
+                if handoff_wait:
+                    wait_phase = (
+                        "Muse đang hỏi xác nhận đổi đệ — hãy bấm xác nhận trong Chrome "
+                        f"(đã tải {len(done_ids)}/{len(expected_scene_nums)} video)..."
+                    )
+                    update_note = True
+                elif approval_wait:
+                    wait_phase = PHASE_APPROVAL_WAIT
+                    update_note = True
+                elif tail_quota == "subagent_quota":
+                    wait_phase = NOTE_SUBAGENT_QUOTA
+                    update_note = True
+                else:
+                    wait_phase = (
+                        f"Đang chờ các đệ trả video ({len(done_ids)}/{len(expected_scene_nums)} đã tải)..."
+                    )
+
+                if wait_phase != last_wait_phase:
+                    last_wait_phase = wait_phase
                     with self._lock:
-                        self._last_note = PHASE_APPROVAL_WAIT
-                        phase_changed = self._phase != PHASE_APPROVAL_WAIT
-                        self._phase = PHASE_APPROVAL_WAIT
+                        self._phase = wait_phase
+                        if update_note:
+                            self._last_note = wait_phase
                         self._updated_at = time.time()
                     for s_num, j in scene_to_job.items():
                         if s_num not in resolved_scenes:
-                            self._set_network_fields(j["id"], phase=PHASE_APPROVAL_WAIT)
-                    if phase_changed:
-                        self._notify_changed()
+                            self._set_network_fields(j["id"], phase=wait_phase)
+                    self._notify_changed()
 
-                if (
-                    not working
-                    and len(resolved_scenes) < len(expected_scene_nums)
-                    and (time.monotonic() - last_activity) >= 8.0
-                ):
-                    picked = self._click_network_handoff_choice(browser, clicked_choices)
-                    if picked:
-                        clicked_choices.add(picked)
-                        last_activity = time.monotonic()
-                        stable_ticks = 0
-                        interacted = True
-                        _LOG.info("Muse Network tự chọn chuyển giao đệ: %s", picked)
-
-                # 4c. Kiểm tra phản hồi đã kết thúc và ổn định (`not working` và không đổi qua STABLE_TICKS_DONE lần).
+                # 4c. KHÔNG thoát sớm khi chưa thấy đủ N thẻ video (`len(ready_entries) < len(expected_scene_nums)`).
+                # Chỉ kết thúc trước khi đủ `resolved_scenes` trong 2 trường hợp ổn định sau:
+                # (1) Đã xuất hiện đủ >= N thẻ video (`ready_entries`) nhưng có thẻ thiếu/trùng nhãn và đã dừng ổn định, HOẶC
+                # (2) Muse từ chối rõ ràng / chặn khu vực khi chưa có video nào, không còn chạy bất đồng bộ hay chờ đổi đệ.
+                all_cards_appeared = len(ready_entries) >= len(expected_scene_nums)
+                explicit_refusal = (
+                    not ready_entries
+                    and not async_active
+                    and not handoff_wait
+                    and self._is_explicit_refusal(tail)
+                )
                 sig = (
                     len(videos),
                     tuple((str(v.get("key") or ""), bool(v.get("ready")), str(v.get("src") or "")) for v in videos),
-                    len(tail),
+                    tail,
                 )
-                if interacted:
+                if interacted or working:
                     stable_ticks = 0
-                    last_sig = None
-                elif not working:
-                    if async_active and len(expected_scene_nums) > 1 and len(resolved_scenes) < len(expected_scene_nums):
-                        # Mạng lưới nhiều đệ chạy bất đồng bộ qua nhiều lượt chat:
-                        # KHÔNG thoát sớm sau ~6s (`STABLE_TICKS_DONE`) — giữ nguyên chờ các đệ giao đủ video,
-                        # chỉ kết thúc khi hoàn tất hết, main_quota, dừng thủ công, deadline hoặc rảnh quá ASYNC_IDLE_TIMEOUT_SECONDS.
-                        stable_ticks = 0
-                        last_sig = sig
-                        if (time.monotonic() - last_activity) >= float(self.ASYNC_IDLE_TIMEOUT_SECONDS):
-                            reply_finished = True
-                            break
+                    last_sig = None if interacted else sig
+                elif all_cards_appeared or explicit_refusal:
+                    if sig == last_sig:
+                        stable_ticks += 1
                     else:
-                        if sig == last_sig:
-                            stable_ticks += 1
-                        else:
-                            stable_ticks = 1
-                            last_sig = sig
-                        has_reply_signal = bool(polled.get("found") or videos or tail)
-                        grace_elapsed = (time.monotonic() - poll_started) >= min(6.0, max(0.0, self.POLL_INTERVAL_SECONDS * 3.0))
-                        if stable_ticks >= self.STABLE_TICKS_DONE and (has_reply_signal or (poll_count >= 2 and grace_elapsed)):
-                            reply_finished = True
-                            break
+                        stable_ticks = 1
+                        last_sig = sig
+                    if stable_ticks >= self.STABLE_TICKS_DONE:
+                        reply_finished = True
+                        break
                 else:
+                    # Chưa đủ N video và không có từ chối rõ ràng -> tiếp tục kiên nhẫn chờ trên cùng đoạn chat!
                     stable_ticks = 0
                     last_sig = sig
 
@@ -2563,18 +2604,38 @@ class MuseVideoNetworkRunner:
             return False
 
     @staticmethod
-    def _click_network_handoff_choice(browser: Any, clicked_choices: set[str]) -> str:
-        fn = getattr(muse_network, "click_network_handoff_choice", None)
+    def _mentions_handoff_confirmation(tail: str) -> bool:
+        fn = getattr(muse_network, "mentions_handoff_confirmation", lambda _t: False)
         if not callable(fn):
-            return ""
+            return False
         try:
-            res = fn(browser, clicked_choices)
+            return bool(fn(tail))
         except Exception as exc:
-            _LOG.debug("click_network_handoff_choice failed: %s", exc)
-            return ""
-        if isinstance(res, str):
-            return res.strip()
-        return ""
+            _LOG.debug("mentions_handoff_confirmation failed: %s", exc)
+            return False
+
+    @staticmethod
+    def _is_explicit_refusal(tail: str) -> bool:
+        if not str(tail or "").strip():
+            return False
+        try:
+            prob = reply_problem(tail)
+        except Exception as exc:
+            _LOG.debug("reply_problem failed: %s", exc)
+            return False
+        if not prob:
+            return False
+        if isinstance(prob, (tuple, list)):
+            region = bool(prob[3]) if len(prob) > 3 else False
+            kind = str(prob[5]) if len(prob) > 5 else ""
+            return kind in ("refusal",) or region
+        if isinstance(prob, dict):
+            region = bool(prob.get("region", False))
+            kind = str(prob.get("kind") or "")
+            return kind in ("refusal",) or region
+        region = bool(getattr(prob, "region", False))
+        kind = str(getattr(prob, "kind", "") or "")
+        return kind in ("refusal",) or region
 
     @staticmethod
     def _mentions_main_chat_approval(tail: str) -> bool:
