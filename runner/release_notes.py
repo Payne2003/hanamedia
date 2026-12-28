@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-28-tao-anh-nhieu-tab"
+LATEST_RELEASE_ID = "2026-12-28-nhac-de-gui-anh"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,23 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "ĐỌC KỸ: Tạo ảnh hàng loạt không còn dừng khi đệ chưa gửi ảnh — tự nhắc tất cả đệ gửi về",
+            "summary": (
+                "Khi đã im lặng một lúc mà vẫn còn thiếu ảnh, tool gửi một tin vào đúng đoạn chat, nêu rõ các ảnh còn thiếu và nhờ tất cả đệ gửi về ngay (không tạo ảnh mới). "
+                "Tối đa 5 lần nhắc trong một đợt; sau đó đợt vẫn tạm dừng để bạn kiểm tra như trước. "
+                "Chưa kiểm chứng trên tài khoản Muse thật."
+            ),
+            "steps": [
+                "BƯỚC 1 — Không cần cài đặt gì thêm. Chạy «Tạo ảnh hàng loạt» như bình thường.",
+                "BƯỚC 2 — Nếu đệ im lặng khoảng 2 phút mà chưa đủ ảnh, bạn sẽ thấy dòng «Đã nhắc các đệ gửi ảnh số …» trên thanh trạng thái.",
+                "BƯỚC 3 — Trong Chrome, đoạn chat phụ sẽ có tin nhắc của tool. Đệ nào đã làm xong sẽ gửi ảnh về; ảnh tải về vẫn vào <thư mục lưu>/Anh/.",
+                "BƯỚC 4 — Nếu sau 5 lần nhắc vẫn thiếu, đợt tạm dừng: bấm «Tải lại» hoặc chạy lại phần còn thiếu, không cần làm lại ảnh đã xong.",
+            ],
+            "action_page": "batch_images",
+            "action_label": "Mở Tạo ảnh hàng loạt",
+        },
         {
             "badge": "Thử nghiệm",
             "title": "ĐỌC KỸ: Thêm «Số tab song song» cho Tạo ảnh hàng loạt — mặc định 1 tab, 2 tab để thử",
