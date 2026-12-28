@@ -174,12 +174,12 @@ def build_followup_prompt(
         giay = _format_duration_seconds(duration_s or 5)
         header = (
             f"{who}. Giao đệ đó tạo ĐÚNG 1 video {giay} giây, tỉ lệ {tile}, giữ nguyên prompt bên dưới. "
-            "Trả video ghi rõ Cảnh số mấy."
+            "Làm nhanh và trả ngay video khi xong, ghi rõ Cảnh số mấy."
         )
     else:
         header = (
             f"{who}. Giao đệ đó tạo ĐÚNG 1 ảnh, tỉ lệ {tile}, giữ nguyên prompt bên dưới. "
-            "Trả ảnh ghi rõ Ảnh số mấy."
+            "Làm nhanh và trả ngay ảnh khi xong, ghi rõ Ảnh số mấy."
         )
     idx, prompt = item
     return header + "\n\n" + f"{int(idx)}. {_single_line_prompt(prompt)}"
