@@ -1206,6 +1206,8 @@ class BatchImagesHTTPAndQtTests(unittest.TestCase):
 
             # Đổi agent_spin -> lưu N vào prefs & backend /api/batch-images/settings
             new_n = 7 if page.agent_spin.value() != 7 else 8
+            # Chờ settings đầu tiên từ server nạp xong; nếu không, snapshot cũ (5) có thể ghi đè giá trị vừa đổi.
+            self.assertTrue(_wait_until(lambda: (qapp.processEvents() or True) and page._settings_loaded, timeout=5.0))
             page.agent_spin.setValue(new_n)
             self.assertTrue(
                 _wait_until(

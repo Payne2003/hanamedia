@@ -170,6 +170,18 @@ def _verify_image_on_disk(file_path: str) -> bool:
             return False
 
 
+MAX_TABS = 2  # số tab Đoạn chat song song tối đa (thử nghiệm)
+
+
+def _clamp_tabs(value) -> int:
+    """Số tab song song: 1..MAX_TABS, giá trị lạ → 1 (hành vi cũ)."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return 1
+    return max(1, min(MAX_TABS, n))
+
+
 class BatchImageStore:
     """Kho dữ liệu SQLite cho hàng đợi Tạo ảnh hàng loạt (Batch Image Studio)."""
 
@@ -228,6 +240,7 @@ class BatchImageStore:
             "aspect": aspect,
             "save_dir": save_dir,
             "queue_per_worker": bool(saved.get("queue_per_worker", False)),
+            "tabs": _clamp_tabs(saved.get("tabs", 1)),
         }
 
     def save_settings(self, data: dict) -> dict:
@@ -266,6 +279,7 @@ class BatchImageStore:
         else:
             save_dir = str(existing.get("save_dir") or "").strip()
 
+        tabs = _clamp_tabs(data["tabs"]) if "tabs" in data else _clamp_tabs(existing.get("tabs", 1))
         if "queue_per_worker" in data:
             queue_per_worker = bool(data.get("queue_per_worker"))
         else:
@@ -277,6 +291,7 @@ class BatchImageStore:
             "aspect": aspect,
             "save_dir": save_dir,
             "queue_per_worker": queue_per_worker,
+            "tabs": tabs,
         }
         self.store.save_setting(SETTINGS_KEY, payload)
         return self.settings()

@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 import uuid
 
 from . import muse_image, muse_network
-from .batch_image_store import BatchImageStore
+from .batch_image_store import BatchImageStore, _clamp_tabs
 from .muse import MuseBrowser, MuseFailure, prompt_marker
 
 _LOG = logging.getLogger(__name__)
@@ -167,7 +167,10 @@ class BatchImageEngine:
         self._wake = threading.Event()
         self._running = False
         self._closing = False
-        self._active_wave: list[str] = []
+        self._lane_waves: dict[int, list[str]] = {}  # lane -> id tác vụ đang chạy trong đợt
+        self._claims_paused = False  # một lane gặp đợt tạm dừng → các lane khác ngừng nhận đợt mới
+        self._lane_threads: list[threading.Thread] = []
+        self._lane_seq = 0
         self._last_error = ""
         self._phase = ""
 
@@ -961,6 +964,7 @@ class BatchImageEngine:
                 )
 
             self._stop.clear()
+            self._claims_paused = False
             self._last_error = ""
             self._phase = ""
             self._running = True
@@ -986,7 +990,31 @@ class BatchImageEngine:
             )
             self._worker = worker
             worker.start()
+            self._spawn_lanes(my_gen)
         return self.snapshot()
+
+    def _spawn_lanes(self, my_gen: int) -> None:
+        """Mở thêm lane phụ (tab song song) cho cùng thế hệ chạy. Gọi khi đang giữ self._lock."""
+        tabs = _clamp_tabs(self.images.settings().get("tabs", 1))
+        self._lane_threads = [t for t in self._lane_threads if t.is_alive()]
+        for _ in range(tabs - 1 - len(self._lane_threads)):
+            self._lane_seq += 1
+            lane_id = self._lane_seq
+            t = threading.Thread(
+                target=self._worker_loop,
+                args=(my_gen, lane_id),
+                name=f"hana-batch-image-lane-{lane_id}",
+                daemon=True,
+            )
+            self._lane_threads.append(t)
+            t.start()
+
+    def _set_lane_wave(self, lane: int, ids: list[str]) -> None:
+        with self._lock:
+            if ids:
+                self._lane_waves[lane] = list(ids)
+            else:
+                self._lane_waves.pop(lane, None)
 
     def stop(self) -> dict:
         """Dừng vòng chạy tạo ảnh (KHÔNG ảnh hưởng tiến trình tạo video)."""
@@ -998,7 +1026,9 @@ class BatchImageEngine:
             self._wake.set()
         return self.snapshot()
 
-    def _worker_loop(self, my_gen: int | None = None) -> None:
+    def _worker_loop(self, my_gen: int | None = None, lane: int = 0) -> None:
+        """Lane 0 = worker chính (quản lý cờ chạy/thoát). Lane > 0 = tab song song: chỉ nhận đợt và thoát, không đụng cờ chung."""
+        is_main = lane == 0
         if my_gen is None:
             with self._lock:
                 my_gen = self._gen
@@ -1006,6 +1036,8 @@ class BatchImageEngine:
         quota_accounts: set[str] = set()
 
         def _commit_exit_or_continue() -> bool:
+            if not is_main:
+                return True
             with self._lock:
                 if (
                     self._restart_pending
@@ -1018,19 +1050,26 @@ class BatchImageEngine:
                 if self._gen == my_gen:
                     self._worker_exiting = True
                     self._running = False
-                    self._active_wave = []
+                    self._lane_waves.pop(lane, None)
                 return True
 
         try:
             while True:
+                if self._claims_paused:
+                    # Có đợt tạm dừng ở một tab: không nhận đợt mới ở bất kỳ tab nào.
+                    _commit_exit_or_continue()
+                    break
+                if not is_main and self._gen != my_gen:
+                    break
                 with self._lock:
                     if self._stop.is_set() or self._closing:
-                        if self._gen == my_gen:
+                        if is_main and self._gen == my_gen:
                             self._worker_exiting = True
                             self._running = False
-                            self._active_wave = []
+                        self._lane_waves.pop(lane, None)
                         break
-                    self._restart_pending = False
+                    if is_main:
+                        self._restart_pending = False
 
                 cfg = self.images.settings()
                 with self._lock:
@@ -1089,7 +1128,7 @@ class BatchImageEngine:
                     continue
 
                 with self._lock:
-                    self._active_wave = [j["id"] for j in wave]
+                    self._lane_waves[lane] = [j["id"] for j in wave]
 
                 try:
                     outcome = self._run_wave(wave, account, agents)
@@ -1102,8 +1141,7 @@ class BatchImageEngine:
                     outcome = "error"
                 finally:
                     with self._lock:
-                        if self._gen == my_gen:
-                            self._active_wave = []
+                        self._lane_waves.pop(lane, None)
 
                 if outcome == "main_quota":
                     quota_accounts.add(str(account.get("id") or ""))
@@ -1118,7 +1156,7 @@ class BatchImageEngine:
                     continue
                 if outcome == "requeued":
                     with self._lock:
-                        restarted = (
+                        restarted = is_main and (
                             self._restart_pending and not self._stop.is_set()
                         )
                         if restarted:
@@ -1142,6 +1180,8 @@ class BatchImageEngine:
                     quota_accounts.clear()
                     continue
                 if outcome in ("incomplete", "error", "uncertain"):
+                    with self._lock:
+                        self._claims_paused = True
                     pause_note = (
                         "Đợt ảnh hiện tại chưa tải đủ — tạm dừng, chưa chuyển sang đợt mới để bạn kiểm tra."
                     )
@@ -1160,10 +1200,10 @@ class BatchImageEngine:
                 self._last_error = str(exc)[:300]
         finally:
             with self._lock:
-                if self._gen == my_gen:
+                if is_main and self._gen == my_gen:
                     self._worker_exiting = True
                     self._running = False
-                    self._active_wave = []
+                self._lane_waves.pop(lane, None)
 
     def _run_wave(self, wave: list[dict], account: dict, agent_count: int) -> str:
         """Chạy một đợt gồm `wave` prompt trên tab Đoạn chat phụ; bắt mọi ngoại lệ tại chỗ."""
@@ -1706,7 +1746,7 @@ class BatchImageEngine:
         with self._lock:
             snap["running"] = self._running
             snap["closing"] = self._closing
-            snap["active_wave"] = list(self._active_wave)
+            snap["active_wave"] = [i for lane in sorted(self._lane_waves) for i in self._lane_waves[lane]]
             snap["last_error"] = self._last_error
             snap["phase"] = self._phase
         return snap

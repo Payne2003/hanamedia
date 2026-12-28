@@ -25,6 +25,9 @@ IMAGE_REPLY_TAG = "Đồng ý, hãy tạo ảnh tĩnh ngay"
 IMAGE_REPLY = IMAGE_REPLY_TAG + " theo đúng mô tả ở trên (một ảnh, không phải video). Phần chưa rõ bạn tự chọn, không hỏi lại."
 MIN_SIDE = 120  # ảnh hiển thị nhỏ hơn thế là ảnh đại diện / biểu tượng / ảnh đính kèm thu nhỏ
 ASYNC_IDLE_TIMEOUT = 1800.0  # 30 phút tối đa chờ các đệ Muse Network trả đủ ảnh trong cùng đợt
+REMIND_IDLE_S = 120.0  # im lặng quá mức này mà còn thiếu ảnh thì nhắc tất cả đệ gửi về
+REMIND_EVERY_S = 180.0  # khoảng cách tối thiểu giữa hai lần nhắc
+REMIND_MAX = 5  # tối đa số lần nhắc trong một đợt
 
 # Ảnh nằm sau tin nhắn của tác vụ (dấu nhận dạng = đoạn đầu tin nhắn) và trước tin nhắn người dùng kế tiếp; bỏ ảnh trong
 # chính tin nhắn người dùng (ảnh Master đính kèm) và ảnh nhỏ.
@@ -973,6 +976,26 @@ def generate_image_batch(
             except Exception:
                 pass
 
+    def _send_reminder(missing_indices):
+        """Nhắc TẤT CẢ đệ gửi ảnh còn thiếu về đúng đoạn chat này (không tạo ảnh mới, chỉ gửi ảnh đã làm xong)."""
+        nonlocal until
+        nums = ", ".join(str(i) for i in missing_indices)
+        req = (
+            f"Các đệ ơi, mình chưa nhận được ảnh số: {nums}. "
+            "Đệ nào đã làm xong thì gửi ảnh của mình về đây ngay, ghi rõ Ảnh số mấy. "
+            "Không tạo ảnh mới, chỉ gửi ảnh đã làm xong."
+        )
+        box_r = browser.composer()
+        if not box_r:
+            return False
+        try:
+            with browser.exclusive():
+                browser.type_and_send(box_r, req, req, prompt_marker(req), [], None, True)
+        except Exception:
+            return False
+        until = max(until, time.monotonic() + timeout)
+        return True
+
     def _send_followup(entry):
         """Giao tác vụ kế tiếp cho đệ vừa xong (cùng đoạn chat). Lỗi trước khi gửi → trả về hàng đợi."""
         nonlocal until, followup_blocked
@@ -1023,6 +1046,8 @@ def generate_image_batch(
         "duplicate_indices": [],
     }
     now_init = time.monotonic()
+    last_remind = now_init
+    reminders = 0
     last_tail = None
     last_activity = now_init
     last_approval_check = 0.0
@@ -1185,6 +1210,21 @@ def generate_image_batch(
                     _safe_phase(
                         f"Muse Network đang chờ đủ ảnh ({len(dispatched)}/{len(expected_indices)} ảnh đã tải)..."
                     )
+                missing_now = [i for i in expected_indices if i not in dispatched]
+                if (
+                    missing_now
+                    and reminders < REMIND_MAX
+                    and (now - last_activity) >= REMIND_IDLE_S
+                    and (now - last_remind) >= REMIND_EVERY_S
+                ):
+                    last_remind = now
+                    if _send_reminder(missing_now):
+                        reminders += 1
+                        last_activity = now
+                        _safe_phase(
+                            f"Đã nhắc các đệ gửi ảnh số {', '.join(str(i) for i in missing_now)} "
+                            f"(lần {reminders}/{REMIND_MAX})..."
+                        )
         else:
             stable = 0
             prev_signature = None
