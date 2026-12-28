@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-28-xep-hang-theo-de"
+LATEST_RELEASE_ID = "2026-12-28-tao-anh-nhieu-tab"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,24 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Thử nghiệm",
+            "title": "ĐỌC KỸ: Thêm «Số tab song song» cho Tạo ảnh hàng loạt — mặc định 1 tab, 2 tab để thử",
+            "summary": (
+                "Thêm ô «Số tab song song» ở mục «2. Thiết lập» của Tạo ảnh hàng loạt. 1 tab (mặc định): chạy như cũ. "
+                "2 tab: hai đợt ảnh chạy song song, mỗi đợt trên một đoạn chat phụ riêng trong Chrome. "
+                "Chưa kiểm chứng trên tài khoản Muse thật: nên thử với 2–3 prompt trước khi chạy cả lô."
+            ),
+            "steps": [
+                "BƯỚC 1 — Mặc định ô «Số tab song song» là 1 tab. Không làm gì thì cách chạy không đổi.",
+                "BƯỚC 2 — Muốn thử: mở «Tạo ảnh hàng loạt», mục «2. Thiết lập», chọn «2 tab song song (thử nghiệm)».",
+                "BƯỚC 3 — Thêm 2–3 prompt và bấm Chạy. Quan sát Chrome: sẽ có hai đoạn chat phụ cùng làm việc.",
+                "BƯỚC 4 — Nếu Muse báo giới hạn, hoặc một tab dừng, chọn lại «1 tab» và chạy lại; các ảnh chưa xong vẫn ở hàng đợi.",
+                "BƯỚC 5 — Ảnh tải về vẫn vào <thư mục lưu>/Anh/ như trước. Báo lại kết quả để chúng tôi quyết định có mở rộng hay không.",
+            ],
+            "action_page": "batch_images",
+            "action_label": "Mở Tạo ảnh hàng loạt",
+        },
         {
             "badge": "Mới",
             "title": "ĐỌC KỸ: Thêm «Xếp hàng theo đệ» cho Tạo ảnh và Tạo video hàng loạt (Muse Network) — mặc định TẮT",

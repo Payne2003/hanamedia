@@ -669,6 +669,15 @@ class BatchImagesPage(Page):
         self.aspect_combo.setMinimumContentsLength(5)
         lay.addWidget(field("Tỉ lệ khung hình", self.aspect_combo))
 
+        self.tabs_combo = QComboBox()
+        self.tabs_combo.addItem("1 tab (mặc định)", 1)
+        self.tabs_combo.addItem("2 tab song song (thử nghiệm)", 2)
+        self.tabs_combo.setToolTip(
+            "Mặc định 1 tab. 2 tab: hai đợt ảnh chạy song song, mỗi đợt trên một đoạn chat phụ riêng. "
+            "Nên thử với ít prompt trước; nhiều tab có thể bị Muse giới hạn."
+        )
+        lay.addWidget(field("Số tab song song", self.tabs_combo))
+
         self.queue_check = QCheckBox("Xếp hàng theo đệ: đệ nào xong và tải xong thì nhận ảnh kế tiếp")
         self.queue_check.setToolTip(
             "Mặc định TẮT: cả đợt N ảnh xong và tải đủ mới nhập đợt mới. "
@@ -697,6 +706,7 @@ class BatchImagesPage(Page):
         self.agent_spin.valueChanged.connect(self._on_agent_count_changed)
         self.aspect_combo.currentIndexChanged.connect(self._on_setting_changed)
         self.queue_check.toggled.connect(self._on_setting_changed)
+        self.tabs_combo.currentIndexChanged.connect(self._on_setting_changed)
 
         pl.addWidget(_panel_scroll(inner), 1)
         return panel
@@ -855,6 +865,11 @@ class BatchImagesPage(Page):
             return
         self._sync_accounts(state.get("accounts") or [])
         bi_state = state.get("batch_images") or {}
+        if "tabs" in bi_state and not self._saving_settings:
+            idx = self.tabs_combo.findData(int(bi_state.get("tabs") or 1))
+            self.tabs_combo.blockSignals(True)
+            self.tabs_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.tabs_combo.blockSignals(False)
         if "queue_per_worker" in bi_state and not self._saving_settings:
             self.queue_check.blockSignals(True)
             self.queue_check.setChecked(bool(bi_state.get("queue_per_worker")))
@@ -951,6 +966,7 @@ class BatchImagesPage(Page):
             "account_id": str(self.account_combo.currentData() or ""),
             "agent_count": int(self.agent_spin.value()),
             "queue_per_worker": bool(self.queue_check.isChecked()),
+            "tabs": int(self.tabs_combo.currentData() or 1),
             "aspect": str(self.aspect_combo.currentData() or self.aspect_combo.currentText() or "16:9"),
             "save_dir": folder,
             "output_folder": folder,
