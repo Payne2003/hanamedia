@@ -170,6 +170,15 @@ def _verify_image_on_disk(file_path: str) -> bool:
             return False
 
 
+PROVIDERS = ("flow", "muse")  # flow: Veo 3 (Google Flow trong Chrome, miễn phí) · muse: Muse Network (cũ)
+DEFAULT_PROVIDER = "flow"
+
+
+def _clean_provider(value) -> str:
+    text = str(value or "").strip().lower()
+    return text if text in PROVIDERS else DEFAULT_PROVIDER
+
+
 MAX_TABS = 2  # số tab Đoạn chat song song tối đa (thử nghiệm)
 
 
@@ -241,6 +250,7 @@ class BatchImageStore:
             "save_dir": save_dir,
             "queue_per_worker": bool(saved.get("queue_per_worker", False)),
             "tabs": _clamp_tabs(saved.get("tabs", 1)),
+            "provider": _clean_provider(saved.get("provider")),
         }
 
     def save_settings(self, data: dict) -> dict:
@@ -280,6 +290,7 @@ class BatchImageStore:
             save_dir = str(existing.get("save_dir") or "").strip()
 
         tabs = _clamp_tabs(data["tabs"]) if "tabs" in data else _clamp_tabs(existing.get("tabs", 1))
+        provider = _clean_provider(data["provider"] if "provider" in data else existing.get("provider"))
         if "queue_per_worker" in data:
             queue_per_worker = bool(data.get("queue_per_worker"))
         else:
@@ -292,6 +303,7 @@ class BatchImageStore:
             "save_dir": save_dir,
             "queue_per_worker": queue_per_worker,
             "tabs": tabs,
+            "provider": provider,
         }
         self.store.save_setting(SETTINGS_KEY, payload)
         return self.settings()
