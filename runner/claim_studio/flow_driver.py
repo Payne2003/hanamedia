@@ -9,6 +9,7 @@ Chế độ video chưa được nối: gửi cảnh video sẽ dừng với th�
 """
 from __future__ import annotations
 
+import base64
 import re
 import shutil
 import time
@@ -116,6 +117,30 @@ if (!btns.length) return false;
 btns.sort((a, b) => a.getBoundingClientRect().right - b.getBoundingClientRect().right);
 btns[btns.length - 1].click();
 return true;
+"""
+
+# Địa chỉ ảnh thật của ô (ví dụ .../asb/...=s1600-rw), lấy từ thẻ <img> của ô.
+JS_SRC = r"""
+const el = document.querySelector('[data-claim-id="' + arguments[0] + '"]');
+if (!el) return '';
+const img = el.tagName === 'IMG' ? el : el.querySelector('img');
+return img ? (img.currentSrc || img.src || '') : '';
+"""
+
+# Tải địa chỉ ảnh bằng chính phiên trình duyệt (có cookie đăng nhập), trả về dữ liệu base64.
+JS_FETCH = r"""
+const url = arguments[0];
+const done = arguments[arguments.length - 1];
+fetch(url, {credentials: 'include'})
+  .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); })
+  .then(blob => new Promise((ok, bad) => {
+    const fr = new FileReader();
+    fr.onload = () => ok({type: blob.type, data: fr.result});
+    fr.onerror = bad;
+    fr.readAsDataURL(blob);
+  }))
+  .then(o => done({ok: true, type: o.type, data: o.data}))
+  .catch(e => done({ok: false, error: String(e)}));
 """
 
 JS_CLOSE_MENUS = r"""
@@ -261,6 +286,29 @@ class FlowClaimDriver:
     def fetch(self, handle: str, scene: int, dest_dir: Path) -> Path:
         dest_dir = Path(dest_dir)
         dest_dir.mkdir(parents=True, exist_ok=True)
+        direct = self._fetch_direct(handle, scene, dest_dir)
+        if direct is not None:
+            return direct
+        return self._fetch_via_menu(handle, scene, dest_dir)
+
+    def _fetch_direct(self, handle: str, scene: int, dest_dir: Path) -> Path | None:
+        """Cách chính: lấy địa chỉ ảnh của ô rồi tải trực tiếp. Không đổi tên, không mở menu.
+        Trả về None nếu không lấy được (để chuyển sang cách menu)."""
+        url = self.driver.execute_script(JS_SRC, handle)
+        if not url:
+            return None
+        result = self.driver.execute_async_script(JS_FETCH, url) or {}
+        if not result.get("ok"):
+            self.session.dump(f"Tải trực tiếp cảnh {scene} lỗi: {result.get('error', '')[:200]}")
+            return None
+        header, _, payload = str(result["data"]).partition(",")
+        raw = base64.b64decode(payload)
+        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(result.get("type", ""), ".png")
+        target = dest_dir / f"{scene}{ext}"
+        target.write_bytes(raw)
+        return target
+
+    def _fetch_via_menu(self, handle: str, scene: int, dest_dir: Path) -> Path:
         self._rename(handle, scene)
         before = {p.name for p in self.downloads.glob("*")} if self.downloads.exists() else set()
         if not self._open_menu(handle):

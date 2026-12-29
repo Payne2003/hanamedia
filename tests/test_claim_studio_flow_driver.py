@@ -38,6 +38,12 @@ class FakeDriver:
         self.switch_to = FakeSwitch(self.box)
         self.on_submit = None
 
+    def execute_async_script(self, js, *args):
+        import base64
+        self.direct_calls = getattr(self, "direct_calls", []) + [args[0]]
+        return {"ok": True, "type": "image/png",
+                "data": "data:image/png;base64," + base64.b64encode(b"PNGDATA").decode()}
+
     def execute_script(self, js, *args):
         if js is F.JS_CLICK:
             label = args[0]
@@ -54,6 +60,8 @@ class FakeDriver:
             return list(self.tiles)
         if js is F.JS_TILE_STATE:
             return self.states.get(args[0], {"found": False, "busy": False, "error": ""})
+        if js is F.JS_SRC:
+            return getattr(self, "direct_url", "")  # rỗng: các test dùng đường menu
         if js is F.JS_MORE:
             return args[0] in self.tiles
         if js is F.JS_CONTEXT:
@@ -101,6 +109,22 @@ class FakeSession:
 
 def image_job(scene=1):
     return J.SceneJob(kind="image", scene=scene)
+
+
+class DirectDownloadTests(unittest.TestCase):
+    def test_direct_url_saves_scene_without_menu(self):
+        import tempfile
+        fake = FakeDriver()
+        fake.direct_url = "https://flow.google.com/asb/abc=s1600-rw"
+        fake.tiles = ["t1"]
+        session = FakeSession(fake)
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = F.FlowClaimDriver(session, Path(tmp) / "dl", sleep=lambda s: None, poll_seconds=0)
+            target = driver.fetch("t1", 4, Path(tmp) / "out")
+            self.assertEqual(target.name, "4.png")
+            self.assertEqual(target.read_bytes(), b"PNGDATA")
+        self.assertEqual(fake.direct_calls, ["https://flow.google.com/asb/abc=s1600-rw"])
+        self.assertEqual(fake.clicks, [])  # không bấm menu nào
 
 
 class FlowClaimDriverTests(unittest.TestCase):
