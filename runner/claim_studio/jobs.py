@@ -1,0 +1,102 @@
+"""Trạng thái từng cảnh của một dự án Claim Studio, lưu SQLite trong thư mục dự án.
+
+Máy trạng thái chống gửi trùng: cảnh chỉ chuyển sang `sending` ngay trước khi bấm Tạo. Nếu app thoát khi đang
+`sending` hoặc `running` mà không rõ kết quả thì khi mở lại đánh dấu `uncertain`, KHÔNG tự gửi lại.
+"""
+from __future__ import annotations
+
+import sqlite3
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+WAITING = "waiting"        # chưa gửi
+SENDING = "sending"        # đang bấm Tạo (ghi trước khi bấm)
+RUNNING = "running"        # Flow đã nhận, đang tạo
+DOWNLOADED = "downloaded"  # đã tải về, chưa lưu vào dự án
+DONE = "done"              # đã lưu vào Ảnh/ hoặc Video/
+ERROR = "error"            # lỗi rõ ràng, có thể thử lại
+UNCERTAIN = "uncertain"    # đã bấm Tạo nhưng không rõ kết quả: cần kiểm tra, không tự gửi lại
+REVIEW = "review"          # cần người kiểm tra (không xác định được cảnh)
+
+STATES = (WAITING, SENDING, RUNNING, DOWNLOADED, DONE, ERROR, UNCERTAIN, REVIEW)
+KINDS = ("image", "video")
+
+
+@dataclass
+class SceneJob:
+    kind: str
+    scene: int
+    state: str = WAITING
+    detail: str = ""
+    handle: str = ""  # mã ô kết quả trên Flow, để đổi tên và tải đúng ô
+
+
+class JobStore:
+    def __init__(self, path: Path | str):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        with self._connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS scene_jobs (
+                kind TEXT NOT NULL, scene INTEGER NOT NULL, state TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT '', handle TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (kind, scene))""")
+            # Mở lại app: việc đang gửi/chạy mà không rõ kết quả thì đánh dấu cần kiểm tra, không gửi lại.
+            db.execute("UPDATE scene_jobs SET state=?, detail=? WHERE state IN (?, ?)",
+                       (UNCERTAIN, "Thoát app khi đang gửi. Kiểm tra Flow trước khi tạo lại.", SENDING, RUNNING))
+
+    @contextmanager
+    def _connect(self):
+        db = sqlite3.connect(self.path, timeout=30)
+        db.row_factory = sqlite3.Row
+        try:
+            yield db
+            db.commit()
+        finally:
+            db.close()
+
+    def ensure(self, kind: str, scenes) -> None:
+        """Tạo dòng `waiting` cho các cảnh chưa có; cảnh đã có thì giữ nguyên."""
+        with self._lock, self._connect() as db:
+            db.executemany("INSERT OR IGNORE INTO scene_jobs (kind, scene, state) VALUES (?, ?, ?)",
+                           [(kind, int(n), WAITING) for n in scenes])
+
+    def get(self, kind: str, scene: int) -> SceneJob | None:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM scene_jobs WHERE kind=? AND scene=?", (kind, scene)).fetchone()
+        return SceneJob(**dict(row)) if row else None
+
+    def list(self, kind: str) -> list[SceneJob]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM scene_jobs WHERE kind=? ORDER BY scene", (kind,)).fetchall()
+        return [SceneJob(**dict(r)) for r in rows]
+
+    def set_state(self, kind: str, scene: int, state: str, detail: str = "", handle: str | None = None) -> None:
+        if state not in STATES:
+            raise ValueError(f"Trạng thái không hợp lệ: {state}")
+        with self._lock, self._connect() as db:
+            if handle is None:
+                db.execute("UPDATE scene_jobs SET state=?, detail=? WHERE kind=? AND scene=?",
+                           (state, detail, kind, scene))
+            else:
+                db.execute("UPDATE scene_jobs SET state=?, detail=?, handle=? WHERE kind=? AND scene=?",
+                           (state, detail, handle, kind, scene))
+
+    def claim_waiting(self, kind: str, limit: int) -> list[SceneJob]:
+        """Lấy tối đa `limit` cảnh chờ theo số cảnh, chuyển sang `sending` trong cùng một giao dịch."""
+        with self._lock, self._connect() as db:
+            rows = db.execute("SELECT * FROM scene_jobs WHERE kind=? AND state=? ORDER BY scene LIMIT ?",
+                              (kind, WAITING, int(limit))).fetchall()
+            for r in rows:
+                db.execute("UPDATE scene_jobs SET state=?, detail='' WHERE kind=? AND scene=?",
+                           (SENDING, kind, r["scene"]))
+        return [SceneJob(**{**dict(r), "state": SENDING, "detail": ""}) for r in rows]
+
+    def counts(self, kind: str) -> dict[str, int]:
+        out = {s: 0 for s in STATES}
+        with self._connect() as db:
+            for r in db.execute("SELECT state, COUNT(*) AS n FROM scene_jobs WHERE kind=? GROUP BY state", (kind,)):
+                out[r["state"]] = r["n"]
+        return out
