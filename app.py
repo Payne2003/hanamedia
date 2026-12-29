@@ -561,6 +561,8 @@ class AppServer(ThreadingHTTPServer):
         self.veo = VeoBatch(store, engine, self.license, self.data_dir, self.key_vault)
         from runner.muse_video_network import MuseVideoNetworkRunner
         self.muse_video_network = MuseVideoNetworkRunner(store, engine, self.data_dir)
+        from runner.claim_studio.service import ClaimStudioService
+        self.claim_studio = ClaimStudioService(default_chrome_profile(self.data_dir), self.data_dir)
         from runner.mcp_server import HanaMediaMCPTools
         from runner.semantic_memory import SemanticMemoryStore
         self._event_cond = threading.Condition()
@@ -645,6 +647,8 @@ class AppServer(ThreadingHTTPServer):
 
     def jobs_running(self):
         if hasattr(self, "veo") and self.veo.running:
+            return True
+        if getattr(getattr(self, "claim_studio", None), "running", False):
             return True
         for attr in ("muse_video_network",):
             svc = getattr(self, attr, None)
@@ -1316,6 +1320,13 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 source = self.server.veo.output / (item_id + ".mp4")
             return self.send_poster(source)
+        if path == "/api/claim-studio/state":
+            try:
+                import urllib.parse as _urlparse
+                folder = (_urlparse.parse_qs(_urlparse.urlsplit(self.path).query).get("project") or [""])[0]
+                return self.reply(self.server.claim_studio.state(folder or None))
+            except (ValueError, OSError, RuntimeError, json.JSONDecodeError) as error:
+                return self.reply({"error": str(error)}, 400)
         if re.fullmatch(r"/api/(video|media)/[a-f0-9]{32}", path):
             job_id = path.rsplit("/", 1)[1]
             with self.server.store.connect() as db:
@@ -1778,6 +1789,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"ok": True, "engine": "muse", "aspect_ratio": ratio, "jobs": added})
             return self.reply({"error": f"Không có thao tác image-studio: {action}"}, 404)
         except (ValueError, OSError, RuntimeError) as error:
+            return self.reply({"error": str(error)[:800]}, 400)
+
+    def claim_studio_action(self, action, body):
+        """POST /api/claim-studio/<start|stop>: Claim Studio (chỉ ảnh qua Flow)."""
+        body = body if isinstance(body, dict) else {}
+        try:
+            if action == "start":
+                return self.reply(self.server.claim_studio.start(
+                    str(body.get("project") or ""), str(body.get("kind") or "image"),
+                    str(body.get("quality") or "1k"), int(body.get("parallel") or 1)))
+            if action == "stop":
+                return self.reply(self.server.claim_studio.stop())
+            return self.reply({"error": f"Không có thao tác claim-studio: {action}"}, 404)
+        except (ValueError, OSError, RuntimeError, TypeError) as error:
             return self.reply({"error": str(error)[:800]}, 400)
 
     def automation_action(self, action, body):
@@ -3154,6 +3179,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reference_action(path[len("/api/references/"):], body)
             elif path.startswith("/api/image-studio/"):
                 return self.image_studio_action(path[len("/api/image-studio/"):], body)
+            elif path.startswith("/api/claim-studio/"):
+                return self.claim_studio_action(path[len("/api/claim-studio/"):], body)
             elif path.startswith("/api/automation/"):
                 return self.automation_action(path[len("/api/automation/"):], body)
             elif path == "/api/memory/sync":

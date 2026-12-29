@@ -51,6 +51,17 @@ class ClaimStudioPageTests(unittest.TestCase):
         self.assertEqual(self.page.table.item(0, 2).text(), "Chờ")
         self.assertIn("2 cảnh", self.page.project_label.text())
 
+    def test_render_shows_server_states_and_finishes_run(self):
+        self.page.open_project(self.project_dir)
+        self.page._running = True
+        self.page._render({"running": True, "rows": [{"scene": 1, "state": "running"}, {"scene": 2, "state": "done"}]})
+        self.assertEqual(self.page.table.item(0, 2).text(), "Đang tạo")
+        self.assertEqual(self.page.table.item(1, 2).text(), "Xong")
+        self.assertTrue(self.page._running)
+        self.page._render({"running": False, "rows": [], "report": {"done": [1], "errors": {}, "uncertain": []}})
+        self.assertFalse(self.page._running)
+        self.assertIn("Xong: 1 cảnh", self.page.status_label.text())
+
     def test_folder_without_du_an_json_is_reported(self):
         empty = self.root / "trong"
         empty.mkdir()
@@ -58,12 +69,10 @@ class ClaimStudioPageTests(unittest.TestCase):
         self.assertIsNone(self.page.project)
         self.assertTrue(self.window.messages and self.window.messages[-1][1])
 
-    def test_run_without_flow_driver_says_so_and_does_not_fake_work(self):
-        self.page.open_project(self.project_dir)
+    def test_run_without_project_asks_to_open_one(self):
         self.page.toggle_run()
-        self.assertIn("Chưa nối", self.page.status_label.text())
-        self.assertIsNone(self.page.worker)
-        self.assertTrue(self.window.messages[-1][1])
+        self.assertFalse(self.page._running)
+        self.assertTrue(self.window.messages and self.window.messages[-1][1])
 
     def test_quality_options_follow_the_kind(self):
         self.page.kind.setCurrentIndex(0)

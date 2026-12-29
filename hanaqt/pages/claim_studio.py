@@ -1,12 +1,11 @@
 """Claim Studio: chọn một dự án kịch bản, tạo ảnh hoặc video hàng loạt trên Google Flow.
 
 Trang chỉ nhận dự án đã duyệt (có `du_an.json`). Viết kịch bản và prompt làm bằng plugin trong Claude.
-Bộ điều khiển Google Flow thật chưa được nối ở bước này: nút Chạy báo rõ điều đó thay vì giả vờ chạy.
+Nút Chạy gửi lệnh tới server, server điều khiển Chrome/Flow (chỉ ảnh).
 """
 from __future__ import annotations
 
 import json
-import threading
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
@@ -14,10 +13,12 @@ from PySide6.QtWidgets import QComboBox, QFileDialog, QSpinBox
 
 from ..base import Page, scroll_page
 from ..widgets import button, field, fill, label, note, page_header, row, section, table
+from urllib.parse import quote
+
 from runner.claim_studio import jobs as J
 from runner.claim_studio import prompts as P
-from runner.claim_studio.project import Project, ProjectError
-from runner.claim_studio.runner import MAX_PARALLEL, ClaimRunner
+from runner.claim_studio.project import ProjectError
+from runner.claim_studio.runner import MAX_PARALLEL
 
 QUALITY = {
     "image": [("1k", "1K (gốc)"), ("2k", "2K"), ("4k", "4K")],
@@ -47,11 +48,9 @@ class ClaimStudioPage(Page):
         self.project: Project | None = None
         self.scene_prompts: dict[int, str] = {}
         self.total_seconds = 0.0
-        self.store: J.JobStore | None = None
         self.video_prompts: dict[int, str] = {}
         self.lines: dict[int, str] = {}
-        self.runner: ClaimRunner | None = None
-        self.worker: threading.Thread | None = None
+        self._running = False
 
         lay = scroll_page(self)
         lay.addWidget(page_header("Claim Studio", "Claim Studio",
@@ -94,7 +93,7 @@ class ClaimStudioPage(Page):
         scenes.addWidget(self.table)
         lay.addWidget(scene_frame)
 
-        self.timer = QTimer(self, interval=1500, timeout=self.refresh_table)
+        self.timer = QTimer(self, interval=1500, timeout=self._poll)
 
     # ---- dự án ----
     def choose_project(self):
@@ -111,14 +110,13 @@ class ClaimStudioPage(Page):
             self.toast(f"Không mở được dự án: {error}", error=True)
             return
         self.project_path = folder
-        self.project = Project.open_or_create(folder.parent, folder.name)
         self.scene_prompts = {int(s.number): s.image_prompt for s in scenes}
         self.video_prompts = {int(s.number): s.video_prompt for s in scenes}
         self.lines = {int(s.number): s.line for s in scenes}
         self.total_seconds = total
-        self.store = J.JobStore(folder / "claim_jobs.sqlite3")
         self.project_label.setText(f"{folder.name} · {len(scenes)} cảnh · {total:g} giây")
-        self.refresh_table()
+        self._fill_rows_waiting()
+        self._poll()
 
     # ---- tạo ----
     def _on_kind_changed(self, *_args):
@@ -133,57 +131,44 @@ class ClaimStudioPage(Page):
         self.cost_note.setVisible(True)
 
     def toggle_run(self):
-        if self.runner and self.worker and self.worker.is_alive():
-            self.runner.stop_event.set()
-            self.status_label.setText("Đang dừng sau cảnh hiện tại…")
+        if self._running:
+            self.post("/api/claim-studio/stop", {}, refresh=False,
+                      done=lambda _r: self.status_label.setText("Đang dừng sau cảnh hiện tại…"))
             return
-        if not self.project:
+        if not self.project_path:
             self.toast("Hãy mở một dự án trước.", error=True)
             return
-        driver = self.make_driver()
-        if driver is None:
-            self.status_label.setText("Chưa nối bộ điều khiển Google Flow.")
-            self.toast("Bộ điều khiển Google Flow chưa được nối. Đây là bước sau.", error=True)
-            return
-        kind = self.kind.currentData()
-        prompts = self.scene_prompts if kind == "image" else self.video_prompts
-        self.runner = ClaimRunner(self.project, self.store, driver)
-        self.worker = threading.Thread(target=self._work, args=(kind, prompts), daemon=True)
+        body = {"project": str(self.project_path), "kind": self.kind.currentData() or "image",
+                "quality": self.quality.currentData() or "1k", "parallel": self.parallel.value()}
+        self.post("/api/claim-studio/start", body, refresh=False, done=self._started)
+
+    def _started(self, _result):
+        self._running = True
         self.run_btn.setText("Dừng")
         self.status_label.setText(f"Đang chạy, tối đa {self.parallel.value()} luồng.")
         self.timer.start()
-        self.worker.start()
+        self._poll()
 
-    def make_driver(self):
-        """Điểm nối bộ điều khiển Flow thật. Chưa có nên trả về None."""
-        return None
-
-    def _work(self, kind: str, prompts: dict):
-        report = self.runner.run(kind, prompts, parallel=self.parallel.value())
-        self._finished_report = report
-
-    # ---- hiển thị ----
-    def refresh_table(self):
-        if not self.store or not self.project:
+    def _poll(self):
+        if not self.project_path:
             return
-        kind = self.kind.currentData() or "image"
-        known = {j.scene: j for j in self.store.list(kind)}
-        rows = []
-        for scene in sorted(self.scene_prompts):
-            job = known.get(scene)
-            state = job.state if job else J.WAITING
-            if kind == "image" and self.project.has_image(scene):
-                state = J.DONE
-            if kind == "video" and self.project.has_video(scene):
-                state = J.DONE
-            rows.append([str(scene), self.lines.get(scene, ""), STATE_TEXT.get(state, state)])
-        fill(self.table, rows)
-        if self.worker and not self.worker.is_alive():
+        path = f"/api/claim-studio/state?project={quote(str(self.project_path))}"
+        self.call(lambda: self.api.get(path), done=self._render, quiet=True, refresh=False)
+
+    def _fill_rows_waiting(self):
+        fill(self.table, [[str(n), self.lines.get(n, ""), STATE_TEXT[J.WAITING]] for n in sorted(self.scene_prompts)])
+
+    def _render(self, state):
+        rows = state.get("rows") or []
+        fill(self.table, [[str(r["scene"]), self.lines.get(r["scene"], ""), STATE_TEXT.get(r["state"], r["state"])] for r in rows])
+        if state.get("error"):
+            self.status_label.setText(f"Lỗi: {state['error']}")
+        if not state.get("running") and self._running:
+            self._running = False
             self.timer.stop()
             self.run_btn.setText("Chạy")
-            report = getattr(self, "_finished_report", None)
-            if report:
-                self.status_label.setText(
-                    f"Xong: {len(report.done)} cảnh, lỗi {len(report.errors)}, cần kiểm tra {len(report.uncertain)}"
-                    + (f". Dừng: {report.blocked}" if report.blocked else ""))
-                self._finished_report = None
+            report = state.get("report") or {}
+            text = f"Xong: {len(report.get('done', []))} cảnh, lỗi {len(report.get('errors', {}))}, cần kiểm tra {len(report.get('uncertain', []))}"
+            if report.get("blocked"):
+                text += f". Dừng: {report['blocked']}"
+            self.status_label.setText(text)
