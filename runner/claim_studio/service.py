@@ -57,7 +57,8 @@ class ClaimStudioService:
 
             self.downloads.mkdir(parents=True, exist_ok=True)
             session = FlowImageSession(self.flow_profile, self.downloads)
-            driver = FlowClaimDriver(session, self.downloads, quality=quality)
+            driver = FlowClaimDriver(session, self.downloads, quality=quality,
+                                     project_key=path.name, project_store=self.downloads.parent / "flow-projects.json")
             runner = ClaimRunner(project, store, driver)
             self._runner, self._project, self._kind = runner, path, kind
             self._report, self._error = None, ""
