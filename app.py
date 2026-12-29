@@ -1801,8 +1801,25 @@ class Handler(BaseHTTPRequestHandler):
                     str(body.get("quality") or "1k"), int(body.get("parallel") or 1)))
             if action == "stop":
                 return self.reply(self.server.claim_studio.stop())
+            if action == "propose":
+                from runner.claim_studio import writer as _writer
+                return self.reply({"ok": True, "ideas": _writer.propose(str(body.get("sample") or ""))})
+            if action == "draft":
+                from runner.claim_studio import writer as _writer
+                from pathlib import Path as _Path
+                idea = _writer.ideas_block(str(body.get("ideas") or ""), str(body.get("idea_no") or ""))
+                data = _writer.draft(str(body.get("sample") or ""), idea)
+                base = str(body.get("base") or "").strip()
+                if not base:
+                    raise ValueError("Chọn thư mục lưu dự án.")
+                folder = _writer.create_project(_Path(base).expanduser(), data)
+                return self.reply({"ok": True, "folder": str(folder), "scenes": len(data.get("canh", []))})
+            if action == "export":
+                from runner.claim_studio import writer as _writer
+                out = _writer.export_prompts(str(body.get("project") or ""))
+                return self.reply({"ok": True, "folder": str(out)})
             return self.reply({"error": f"Không có thao tác claim-studio: {action}"}, 404)
-        except (ValueError, OSError, RuntimeError, TypeError) as error:
+        except (ValueError, OSError, RuntimeError, TypeError, KeyError) as error:
             return self.reply({"error": str(error)[:800]}, 400)
 
     def automation_action(self, action, body):
