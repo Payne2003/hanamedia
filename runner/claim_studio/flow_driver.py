@@ -84,7 +84,8 @@ class FlowClaimDriver:
     """
 
     def __init__(self, session, downloads: Path, *, quality: str = "1k", wait_seconds: float = 240.0,
-                 poll_seconds: float = 2.0, sleep=time.sleep, clock=time.monotonic):
+                 poll_seconds: float = 2.0, sleep=time.sleep, clock=time.monotonic,
+                 project_key: str = "", project_store: Path | None = None):
         self.session = session
         self.driver = session.driver
         self.downloads = Path(downloads)
@@ -94,6 +95,51 @@ class FlowClaimDriver:
         self.sleep = sleep
         self.clock = clock
         self.settings_ok = False
+        self.project_key = project_key
+        self.project_store = Path(project_store) if project_store else None
+        self.project_ok = False
+
+    # ---- dự án Flow: mở đúng dự án đã lưu, hoặc tạo mới rồi lưu lại địa chỉ ----
+    def _load_projects(self) -> dict:
+        import json
+        try:
+            return json.loads(self.project_store.read_text(encoding="utf-8")) if self.project_store.exists() else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _wait_prompt(self, seconds: float) -> bool:
+        deadline = self.clock() + seconds
+        while self.clock() < deadline:
+            if self.session.prompt_box() is not None:
+                return True
+            self.sleep(1.0)
+        return False
+
+    def ensure_project(self) -> None:
+        if self.project_ok or not self.project_key or self.project_store is None:
+            return
+        import json
+        from runner.flow import JS_NEW_PROJECT
+        saved = self._load_projects().get(self.project_key, "")
+        if saved:
+            self.driver.get(saved)
+            if self._wait_prompt(40):
+                self.project_ok = True
+                return
+        # Chưa có dự án đã lưu (hoặc mở lỗi): tạo dự án mới rồi lưu địa chỉ của nó.
+        if not self.session.prompt_box():
+            clicked = self.driver.execute_script(JS_NEW_PROJECT)
+            if not clicked:
+                self.session.dump("Không thấy nút Dự án mới")
+                raise Blocked("Không thấy nút «Dự án mới» trên Flow.")
+        if not self._wait_prompt(60):
+            self.session.dump("Không mở được dự án Flow")
+            raise Blocked("Không mở được dự án trên Flow. Xem profiles/flow-debug.txt rồi thử lại.")
+        projects = self._load_projects()
+        projects[self.project_key] = self.driver.current_url
+        self.project_store.parent.mkdir(parents=True, exist_ok=True)
+        self.project_store.write_text(json.dumps(projects, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.project_ok = True
 
     # ---- kiểm tra trang ----
     def _page_text(self) -> str:
@@ -137,6 +183,7 @@ class FlowClaimDriver:
         if job.kind != "image":
             raise Blocked("Chế độ video chưa được nối trong bản này.")
         self._check_page()
+        self.ensure_project()
         self.ensure_image_settings()
         before = set(self.driver.execute_script(JS_TILES) or [])
         self.session.prompt(prompt)
