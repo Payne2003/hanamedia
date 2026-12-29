@@ -123,8 +123,12 @@ return true;
 JS_SRC = r"""
 const el = document.querySelector('[data-claim-id="' + arguments[0] + '"]');
 if (!el) return '';
-const img = el.tagName === 'IMG' ? el : el.querySelector('img');
-return img ? (img.currentSrc || img.src || '') : '';
+const imgs = el.tagName === 'IMG' ? [el] : [...el.querySelectorAll('img')];
+const ok = imgs.filter(i => {
+  const r = i.getBoundingClientRect(); const src = i.currentSrc || i.src || '';
+  return r.width > 80 && r.height > 80 && /googleusercontent|storage\.googleapis|blob:|flow\.google/.test(src);
+});
+return ok.length ? (ok[0].currentSrc || ok[0].src) : '';
 """
 
 # Tải địa chỉ ảnh bằng chính phiên trình duyệt (có cookie đăng nhập), trả về dữ liệu base64.
@@ -297,7 +301,11 @@ class FlowClaimDriver:
         url = self.driver.execute_script(JS_SRC, handle)
         if not url:
             return None
-        result = self.driver.execute_async_script(JS_FETCH, url) or {}
+        try:
+            result = self.driver.execute_async_script(JS_FETCH, url) or {}
+        except Exception as error:  # noqa: BLE001 - hết giờ hoặc lỗi trình duyệt: chuyển sang đường menu
+            self.session.dump(f"Tải trực tiếp cảnh {scene} hết giờ: {str(error)[:200]}")
+            return None
         if not result.get("ok"):
             self.session.dump(f"Tải trực tiếp cảnh {scene} lỗi: {result.get('error', '')[:200]}")
             return None
