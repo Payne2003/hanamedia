@@ -17,7 +17,7 @@ RUNNING = "running"        # Flow đã nhận, đang tạo
 DOWNLOADED = "downloaded"  # đã tải về, chưa lưu vào dự án
 DONE = "done"              # đã lưu vào Ảnh/ hoặc Video/
 ERROR = "error"            # lỗi rõ ràng, có thể thử lại
-UNCERTAIN = "uncertain"    # đã bấm Tạo nhưng không rõ kết quả: cần kiểm tra, không tự gửi lại
+UNCERTAIN = "uncertain"    # đã bấm Tạo nhưng không rõ kết quả: cần kiểm tra; chỉ gửi lại khi người dùng bấm Chạy
 REVIEW = "review"          # cần người kiểm tra (không xác định được cảnh)
 
 STATES = (WAITING, SENDING, RUNNING, DOWNLOADED, DONE, ERROR, UNCERTAIN, REVIEW)
@@ -62,6 +62,13 @@ class JobStore:
         with self._lock, self._connect() as db:
             db.executemany("INSERT OR IGNORE INTO scene_jobs (kind, scene, state) VALUES (?, ?, ?)",
                            [(kind, int(n), WAITING) for n in scenes])
+
+    def requeue_uncertain(self, kind: str) -> int:
+        """Đưa các cảnh 'Cần kiểm tra' (không rõ Flow đã nhận lệnh hay chưa) về hàng chờ. Người dùng bấm Chạy mới làm việc này."""
+        with self._lock, self._connect() as db:
+            cur = db.execute("UPDATE scene_jobs SET state=?, detail=?, handle='' WHERE kind=? AND state=?",
+                             (WAITING, "Gửi lại theo yêu cầu người dùng.", kind, UNCERTAIN))
+            return cur.rowcount
 
     def get(self, kind: str, scene: int) -> SceneJob | None:
         with self._connect() as db:
