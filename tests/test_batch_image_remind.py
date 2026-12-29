@@ -64,5 +64,34 @@ class RemindMissingTests(unittest.TestCase):
         self.assertFalse([r for r in browser.sent_requests if "chưa nhận được ảnh" in r])
 
 
+class _WrongTabBrowser(_FakeAsyncSideChatBrowser):
+    """Tab đoạn chat phụ của đợt không chọn lại được (ví dụ Chrome đang ở đoạn chat chính): không được gửi gì."""
+
+    def chat_window(self):
+        return "side-tab"
+
+    def focus_chat_window(self, handle, need_thread=True):
+        self.focus_calls = getattr(self, "focus_calls", 0) + 1
+        return False
+
+
+class RemindWrongTabTests(unittest.TestCase):
+    def test_no_reminder_or_followup_when_wave_tab_is_lost(self) -> None:
+        items = [(1, "Cảnh rừng"), (2, "Cảnh biển"), (3, "Cảnh núi")]
+        responses = [{"found": False, "images": [], "videos": 0, "tail": ""}] * 3
+        clock = itertools.count(0, 5.0)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            browser = _WrongTabBrowser(Path(tmp) / "downloads", responses)
+            with mock.patch.object(muse_image.time, "sleep", return_value=None), \
+                 mock.patch.object(muse_image.time, "monotonic", side_effect=lambda: float(next(clock))):
+                muse_image.generate_image_batch(
+                    browser, items, agent_count=3, aspect="16:9",
+                    on_image_ready=lambda *_a: None, timeout=900,
+                )
+        self.assertGreaterEqual(browser.focus_calls, 1, "phải kiểm tra tab đoạn chat phụ trước khi nhắc")
+        self.assertFalse([r for r in browser.sent_requests if "chưa nhận được ảnh" in r],
+                         "không được nhắc ở đoạn chat chính khi mất tab đoạn chat phụ")
+
+
 if __name__ == "__main__":
     unittest.main()

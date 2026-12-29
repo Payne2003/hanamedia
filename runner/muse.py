@@ -698,6 +698,28 @@ const inForm = cands.filter(e => !e.closest('[role="log"],aside,nav,[role="dialo
 return inForm.length === 1 ? inForm[0] : null;
 """
 
+    def chat_window(self):
+        """Tab (window handle) đang hiển thị đoạn chat của đợt hiện tại; None nếu không đọc được."""
+        try:
+            return self.driver.current_window_handle
+        except Exception:
+            return None
+
+    def focus_chat_window(self, handle, need_thread=True):
+        """Chuyển về đúng tab đoạn chat của đợt. Trả False nếu tab không còn hoặc (khi need_thread) không phải đoạn chat /thread/.
+        Dùng trước mọi thao tác đọc kết quả hoặc gửi nhắc để không rơi nhầm sang đoạn chat chính."""
+        if not handle:
+            return False
+        try:
+            if self.driver.current_window_handle != handle:
+                self.driver.switch_to.window(handle)
+            url = self.driver.current_url or ""
+        except Exception:
+            return False
+        if need_thread:
+            return "/thread/" in url
+        return True
+
     def composer(self):
         found = self.named("textarea,input,[role='textbox']", {"Nhắn tin"})
         if found or not self._is_playwright_driver():
