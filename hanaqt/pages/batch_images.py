@@ -651,13 +651,14 @@ class BatchImagesPage(Page):
         self.account_combo.addItem("Tự động / Xoay vòng", "")
         self.account_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.account_combo.setMinimumContentsLength(6)
-        lay.addWidget(field("Tài khoản Muse", self.account_combo))
+        self.account_field = field("Tài khoản Muse", self.account_combo)
+        lay.addWidget(self.account_field)
 
         self.agent_spin = QSpinBox()
         self.agent_spin.setRange(1, 50)
         self.agent_spin.setValue(self._load_saved_agent_count())
-        self.agent_spin.setToolTip("Số đệ (đoạn chat phụ Muse Network) chạy song song từ 1 đến 50.")
-        lay.addWidget(field("Số đệ (N)", self.agent_spin))
+        self.agent_field = field("Số đệ (N)", self.agent_spin)
+        lay.addWidget(self.agent_field)
 
         self.aspect_combo = QComboBox()
         for ratio in ASPECT_RATIOS:
@@ -669,20 +670,19 @@ class BatchImagesPage(Page):
         self.aspect_combo.setMinimumContentsLength(5)
         lay.addWidget(field("Tỉ lệ khung hình", self.aspect_combo))
 
-        self.tabs_combo = QComboBox()
-        self.tabs_combo.addItem("1 tab (mặc định)", 1)
-        self.tabs_combo.addItem("2 tab song song (thử nghiệm)", 2)
-        self.tabs_combo.setToolTip(
-            "Mặc định 1 tab. 2 tab: hai đợt ảnh chạy song song, mỗi đợt trên một đoạn chat phụ riêng. "
-            "Nên thử với ít prompt trước; nhiều tab có thể bị Muse giới hạn."
-        )
-        lay.addWidget(field("Số tab song song", self.tabs_combo))
+        self.provider_combo = QComboBox()
+        self.provider_combo.addItem("Google Flow (Veo 3, miễn phí)", "flow")
+        self.provider_combo.addItem("Muse Network (cũ)", "muse")
+        lay.addWidget(field("Nguồn tạo ảnh", self.provider_combo))
 
-        self.queue_check = QCheckBox("Xếp hàng theo đệ: đệ nào xong và tải xong thì nhận ảnh kế tiếp")
-        self.queue_check.setToolTip(
-            "Mặc định TẮT: cả đợt N ảnh xong và tải đủ mới nhập đợt mới. "
-            "BẬT: mỗi đệ xong → tải → được giao ngay ảnh kế tiếp trong cùng đoạn chat."
-        )
+        self.tabs_combo = QComboBox()
+        self.tabs_combo.addItem("1 tab", 1)
+        self.tabs_combo.addItem("2 tab (thử nghiệm)", 2)
+        self.tabs_field = field("Số tab", self.tabs_combo)
+        lay.addWidget(self.tabs_field)
+
+        self.queue_check = QCheckBox("Xếp hàng theo đệ")
+        self.queue_check.setToolTip("Đệ nào xong thì nhận ảnh kế tiếp ngay trong cùng đoạn chat.")
         lay.addWidget(self.queue_check)
 
         lay.addWidget(hline())
@@ -707,9 +707,18 @@ class BatchImagesPage(Page):
         self.aspect_combo.currentIndexChanged.connect(self._on_setting_changed)
         self.queue_check.toggled.connect(self._on_setting_changed)
         self.tabs_combo.currentIndexChanged.connect(self._on_setting_changed)
+        self.provider_combo.currentIndexChanged.connect(self._on_setting_changed)
+        self.provider_combo.currentIndexChanged.connect(self._sync_provider_view)
+        self._sync_provider_view()
 
         pl.addWidget(_panel_scroll(inner), 1)
         return panel
+
+    def _sync_provider_view(self, *_args) -> None:
+        """Google Flow không dùng tài khoản Muse, số đệ, số tab hay xếp hàng: ẩn các mục đó để giao diện gọn."""
+        muse_only = self.provider_combo.currentData() != "flow"
+        for widget in (self.account_field, self.agent_field, self.tabs_field, self.queue_check):
+            widget.setVisible(muse_only)
 
     def _build_section_queue(self) -> QFrame:
         panel = QFrame()
@@ -870,6 +879,12 @@ class BatchImagesPage(Page):
             self.tabs_combo.blockSignals(True)
             self.tabs_combo.setCurrentIndex(idx if idx >= 0 else 0)
             self.tabs_combo.blockSignals(False)
+        if "provider" in bi_state and not self._saving_settings:
+            pidx = self.provider_combo.findData(str(bi_state.get("provider") or "flow"))
+            self.provider_combo.blockSignals(True)
+            self.provider_combo.setCurrentIndex(pidx if pidx >= 0 else 0)
+            self.provider_combo.blockSignals(False)
+            self._sync_provider_view()
         if "queue_per_worker" in bi_state and not self._saving_settings:
             self.queue_check.blockSignals(True)
             self.queue_check.setChecked(bool(bi_state.get("queue_per_worker")))
@@ -967,6 +982,7 @@ class BatchImagesPage(Page):
             "agent_count": int(self.agent_spin.value()),
             "queue_per_worker": bool(self.queue_check.isChecked()),
             "tabs": int(self.tabs_combo.currentData() or 1),
+            "provider": str(self.provider_combo.currentData() or "flow"),
             "aspect": str(self.aspect_combo.currentData() or self.aspect_combo.currentText() or "16:9"),
             "save_dir": folder,
             "output_folder": folder,

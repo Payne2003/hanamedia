@@ -293,6 +293,7 @@ class MuseNetworkImageParsingTests(unittest.TestCase):
             store = Store(root / "studio.sqlite3")
             store.add_account("img@tuan89.site", "", 100)
             bstore = BatchImageStore(store)
+            bstore.save_settings({"provider": "muse"})  # đường Muse Network
             bstore.save_settings({"save_dir": str(save_dir), "agent_count": 2, "aspect": "16:9"})
             jobs = bstore.enqueue(["Con mèo", "Chú chó"])
 
@@ -334,6 +335,7 @@ class AutoDownloadAndRetryTests(unittest.TestCase):
         self.store.add_account("a@tuan89.site", "", 100)
         self.bstore = BatchImageStore(self.store)
         self.bstore.save_settings({"save_dir": str(self.save_dir), "agent_count": 2, "aspect": "16:9"})
+        self.bstore.save_settings({"provider": "muse"})  # các test này kiểm thử đường Muse Network
         self.valid_png = make_png_bytes(32, 32, (240, 120, 20))
         self.valid_jpg = make_jpeg_bytes(32, 32, (15, 90, 200))
 
@@ -876,6 +878,7 @@ class WaveBatchingUncertaintyAndIsolationTests(unittest.TestCase):
         self.store.add_account("wave@tuan89.site", "", 100)
         self.bstore = BatchImageStore(self.store)
         self.bstore.save_settings({"save_dir": str(self.save_dir), "agent_count": 2, "aspect": "16:9"})
+        self.bstore.save_settings({"provider": "muse"})  # các test này kiểm thử đường Muse Network
 
     def tearDown(self):
         self.tmp.cleanup()

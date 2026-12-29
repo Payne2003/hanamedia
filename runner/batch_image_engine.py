@@ -1081,7 +1081,10 @@ class BatchImageEngine:
                     )
                 agents = max(1, min(50, int(agents or 5)))
 
-                account = self._pick_account(pref_acc, exclude_ids=quota_accounts)
+                if self._image_provider() == "flow":
+                    account = {"id": ""}  # Google Flow không dùng tài khoản Muse
+                else:
+                    account = self._pick_account(pref_acc, exclude_ids=quota_accounts)
                 if account is None:
                     if self.images.stats().get("waiting", 0) > 0:
                         with self._lock:
@@ -1205,10 +1208,49 @@ class BatchImageEngine:
                     self._running = False
                 self._lane_waves.pop(lane, None)
 
+    def _image_provider(self) -> str:
+        return str(self.images.settings().get("provider") or "flow")
+
+    def _run_wave_flow(self, wave: list[dict]) -> str:
+        """Chạy một đợt bằng Veo 3 (Google Flow trong Chrome), làm lần lượt từng ảnh."""
+        from .batch_flow import run_flow_jobs
+        from .flow import FLOW_URL, FlowImageSession, default_chrome_profile
+
+        jobs = []
+        for job in wave:
+            ref_paths = []
+            for raw_ref in job.get("ref_images") or []:
+                resolved = self._resolve_ref_image(str(raw_ref or "").strip())
+                if resolved:
+                    ref_paths.append(resolved)
+            jobs.append({
+                "id": str(job["id"]),
+                "prompt": str(job["prompt"]),
+                "aspect": str(job.get("aspect") or "16:9"),
+                "ref_paths": ref_paths,
+            })
+        profile = default_chrome_profile(self.data_dir)
+
+        def open_session(folder):
+            return FlowImageSession(profile, folder, FLOW_URL)
+
+        done = run_flow_jobs(
+            jobs,
+            self.images,
+            open_session,
+            save_root=lambda: self._resolve_save_root(wave[0]),
+            verify=_verify_image_file,
+            stop=lambda: self._stop.is_set() or self._closing,
+            status=self._set_phase,
+        )
+        return "done" if len(done) == len(jobs) else "incomplete"
+
     def _run_wave(self, wave: list[dict], account: dict, agent_count: int) -> str:
         """Chạy một đợt gồm `wave` prompt trên tab Đoạn chat phụ; bắt mọi ngoại lệ tại chỗ."""
         if not wave:
             return "empty"
+        if self._image_provider() == "flow":
+            return self._run_wave_flow(wave)
 
         wave_ids = [str(j["id"]) for j in wave]
         by_ordinal: dict[int, dict] = {int(j["ordinal"]): j for j in wave}

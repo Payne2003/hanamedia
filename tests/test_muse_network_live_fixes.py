@@ -1053,7 +1053,7 @@ class StrictWaveWaitAndUserConfirmTests(unittest.TestCase):
             store = Store(root / "studio.sqlite3")
             store.add_account("imggate@tuan89.site", "", 100)
             bstore = BatchImageStore(store)
-            bstore.save_settings({"save_dir": str(save_dir), "agent_count": 2, "aspect": "16:9"})
+            bstore.save_settings({"save_dir": str(save_dir), "agent_count": 2, "aspect": "16:9", "provider": "muse"})
             bstore.enqueue(["Ảnh A", "Ảnh B", "Ảnh C", "Ảnh D"])
 
             waves_called = []
