@@ -16,14 +16,14 @@ from .settings_store import prefs
 from .widgets import Pill, Toast, button, card, label, row, set_icon, set_theme, themed
 
 NAV = [
-    ("nav.group.production", ["agents", "references", "batch_images", "studio"]),
+    ("nav.group.production", ["agents", "references", "claim_studio", "studio"]),
     ("nav.group.assets", ["media", "history", "accounts", "skills"]),
     ("nav.group.admin", ["license", "settings"]),
 ]
 NAV_TITLES = {
     "agents": "Viết kịch bản",
     "references": "Tạo hình ảnh",
-    "batch_images": "Tạo ảnh hàng loạt",
+    "claim_studio": "Claim Studio",
     "studio": "Tạo video hàng loạt",
     "media": "Thư viện",
     "history": "Lịch sử",
@@ -35,7 +35,7 @@ NAV_TITLES = {
 NAV_ICONS = {
     "agents": "pen",
     "references": "image",
-    "batch_images": "grid",
+    "claim_studio": "film",
     "studio": "film",
     "media": "folder",
     "history": "clock",
@@ -51,7 +51,7 @@ ROLE_NAMES = {"super_admin": "Super Admin", "admin": "Admin", "manager": "Manage
 def page_classes():
     from .pages.script.workspace import ScriptWorkspace
     from .pages.references import ReferencesPage
-    from .pages.batch_images import BatchImagesPage
+    from .pages.claim_studio import ClaimStudioPage
     from .pages.studio import StudioPage
     from .pages.media import MediaPage
     from .pages.history import HistoryPage
@@ -59,7 +59,7 @@ def page_classes():
     from .pages.skills import SkillsPage
     from .pages.license import LicensePage
     from .pages.settings import SettingsPage
-    return [ScriptWorkspace, ReferencesPage, BatchImagesPage, StudioPage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
+    return [ScriptWorkspace, ReferencesPage, ClaimStudioPage, StudioPage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
 
 
 PREFERRED = (1600, 1000)
