@@ -1,0 +1,31 @@
+{
+  "ten": "Chuyến đò cuối cùng",
+  "ngon_ngu": "vi",
+  "cong_cu": "veo3",
+  "ti_le": "16:9",
+  "style": "2D Korean historical webtoon illustration, Joseon era, fine clean ink line art, soft cel shading with subtle watercolour texture, muted indigo, celadon and ivory palette with one deep red accent, warm paper lantern light, cinematic melancholic mood",
+  "tranh": "No modern objects, no Chinese or Japanese clothing or architecture",
+  "nhan_vat": {
+    "CO_GAI": "a Korean woman in her early twenties, long black hair in a single low braid tied with a red daenggi ribbon, dark brown eyes, slim build, ivory jeogori jacket and indigo chima skirt, jade norigae pendant at her chest"
+  },
+  "canh": [
+    {
+      "loi": "Đêm đó, tôi lỡ chuyến đò cuối cùng.",
+      "giay": 4,
+      "nhan_vat": ["CO_GAI"],
+      "bieu_cam": "she holds an oil-paper umbrella and looks toward the river with parted lips and worried eyes",
+      "boi_canh": "a small wooden river ferry landing in steady rain at night, wet planks, a paper lantern glowing on a post beside her, a wooden ferry boat faint in the mist behind",
+      "goc_may": "close-up on her face at eye level, shallow depth of field",
+      "hanh_dong": "her eyes follow the ferry as it drifts away into the mist, rain falls steadily",
+      "may_quay": "slow push in"
+    },
+    {
+      "loi": "Dưới chân đèn lồng, ai đó để lại một lá thư niêm phong.",
+      "nhan_vat": [],
+      "boi_canh": "wet planks of the same small wooden river ferry landing in steady rain at night, a sealed hanji letter with a red wax seal lying under a paper lantern on a post",
+      "goc_may": "low angle close shot of the letter",
+      "hanh_dong": "the lantern sways gently and its light slides across the letter, one paper corner lifts in the wind",
+      "may_quay": "locked-off static shot"
+    }
+  ]
+}

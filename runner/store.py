@@ -300,11 +300,8 @@ class Store:
             self.video_review.migrate(db)
         from .muse_training import MuseTraining
         self.training = MuseTraining(self)
-        from .batch_image_store import BatchImageStore
-        self.batch_images = BatchImageStore(self)
         self.media = MediaLibrary(self)
         with self.connect() as db:
-            self.batch_images.ensure_schema(db)
             from .automation.schema import ensure_automation_v2_tables
             from .db_schema import ensure_version
             ensure_automation_v2_tables(db)
@@ -366,7 +363,6 @@ class Store:
         self.characters.recover_image_tasks()
         self.references.recover()
         self.training.recover()
-        self.batch_images.recover_interrupted()
         self.recover_lost_videos()
         self.release_limits()
 

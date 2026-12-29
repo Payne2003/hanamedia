@@ -104,7 +104,7 @@ def required_permission(method, path):
         return "reference_studio"
     if method == "POST" and path.startswith("/api/automation/"):
         return "create_jobs"
-    if method == "POST" and path.startswith("/api/batch-images/") and path != "/api/batch-images/open-folder":
+    if method == "POST" and path.startswith("/api/claim-studio/"):
         return "create_jobs"
     if method == "POST" and path in ("/api/workflows/run", "/api/workflows/outline-run", "/api/workflows/sync"):
         return "create_jobs"
