@@ -65,7 +65,7 @@ class ClaimStudioService:
 
             def work():
                 try:
-                    self._report = runner.run(kind, prompts, aspect="16:9", parallel=int(parallel))
+                    self._report = runner.run(kind, prompts, aspect="16:9", parallel=int(parallel), retry_uncertain=True)
                 except Exception as error:  # noqa: BLE001 - hiện lỗi cho người dùng, không làm chết server
                     self._error = str(error)
                 finally:

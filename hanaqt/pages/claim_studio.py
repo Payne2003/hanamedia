@@ -98,7 +98,7 @@ class ClaimStudioPage(Page):
         self.quality = QComboBox()
         self.parallel = QSpinBox()
         self.parallel.setRange(1, MAX_PARALLEL)
-        self.parallel.setValue(1)
+        self.parallel.setValue(12)  # đúng số prompt mỗi đợt: gửi liên tục, tải từng cảnh khi xong
         self.parallel.setToolTip(f"Số cảnh gửi cùng lúc, từ 1 đến {MAX_PARALLEL}. Flow báo quá nhiều lượt thì tự giảm.")
         make.addWidget(row(field("Loại", self.kind), field("Chất lượng", self.quality),
                            field("Số luồng", self.parallel), None, stretch_end=False))

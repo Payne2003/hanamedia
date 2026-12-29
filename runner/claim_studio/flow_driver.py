@@ -9,6 +9,7 @@ Chế độ video chưa được nối: gửi cảnh video sẽ dừng với th�
 """
 from __future__ import annotations
 
+import base64
 import re
 import shutil
 import time
@@ -35,6 +36,7 @@ hits.sort((a, b) => a.getBoundingClientRect().width * a.getBoundingClientRect().
                     b.getBoundingClientRect().width * b.getBoundingClientRect().height);
 const target = hits[0].closest('button,[role="button"],[role="option"],[role="menuitem"],a') || hits[0];
 target.scrollIntoView({block: 'center'});
+['mouseover', 'mouseenter'].forEach(t => target.dispatchEvent(new MouseEvent(t, {bubbles: true})));
 target.click();
 return true;
 """
@@ -43,11 +45,20 @@ return true;
 JS_TILES = r"""
 const visible = e => { const r = e.getBoundingClientRect(); return r.width > 80 && r.height > 80; };
 const out = [];
+const stamp = e => { if (!e.dataset.claimId) e.dataset.claimId = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); out.push(e.dataset.claimId); };
 for (const e of document.querySelectorAll('img')) {
   const src = e.currentSrc || e.src || '';
   if (!visible(e) || !/googleusercontent|storage\.googleapis|blob:/.test(src)) continue;
-  if (!e.dataset.claimId) e.dataset.claimId = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  out.push(e.dataset.claimId);
+  stamp(e);
+}
+// Ô đang tạo: chưa có ảnh, chỉ có phần trăm (ví dụ "50%"). Tính là ô mới ngay khi Flow nhận lệnh.
+for (const e of document.querySelectorAll('div,article,li')) {
+  if (!visible(e) || e.dataset.claimId) continue;
+  const text = (e.innerText || '').replace(/\s+/g, ' ');
+  if (!/^\s*\d{1,3}\s?%/.test(text) && !/\b\d{1,3}\s?%/.test(text)) continue;
+  if (e.parentElement && e.parentElement.closest('[data-claim-id]')) continue;
+  if (e.querySelector('[data-claim-id]')) continue;
+  stamp(e);
 }
 return out;
 """
@@ -69,6 +80,82 @@ el.scrollIntoView({block: 'center'});
 const r = el.getBoundingClientRect();
 el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2}));
 return true;
+"""
+
+# Bấm nút gửi: nút ngoài cùng bên phải trong khung chứa ô prompt (Flow chỉ có mũi tên, không có chữ).
+JS_SEND = r"""
+const box = arguments[0];
+// Flow có nút gửi đúng nhãn "Bắt đầu tạo" (mũi tên →). Ưu tiên nút này, không đoán theo vị trí.
+const exact = [...document.querySelectorAll('button[aria-label="Bắt đầu tạo"]')]
+  .filter(b => !b.disabled && b.getBoundingClientRect().width > 0);
+if (exact.length) { exact[exact.length - 1].click(); return true; }
+let root = box;
+for (let i = 0; i < 6 && root; i++) {
+  root = root.parentElement;
+  if (!root) break;
+  const btns = [...root.querySelectorAll('button')].filter(b => {
+    const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !b.disabled; });
+  if (btns.length) {
+    btns.sort((x, y) => x.getBoundingClientRect().right - y.getBoundingClientRect().right);
+    btns[btns.length - 1].click();
+    return true;
+  }
+}
+return false;
+"""
+
+# Flow đời mới: rê chuột lên ô sẽ hiện thanh nút (yêu thích, tải, ⋮, Tạo ảnh động). Bấm nút ⋮ để mở menu.
+JS_MORE = r"""
+const el = document.querySelector('[data-claim-id="' + arguments[0] + '"]');
+if (!el) return false;
+el.scrollIntoView({block: 'center'});
+const card = el.closest('[role="listitem"],article') || el.parentElement || el;
+['mouseover', 'mouseenter', 'mousemove'].forEach(t => card.dispatchEvent(new MouseEvent(t, {bubbles: true})));
+// Thanh nút của ô (trong flow-image-tile) có nút ⋮ nhãn "Tuỳ chọn khác": bấm đúng nút này trước.
+let host = el;
+for (let i = 0; i < 8 && host; i++) {
+  const more = host.querySelector('button[aria-label="Tuỳ chọn khác"]');
+  if (more) { more.click(); return true; }
+  host = host.parentElement;
+}
+const cr = el.getBoundingClientRect();  // khung của đúng ảnh cảnh, không phải cả lưới
+const btns = [...document.querySelectorAll('button')].filter(b => {
+  const r = b.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && r.width < 80 && r.left >= cr.left - 4 && r.right <= cr.right + 4
+    && r.top >= cr.top - 4 && r.top <= cr.top + cr.height * 0.4 && !/Tạo ảnh động/.test(b.innerText || '');
+});
+if (!btns.length) return false;
+btns.sort((a, b) => a.getBoundingClientRect().right - b.getBoundingClientRect().right);
+btns[btns.length - 1].click();
+return true;
+"""
+
+# Địa chỉ ảnh thật của ô (ví dụ .../asb/...=s1600-rw), lấy từ thẻ <img> của ô.
+JS_SRC = r"""
+const el = document.querySelector('[data-claim-id="' + arguments[0] + '"]');
+if (!el) return '';
+const imgs = el.tagName === 'IMG' ? [el] : [...el.querySelectorAll('img')];
+const ok = imgs.filter(i => {
+  const r = i.getBoundingClientRect(); const src = i.currentSrc || i.src || '';
+  return r.width > 80 && r.height > 80 && /googleusercontent|storage\.googleapis|blob:|flow\.google/.test(src);
+});
+return ok.length ? (ok[0].currentSrc || ok[0].src) : '';
+"""
+
+# Tải địa chỉ ảnh bằng chính phiên trình duyệt (có cookie đăng nhập), trả về dữ liệu base64.
+JS_FETCH = r"""
+const url = arguments[0];
+const done = arguments[arguments.length - 1];
+fetch(url, {credentials: 'include'})
+  .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); })
+  .then(blob => new Promise((ok, bad) => {
+    const fr = new FileReader();
+    fr.onload = () => ok({type: blob.type, data: fr.result});
+    fr.onerror = bad;
+    fr.readAsDataURL(blob);
+  }))
+  .then(o => done({ok: true, type: o.type, data: o.data}))
+  .catch(e => done({ok: false, error: String(e)}));
 """
 
 JS_CLOSE_MENUS = r"""
@@ -190,7 +277,8 @@ class FlowClaimDriver:
         box = self.session.prompt_box()
         if box is None:
             raise Blocked("Không thấy ô nhập prompt trên Flow.")
-        box.send_keys(ENTER)  # Flow gửi bằng Enter; nút gửi chỉ là mũi tên không có chữ
+        if not self.driver.execute_script(JS_SEND, box):
+            box.send_keys(ENTER)  # dự phòng khi không tìm thấy nút gửi
         deadline = self.clock() + self.wait_seconds
         while self.clock() < deadline:
             self._check_page()
@@ -213,10 +301,38 @@ class FlowClaimDriver:
     def fetch(self, handle: str, scene: int, dest_dir: Path) -> Path:
         dest_dir = Path(dest_dir)
         dest_dir.mkdir(parents=True, exist_ok=True)
+        direct = self._fetch_direct(handle, scene, dest_dir)
+        if direct is not None:
+            return direct
+        return self._fetch_via_menu(handle, scene, dest_dir)
+
+    def _fetch_direct(self, handle: str, scene: int, dest_dir: Path) -> Path | None:
+        """Cách chính: lấy địa chỉ ảnh của ô rồi tải trực tiếp. Không đổi tên, không mở menu.
+        Trả về None nếu không lấy được (để chuyển sang cách menu)."""
+        url = self.driver.execute_script(JS_SRC, handle)
+        if not url:
+            return None
+        try:
+            result = self.driver.execute_async_script(JS_FETCH, url) or {}
+        except Exception as error:  # noqa: BLE001 - hết giờ hoặc lỗi trình duyệt: chuyển sang đường menu
+            self.session.dump(f"Tải trực tiếp cảnh {scene} hết giờ: {str(error)[:200]}")
+            return None
+        if not result.get("ok"):
+            self.session.dump(f"Tải trực tiếp cảnh {scene} lỗi: {result.get('error', '')[:200]}")
+            return None
+        header, _, payload = str(result["data"]).partition(",")
+        raw = base64.b64decode(payload)
+        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(result.get("type", ""), ".png")
+        target = dest_dir / f"{scene}{ext}"
+        target.write_bytes(raw)
+        return target
+
+    def _fetch_via_menu(self, handle: str, scene: int, dest_dir: Path) -> Path:
         self._rename(handle, scene)
         before = {p.name for p in self.downloads.glob("*")} if self.downloads.exists() else set()
-        self.driver.execute_script(JS_CONTEXT, handle)
-        self.sleep(0.5)
+        if not self._open_menu(handle):
+            self.session.dump(f"Không tìm thấy ô của cảnh {scene} để mở menu tải")
+            raise RuntimeError(f"Không tìm thấy ô ảnh cảnh {scene} sau khi đổi tên (Flow có thể đã vẽ lại ô).")
         self._click(r"^Tải xuống", "Tải xuống")
         self._click(rf"^{re.escape(self.quality)}", self.quality)
         downloaded = self._wait_file(scene, before)
@@ -224,9 +340,19 @@ class FlowClaimDriver:
         shutil.copy2(downloaded, target)
         return target
 
+    def _open_menu(self, handle: str) -> bool:
+        """Mở menu của ô: bấm nút ⋮ khi rê chuột (Flow mới), nếu không có thì chuột phải."""
+        if self.driver.execute_script(JS_MORE, handle):
+            self.sleep(0.5)
+            return True
+        if self.driver.execute_script(JS_CONTEXT, handle):
+            self.sleep(0.5)
+            return True
+        return False
+
     def _rename(self, handle: str, scene: int) -> None:
-        self.driver.execute_script(JS_CONTEXT, handle)
-        self.sleep(0.5)
+        if not self._open_menu(handle):
+            raise RuntimeError(f"Không mở được menu của ô cảnh {scene}.")
         self._click(r"^Đổi tên$", "Đổi tên")
         box = self.driver.switch_to.active_element
         box.send_keys(MOD_KEY, "a")
@@ -235,14 +361,21 @@ class FlowClaimDriver:
         self.sleep(0.8)
 
     def _wait_file(self, scene: int, before: set[str]) -> Path:
+        """Tìm tệp vừa tải. Ưu tiên tệp mang số cảnh; nếu Flow không đặt tên theo số thì nhận tệp mới duy nhất.
+        Tải chạy tuần tự nên tệp mới duy nhất chính là tệp của cảnh này."""
         deadline = self.clock() + self.wait_seconds
+        fallback_after = self.clock() + min(30.0, self.wait_seconds / 2)
         while self.clock() < deadline:
             if self.downloads.exists():
-                for path in self.downloads.glob("*"):
-                    if path.name in before or path.suffix == ".crdownload":
-                        continue
+                fresh = [p for p in self.downloads.glob("*")
+                         if p.name not in before and p.suffix != ".crdownload" and p.is_file()]
+                for path in fresh:
                     head = re.split(r"[_.\s]", path.name, maxsplit=1)[0]
                     if head == str(scene):
                         return path
+                if len(fresh) == 1 and self.clock() >= fallback_after and not any(
+                        p.suffix == ".crdownload" for p in self.downloads.glob("*")):
+                    return fresh[0]
             self.sleep(self.poll_seconds)
-        raise RuntimeError(f"Không thấy tệp tải về của cảnh {scene} trong {self.downloads}.")
+        names = [p.name for p in self.downloads.glob("*")] if self.downloads.exists() else []
+        raise RuntimeError(f"Không thấy tệp tải về của cảnh {scene}. Thư mục tải có: {names[-5:]}")

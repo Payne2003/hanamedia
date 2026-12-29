@@ -69,13 +69,16 @@ class ClaimRunner:
         self.quota_wait_seconds = quota_wait_seconds
         self.stop_event = threading.Event()
 
-    def run(self, kind: str, prompts: dict[int, str], *, aspect: str = "16:9", parallel: int = 1) -> RunReport:
+    def run(self, kind: str, prompts: dict[int, str], *, aspect: str = "16:9", parallel: int = 1,
+            retry_uncertain: bool = False) -> RunReport:
         if kind not in J.KINDS:
             raise ValueError("Loại phải là image hoặc video.")
         if not 1 <= int(parallel) <= MAX_PARALLEL:
             raise ValueError(f"Số luồng phải từ 1 đến {MAX_PARALLEL}.")
         report = RunReport()
         self.store.ensure(kind, prompts.keys())
+        if retry_uncertain:  # chỉ khi người dùng bấm Chạy: đồng ý gửi lại các cảnh chưa rõ
+            self.store.requeue_uncertain(kind)
         for scene in sorted(prompts):  # cảnh đã có tệp thì đánh dấu xong, không gửi lại
             self._already_saved(kind, scene, report)
         limit = int(parallel)
