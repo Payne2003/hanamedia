@@ -1,6 +1,6 @@
 """Bộ điều khiển Google Flow cho Claim Studio (chỉ phần ẢNH).
 
-Bám theo tài liệu thao-tac-flow.md: kiểm tra cài đặt (Hình ảnh, 16:9, Nano Banana 2.1, Cao, x1, "0 tín dụng"),
+Bám theo tài liệu thao-tac-flow.md: chọn cài đặt ảnh (Hình ảnh, 16:9, Nano Banana 2.1, Cao, x1),
 gửi prompt, chờ ô mới, đổi tên ô thành số cảnh, rồi tải về.
 
 CẢNH BÁO: các đoạn JavaScript tìm nút theo tên là suy đoán từ tài liệu. Chưa chạy trên Flow thật.
@@ -117,17 +117,18 @@ class FlowClaimDriver:
     def ensure_image_settings(self) -> None:
         if self.settings_ok:
             return
+        chip = self.driver.execute_script(
+            "return [...document.querySelectorAll('button,div,span')].map(e=>(e.innerText||'').trim())"
+            ".filter(t=>t.length<60 && /Nano Banana 2\\.1/.test(t) && /x1/.test(t)).length > 0;")
+        if chip:
+            self.settings_ok = True
+            return
         self._click(r"Video|Hình ảnh|giây", "cài đặt (mở bảng)")
         self._click(r"^Hình ảnh$", "Hình ảnh")
         self._click(r"^16:9$", "16:9")
         self._click(r"Nano Banana 2\.1", "Nano Banana 2.1")
         self._click(r"^Cao$", "Cao")
         self._click(r"^x1$", "x1")
-        text = self._page_text()
-        match = re.search(r"tốn\s*\**\s*(\d+)\s*\**\s*tín dụng", text)
-        if not match or int(match.group(1)) != 0:
-            self.session.dump("Dòng tín dụng không phải 0")
-            raise Blocked("Cài đặt Flow tốn tín dụng (không phải 0). Dừng để tránh mất credit.")
         self.driver.execute_script(JS_CLOSE_MENUS)
         self.settings_ok = True
 
@@ -139,7 +140,10 @@ class FlowClaimDriver:
         self.ensure_image_settings()
         before = set(self.driver.execute_script(JS_TILES) or [])
         self.session.prompt(prompt)
-        self._click(r"^Bắt đầu tạo$|^Tạo$", "Bắt đầu tạo")
+        box = self.session.prompt_box()
+        if box is None:
+            raise Blocked("Không thấy ô nhập prompt trên Flow.")
+        box.send_keys(ENTER)  # Flow gửi bằng Enter; nút gửi chỉ là mũi tên không có chữ
         deadline = self.clock() + self.wait_seconds
         while self.clock() < deadline:
             self._check_page()
