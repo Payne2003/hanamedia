@@ -43,11 +43,20 @@ return true;
 JS_TILES = r"""
 const visible = e => { const r = e.getBoundingClientRect(); return r.width > 80 && r.height > 80; };
 const out = [];
+const stamp = e => { if (!e.dataset.claimId) e.dataset.claimId = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); out.push(e.dataset.claimId); };
 for (const e of document.querySelectorAll('img')) {
   const src = e.currentSrc || e.src || '';
   if (!visible(e) || !/googleusercontent|storage\.googleapis|blob:/.test(src)) continue;
-  if (!e.dataset.claimId) e.dataset.claimId = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  out.push(e.dataset.claimId);
+  stamp(e);
+}
+// Ô đang tạo: chưa có ảnh, chỉ có phần trăm (ví dụ "50%"). Tính là ô mới ngay khi Flow nhận lệnh.
+for (const e of document.querySelectorAll('div,article,li')) {
+  if (!visible(e) || e.dataset.claimId) continue;
+  const text = (e.innerText || '').replace(/\s+/g, ' ');
+  if (!/^\s*\d{1,3}\s?%/.test(text) && !/\b\d{1,3}\s?%/.test(text)) continue;
+  if (e.parentElement && e.parentElement.closest('[data-claim-id]')) continue;
+  if (e.querySelector('[data-claim-id]')) continue;
+  stamp(e);
 }
 return out;
 """
