@@ -243,7 +243,9 @@ class FlowClaimDriver:
         dest_dir.mkdir(parents=True, exist_ok=True)
         self._rename(handle, scene)
         before = {p.name for p in self.downloads.glob("*")} if self.downloads.exists() else set()
-        self.driver.execute_script(JS_CONTEXT, handle)
+        if not self.driver.execute_script(JS_CONTEXT, handle):
+            self.session.dump(f"Không tìm thấy ô của cảnh {scene} để mở menu tải")
+            raise RuntimeError(f"Không tìm thấy ô ảnh cảnh {scene} sau khi đổi tên (Flow có thể đã vẽ lại ô).")
         self.sleep(0.5)
         self._click(r"^Tải xuống", "Tải xuống")
         self._click(rf"^{re.escape(self.quality)}", self.quality)
@@ -263,14 +265,21 @@ class FlowClaimDriver:
         self.sleep(0.8)
 
     def _wait_file(self, scene: int, before: set[str]) -> Path:
+        """Tìm tệp vừa tải. Ưu tiên tệp mang số cảnh; nếu Flow không đặt tên theo số thì nhận tệp mới duy nhất.
+        Tải chạy tuần tự nên tệp mới duy nhất chính là tệp của cảnh này."""
         deadline = self.clock() + self.wait_seconds
+        fallback_after = self.clock() + min(30.0, self.wait_seconds / 2)
         while self.clock() < deadline:
             if self.downloads.exists():
-                for path in self.downloads.glob("*"):
-                    if path.name in before or path.suffix == ".crdownload":
-                        continue
+                fresh = [p for p in self.downloads.glob("*")
+                         if p.name not in before and p.suffix != ".crdownload" and p.is_file()]
+                for path in fresh:
                     head = re.split(r"[_.\s]", path.name, maxsplit=1)[0]
                     if head == str(scene):
                         return path
+                if len(fresh) == 1 and self.clock() >= fallback_after and not any(
+                        p.suffix == ".crdownload" for p in self.downloads.glob("*")):
+                    return fresh[0]
             self.sleep(self.poll_seconds)
-        raise RuntimeError(f"Không thấy tệp tải về của cảnh {scene} trong {self.downloads}.")
+        names = [p.name for p in self.downloads.glob("*")] if self.downloads.exists() else []
+        raise RuntimeError(f"Không thấy tệp tải về của cảnh {scene}. Thư mục tải có: {names[-5:]}")
