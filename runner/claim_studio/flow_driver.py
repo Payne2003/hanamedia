@@ -98,6 +98,25 @@ for (let i = 0; i < 6 && root; i++) {
 return false;
 """
 
+# Flow đời mới: rê chuột lên ô sẽ hiện thanh nút (yêu thích, tải, ⋮, Tạo ảnh động). Bấm nút ⋮ để mở menu.
+JS_MORE = r"""
+const el = document.querySelector('[data-claim-id="' + arguments[0] + '"]');
+if (!el) return false;
+el.scrollIntoView({block: 'center'});
+const card = el.closest('[role="listitem"],article') || el.parentElement || el;
+['mouseover', 'mouseenter', 'mousemove'].forEach(t => card.dispatchEvent(new MouseEvent(t, {bubbles: true})));
+const cr = card.getBoundingClientRect();
+const btns = [...document.querySelectorAll('button')].filter(b => {
+  const r = b.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && r.width < 80 && r.left >= cr.left - 4 && r.right <= cr.right + 4
+    && r.top >= cr.top - 4 && r.top <= cr.top + cr.height * 0.4 && !/Tạo ảnh động/.test(b.innerText || '');
+});
+if (!btns.length) return false;
+btns.sort((a, b) => a.getBoundingClientRect().right - b.getBoundingClientRect().right);
+btns[btns.length - 1].click();
+return true;
+"""
+
 JS_CLOSE_MENUS = r"""
 document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
 return true;
@@ -243,10 +262,9 @@ class FlowClaimDriver:
         dest_dir.mkdir(parents=True, exist_ok=True)
         self._rename(handle, scene)
         before = {p.name for p in self.downloads.glob("*")} if self.downloads.exists() else set()
-        if not self.driver.execute_script(JS_CONTEXT, handle):
+        if not self._open_menu(handle):
             self.session.dump(f"Không tìm thấy ô của cảnh {scene} để mở menu tải")
             raise RuntimeError(f"Không tìm thấy ô ảnh cảnh {scene} sau khi đổi tên (Flow có thể đã vẽ lại ô).")
-        self.sleep(0.5)
         self._click(r"^Tải xuống", "Tải xuống")
         self._click(rf"^{re.escape(self.quality)}", self.quality)
         downloaded = self._wait_file(scene, before)
@@ -254,9 +272,19 @@ class FlowClaimDriver:
         shutil.copy2(downloaded, target)
         return target
 
+    def _open_menu(self, handle: str) -> bool:
+        """Mở menu của ô: bấm nút ⋮ khi rê chuột (Flow mới), nếu không có thì chuột phải."""
+        if self.driver.execute_script(JS_MORE, handle):
+            self.sleep(0.5)
+            return True
+        if self.driver.execute_script(JS_CONTEXT, handle):
+            self.sleep(0.5)
+            return True
+        return False
+
     def _rename(self, handle: str, scene: int) -> None:
-        self.driver.execute_script(JS_CONTEXT, handle)
-        self.sleep(0.5)
+        if not self._open_menu(handle):
+            raise RuntimeError(f"Không mở được menu của ô cảnh {scene}.")
         self._click(r"^Đổi tên$", "Đổi tên")
         box = self.driver.switch_to.active_element
         box.send_keys(MOD_KEY, "a")

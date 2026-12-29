@@ -54,6 +54,8 @@ class FakeDriver:
             return list(self.tiles)
         if js is F.JS_TILE_STATE:
             return self.states.get(args[0], {"found": False, "busy": False, "error": ""})
+        if js is F.JS_MORE:
+            return args[0] in self.tiles
         if js is F.JS_CONTEXT:
             return args[0] in self.tiles
         if js is F.JS_CLOSE_MENUS:
