@@ -85,6 +85,10 @@ return true;
 # Bấm nút gửi: nút ngoài cùng bên phải trong khung chứa ô prompt (Flow chỉ có mũi tên, không có chữ).
 JS_SEND = r"""
 const box = arguments[0];
+// Flow có nút gửi đúng nhãn "Bắt đầu tạo" (mũi tên →). Ưu tiên nút này, không đoán theo vị trí.
+const exact = [...document.querySelectorAll('button[aria-label="Bắt đầu tạo"]')]
+  .filter(b => !b.disabled && b.getBoundingClientRect().width > 0);
+if (exact.length) { exact[exact.length - 1].click(); return true; }
 let root = box;
 for (let i = 0; i < 6 && root; i++) {
   root = root.parentElement;
@@ -107,6 +111,13 @@ if (!el) return false;
 el.scrollIntoView({block: 'center'});
 const card = el.closest('[role="listitem"],article') || el.parentElement || el;
 ['mouseover', 'mouseenter', 'mousemove'].forEach(t => card.dispatchEvent(new MouseEvent(t, {bubbles: true})));
+// Thanh nút của ô (trong flow-image-tile) có nút ⋮ nhãn "Tuỳ chọn khác": bấm đúng nút này trước.
+let host = el;
+for (let i = 0; i < 8 && host; i++) {
+  const more = host.querySelector('button[aria-label="Tuỳ chọn khác"]');
+  if (more) { more.click(); return true; }
+  host = host.parentElement;
+}
 const cr = el.getBoundingClientRect();  // khung của đúng ảnh cảnh, không phải cả lưới
 const btns = [...document.querySelectorAll('button')].filter(b => {
   const r = b.getBoundingClientRect();
