@@ -58,6 +58,10 @@ class FakeDriver:
             return args[0] in self.tiles
         if js is F.JS_CLOSE_MENUS:
             return True
+        if js is F.JS_SEND:
+            if self.on_submit:
+                self.on_submit(self)
+            return True
         if "Nano Banana" in js and "x1" in js:
             return bool(getattr(self, "chip_ready", False))
         if "innerText" in js:

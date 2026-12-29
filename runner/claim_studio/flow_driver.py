@@ -71,6 +71,24 @@ el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true,
 return true;
 """
 
+# Bấm nút gửi: nút ngoài cùng bên phải trong khung chứa ô prompt (Flow chỉ có mũi tên, không có chữ).
+JS_SEND = r"""
+const box = arguments[0];
+let root = box;
+for (let i = 0; i < 6 && root; i++) {
+  root = root.parentElement;
+  if (!root) break;
+  const btns = [...root.querySelectorAll('button')].filter(b => {
+    const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !b.disabled; });
+  if (btns.length) {
+    btns.sort((x, y) => x.getBoundingClientRect().right - y.getBoundingClientRect().right);
+    btns[btns.length - 1].click();
+    return true;
+  }
+}
+return false;
+"""
+
 JS_CLOSE_MENUS = r"""
 document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
 return true;
@@ -190,7 +208,8 @@ class FlowClaimDriver:
         box = self.session.prompt_box()
         if box is None:
             raise Blocked("Không thấy ô nhập prompt trên Flow.")
-        box.send_keys(ENTER)  # Flow gửi bằng Enter; nút gửi chỉ là mũi tên không có chữ
+        if not self.driver.execute_script(JS_SEND, box):
+            box.send_keys(ENTER)  # dự phòng khi không tìm thấy nút gửi
         deadline = self.clock() + self.wait_seconds
         while self.clock() < deadline:
             self._check_page()
