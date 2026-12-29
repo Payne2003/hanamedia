@@ -113,11 +113,10 @@ class FlowClaimDriverTests(unittest.TestCase):
         self.driver.ensure_image_settings()
         self.assertEqual(self.fake.clicks[-5:], ["Hình ảnh", "16:9", "Nano Banana 2.1", "Cao", "x1"])
 
-    def test_non_zero_credit_stops_before_any_submit(self):
+    def test_settings_do_not_check_credit_anymore(self):
         self.fake.text = "Quá trình tạo sẽ tốn 5 tín dụng"
-        with self.assertRaises(Blocked):
-            self.driver.ensure_image_settings()
-        self.assertNotIn("Bắt đầu tạo", self.fake.clicks)
+        self.driver.ensure_image_settings()
+        self.assertEqual(self.fake.clicks[-5:], ["Hình ảnh", "16:9", "Nano Banana 2.1", "Cao", "x1"])
 
     def test_submit_returns_handle_of_new_tile_only(self):
         self.fake.tiles = ["old"]
