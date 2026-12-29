@@ -58,6 +58,8 @@ class FakeDriver:
             return args[0] in self.tiles
         if js is F.JS_CLOSE_MENUS:
             return True
+        if "Nano Banana" in js and "x1" in js:
+            return bool(getattr(self, "chip_ready", False))
         if "innerText" in js:
             return self.text
         raise AssertionError("JS không biết")
@@ -76,6 +78,16 @@ class FakeSession:
 
     def prompt(self, text):
         self.prompts.append(text)
+
+    def prompt_box(self):
+        driver = self.driver
+
+        class Box:
+            def send_keys(self, *keys):
+                if F.ENTER in keys and driver.on_submit:
+                    driver.on_submit(driver)
+
+        return Box()
 
     def dump(self, reason):
         self.dumps.append(reason)
@@ -129,7 +141,7 @@ class FlowClaimDriverTests(unittest.TestCase):
         self.fake.tiles = []
         with self.assertRaises(SubmitUncertain):
             self.driver.submit(image_job(), "p", "16:9")
-        self.assertEqual(self.fake.clicks.count("Bắt đầu tạo"), 1)
+        self.assertEqual(self.session.prompts, ["p"])  # gửi đúng một lần, không gửi lại
 
     def test_captcha_blocks(self):
         self.fake.text = "Vui lòng xác minh bạn không phải robot captcha"
