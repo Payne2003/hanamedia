@@ -35,6 +35,7 @@ hits.sort((a, b) => a.getBoundingClientRect().width * a.getBoundingClientRect().
                     b.getBoundingClientRect().width * b.getBoundingClientRect().height);
 const target = hits[0].closest('button,[role="button"],[role="option"],[role="menuitem"],a') || hits[0];
 target.scrollIntoView({block: 'center'});
+['mouseover', 'mouseenter'].forEach(t => target.dispatchEvent(new MouseEvent(t, {bubbles: true})));
 target.click();
 return true;
 """
@@ -105,7 +106,7 @@ if (!el) return false;
 el.scrollIntoView({block: 'center'});
 const card = el.closest('[role="listitem"],article') || el.parentElement || el;
 ['mouseover', 'mouseenter', 'mousemove'].forEach(t => card.dispatchEvent(new MouseEvent(t, {bubbles: true})));
-const cr = card.getBoundingClientRect();
+const cr = el.getBoundingClientRect();  // khung của đúng ảnh cảnh, không phải cả lưới
 const btns = [...document.querySelectorAll('button')].filter(b => {
   const r = b.getBoundingClientRect();
   return r.width > 0 && r.height > 0 && r.width < 80 && r.left >= cr.left - 4 && r.right <= cr.right + 4
