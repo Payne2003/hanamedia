@@ -976,8 +976,15 @@ def generate_image_batch(
             except Exception:
                 pass
 
+    def _focus_wave():
+        """True nếu đang ở đúng tab đoạn chat phụ của đợt (hoặc trình duyệt không hỗ trợ chọn tab)."""
+        if not hasattr(browser, "focus_chat_window"):
+            return True
+        with browser.exclusive():
+            return bool(browser.focus_chat_window(wave_handle))
+
     def _send_reminder(missing_indices):
-        """Nhắc TẤT CẢ đệ gửi ảnh còn thiếu về đúng đoạn chat này (không tạo ảnh mới, chỉ gửi ảnh đã làm xong)."""
+        """Nhắc TẤT CẢ đệ gửi ảnh còn thiếu về đúng đoạn chat phụ của đợt (không tạo ảnh mới, chỉ gửi ảnh đã làm xong)."""
         nonlocal until
         nums = ", ".join(str(i) for i in missing_indices)
         req = (
@@ -985,11 +992,14 @@ def generate_image_batch(
             "Đệ nào đã làm xong thì gửi ảnh của mình về đây ngay, ghi rõ Ảnh số mấy. "
             "Không tạo ảnh mới, chỉ gửi ảnh đã làm xong."
         )
-        box_r = browser.composer()
-        if not box_r:
-            return False
         try:
+            # Giữ khóa suốt từ lúc chọn tab đến lúc gửi, để không bị tab khác chen vào.
             with browser.exclusive():
+                if not _focus_wave():
+                    return False
+                box_r = browser.composer()
+                if not box_r:
+                    return False
                 browser.type_and_send(box_r, req, req, prompt_marker(req), [], None, True)
         except Exception:
             return False
@@ -1005,6 +1015,9 @@ def generate_image_batch(
         if not got:
             return
         f_idx, f_prompt = got
+        if not _focus_wave():
+            _report_follow(f_idx, "unsent", "Không về được đoạn chat phụ của đợt để giao việc tiếp.")
+            return
         worker = str(entry.get("worker") or "") if isinstance(entry, dict) else ""
         if not worker and isinstance(entry, dict):
             worker = muse_network.extract_worker_name(f"{entry.get('label', '')}\n{entry.get('context', '')}")
@@ -1046,6 +1059,8 @@ def generate_image_batch(
         "duplicate_indices": [],
     }
     now_init = time.monotonic()
+    # Tab đoạn chat phụ của đợt này: mọi đọc kết quả và gửi nhắc/giao việc đều phải diễn ra ở tab này.
+    wave_handle = browser.chat_window() if hasattr(browser, "chat_window") else None
     last_remind = now_init
     reminders = 0
     last_tail = None
@@ -1059,6 +1074,9 @@ def generate_image_batch(
         if stop_event is not None and stop_event.is_set():
             break
 
+        if hasattr(browser, "focus_chat_window"):
+            with browser.exclusive():
+                browser.focus_chat_window(wave_handle, need_thread=False)
         cur_url = _safe_current_url(browser)
         if cur_url:
             chat_url = cur_url
