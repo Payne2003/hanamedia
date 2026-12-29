@@ -963,62 +963,6 @@ class StrictWaveWaitAndUserConfirmTests(unittest.TestCase):
             finally:
                 runner.shutdown()
 
-    def test_image_worker_loop_never_starts_wave_2_when_wave_1_incomplete(self) -> None:
-        import time
-        from runner.batch_image_engine import BatchImageEngine
-        from runner.batch_image_store import BatchImageStore
-
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            root = Path(tmp)
-            save_dir = root / "save"
-            save_dir.mkdir(parents=True, exist_ok=True)
-            store = Store(root / "studio.sqlite3")
-            store.add_account("imggate@tuan89.site", "", 100)
-            bstore = BatchImageStore(store)
-            bstore.save_settings({"save_dir": str(save_dir), "agent_count": 2, "aspect": "16:9", "provider": "muse"})
-            bstore.enqueue(["Ảnh A", "Ảnh B", "Ảnh C", "Ảnh D"])
-
-            waves_called = []
-
-            def fake_batch(browser, items, *args, **kwargs):
-                waves_called.append(list(items))
-                return {
-                    "send_uncertain": False,
-                    "chat_url": "https://muse.ai/thread/partial",
-                    "matched": {1: {"src": _make_png_data_url(), "worker": "Đệ 1"}},
-                    "unmatched": [{"src": "https://cdn.muse.test/x.png", "label": "Ảnh", "reason": "Không rõ số (cần kiểm tra)"}],
-                    "missing": [2],
-                    "duplicate_indices": [],
-                    "main_quota": False,
-                    "quota_error": "",
-                    "subagent_notes": [],
-                }
-
-            class _DummyBrowser:
-                downloads = root / "dl"
-
-                def open_side_chat(self):
-                    return True
-
-            eng = BatchImageEngine(
-                store, video_engine=None, data_dir=root, images=bstore, browser_factory=lambda _a: _DummyBrowser()
-            )
-            try:
-                with mock.patch.object(muse_image, "generate_image_batch", side_effect=fake_batch):
-                    eng.start(agent_count=2)
-                    deadline = time.monotonic() + 10.0
-                    while eng.snapshot()["running"] and time.monotonic() < deadline:
-                        time.sleep(0.02)
-                self.assertEqual(len(waves_called), 1, "Không được mở đợt ảnh 2 khi đợt 1 chưa tải đủ 2/2 ảnh!")
-                jobs = bstore.list_jobs()
-                self.assertEqual(jobs[0]["status"], "done")
-                self.assertEqual(jobs[1]["status"], "needs_review")
-                self.assertEqual(jobs[2]["status"], "waiting")
-                self.assertEqual(jobs[3]["status"], "waiting")
-            finally:
-                eng.shutdown()
-
-
 class NoFalseLimitAndQuotaUnlockTests(unittest.TestCase):
     """Kiểm thử tắt kiểm tra hạn mức tự động, không khóa nhầm LIMIT trên câu nhắc luật Muse Network và tự mở khóa."""
 
@@ -1166,70 +1110,6 @@ class NoFalseLimitAndQuotaUnlockTests(unittest.TestCase):
                 self.assertEqual(len(outcome["done"]), 1, outcome)
             finally:
                 runner2.shutdown()
-
-    def test_batch_image_allows_limited_account_and_ignores_quota_notice(self) -> None:
-        import time
-        from runner.batch_image_engine import BatchImageEngine
-        from runner.batch_image_store import BatchImageStore
-        from runner.muse import MuseFailure
-
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            root = Path(tmp)
-            store = Store(root / "studio.sqlite3")
-            store.add_accounts("lim@tuan89.site\nready@tuan89.site", 100)
-            by_email = {a["email"]: a["id"] for a in store.snapshot()["accounts"]}
-            store.mark_limited(by_email["lim@tuan89.site"], time.time() + 86400, "Khóa nhầm LIMIT")
-            store.set_account(by_email["ready@tuan89.site"], "ready", "")
-
-            eng = BatchImageEngine(store, video_engine=None, data_dir=root, images=BatchImageStore(store))
-            try:
-                picked = eng._pick_account("")
-                self.assertIsNotNone(picked)
-                self.assertEqual(picked["email"], "ready@tuan89.site")
-
-                store.configure_account(by_email["ready@tuan89.site"], False, 100)
-                picked_lim = eng._pick_account("")
-                self.assertIsNotNone(picked_lim)
-                self.assertEqual(picked_lim["email"], "lim@tuan89.site")
-            finally:
-                eng.shutdown()
-
-            # `generate_image_batch` bỏ qua `browser.quota_notice()` & câu nhắc luật `image_2.png`
-            data_url = _make_png_data_url()
-            responses = [
-                {"found": False, "images": [], "videos": 0, "tail": ""},
-                {
-                    "found": True,
-                    "images": [],
-                    "videos": 0,
-                    "tail": "Đệ nào hết lượt/không làm được mình sẽ chuyển ảnh đó cho đệ khác. Đệ 1 chưa báo hết lượt.",
-                },
-                {
-                    "found": True,
-                    "images": [
-                        {
-                            "src": data_url,
-                            "alt": "Ảnh số 1",
-                            "context": "Đệ 1 | Ảnh số 1 xong rồi",
-                            "done": True,
-                        }
-                    ],
-                    "videos": 0,
-                    "tail": "Đệ nào hết lượt/không làm được mình sẽ chuyển ảnh đó cho đệ khác.\nẢnh số 1 xong rồi.",
-                },
-            ]
-            browser = _FakeAsyncSideChatBrowser(root / "dl", responses)
-            browser.quota_notice = lambda: MuseFailure("Banner quota giả", "limited", kind="quota")
-            with mock.patch.object(muse_image.time, "sleep", return_value=None):
-                res = muse_image.generate_image_batch(
-                    browser,
-                    [(1, "Mèo cam ngồi cạnh cửa sổ")],
-                    agent_count=1,
-                    aspect="16:9",
-                    timeout=30,
-                )
-            self.assertFalse(res["main_quota"])
-            self.assertIn(1, res["matched"])
 
     def test_http_clear_limits_endpoint_unlocks_accounts(self) -> None:
         import http.client

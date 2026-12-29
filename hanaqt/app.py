@@ -576,29 +576,6 @@ class MainWindow(QMainWindow):
         if badge:
             badge.setText(str(running))
             badge.setVisible(running > 0 and not self._sidebar_collapsed)
-        bi_badge = self.nav_buttons.get("batch_images") and self.nav_buttons["batch_images"].badge
-        if bi_badge:
-            bi = state.get("batch_images") or {}
-            bi_running = bool(bi.get("running")) if isinstance(bi, dict) else False
-            bi_active = 0
-            if isinstance(bi, dict):
-                counts = bi.get("counts") if isinstance(bi.get("counts"), dict) else (
-                    bi.get("totals") if isinstance(bi.get("totals"), dict) else {}
-                )
-                for key in ("active", "active_count", "running_count", "in_progress"):
-                    val = bi.get(key)
-                    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
-                        bi_active = val
-                        break
-                if bi_active == 0 and counts:
-                    bi_active = sum(
-                        int(counts.get(k) or 0)
-                        for k in ("running", "submitting", "polling", "downloading", "active")
-                        if isinstance(counts.get(k), int) and not isinstance(counts.get(k), bool)
-                    )
-            bi_show = (bi_running or bi_active > 0) and not self._sidebar_collapsed
-            bi_badge.setText(str(bi_active) if bi_active > 0 else "●")
-            bi_badge.setVisible(bi_show)
         self.apply_theme(state.get("theme") or "dark")
         self._render_license(state.get("license") or {})
         self._render_update(state)
