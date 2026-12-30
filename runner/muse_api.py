@@ -269,13 +269,14 @@ def generate_image(key, prompt, images=(), aspect="16:9", opener=None, safety_id
 
 
 # ---------- chọn nhà cung cấp: KVAPI (mua theo lượt) hoặc Meta Model API chính thức ----------
-PROVIDERS = ("kvapi", "grok", "sangtao", "meta")
-PROVIDER_NAMES = {"kvapi": "KVAPI", "grok": "Grok API (xAI)", "sangtao": "SangTaoAI (Grok)", "meta": "Meta Model API"}
+PROVIDERS = ("kvapi", "grok", "sangtao", "wibi", "meta")
+PROVIDER_NAMES = {"kvapi": "KVAPI", "grok": "Grok API (xAI)", "sangtao": "SangTaoAI (Grok)", "wibi": "WIBI", "meta": "Meta Model API"}
 GROK_RECORD = "_grok_api"
 GROK_ENV_KEYS = ("XAI_API_KEY",)
 SANGTAO_RECORD = "_sangtao_api"
 SANGTAO_ENV_KEYS = ("SANGTAOAI_API_KEY",)
-OWN_KEYS = {"grok": (GROK_RECORD, GROK_ENV_KEYS), "sangtao": (SANGTAO_RECORD, SANGTAO_ENV_KEYS)}
+OWN_KEYS = {"grok": (GROK_RECORD, GROK_ENV_KEYS), "sangtao": (SANGTAO_RECORD, SANGTAO_ENV_KEYS),
+            "wibi": ("_wibi_api", ("WIBI_API_KEY",))}
 
 
 def provider_for(value):
@@ -294,6 +295,7 @@ def record_for(provider):
 
 # ---- ô chọn nguồn API trong Studio: mỗi lựa chọn = (nhà cung cấp, model) ----
 CHOICES = (
+    ("wibi", "Muse Video · WIBI (720p, 4–30 giây)"),
     ("kvapi-muse-2", "Muse 2 · KVAPI (video 4–30 giây)"),
     ("kvapi-muse-1", "Muse 1 · KVAPI (video 10 giây, rẻ)"),
     ("sangtao-muse", "Muse Video 2 · SangTaoAI (138 Credit/video)"),
@@ -373,6 +375,9 @@ class Client:
 def client(provider="kvapi", model="muse-2", base="", resolution="720p", use_pass=False, image_model="", video_model=""):
     import sys
     provider = provider_for(provider)
+    if provider == "wibi":
+        from . import wibi_api
+        return Client(wibi_api, wibi_api.NAME)
     if provider == "meta":
         return Client(sys.modules[__name__], PROVIDER_NAMES["meta"])
     if provider == "sangtao":

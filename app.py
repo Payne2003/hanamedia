@@ -1521,7 +1521,7 @@ class Handler(BaseHTTPRequestHandler):
         provider = body.get("provider")
         if provider is not None:
             if provider not in muse_api.PROVIDERS:
-                raise ValueError("Chọn nhà cung cấp KVAPI, Grok API, SangTaoAI hoặc Meta Model API.")
+                raise ValueError("Chọn nhà cung cấp KVAPI, Grok API, SangTaoAI, WIBI hoặc Meta Model API.")
             if provider != muse_api.provider_for(store.setting("muse_api_provider", "kvapi")):
                 store.save_setting("muse_api_checked", {})
             store.save_setting("muse_api_provider", provider)
