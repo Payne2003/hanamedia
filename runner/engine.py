@@ -932,6 +932,11 @@ class Engine:
 
     API_FETCH_HINT = " Bấm «Lấy video đã tạo» để tải lại, không mất thêm lượt."
 
+    @staticmethod
+    def quota_wait(error):
+        """Hết tiền / hết lượt (402): nghỉ 10 phút, nạp thêm rồi lưu khóa là chạy ngay. Quá tốc độ (429): nghỉ 90 giây."""
+        return 600 if getattr(error, "status", 0) == 402 else 90
+
     def work_api(self, job, folder=None, video_id=""):
         from . import muse_api
         from .muse import compose_request
@@ -971,7 +976,7 @@ class Engine:
             if self.closing and not error.unsent:
                 return  # tắt app khi đang chờ: lần mở sau tự chạy tiếp (api_resumable)
             if error.unsent and error.kind in ("quota", "server", "network"):
-                self.api_pause = time.monotonic() + (90 if error.kind == "quota" else 30)
+                self.api_pause = time.monotonic() + (self.quota_wait(error) if error.kind == "quota" else 30)
                 self.api_note = str(error)[:300]
                 store.api_requeue(job["id"], str(error)[:160])
                 return
@@ -1210,7 +1215,8 @@ class Engine:
             self.qc_wake.set()
         except muse_api.MuseAPIError as error:
             if error.kind in ("quota", "auth"):
-                self.api_pause = time.monotonic() + (90 if error.kind == "quota" else 300)
+                self.api_pause = time.monotonic() + (self.quota_wait(error) if error.kind == "quota" else 300)
+                self.api_note = str(error)[:300]
             if error.unsent:  # Meta báo rõ chưa nhận việc: không tính là đã gửi
                 refs.unsubmit(task["id"])
             refs.fail(task["id"], str(error)[:500], unsent=error.unsent and error.kind in ("quota", "server", "network"),

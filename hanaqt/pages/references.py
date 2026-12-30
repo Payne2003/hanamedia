@@ -214,7 +214,7 @@ class ReferencesPage(Page):
         self.tabs = Segmented(TABS, "studio")
         self.tabs.changed.connect(self.show_tab)
         lay.addWidget(row(self.tabs))
-        self.empty = note("Chưa có dự án. Gửi Image Prompt từ trang Viết kịch bản, dự án sẽ hiện ở đây.",
+        self.empty = note("Chưa có dự án: vẫn tạo ảnh lẻ được ở dưới. Gửi Image Prompt từ trang Viết kịch bản để có dự án.",
                           "accent", "film")
         lay.addWidget(self.empty)
         self.stack = QStackedWidget()
@@ -513,8 +513,12 @@ class ReferencesPage(Page):
             self.project_box.blockSignals(False)
         has = bool(ids)
         self.empty.setVisible(not has)
-        self.stack.setVisible(has)
+        # Studio tạo ảnh không cần dự án: chưa có dự án thì vẫn dùng được, chỉ ẩn các tab của dự án.
+        self.stack.setVisible(True)
         self.tabs.setVisible(has)
+        if not has:
+            self.tabs.set_current("studio")
+            self.show_tab("studio")
         self.delete_proj_btn.setVisible(has)
         self.clear_proj_btn.setVisible(has)
         if not ids:

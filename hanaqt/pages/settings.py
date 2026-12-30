@@ -281,12 +281,13 @@ class SettingsPage(Page):
         # ---- Muse API (KVAPI hoặc Meta Model API) ----
         self.muse_api = {}
         self.mapi_pill = Pill("", "muted")
-        box, bl = section("Video & ảnh bằng API (KVAPI / Grok / SangTaoAI / Meta)", self.mapi_pill)
+        box, bl = section("Video & ảnh bằng API (KVAPI / Grok / SangTaoAI / WIBI / Meta)", self.mapi_pill)
         bl.addWidget(label("Tạo video và ảnh Muse bằng khóa API: không mở Chrome, không cần tài khoản Muse, chạy song song được. "
                            "KVAPI: mua lượt (muse-1: video 10 giây = 1 lượt, ảnh 0,5 lượt; muse-2: video 4–30 giây, "
                            "0,2 lượt mỗi giây, ảnh 1 lượt; việc lỗi được hoàn lượt). Grok API (xAI, khóa lấy ở console.x.ai): "
                            "video 1–15 giây, grok-imagine-video-1.5 $0,08/giây, bản lite $0,02/giây, ảnh $0,04. "
                            "SangTaoAI (sangtaoai.pro): Grok Video 1.5 trả bằng Credit, hoặc 0 Credit nếu có gói Grok vô hạn (720p). "
+                           "WIBI (wibi.pro): Muse Video 720p 4–30 giây và Muse Image, trả bằng Credit WIBI. "
                            "Meta Model API: trả tiền theo Meta.",
                            "muted"))
         self.mapi_provider = Segmented([("kvapi", "KVAPI"), ("grok", "Grok API (xAI)"), ("sangtao", "SangTaoAI (Grok)"),
@@ -496,7 +497,8 @@ class SettingsPage(Page):
             else:
                 lines.append("Chưa kiểm tra khóa — bấm «Kiểm tra khóa»")
         else:
-            lines.append("Chưa có khóa: tool vẫn chạy bằng tài khoản Muse như cũ.")
+            lines.append("Chưa có khóa: hàng đợi đang chờ khóa, không tự dùng tài khoản Muse." if method == "api" else
+                         "Chưa có khóa: tool vẫn chạy bằng tài khoản Muse như cũ.")
         if method == "api":
             lines.append(f"KVAPI · model {d.get('model')}" if kv else
                          f"Grok · {d.get('grok_model')} · {d.get('grok_resolution')}" if provider == "grok" else
@@ -557,6 +559,7 @@ class SettingsPage(Page):
                 "$0,02 mỗi giây; ảnh $0,04; prompt bị chặn kiểm duyệt vẫn bị tính tiền)" if provider == "grok" else
                 "TRỪ CREDIT ở sangtaoai.pro (Grok Video 1.5 khoảng 257–360 Credit / video tùy độ phân giải; 0 Credit cho 720p nếu "
                 "bật gói Grok vô hạn; đơn lỗi được hoàn tiền)" if provider == "sangtao" else
+                "TRỪ CREDIT WIBI (xem giá và số dư ở console.wibi.pro)" if provider == "wibi" else
                 "TRỪ TIỀN thật vào tài khoản Meta Model API (khoảng $0,08 mỗi giây video, ví dụ video 10 giây ≈ $0,80)")
         if method == "api" and not confirm(self, f"Chạy bằng API: mỗi video và ảnh tham chiếu bị {cost}. "
                                                  "Tài khoản Muse / Chrome sẽ không dùng cho tới khi chuyển lại. Tiếp tục?",

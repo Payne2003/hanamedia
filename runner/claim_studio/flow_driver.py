@@ -298,14 +298,14 @@ class FlowClaimDriver:
         self.sleep(0.5)
 
     # ---- cài đặt ảnh (một lần cho mỗi phiên) ----
-    def _settings_match(self) -> bool:
+    def _settings_match(self, aspect: str = "16:9") -> bool:
         chip = self.driver.execute_script(JS_SETTINGS) or ""
-        return bool(re.search(r"Nano Banana 2\.1", chip) and re.search(r"16[_:]9", chip) and re.search(r"\bx1\b", chip))
+        return bool(re.search(r"Nano Banana 2\.1", chip) and re.search(rf"(?<!\d){aspect.replace(':', '[_:]')}(?!\d)", chip) and re.search(r"\bx1\b", chip))
 
-    def ensure_image_settings(self) -> None:
+    def ensure_image_settings(self, aspect: str = "16:9") -> None:
         if self.settings_ok:
             return
-        if not self._settings_match():
+        if not self._settings_match(aspect):
             button = self._elements('flow-prompt-box button[aria-label="Điều kiện kích hoạt cài đặt"]')
             if not button:
                 self.session.dump("Không thấy nút cài đặt")
@@ -313,15 +313,15 @@ class FlowClaimDriver:
             button[0].click()
             self.sleep(0.8)
             self._click_text(r"^Hình ảnh$", "Hình ảnh")
-            self._click_text(r"^16:9$", "16:9")
+            self._click_text(f"^{aspect}$", aspect)
             self._click_text(r"^x1$|^1x$", "x1")
             if not re.search(r"Nano Banana 2\.1", self.driver.execute_script(JS_SETTINGS) or ""):
                 self._click_text(r"Nano Banana", "chọn mô hình")
                 self._click_text(r"Nano Banana 2\.1", "Nano Banana 2.1")
             self._press_escape()
-            if not self._wait(self._settings_match, 5):
+            if not self._wait(lambda: self._settings_match(aspect), 5):
                 self.session.dump("Cài đặt ảnh chưa đúng")
-                raise Blocked("Chưa chọn được Hình ảnh, 16:9, x1, Nano Banana 2.1 trên Flow. "
+                raise Blocked(f"Chưa chọn được Hình ảnh, {aspect}, x1, Nano Banana 2.1 trên Flow. "
                               "Bạn chọn tay một lần trong dự án Flow rồi bấm Chạy lại.")
         self.settings_ok = True
 
@@ -333,7 +333,7 @@ class FlowClaimDriver:
         if not text:
             raise ValueError("Prompt trống.")
         self.ensure_project()
-        self.ensure_image_settings()
+        self.ensure_image_settings(aspect)
         self.driver.execute_script(JS_SCROLL, "top")  # ô mới nằm trên cùng
         snap = self._snapshot()
         self._check_notice(snap)

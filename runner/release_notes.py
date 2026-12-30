@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-28-nhac-de-gui-anh"
+LATEST_RELEASE_ID = "2026-12-30-sua-loi-api-video"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,22 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "ĐỌC KỸ: Tạo video bằng API không còn bị đặt và trừ tiền hai lần, lấy lại được video đã trả tiền",
+            "summary": (
+                "Khi nhà cung cấp API báo bận hoặc rớt mạng lúc đang chờ video, tool chờ tiếp thay vì đặt lại. Chọn API mà chưa có khóa thì hàng đợi đứng chờ, "
+                "không tự dùng tài khoản Muse. Kèm nhiều sửa lỗi ở Kịch bản, Ảnh tham chiếu, Tạo hình ảnh, Tài khoản, Veo và Giọng đọc."
+            ),
+            "steps": [
+                "BƯỚC 1 — Mở «Cài đặt» → «Video & ảnh bằng API», chọn nhà cung cấp, bấm «Kiểm tra khóa» để xem số dư.",
+                "BƯỚC 2 — Vào «Tạo video hàng loạt», chạy thử 1 prompt ngắn trước khi chạy cả lô.",
+                "BƯỚC 3 — Nếu một video báo lỗi sau khi đã gửi: mở menu của cảnh đó, bấm «Lấy video đã tạo». Tool tải lại video đã đặt, không đặt mới.",
+                "BƯỚC 4 — Chỉ bấm «Tạo lại (tốn credit)…» khi thật sự muốn đặt video mới.",
+            ],
+            "action_page": "studio",
+            "action_label": "Mở Tạo video hàng loạt",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "ĐỌC KỸ: Tạo ảnh hàng loạt không còn dừng khi đệ chưa gửi ảnh — tự nhắc tất cả đệ gửi về",

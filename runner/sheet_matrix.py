@@ -636,6 +636,9 @@ class SheetMatrixManager:
             pd_name = Path(manifest["pack_dir"]).name
             derived_name = pd_name[:-5] if pd_name.endswith("_pack") else pd_name
         proj_slug = bridge.short_name(project_name or derived_name or first_sheet.stem or f"sheet-{job_id}")
+        base_slug, n = proj_slug, 2
+        while (out_base / proj_slug / f"hanamedia_{proj_slug}.json").exists():
+            proj_slug, n = f"{base_slug}-{n}", n + 1  # đã có kết quả cùng tên: không ghi đè
         out_dir = out_base / proj_slug
         input_group_to_clean = _detect_input_group(paths, ws_root)
 

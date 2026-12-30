@@ -86,6 +86,11 @@ class ClaimStudioService:
         scenes, _total = P.build_scenes(data)
         return {int(s.number): s.image_prompt for s in scenes}
 
+    @staticmethod
+    def _aspect(folder: Path) -> str:
+        """Khung hình của dự án: prompt ghi 9:16 thì Flow cũng phải tạo 9:16."""
+        return json.loads((folder / "du_an.json").read_text(encoding="utf-8-sig")).get("ti_le") or "16:9"
+
     @property
     def running(self) -> bool:
         run = self._run
@@ -116,7 +121,8 @@ class ClaimStudioService:
             prompts = self._load(path)
             project = Project.open_or_create(path.parent, path.name)
             store = J.JobStore(path / B.JOBS_FILE)
-            self._launch(path, False, prompts, project, store, quality, count, project_key=path.name)
+            self._launch(path, False, prompts, project, store, quality, count, project_key=path.name,
+                         aspect=self._aspect(path))
             return {"ok": True, "running": True, "total": len(prompts)}
 
     def start_batch(self, text: str, folder: str, quality: str = "1k", parallel: int = 1, kind: str = "image") -> dict:
@@ -141,7 +147,7 @@ class ClaimStudioService:
             self._launch(path, True, prompts, project, store, quality, count, project_key=B.project_key(path))
             return {"ok": True, "running": True, "total": len(prompts), "folder": str(path)}
 
-    def _launch(self, path, is_batch, prompts, project, store, quality, parallel, *, project_key) -> None:
+    def _launch(self, path, is_batch, prompts, project, store, quality, parallel, *, project_key, aspect="16:9") -> None:
         from runner.flow import FlowImageSession  # import muộn: chỉ cần khi thật sự chạy Flow
 
         self.downloads.mkdir(parents=True, exist_ok=True)
@@ -156,7 +162,7 @@ class ClaimStudioService:
 
         def work():
             try:
-                run.report = run.runner.run("image", prompts, aspect="16:9", parallel=parallel, retry_uncertain=True)
+                run.report = run.runner.run("image", prompts, aspect=aspect, parallel=parallel, retry_uncertain=True)
             except Exception as error:  # noqa: BLE001 - hiện lỗi cho người dùng, không làm chết server
                 run.error = str(error) or type(error).__name__
             finally:
