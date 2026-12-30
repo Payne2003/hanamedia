@@ -290,7 +290,7 @@ class SettingsPage(Page):
                            "Meta Model API: trả tiền theo Meta.",
                            "muted"))
         self.mapi_provider = Segmented([("kvapi", "KVAPI"), ("grok", "Grok API (xAI)"), ("sangtao", "SangTaoAI (Grok)"),
-                                        ("meta", "Meta Model API")], "kvapi")
+                                        ("wibi", "WIBI"), ("meta", "Meta Model API")], "kvapi")
         self.mapi_provider.changed.connect(self.set_mapi_provider)
         bl.addWidget(field("Nhà cung cấp API", self.mapi_provider))
         self.mapi_key = secret_input("Dán API key của nhà cung cấp đang chọn")
@@ -502,6 +502,7 @@ class SettingsPage(Page):
                          f"Grok · {d.get('grok_model')} · {d.get('grok_resolution')}" if provider == "grok" else
                          f"SangTaoAI · {d.get('sangtao_video_model') or 'grok-imagine-video-1.5'} · {d.get('sangtao_resolution')}"
                          + (" · gói vô hạn" if d.get("sangtao_use_pass") else " · trả Credit") if provider == "sangtao" else
+                         "WIBI · Muse Video · 720p · 4–30 giây · Muse Image" if provider == "wibi" else
                          f"Meta · video {d.get('video_model')} · ảnh {d.get('image_model')}")
         self.mapi_status.setText(" · ".join(lines))
 
@@ -514,6 +515,7 @@ class SettingsPage(Page):
     def set_mapi_provider(self, provider):
         self.call(lambda: self.api.post("/api/muse-api", {"provider": provider}), self._got_mapi,
                   {"kvapi": "Đã chọn KVAPI.", "grok": "Đã chọn Grok API (xAI) — dán khóa xai-… rồi bấm Lưu.",
+                   "wibi": "Đã chọn WIBI — dán API key từ console.wibi.pro/api rồi bấm Lưu.",
                    "sangtao": "Đã chọn SangTaoAI — dán API key của sangtaoai.pro rồi bấm Lưu."}.get(
                       provider, "Đã chọn Meta Model API."), refresh=False,
                   on_error=lambda e: (self.toast(e, True), self.load_mapi()))
