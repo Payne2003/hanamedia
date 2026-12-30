@@ -11,6 +11,7 @@ Hành vi:
 """
 from __future__ import annotations
 
+import re
 import tempfile
 import threading
 import time
@@ -22,6 +23,8 @@ from . import jobs as J
 from .project import Project, ProjectError
 
 MAX_PARALLEL = 50
+MAX_ATTEMPTS = 3  # Flow hay tạo hỏng tạm thời: tự gửi lại, tổng cộng tối đa 3 lần mỗi cảnh
+POLICY_RE = re.compile(r"vi phạm|chính sách|policy|violat", re.I)  # gửi lại cũng vô ích
 
 
 class QuotaExceeded(Exception):
@@ -81,13 +84,15 @@ class ClaimRunner:
             self.store.requeue_uncertain(kind)
         for scene in sorted(prompts):  # cảnh đã có tệp thì đánh dấu xong, không gửi lại
             self._already_saved(kind, scene, report)
-        limit = int(parallel)
+        limit = min(int(parallel), int(getattr(self.driver, "max_parallel", MAX_PARALLEL)))
+        failures = 0  # số lần gửi hỏng liên tiếp
+        attempts: dict[int, int] = {}
         inflight: dict[str, J.SceneJob] = {}
         staging = Path(tempfile.mkdtemp(prefix="claim-dl-"))
         try:
-            while not self.stop_event.is_set():
+            while True:  # bấm Dừng: không gửi thêm, nhưng vẫn chờ và tải nốt các ảnh Flow đang tạo
                 # 1. Gửi thêm cho đến khi đủ luồng.
-                while len(inflight) < limit and not self.stop_event.is_set():
+                while len(inflight) < limit and not report.blocked and not self.stop_event.is_set():
                     batch = self.store.claim_waiting(kind, 1)
                     if not batch:
                         break
@@ -119,15 +124,26 @@ class ClaimRunner:
                         self.store.set_state(kind, job.scene, J.ERROR, str(error))
                         report.errors[job.scene] = str(error)
                         continue
+                    except Exception as error:  # noqa: BLE001 - lỗi trình duyệt ở một cảnh không làm chết cả đợt
+                        reason = str(error)[:300]
+                        self.store.set_state(kind, job.scene, J.ERROR, reason)
+                        report.errors[job.scene] = reason
+                        failures += 1
+                        if failures >= 3:  # hỏng liên tiếp: trang có vấn đề, đừng đốt hết các cảnh còn lại
+                            report.blocked = f"Gửi prompt lỗi 3 lần liên tiếp: {reason}"
+                            break
+                        continue
+                    failures = 0
                     self.store.set_state(kind, job.scene, J.RUNNING, "", handle=handle)
                     inflight[handle] = job
-                if self.stop_event.is_set():
+                if (report.blocked or self.stop_event.is_set()) and not inflight:
                     break
                 if not inflight:
                     if self.store.counts(kind)[J.WAITING] == 0:
                         break  # hết việc
                     self.sleep(self.quota_wait_seconds)  # còn cảnh chờ (vừa bị Flow từ chối): thử lại
                 # 2. Kiểm tra các ô đang chạy; ô xong thì tải và lưu.
+                retry_pause = False
                 for handle, job in list(inflight.items()):
                     status = self.driver.poll(handle)
                     if status == "running":
@@ -137,10 +153,17 @@ class ClaimRunner:
                         self._finish(kind, job, handle, staging, report)
                     else:
                         reason = status.split(":", 1)[-1][:300] or "Flow báo lỗi."
+                        attempts[job.scene] = tries = attempts.get(job.scene, 0) + 1
+                        if tries < MAX_ATTEMPTS and not POLICY_RE.search(reason):
+                            self.store.set_state(kind, job.scene, J.WAITING, f"{reason} Tự gửi lại lần {tries + 1}.", handle="")
+                            retry_pause = True
+                            continue
                         self.store.set_state(kind, job.scene, J.ERROR, reason, handle=handle)
                         report.errors[job.scene] = reason
                 if inflight:
                     self.sleep(self.poll_seconds)
+                elif retry_pause and not self.stop_event.is_set():
+                    self.sleep(self.quota_wait_seconds / 3)  # mọi ô đều hỏng: Flow đang trục trặc, nghỉ một chút
         finally:
             for f in staging.glob("*"):
                 f.unlink(missing_ok=True)

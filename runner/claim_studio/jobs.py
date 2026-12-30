@@ -64,10 +64,10 @@ class JobStore:
                            [(kind, int(n), WAITING) for n in scenes])
 
     def requeue_uncertain(self, kind: str) -> int:
-        """Đưa các cảnh 'Cần kiểm tra' (không rõ Flow đã nhận lệnh hay chưa) về hàng chờ. Người dùng bấm Chạy mới làm việc này."""
+        """Đưa các cảnh chưa có ảnh (lỗi, hoặc không rõ kết quả) về hàng chờ. Người dùng bấm Chạy mới làm việc này."""
         with self._lock, self._connect() as db:
-            cur = db.execute("UPDATE scene_jobs SET state=?, detail=?, handle='' WHERE kind=? AND state=?",
-                             (WAITING, "Gửi lại theo yêu cầu người dùng.", kind, UNCERTAIN))
+            cur = db.execute("UPDATE scene_jobs SET state=?, detail=?, handle='' WHERE kind=? AND state IN (?, ?, ?)",
+                             (WAITING, "Gửi lại theo yêu cầu người dùng.", kind, UNCERTAIN, ERROR, REVIEW))
             return cur.rowcount
 
     def get(self, kind: str, scene: int) -> SceneJob | None:

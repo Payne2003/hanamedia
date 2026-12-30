@@ -1323,8 +1323,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/claim-studio/state":
             try:
                 import urllib.parse as _urlparse
-                folder = (_urlparse.parse_qs(_urlparse.urlsplit(self.path).query).get("project") or [""])[0]
-                return self.reply(self.server.claim_studio.state(folder or None))
+                query = _urlparse.parse_qs(_urlparse.urlsplit(self.path).query)
+                return self.reply(self.server.claim_studio.state(
+                    (query.get("project") or [""])[0] or None, folder=(query.get("folder") or [""])[0] or None))
             except (ValueError, OSError, RuntimeError, json.JSONDecodeError) as error:
                 return self.reply({"error": str(error)}, 400)
         if re.fullmatch(r"/api/(video|media)/[a-f0-9]{32}", path):
@@ -1796,6 +1797,10 @@ class Handler(BaseHTTPRequestHandler):
         body = body if isinstance(body, dict) else {}
         try:
             if action == "start":
+                if not body.get("project") and ("prompts" in body or "folder" in body):
+                    return self.reply(self.server.claim_studio.start_batch(
+                        str(body.get("prompts") or ""), str(body.get("folder") or ""),
+                        str(body.get("quality") or "1k"), body.get("parallel", 1), str(body.get("kind") or "image")))
                 return self.reply(self.server.claim_studio.start(
                     str(body.get("project") or ""), str(body.get("kind") or "image"),
                     str(body.get("quality") or "1k"), int(body.get("parallel") or 1)))

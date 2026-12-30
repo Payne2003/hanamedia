@@ -1,21 +1,23 @@
 """Bộ điều khiển Google Flow cho Claim Studio (chỉ phần ẢNH).
 
-Bám theo tài liệu thao-tac-flow.md: chọn cài đặt ảnh (Hình ảnh, 16:9, Nano Banana 2.1, Cao, x1),
-gửi prompt, chờ ô mới, đổi tên ô thành số cảnh, rồi tải về.
+Đã đối chiếu với trang Flow thật (30/12/2026). Những điểm quyết định:
+- Nút gửi (mũi tên, "Bắt đầu tạo") KHÔNG nhận cú bấm giả `element.click()` trong JavaScript: phải bấm bằng chuột thật.
+- Mỗi ảnh có mã cố định `data-media-id`. Lưới ảnh là danh sách ảo nên không đánh dấu lên phần tử, chỉ dùng mã này.
+- Ô đang tạo (`flow-pending-tile`) chứa nguyên văn prompt. Khi ảnh xong, mã ảnh và prompt cùng nằm trong một ô khoảng
+  3 giây: bộ theo dõi trong trang ghi lại cặp đó, nhờ vậy biết chắc ảnh nào của cảnh nào.
+- Nút "Tải xuống" trên ô tải ảnh gốc; tên tệp kết thúc bằng 8 ký tự đầu của mã ảnh.
 
-CẢNH BÁO: các đoạn JavaScript tìm nút theo tên là suy đoán từ tài liệu. Chưa chạy trên Flow thật.
-Mọi lỗi tìm nút đều dừng lại và ghi chẩn đoán, không bấm đoán.
-Chế độ video chưa được nối: gửi cảnh video sẽ dừng với thông báo rõ ràng.
+Không chắc ảnh thuộc cảnh nào thì báo lỗi cảnh đó, không đoán. Chế độ video chưa được nối.
 """
 from __future__ import annotations
 
 import base64
+import json
 import re
 import shutil
 import time
+from dataclasses import dataclass
 from pathlib import Path
-
-from runner.flow import MOD_KEY
 
 from .jobs import SceneJob
 from .runner import Blocked, QuotaExceeded, SubmitUncertain
@@ -23,124 +25,110 @@ from .runner import Blocked, QuotaExceeded, SubmitUncertain
 ENTER = "\ue007"
 ESCAPE = "\ue00c"
 QUALITY_LABEL = {"1k": "1K", "2k": "2K", "4k": "4K"}
+SEND_BUTTON = 'button[aria-label="Bắt đầu tạo"], flow-generate-icon-button button'
+MAX_FLOW_PARALLEL = 12  # nhiều hơn thì ô đang tạo bị đẩy khỏi phần lưới đang hiển thị
 
-# Bấm phần tử hiển thị có chữ khớp regex (arguments[0]). Chọn phần tử nhỏ nhất trùng khớp.
-JS_CLICK = r"""
+QUOTA_RE = re.compile(r"quá nhiều|too many|đang bận|try again later|thử lại sau|giới hạn", re.I)
+BLOCK_RE = re.compile(r"captcha|xác minh (rằng )?bạn|verify (that )?you|hoạt động bất thường|unusual activity|"
+                      r"hết tín dụng|không đủ tín dụng|not enough credits|out of credits", re.I)
+FAIL_RE = re.compile(r"không thành công|thất bại|không thể tạo|đã xảy ra lỗi|lỗi|vi phạm|chính sách|failed|error|policy", re.I)
+
+# Đọc lưới ảnh và ghi cặp prompt -> mã ảnh. Bộ theo dõi chạy trong trang mỗi 250ms, tự cài lại sau khi trang tải lại.
+JS_SNAPSHOT = r"""
+const norm = t => (t || '').replace(/\s+/g, ' ').trim();
+if (!window.__claimTrack) {
+  const track = {seen: {}, src: {}};
+  track.scan = () => {
+    const out = {pending: [], failed: [], ids: []};
+    for (const c of document.querySelectorAll('flow-tile-container')) {
+      const img = c.querySelector('img[data-media-id]');
+      const wait = c.querySelector('flow-pending-tile');
+      const sub = wait && wait.querySelector('.subtitle');
+      const key = sub ? norm(sub.textContent) : '';
+      if (img) {
+        const id = img.dataset.mediaId;
+        out.ids.push(id);
+        track.src[id] = img.currentSrc || img.src;
+        if (key) {
+          const list = track.seen[key] = track.seen[key] || [];
+          if (!list.includes(id)) list.push(id);
+        }
+      } else if (key) {
+        const copy = wait.cloneNode(true);
+        copy.querySelectorAll('.subtitle,mat-icon,button').forEach(e => e.remove());
+        out.pending.push({prompt: key, label: norm(copy.textContent).slice(0, 200)});
+      } else if (c.querySelector('button[aria-label="Thử lại"],button[aria-label="Retry"]')) {  // ô hỏng, chưa chắc có prompt
+        const copy = c.cloneNode(true);
+        copy.querySelectorAll('mat-icon,button').forEach(e => e.remove());
+        out.failed.push(norm(copy.textContent).slice(0, 4000));
+      }
+    }
+    return out;
+  };
+  window.__claimTrack = track;
+  setInterval(() => { try { track.scan(); } catch (e) {} }, 250);
+}
+const now = window.__claimTrack.scan();
+const box = document.querySelector('flow-prompt-box [role="textbox"]');
+const send = document.querySelector('button[aria-label="Bắt đầu tạo"], flow-generate-icon-button button');
+return {
+  ...now, seen: window.__claimTrack.seen, box: box ? norm(box.textContent) : '',
+  can_send: !!send && !send.disabled,
+  notice: [...document.querySelectorAll('mat-snack-bar-container,[role="alert"],[role="alertdialog"],[role="dialog"]')]
+    .map(e => norm(e.innerText)).filter(Boolean).join(' | ').slice(0, 1000),
+  captcha: [...document.querySelectorAll('iframe[src*="recaptcha"][src*="bframe"]')]
+    .some(e => { const r = e.getBoundingClientRect(); return r.width > 100 && r.height > 100 && r.top >= 0 &&
+                 getComputedStyle(e).visibility !== 'hidden'; }),
+};
+"""
+
+# Cuộn lưới ảnh: arguments[0] = 'top' hoặc 'down'. Trả về false khi đã hết lưới.
+JS_SCROLL = r"""
+const v = document.querySelector('cdk-virtual-scroll-viewport');
+if (!v) return false;
+const old = v.scrollTop;
+v.scrollTop = arguments[0] === 'top' ? 0 : old + v.clientHeight * 0.7;
+return v.scrollTop !== old;
+"""
+
+# Đánh dấu nút trong bảng cài đặt hoặc menu có chữ khớp regex, để bấm bằng chuột thật.
+JS_MARK = r"""
+document.querySelectorAll('[data-claim-target]').forEach(e => e.removeAttribute('data-claim-target'));
 const re = new RegExp(arguments[0], 'i');
-const txt = e => (e.innerText || '').replace(/\s+/g, ' ').trim();
 const visible = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-const hits = [...document.querySelectorAll('button,[role="button"],[role="option"],[role="menuitem"],[role="tab"],a,li,div,span')]
-  .filter(e => visible(e) && txt(e).length > 0 && txt(e).length < 60 && re.test(txt(e)));
+const text = e => { const c = e.cloneNode(true); c.querySelectorAll('mat-icon').forEach(i => i.remove());
+                    return (c.textContent || '').replace(/\s+/g, ' ').trim(); };
+const area = e => { const r = e.getBoundingClientRect(); return r.width * r.height; };
+const hits = [...document.querySelectorAll('.cdk-overlay-container button,.cdk-overlay-container [role]')]
+  .filter(e => /^(button|option|menuitem|menuitemradio|tab|radio)$/.test(e.getAttribute('role') || e.tagName.toLowerCase()))
+  .filter(e => visible(e) && (re.test(text(e)) || re.test(e.getAttribute('aria-label') || '')))
+  .sort((a, b) => area(a) - area(b));
 if (!hits.length) return false;
-hits.sort((a, b) => a.getBoundingClientRect().width * a.getBoundingClientRect().height -
-                    b.getBoundingClientRect().width * b.getBoundingClientRect().height);
-const target = hits[0].closest('button,[role="button"],[role="option"],[role="menuitem"],a') || hits[0];
-target.scrollIntoView({block: 'center'});
-['mouseover', 'mouseenter'].forEach(t => target.dispatchEvent(new MouseEvent(t, {bubbles: true})));
-target.click();
+hits[0].setAttribute('data-claim-target', '1');
 return true;
 """
 
-# Liệt kê mã của các ô ảnh đã có (ảnh thật, không phải ô đang tải). Gắn data-claim-id cho ô chưa có mã.
-JS_TILES = r"""
-const visible = e => { const r = e.getBoundingClientRect(); return r.width > 80 && r.height > 80; };
-const out = [];
-const stamp = e => { if (!e.dataset.claimId) e.dataset.claimId = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); out.push(e.dataset.claimId); };
-for (const e of document.querySelectorAll('img')) {
-  const src = e.currentSrc || e.src || '';
-  if (!visible(e) || !/googleusercontent|storage\.googleapis|blob:/.test(src)) continue;
-  stamp(e);
-}
-// Ô đang tạo: chưa có ảnh, chỉ có phần trăm (ví dụ "50%"). Tính là ô mới ngay khi Flow nhận lệnh.
-for (const e of document.querySelectorAll('div,article,li')) {
-  if (!visible(e) || e.dataset.claimId) continue;
-  const text = (e.innerText || '').replace(/\s+/g, ' ');
-  if (!/^\s*\d{1,3}\s?%/.test(text) && !/\b\d{1,3}\s?%/.test(text)) continue;
-  if (e.parentElement && e.parentElement.closest('[data-claim-id]')) continue;
-  if (e.querySelector('[data-claim-id]')) continue;
-  stamp(e);
-}
-return out;
+# Đánh dấu nút «Dự án mới» ở trang chủ Flow (hoặc tab «Dự án» khi nút chưa hiện).
+JS_MARK_NEW_PROJECT = r"""
+document.querySelectorAll('[data-claim-target]').forEach(e => e.removeAttribute('data-claim-target'));
+const text = e => { const c = e.cloneNode(true); c.querySelectorAll('mat-icon').forEach(i => i.remove());
+                    return (c.textContent || '').replace(/\s+/g, ' ').trim(); };
+const buttons = [...document.querySelectorAll('button,[role="tab"],[role="button"]')]
+  .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+const pick = (re, kind) => {
+  const hit = buttons.find(e => re.test(text(e)));
+  if (hit) hit.setAttribute('data-claim-target', '1');
+  return hit ? kind : '';
+};
+return pick(/^(dự án mới|new project)$/i, 'new') || pick(/^(dự án|projects)$/i, 'tab');
 """
 
-# Trạng thái một ô theo mã: đang tạo (có %), lỗi, hay xong.
-JS_TILE_STATE = r"""
-const el = document.querySelector('[data-claim-id="' + arguments[0] + '"]');
-if (!el) return {found: false, busy: false, error: ''};
-const card = el.closest('[role="listitem"],article') || el.parentElement || el;
-const text = (card.innerText || '').replace(/\s+/g, ' ');
-return {found: true, busy: /\d{1,3}\s?%/.test(text), error: /không thành công|lỗi|failed/i.test(text) ? text.slice(0, 200) : ''};
+JS_SETTINGS = r"""
+const b = document.querySelector('flow-prompt-box button[aria-label="Điều kiện kích hoạt cài đặt"]');
+return b ? (b.innerText || '').replace(/\s+/g, ' ').trim() : '';
 """
 
-# Mở menu chuột phải của ô (arguments[0] = mã ô).
-JS_CONTEXT = r"""
-const el = document.querySelector('[data-claim-id="' + arguments[0] + '"]');
-if (!el) return false;
-el.scrollIntoView({block: 'center'});
-const r = el.getBoundingClientRect();
-el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2}));
-return true;
-"""
-
-# Bấm nút gửi: nút ngoài cùng bên phải trong khung chứa ô prompt (Flow chỉ có mũi tên, không có chữ).
-JS_SEND = r"""
-const box = arguments[0];
-// Flow có nút gửi đúng nhãn "Bắt đầu tạo" (mũi tên →). Ưu tiên nút này, không đoán theo vị trí.
-const exact = [...document.querySelectorAll('button[aria-label="Bắt đầu tạo"]')]
-  .filter(b => !b.disabled && b.getBoundingClientRect().width > 0);
-if (exact.length) { exact[exact.length - 1].click(); return true; }
-let root = box;
-for (let i = 0; i < 6 && root; i++) {
-  root = root.parentElement;
-  if (!root) break;
-  const btns = [...root.querySelectorAll('button')].filter(b => {
-    const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !b.disabled; });
-  if (btns.length) {
-    btns.sort((x, y) => x.getBoundingClientRect().right - y.getBoundingClientRect().right);
-    btns[btns.length - 1].click();
-    return true;
-  }
-}
-return false;
-"""
-
-# Flow đời mới: rê chuột lên ô sẽ hiện thanh nút (yêu thích, tải, ⋮, Tạo ảnh động). Bấm nút ⋮ để mở menu.
-JS_MORE = r"""
-const el = document.querySelector('[data-claim-id="' + arguments[0] + '"]');
-if (!el) return false;
-el.scrollIntoView({block: 'center'});
-const card = el.closest('[role="listitem"],article') || el.parentElement || el;
-['mouseover', 'mouseenter', 'mousemove'].forEach(t => card.dispatchEvent(new MouseEvent(t, {bubbles: true})));
-// Thanh nút của ô (trong flow-image-tile) có nút ⋮ nhãn "Tuỳ chọn khác": bấm đúng nút này trước.
-let host = el;
-for (let i = 0; i < 8 && host; i++) {
-  const more = host.querySelector('button[aria-label="Tuỳ chọn khác"]');
-  if (more) { more.click(); return true; }
-  host = host.parentElement;
-}
-const cr = el.getBoundingClientRect();  // khung của đúng ảnh cảnh, không phải cả lưới
-const btns = [...document.querySelectorAll('button')].filter(b => {
-  const r = b.getBoundingClientRect();
-  return r.width > 0 && r.height > 0 && r.width < 80 && r.left >= cr.left - 4 && r.right <= cr.right + 4
-    && r.top >= cr.top - 4 && r.top <= cr.top + cr.height * 0.4 && !/Tạo ảnh động/.test(b.innerText || '');
-});
-if (!btns.length) return false;
-btns.sort((a, b) => a.getBoundingClientRect().right - b.getBoundingClientRect().right);
-btns[btns.length - 1].click();
-return true;
-"""
-
-# Địa chỉ ảnh thật của ô (ví dụ .../asb/...=s1600-rw), lấy từ thẻ <img> của ô.
-JS_SRC = r"""
-const el = document.querySelector('[data-claim-id="' + arguments[0] + '"]');
-if (!el) return '';
-const imgs = el.tagName === 'IMG' ? [el] : [...el.querySelectorAll('img')];
-const ok = imgs.filter(i => {
-  const r = i.getBoundingClientRect(); const src = i.currentSrc || i.src || '';
-  return r.width > 80 && r.height > 80 && /googleusercontent|storage\.googleapis|blob:|flow\.google/.test(src);
-});
-return ok.length ? (ok[0].currentSrc || ok[0].src) : '';
-"""
+JS_SRC = "return (window.__claimTrack && window.__claimTrack.src[arguments[0]]) || '';"
 
 # Tải địa chỉ ảnh bằng chính phiên trình duyệt (có cookie đăng nhập), trả về dữ liệu base64.
 JS_FETCH = r"""
@@ -158,26 +146,37 @@ fetch(url, {credentials: 'include'})
   .catch(e => done({ok: false, error: String(e)}));
 """
 
-JS_CLOSE_MENUS = r"""
-document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
-return true;
-"""
+
+def normalize_prompt(text: str) -> str:
+    """Một dòng, một dấu cách: xuống dòng trong ô prompt của Flow sẽ gửi lệnh khi chưa gõ xong."""
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+@dataclass
+class _Sent:
+    prompt: str
+    started: float
+    media_id: str = ""
+    missing_since: float | None = None
 
 
 class FlowClaimDriver:
     """Gửi và tải ảnh qua một phiên FlowImageSession đã mở.
 
-    `session` cần có: `.driver` (đối tượng Selenium), `.prompt(text)`, `.dump(reason)`.
+    `session` cần có: `.driver` (Selenium hoặc Playwright của app), `.prompt(text)`, `.prompt_box()`, `.dump(reason)`.
     """
 
-    def __init__(self, session, downloads: Path, *, quality: str = "1k", wait_seconds: float = 240.0,
-                 poll_seconds: float = 2.0, sleep=time.sleep, clock=time.monotonic,
+    max_parallel = MAX_FLOW_PARALLEL
+
+    def __init__(self, session, downloads: Path, *, quality: str = "1k", wait_seconds: float = 90.0,
+                 create_seconds: float = 600.0, poll_seconds: float = 0.5, sleep=time.sleep, clock=time.monotonic,
                  project_key: str = "", project_store: Path | None = None):
         self.session = session
         self.driver = session.driver
         self.downloads = Path(downloads)
         self.quality = QUALITY_LABEL.get(quality, "1K")
         self.wait_seconds = wait_seconds
+        self.create_seconds = create_seconds
         self.poll_seconds = poll_seconds
         self.sleep = sleep
         self.clock = clock
@@ -185,197 +184,345 @@ class FlowClaimDriver:
         self.project_key = project_key
         self.project_store = Path(project_store) if project_store else None
         self.project_ok = False
+        self.sent: dict[str, _Sent] = {}
+        self.known_ids: set[str] = set()   # ảnh có trước khi gửi, hoặc đã giao cho một cảnh
+        self._counter = 0
 
     # ---- dự án Flow: mở đúng dự án đã lưu, hoặc tạo mới rồi lưu lại địa chỉ ----
     def _load_projects(self) -> dict:
-        import json
         try:
-            return json.loads(self.project_store.read_text(encoding="utf-8")) if self.project_store.exists() else {}
+            data = json.loads(self.project_store.read_text(encoding="utf-8")) if self.project_store.exists() else {}
+            return data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             return {}
 
-    def _wait_prompt(self, seconds: float) -> bool:
+    def _in_project(self) -> bool:
+        return "/project/" in str(self.driver.current_url or "") and self.session.prompt_box() is not None
+
+    def _wait(self, check, seconds: float) -> bool:
         deadline = self.clock() + seconds
-        while self.clock() < deadline:
-            if self.session.prompt_box() is not None:
+        while True:
+            if check():
                 return True
-            self.sleep(1.0)
-        return False
+            if self.clock() >= deadline:
+                return False
+            self.sleep(self.poll_seconds)
 
     def ensure_project(self) -> None:
         if self.project_ok or not self.project_key or self.project_store is None:
             return
-        import json
-        from runner.flow import JS_NEW_PROJECT
+        from runner.flow import JS_FLOW_PAGE
         saved = self._load_projects().get(self.project_key, "")
         if saved:
             self.driver.get(saved)
-            if self._wait_prompt(40):
+            if self._wait(self._in_project, 40):
+                self.sleep(2)
+                self._remember_old_images()
                 self.project_ok = True
                 return
-        # Chưa có dự án đã lưu (hoặc mở lỗi): tạo dự án mới rồi lưu địa chỉ của nó.
-        if not self.session.prompt_box():
-            clicked = self.driver.execute_script(JS_NEW_PROJECT)
-            if not clicked:
-                self.session.dump("Không thấy nút Dự án mới")
-                raise Blocked("Không thấy nút «Dự án mới» trên Flow.")
-        if not self._wait_prompt(60):
+        last_click = [-100.0]
+
+        def opened():
+            if self._in_project():
+                return True
+            page = self.driver.execute_script(JS_FLOW_PAGE) or {}
+            if page.get("signIn"):
+                raise Blocked("Flow chưa đăng nhập. Vào Cài đặt → Google Flow → Đăng nhập, xong đóng cửa sổ đó rồi bấm Chạy lại.")
+            if not page.get("loading") and self.clock() - last_click[0] > 10:
+                clicked = self._click_new_project()
+                if clicked:  # 'tab': vừa mở tab Dự án, 2 giây sau mới bấm Dự án mới
+                    last_click[0] = self.clock() - (8 if clicked == "tab" else 0)
+            return False
+
+        if not self._wait(opened, 75):
             self.session.dump("Không mở được dự án Flow")
-            raise Blocked("Không mở được dự án trên Flow. Xem profiles/flow-debug.txt rồi thử lại.")
+            raise Blocked("Không mở được dự án mới trên Flow. Xem profiles/flow-debug.txt rồi thử lại.")
         projects = self._load_projects()
         projects[self.project_key] = self.driver.current_url
         self.project_store.parent.mkdir(parents=True, exist_ok=True)
         self.project_store.write_text(json.dumps(projects, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.sleep(1.5)
         self.project_ok = True
 
-    # ---- kiểm tra trang ----
-    def _page_text(self) -> str:
-        return self.driver.execute_script("return (document.body && document.body.innerText || '').slice(0, 6000);") or ""
+    def _click_new_project(self) -> str:
+        """Bấm «Dự án mới» bằng chuột thật (Flow bỏ qua cú bấm giả). Chưa thấy nút thì mở tab «Dự án»."""
+        mark = self.driver.execute_script(JS_MARK_NEW_PROJECT)
+        if mark:
+            self.driver.find_elements("css selector", "[data-claim-target]")[0].click()
+        return mark or ""
 
-    def _check_page(self) -> None:
-        text = self._page_text()
-        if re.search(r"captcha|xác minh bạn|verify (that )?you('re| are) (a )?human", text, re.I):
-            self.session.dump("Flow hiện CAPTCHA hoặc xác minh")
-            raise Blocked("Flow yêu cầu xác minh (CAPTCHA). Dừng, bạn xử lý trên Chrome rồi bấm Chạy lại.")
-        if re.search(r"quá nhiều|too many|đang bận|try again later", text, re.I):
-            raise QuotaExceeded("Flow báo quá nhiều lượt.")
+    def _remember_old_images(self) -> None:
+        """Cuộn hết lưới một lần để ghi nhớ ảnh cũ: lưới là danh sách ảo, ảnh cũ hiện ra sau dễ bị tưởng là ảnh mới."""
+        self.driver.execute_script(JS_SCROLL, "top")
+        for _step in range(200):
+            self.sleep(0.3)
+            self.known_ids.update(self._snapshot().get("ids") or [])
+            if not self.driver.execute_script(JS_SCROLL, "down"):
+                break
+        self.driver.execute_script(JS_SCROLL, "top")
 
-    def _click(self, pattern: str, label: str) -> None:
-        if not self.driver.execute_script(JS_CLICK, pattern):
+    # ---- đọc trang ----
+    def _snapshot(self) -> dict:
+        return self.driver.execute_script(JS_SNAPSHOT) or {}
+
+    def _check_notice(self, snap: dict) -> None:
+        notice = str(snap.get("notice") or "")
+        if snap.get("captcha") or BLOCK_RE.search(notice):
+            self.session.dump("Flow chặn: " + (notice or "CAPTCHA"))
+            raise Blocked("Flow yêu cầu xác minh hoặc đã chặn tạo ảnh: " + (notice[:200] or "CAPTCHA")
+                          + ". Xử lý trên Flow rồi bấm Chạy lại.")
+        if QUOTA_RE.search(notice):
+            raise QuotaExceeded(notice[:200])
+
+    # ---- thao tác bằng chuột thật ----
+    def _elements(self, css: str) -> list:
+        return [e for e in self.driver.find_elements("css selector", css) if e.is_displayed()]
+
+    def _hover(self, element) -> None:
+        if getattr(self.driver, "engine_id", "") == "playwright":
+            from runner.playwright_driver import PlaywrightActionChains as Chains
+        else:
+            from selenium.webdriver import ActionChains as Chains
+        Chains(self.driver).move_to_element(element).perform()
+
+    def _press_escape(self) -> None:
+        box = self.session.prompt_box()
+        if box is not None:
+            box.send_keys(ESCAPE)
+
+    def _click_text(self, pattern: str, label: str, seconds: float = 6.0) -> None:
+        if not self._wait(lambda: self.driver.execute_script(JS_MARK, pattern), seconds):
             self.session.dump(f"Không thấy nút: {label}")
             raise Blocked(f"Không thấy nút «{label}» trên Flow. Xem profiles/flow-debug.txt rồi thử lại.")
-        self.sleep(0.8)
+        self.driver.find_elements("css selector", "[data-claim-target]")[0].click()
+        self.sleep(0.5)
 
     # ---- cài đặt ảnh (một lần cho mỗi phiên) ----
+    def _settings_match(self) -> bool:
+        chip = self.driver.execute_script(JS_SETTINGS) or ""
+        return bool(re.search(r"Nano Banana 2\.1", chip) and re.search(r"16[_:]9", chip) and re.search(r"\bx1\b", chip))
+
     def ensure_image_settings(self) -> None:
         if self.settings_ok:
             return
-        chip = self.driver.execute_script(
-            "return [...document.querySelectorAll('button,div,span')].map(e=>(e.innerText||'').trim())"
-            ".filter(t=>t.length<60 && /Nano Banana 2\\.1/.test(t) && /x1/.test(t)).length > 0;")
-        if chip:
-            self.settings_ok = True
-            return
-        self._click(r"Video|Hình ảnh|giây", "cài đặt (mở bảng)")
-        self._click(r"^Hình ảnh$", "Hình ảnh")
-        self._click(r"^16:9$", "16:9")
-        self._click(r"Nano Banana 2\.1", "Nano Banana 2.1")
-        self._click(r"^Cao$", "Cao")
-        self._click(r"^x1$", "x1")
-        self.driver.execute_script(JS_CLOSE_MENUS)
+        if not self._settings_match():
+            button = self._elements('flow-prompt-box button[aria-label="Điều kiện kích hoạt cài đặt"]')
+            if not button:
+                self.session.dump("Không thấy nút cài đặt")
+                raise Blocked("Không thấy nút cài đặt ảnh trên Flow. Xem profiles/flow-debug.txt rồi thử lại.")
+            button[0].click()
+            self.sleep(0.8)
+            self._click_text(r"^Hình ảnh$", "Hình ảnh")
+            self._click_text(r"^16:9$", "16:9")
+            self._click_text(r"^x1$|^1x$", "x1")
+            if not re.search(r"Nano Banana 2\.1", self.driver.execute_script(JS_SETTINGS) or ""):
+                self._click_text(r"Nano Banana", "chọn mô hình")
+                self._click_text(r"Nano Banana 2\.1", "Nano Banana 2.1")
+            self._press_escape()
+            if not self._wait(self._settings_match, 5):
+                self.session.dump("Cài đặt ảnh chưa đúng")
+                raise Blocked("Chưa chọn được Hình ảnh, 16:9, x1, Nano Banana 2.1 trên Flow. "
+                              "Bạn chọn tay một lần trong dự án Flow rồi bấm Chạy lại.")
         self.settings_ok = True
 
-    # ---- FlowDriver ----
+    # ---- FlowDriver: gửi ----
     def submit(self, job: SceneJob, prompt: str, aspect: str) -> str:
         if job.kind != "image":
             raise Blocked("Chế độ video chưa được nối trong bản này.")
-        self._check_page()
+        text = normalize_prompt(prompt)
+        if not text:
+            raise ValueError("Prompt trống.")
         self.ensure_project()
         self.ensure_image_settings()
-        before = set(self.driver.execute_script(JS_TILES) or [])
-        self.session.prompt(prompt)
+        self.driver.execute_script(JS_SCROLL, "top")  # ô mới nằm trên cùng
+        snap = self._snapshot()
+        self._check_notice(snap)
+        self.known_ids.update(self._new_ids(snap) if not self._open() else ())
+        before = self._count(snap, text)
+
+        for _attempt in range(2):
+            self.session.prompt(text)
+            if self._wait(lambda: self._typed(text), 5):
+                break
+        else:
+            self.session.dump("Không nhập được prompt")
+            raise RuntimeError("Không nhập được prompt vào ô của Flow.")
+
+        for press in (self._click_send, self._click_send, self._press_enter):
+            press()
+            if self._wait(lambda: self._snapshot().get("box") != text, 6):
+                break  # ô prompt đã trống: Flow đã nhận lệnh
+        else:
+            self._check_notice(self._snapshot())
+            self.session.dump("Đã bấm mũi tên nhưng Flow không nhận prompt")
+            raise RuntimeError("Đã bấm mũi tên nhưng Flow không nhận prompt.")
+
+        def accepted():
+            now = self._snapshot()
+            if self._count(now, text) > before:
+                return True
+            self._check_notice(now)
+            return False
+
+        if not self._wait(accepted, 25):
+            self.session.dump("Đã bấm Bắt đầu tạo nhưng không thấy ô mới")
+            raise SubmitUncertain("Đã bấm tạo nhưng chưa thấy ô mới. Kiểm tra Flow trước khi chạy lại cảnh này.")
+        self._counter += 1
+        handle = f"g{self._counter}"
+        self.sent[handle] = _Sent(text, self.clock())
+        return handle
+
+    def _typed(self, text: str) -> bool:
+        snap = self._snapshot()
+        return snap.get("box") == text and bool(snap.get("can_send"))
+
+    def _click_send(self) -> None:
+        buttons = self._elements(SEND_BUTTON)
+        if buttons and buttons[-1].is_enabled():
+            buttons[-1].click()
+
+    def _press_enter(self) -> None:
         box = self.session.prompt_box()
-        if box is None:
-            raise Blocked("Không thấy ô nhập prompt trên Flow.")
-        if not self.driver.execute_script(JS_SEND, box):
-            box.send_keys(ENTER)  # dự phòng khi không tìm thấy nút gửi
-        deadline = self.clock() + self.wait_seconds
-        while self.clock() < deadline:
-            self._check_page()
-            new = [tile for tile in (self.driver.execute_script(JS_TILES) or []) if tile not in before]
-            if new:
-                return new[0]
-            self.sleep(self.poll_seconds)
-        # Có thể Flow đã nhận lệnh nhưng chưa hiện ô: không gửi lại để tránh tạo trùng.
-        self.session.dump("Đã bấm Bắt đầu tạo nhưng không thấy ô mới")
-        raise SubmitUncertain("Đã bấm tạo nhưng chưa thấy ô mới. Kiểm tra Flow trước khi chạy lại cảnh này.")
+        if box is not None:
+            box.send_keys(ENTER)
 
+    @staticmethod
+    def _count(snap: dict, text: str) -> int:
+        """Số lần prompt này đã xuất hiện trên lưới: ô đang tạo cộng ảnh đã xong."""
+        return (sum(1 for p in snap.get("pending") or [] if p.get("prompt") == text)
+                + len((snap.get("seen") or {}).get(text) or []))
+
+    def _open(self) -> list[_Sent]:
+        return [s for s in self.sent.values() if not s.media_id]
+
+    def _new_ids(self, snap: dict) -> list[str]:
+        return [i for i in snap.get("ids") or [] if i not in self.known_ids]
+
+    # ---- FlowDriver: chờ ảnh ----
     def poll(self, handle: str) -> str:
-        state = self.driver.execute_script(JS_TILE_STATE, handle) or {}
-        if not state.get("found"):
-            return "running"
-        if state.get("error"):
-            return "error:" + state["error"]
-        return "running" if state.get("busy") else "done"
+        item = self.sent.get(handle)
+        if item is None:
+            return "error:Không còn theo dõi được cảnh này."
+        if item.media_id:
+            return "done"
+        snap = self._snapshot()
+        ready = [i for i in (snap.get("seen") or {}).get(item.prompt) or [] if i not in self.known_ids]
+        if ready:
+            return self._assign(item, ready[0])
+        mine = [p for p in snap.get("pending") or [] if p.get("prompt") == item.prompt]
+        failed = next((p["label"] for p in mine if FAIL_RE.search(p.get("label") or "")), "")
+        if failed:
+            return self._fail(handle, "Flow không tạo được ảnh: " + failed[:200])
+        now = self.clock()
+        if mine:
+            item.missing_since = None
+        else:
+            item.missing_since = item.missing_since if item.missing_since is not None else now
+            waited = now - item.missing_since
+            fresh = self._new_ids(snap)
+            # Lỡ mất lúc ảnh thay ô chờ: chỉ nhận khi đúng một cảnh đang chờ và đúng một ảnh mới.
+            if waited > 3 and len(fresh) == 1 and len(self._open()) == 1:
+                return self._assign(item, fresh[0])
+            broken = snap.get("failed") or []
+            if waited > 5 and broken and not fresh:  # ô chờ của cảnh này đã đổi thành ô hỏng có nút Thử lại
+                text = next((t for t in broken if item.prompt in t), broken[0]).replace(item.prompt, "").strip()
+                self.session.dump("Flow báo tạo hỏng: " + (text or "không ghi lý do"))
+                return self._fail(handle, "Flow báo tạo ảnh hỏng" + (f": {text[:200]}" if text else "."))
+            if waited > 45:
+                self.session.dump("Ô đang tạo biến mất mà không có ảnh")
+                notice = str(snap.get("notice") or "")[:150]
+                return self._fail(handle, "Flow không trả ảnh cho prompt này." + (f" ({notice})" if notice else ""))
+        if now - item.started > self.create_seconds:
+            return self._fail(handle, "Quá lâu mà Flow chưa tạo xong ảnh.")
+        return "running"
 
+    def _assign(self, item: _Sent, media_id: str) -> str:
+        item.media_id = media_id
+        self.known_ids.add(media_id)
+        return "done"
+
+    def _fail(self, handle: str, reason: str) -> str:
+        self.sent.pop(handle, None)
+        return "error:" + reason
+
+    # ---- FlowDriver: tải ----
     def fetch(self, handle: str, scene: int, dest_dir: Path) -> Path:
+        item = self.sent[handle]
         dest_dir = Path(dest_dir)
         dest_dir.mkdir(parents=True, exist_ok=True)
-        direct = self._fetch_direct(handle, scene, dest_dir)
-        if direct is not None:
-            return direct
-        return self._fetch_via_menu(handle, scene, dest_dir)
+        reason = ""
+        for _attempt in range(2):
+            try:
+                downloaded = self._download(item.media_id)
+                target = dest_dir / f"{scene}{downloaded.suffix.lower()}"
+                shutil.move(str(downloaded), target)
+                return target
+            except Exception as error:  # noqa: BLE001 - thử lại một lần, rồi mới dùng đường dự phòng
+                reason = str(error)[:300]
+                self.sleep(1.0)
+        self.session.dump(f"Nút Tải xuống lỗi ở cảnh {scene}: {reason}")
+        if self.quality != "1K":  # không lặng lẽ thay bản 2K/4K bằng bản nhỏ hơn
+            raise RuntimeError(f"Không tải được bản {self.quality}: {reason}")
+        return self._fetch_direct(item.media_id, scene, dest_dir)
 
-    def _fetch_direct(self, handle: str, scene: int, dest_dir: Path) -> Path | None:
-        """Cách chính: lấy địa chỉ ảnh của ô rồi tải trực tiếp. Không đổi tên, không mở menu.
-        Trả về None nếu không lấy được (để chuyển sang cách menu)."""
-        url = self.driver.execute_script(JS_SRC, handle)
-        if not url:
-            return None
-        try:
-            result = self.driver.execute_async_script(JS_FETCH, url) or {}
-        except Exception as error:  # noqa: BLE001 - hết giờ hoặc lỗi trình duyệt: chuyển sang đường menu
-            self.session.dump(f"Tải trực tiếp cảnh {scene} hết giờ: {str(error)[:200]}")
-            return None
-        if not result.get("ok"):
-            self.session.dump(f"Tải trực tiếp cảnh {scene} lỗi: {result.get('error', '')[:200]}")
-            return None
-        header, _, payload = str(result["data"]).partition(",")
-        raw = base64.b64decode(payload)
-        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(result.get("type", ""), ".png")
-        target = dest_dir / f"{scene}{ext}"
-        target.write_bytes(raw)
-        return target
+    def _find_tile(self, media_id: str) -> str:
+        css = f'flow-image-tile:has(img[data-media-id="{media_id}"])'
+        self.driver.execute_script(JS_SCROLL, "top")
+        self.sleep(0.2)
+        for _step in range(80):
+            if self.driver.find_elements("css selector", css):
+                return css
+            if not self.driver.execute_script(JS_SCROLL, "down"):
+                break
+            self.sleep(0.3)
+        raise RuntimeError("Không tìm thấy ô ảnh trên Flow.")
 
-    def _fetch_via_menu(self, handle: str, scene: int, dest_dir: Path) -> Path:
-        self._rename(handle, scene)
-        before = {p.name for p in self.downloads.glob("*")} if self.downloads.exists() else set()
-        if not self._open_menu(handle):
-            self.session.dump(f"Không tìm thấy ô của cảnh {scene} để mở menu tải")
-            raise RuntimeError(f"Không tìm thấy ô ảnh cảnh {scene} sau khi đổi tên (Flow có thể đã vẽ lại ô).")
-        self._click(r"^Tải xuống", "Tải xuống")
-        self._click(rf"^{re.escape(self.quality)}", self.quality)
-        downloaded = self._wait_file(scene, before)
-        target = dest_dir / f"{scene}{downloaded.suffix}"
-        shutil.copy2(downloaded, target)
-        return target
-
-    def _open_menu(self, handle: str) -> bool:
-        """Mở menu của ô: bấm nút ⋮ khi rê chuột (Flow mới), nếu không có thì chuột phải."""
-        if self.driver.execute_script(JS_MORE, handle):
+    def _download(self, media_id: str) -> Path:
+        tile = self._find_tile(media_id)
+        before = {p.name for p in self.downloads.glob("*")}
+        self._hover(self.driver.find_elements("css selector", f"{tile} img[data-media-id]")[0])
+        self.sleep(0.3)
+        if self.quality == "1K":
+            self._tile_button(tile, "Tải xuống").click()
+        else:
+            self._tile_button(tile, "Tuỳ chọn khác").click()
             self.sleep(0.5)
-            return True
-        if self.driver.execute_script(JS_CONTEXT, handle):
-            self.sleep(0.5)
-            return True
-        return False
+            self._click_text(r"^Tải xuống", "Tải xuống")
+            self._click_text(rf"^{self.quality}\b", self.quality)
+        return self._wait_file(media_id, before)
 
-    def _rename(self, handle: str, scene: int) -> None:
-        if not self._open_menu(handle):
-            raise RuntimeError(f"Không mở được menu của ô cảnh {scene}.")
-        self._click(r"^Đổi tên$", "Đổi tên")
-        box = self.driver.switch_to.active_element
-        box.send_keys(MOD_KEY, "a")
-        box.send_keys(str(scene))
-        box.send_keys(ENTER)
-        self.sleep(0.8)
+    def _tile_button(self, tile: str, name: str):
+        found = self._elements(f'{tile} button[aria-label="{name}"]')
+        if not found:
+            raise RuntimeError(f"Không thấy nút {name} trên ô ảnh.")
+        return found[0]
 
-    def _wait_file(self, scene: int, before: set[str]) -> Path:
-        """Tìm tệp vừa tải. Ưu tiên tệp mang số cảnh; nếu Flow không đặt tên theo số thì nhận tệp mới duy nhất.
-        Tải chạy tuần tự nên tệp mới duy nhất chính là tệp của cảnh này."""
-        deadline = self.clock() + self.wait_seconds
-        fallback_after = self.clock() + min(30.0, self.wait_seconds / 2)
+    def _wait_file(self, media_id: str, before: set[str]) -> Path:
+        """Chờ tệp của đúng ảnh này: Flow đặt tên tệp có 8 ký tự đầu của mã ảnh."""
+        mark = media_id[:8]
+        size: dict[Path, int] = {}
+        # Bản 2K/4K phải phóng to trước khi tải nên chờ lâu hơn.
+        deadline = self.clock() + (self.wait_seconds if self.quality == "1K" else self.wait_seconds * 3)
         while self.clock() < deadline:
-            if self.downloads.exists():
-                fresh = [p for p in self.downloads.glob("*")
-                         if p.name not in before and p.suffix != ".crdownload" and p.is_file()]
-                for path in fresh:
-                    head = re.split(r"[_.\s]", path.name, maxsplit=1)[0]
-                    if head == str(scene):
-                        return path
-                if len(fresh) == 1 and self.clock() >= fallback_after and not any(
-                        p.suffix == ".crdownload" for p in self.downloads.glob("*")):
-                    return fresh[0]
+            for path in self.downloads.glob("*"):
+                if path.name in before or mark not in path.name or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
+                    continue
+                current = path.stat().st_size
+                if current and size.get(path) == current:
+                    return path
+                size[path] = current
             self.sleep(self.poll_seconds)
-        names = [p.name for p in self.downloads.glob("*")] if self.downloads.exists() else []
-        raise RuntimeError(f"Không thấy tệp tải về của cảnh {scene}. Thư mục tải có: {names[-5:]}")
+        raise RuntimeError("Bấm Tải xuống nhưng không thấy tệp ảnh.")
+
+    def _fetch_direct(self, media_id: str, scene: int, dest_dir: Path) -> Path:
+        """Dự phòng khi nút Tải xuống hỏng: lấy ảnh từ địa chỉ của ô (đủ kích thước, nén mạnh hơn bản gốc)."""
+        url = self.driver.execute_script(JS_SRC, media_id)
+        if not url:
+            raise RuntimeError("Không lấy được địa chỉ ảnh.")
+        result = self.driver.execute_async_script(JS_FETCH, re.sub(r"=s\d+[\w-]*$", "=s0", url)) or {}
+        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(result.get("type", ""))
+        if not result.get("ok") or not ext:
+            raise RuntimeError(f"Tải ảnh lỗi: {result.get('error') or result.get('type') or 'không rõ'}"[:200])
+        target = dest_dir / f"{scene}{ext}"
+        target.write_bytes(base64.b64decode(str(result["data"]).partition(",")[2]))
+        return target
