@@ -1214,7 +1214,10 @@ class Engine:
             refs.complete(task["id"], data, f"{task['kind']}-{task['id'][:8]}.png")
             self.qc_wake.set()
         except muse_api.MuseAPIError as error:
-            if error.kind in ("quota", "auth"):
+            if error.unsent and error.kind == "server":
+                self.api_pause = time.monotonic() + 30
+                self.api_note = str(error)[:300]
+            elif error.kind in ("quota", "auth"):
                 self.api_pause = time.monotonic() + (self.quota_wait(error) if error.kind == "quota" else 300)
                 self.api_note = str(error)[:300]
             if error.unsent:  # Meta báo rõ chưa nhận việc: không tính là đã gửi

@@ -1,5 +1,7 @@
 """Chạy video bằng API: không tự chuyển sang tài khoản Muse, video đã trả tiền luôn lấy lại được từ đúng nơi đã đặt."""
+import io
 import tempfile
+import urllib.error
 import time
 import unittest
 from pathlib import Path
@@ -55,6 +57,19 @@ class ApiRunnerTests(unittest.TestCase):
             return Path(target)
         return (mock.patch.object(module, "wait_video", return_value={"status": "done"}),
                 mock.patch.object(module, "download_video", download))
+
+    def test_wibi_maintenance_returns_unpaid_video_to_queue(self):
+        muse_api.apply_choice(self.store, "wibi")
+        engine = self.engine()
+        refusal = urllib.error.HTTPError("https://api.wibi.pro/v1/jobs", 503, "busy", {},
+                                         io.BytesIO(b'{"error":{"code":"maintenance"}}'))
+        with mock.patch("urllib.request.urlopen", side_effect=refusal) as send:
+            engine.work_api(self.store.claim_api(1))
+        send.assert_called_once()
+        job = self.job()
+        self.assertEqual((job["status"], job["submitted"], job["source_url"]), ("waiting", 0, ""))
+        self.assertIn("maintenance", job["phase"])
+        self.assertGreater(engine.api_pause, time.monotonic())
 
     def test_missing_api_key_never_falls_back_to_muse_accounts(self):
         self.store.add_account("one@tuan89.site", "", 100)

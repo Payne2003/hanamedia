@@ -35,6 +35,12 @@ def request(method, path, key, body=None, opener=None, raw=None, content_type="a
             code = json.loads(error.read()).get("error", {}).get("code", "http_error")
         except (ValueError, AttributeError):
             code = "http_error"
+        # WIBI explicitly refuses new jobs without charging for these two 503 codes.
+        # A failure while polling an existing job must never trigger a new submit.
+        if method == "POST" and path == "/v1/jobs" and error.code == 503 and code in ("maintenance", "model_unavailable"):
+            reason = "WIBI đang bảo trì" if code == "maintenance" else "Model WIBI tạm thời chưa khả dụng"
+            raise MuseAPIError(f"{reason}. Chưa trừ credit, sẽ tự thử lại sau 30 giây. (WIBI: {code}, HTTP 503)",
+                               "server", unsent=True, status=503, code=code) from None
         kind = "auth" if error.code in (401, 403) else "quota" if error.code in (402, 429) else "server" if error.code >= 500 else "rejected"
         # A failed submit with a server error may already have created a charged job.
         hint = HINTS.get(error.code) or ("Máy chủ WIBI đang lỗi." if error.code >= 500 else "WIBI không nhận yêu cầu.")

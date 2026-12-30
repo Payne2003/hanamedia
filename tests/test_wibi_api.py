@@ -40,7 +40,8 @@ class WibiTests(unittest.TestCase):
             self.assertEqual(target.stat().st_size, 2048)
 
     def test_submit_uncertainty_and_quota(self):
-        for status, code, unsent in [(503, "unavailable", False), (429, "too_many_in_flight", True)]:
+        for status, code, unsent in [(503, "unavailable", False), (429, "too_many_in_flight", True),
+                                     (503, "maintenance", True), (503, "model_unavailable", True)]:
             def opener(req, timeout=None):
                 raise urllib.error.HTTPError(req.full_url, status, "error", {},
                                              io.BytesIO(json.dumps({"error": {"code": code}}).encode()))
@@ -48,6 +49,9 @@ class WibiTests(unittest.TestCase):
                 wibi_api.create_video("key", "prompt", opener=opener)
             self.assertEqual(raised.exception.unsent, unsent)
             self.assertEqual(raised.exception.code, code)
+            with self.assertRaises(muse_api.MuseAPIError) as poll:
+                wibi_api.wait_video("key", "paid", opener=opener, timeout=0)
+            self.assertFalse(poll.exception.unsent)
 
     def test_failed_and_stopped_jobs(self):
         def opener(req, timeout=None):
