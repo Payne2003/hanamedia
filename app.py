@@ -2770,7 +2770,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     inserted = store.enqueue(body["prompts"], body["cost"], body["batch"],
                                              body.get("images"), body.get("mode", "text"), body.get("sources"),
-                                             body.get("scene_ids"), body.get("options"), body.get("append"), body.get("more") is True)
+                                             body.get("scene_ids"), body.get("options"), body.get("append"), body.get("more") is True,
+                                             network=body.get("network") is True)
                 except Exception:
                     self.server.license.refund_jobs(reserved, count)
                     raise
@@ -2804,10 +2805,19 @@ class Handler(BaseHTTPRequestHandler):
                         aspect=body.get("aspect"),
                         headless=bool(body.get("headless", False)),
                         automatic=body.get("automatic", True) is not False,
+                        batch=body.get("batch"),
+                        run_all=body.get("run_all") is True,
                     )
                 except (RuntimeError, FileNotFoundError, OSError) as error:
                     return self.reply({"error": str(error)}, 400)
                 return self.reply({"ok": True, **(res if isinstance(res, dict) else {})})
+            elif path == "/api/jobs/network-resume":
+                try:
+                    res = self.server.muse_video_network.resume_batch(
+                        headless=bool(body.get("headless", False)), automatic=body.get("automatic", True) is not False)
+                except (RuntimeError, FileNotFoundError, OSError) as error:
+                    return self.reply({"error": str(error)}, 400)
+                return self.reply(res)
             elif path == "/api/jobs/network-stop":
                 try:
                     res = self.server.muse_video_network.stop()

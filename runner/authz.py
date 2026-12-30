@@ -15,6 +15,7 @@ EXACT_PERMISSIONS = {
     "/api/jobs/delete": "create_jobs",
     "/api/jobs/network-run": "create_jobs",
     "/api/jobs/network-stop": "create_jobs",
+    "/api/jobs/network-resume": "create_jobs",
     "/api/jobs/redownload": "create_jobs",
     "/api/retry": "create_jobs",
     "/api/jobs/fetch": "create_jobs",

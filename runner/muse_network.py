@@ -160,6 +160,29 @@ def build_video_batch_prompt(
     return header + "\n\n" + "\n".join(lines)
 
 
+_PROMPT_SPEC_TAIL_RE = re.compile(
+    r"\s*(?:Aspect ratio \d{1,2}:\d{1,2}(?:, duration \d+(?:\.\d+)? seconds)?|Duration \d+(?:\.\d+)? seconds)\.\s*$"
+)
+
+
+def strip_prompt_spec(prompt: Any) -> str:
+    """Bỏ câu thông số cuối prompt do tool tự thêm («Aspect ratio 16:9, duration 8 seconds.»).
+
+    Tin nhắn Muse Network đã ghi thời lượng và tỉ lệ ở câu đầu; để lại câu này thì đệ nhận hai thời lượng khác nhau."""
+    text = str(prompt if prompt is not None else "").strip()
+    return _PROMPT_SPEC_TAIL_RE.sub("", text).strip() or text
+
+
+def build_video_reminder(missing: list[int]) -> str:
+    """Tin giục đệ: gửi ngay video đã xong, làm tiếp cảnh còn thiếu, không làm lại cảnh đã giao xong."""
+    nums = ", ".join(str(int(i)) for i in missing)
+    return (
+        f"Giục các đệ: còn thiếu video Cảnh số {nums}. Đệ nào xong thì gửi video về đây ngay, ghi rõ Cảnh số mấy. "
+        "Đệ nào đang làm thì làm nhanh lên. Cảnh nào chưa có đệ nhận thì đệ rảnh nhận làm ngay. "
+        "Không làm lại cảnh đã gửi."
+    )
+
+
 def build_followup_prompt(
     kind: str,
     item: tuple[int, str],
@@ -169,7 +192,10 @@ def build_followup_prompt(
 ) -> str:
     """Prompt gửi thêm khi MỘT đệ vừa xong và đã tải về (chế độ xếp hàng theo đệ): chỉ giao 1 mục cho đệ rảnh."""
     tile = str(aspect or "16:9").strip() or "16:9"
-    who = f"Đệ {worker} vừa xong và rảnh" if worker else "Một đệ vừa rảnh"
+    name = str(worker or "").strip()
+    if name.isdigit():
+        name = f"Đệ {name}"
+    who = f"{name} vừa xong và rảnh" if name else "Một đệ vừa rảnh"
     if kind == "video":
         giay = _format_duration_seconds(duration_s or 5)
         header = (
@@ -1288,6 +1314,10 @@ _MAIN_CHAT_APPROVAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bduyet\s+file[^\n]*\bchat\s+chinh\b"),
 )
 
+# Câu thật của Muse: «Cảnh 2 vẫn chờ duy chọn ở trên», «Cảnh 2 chờ duy bấm chọn».
+_WAIT_CHOICE_RE = re.compile(r"\bcho\s+(?:[^\W\d_]+\s+){1,3}?(?:bam\s+)?chon\b")
+_SCENE_NUMS_RE = re.compile(r"\bcanh\s+(?:so\s+)?(\d+(?:\s*(?:,|va)\s*\d+)*)")
+
 _HANDOFF_CONFIRMATION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bmuon\s+minh\s+chuyen\b"),
     re.compile(r"\bchuyen\s+som[^\n]*\bsang\s+de(?:\b|\d)"),
@@ -1341,6 +1371,20 @@ def mentions_handoff_confirmation(text: str) -> bool:
     if any(pattern.search(folded) for pattern in _HANDOFF_CONFIRMATION_PATTERNS):
         return True
     return bool(_WAIT_CONFIRMATION_RE.search(folded) and _SUBAGENT_DE_RE.search(folded))
+
+
+def scenes_waiting_choice(text: str) -> set[int]:
+    """Các cảnh Muse nói đang chờ người dùng bấm chọn đệ (giục thêm chỉ tốn lượt chat).
+
+    Đọc theo thứ tự: câu sau nhắc lại cảnh đó mà không còn chờ chọn (đã có đệ nhận) thì bỏ khỏi danh sách."""
+    waiting: set[int] = set()
+    for sentence in re.split(r"[.\n;]+", _fold_vietnamese_subagent(text) or ""):
+        scenes = {int(n) for nums in _SCENE_NUMS_RE.findall(sentence) for n in re.findall(r"\d+", nums)}
+        if _WAIT_CHOICE_RE.search(sentence):
+            waiting |= scenes
+        else:
+            waiting -= scenes
+    return waiting
 
 
 def is_async_network_in_progress(text: str) -> bool:
@@ -1575,6 +1619,36 @@ def _parse_approval_result(raw: Any) -> dict[str, Any]:
     return {"clicked": clicked, "labels": labels}
 
 
+# Cùng bộ lọc với JS_CLICK_NETWORK_APPROVALS nhưng chỉ đánh dấu nút, để Playwright bấm bằng chuột thật.
+_APPROVE_ATTR = "data-hana-approve"
+JS_MARK_NETWORK_APPROVALS = JS_CLICK_NETWORK_APPROVALS.replace("el.click();", f"el.setAttribute('{_APPROVE_ATTR}', '1');")
+JS_UNMARK_NETWORK_APPROVALS = (
+    f"for (const e of document.querySelectorAll('[{_APPROVE_ATTR}]')) e.removeAttribute('{_APPROVE_ATTR}');"
+)
+
+
+def _click_approvals_with_mouse(driver: Any) -> dict[str, Any] | None:
+    """Bấm nút duyệt bằng chuột thật (trang có thể bỏ qua click từ JavaScript). None = không dùng được, để gọi cách cũ."""
+    find_fn = getattr(driver, "find_elements", None)
+    if getattr(driver, "engine_id", "") != "playwright" or not callable(find_fn):
+        return None
+    try:
+        marked = _parse_approval_result(driver.execute_script(JS_MARK_NETWORK_APPROVALS))
+        if not marked["clicked"]:
+            return marked
+        clicked = 0
+        for el in find_fn("css selector", f"[{_APPROVE_ATTR}]"):
+            try:
+                el.click()
+                clicked += 1
+            except Exception:
+                continue
+        driver.execute_script(JS_UNMARK_NETWORK_APPROVALS)
+        return {"clicked": clicked, "labels": marked["labels"][:clicked]} if clicked else None
+    except Exception:
+        return None
+
+
 def click_network_approvals(browser: Any) -> dict[str, Any]:
     """Safely click visible Muse Network file-approval buttons on the current page."""
     default: dict[str, Any] = {"clicked": 0, "labels": []}
@@ -1583,6 +1657,9 @@ def click_network_approvals(browser: Any) -> dict[str, Any]:
         exec_fn = getattr(driver, "execute_script", None)
         if not callable(exec_fn):
             return default
+        by_mouse = _click_approvals_with_mouse(driver)
+        if by_mouse is not None:
+            return by_mouse
         return _parse_approval_result(exec_fn(JS_CLICK_NETWORK_APPROVALS))
     except Exception:
         return default

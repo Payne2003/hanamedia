@@ -46,6 +46,12 @@ ERR_ALREADY_RUNNING = "Đợt Muse Network đang chạy — chờ xong đợt n�
 PHASE_SENDING = "Đang gửi Muse Network..."
 PHASE_GENERATING = "Đệ đang tạo video..."
 PHASE_APPROVAL_WAIT = "Muse chờ bấm Chấp nhận file video — đang tự duyệt..."
+LAST_WAVE_SETTING = "muse_network_last_wave"
+ERR_NOTHING_TO_RESUME = "Không có đợt Muse Network nào đang dở để nhận lại video."
+NOTE_WAVE_NOT_FOUND = "Không thấy tin nhắn của đợt này trong Đoạn chat chính nên chưa nhận lại được video (không gửi lại prompt)."
+ERR_HAS_IMAGES = (
+    "Muse Network chưa gửi được ảnh kèm prompt. Các cảnh đang chờ đều có ảnh tham chiếu — bấm «Chạy» để tạo từng cảnh."
+)
 ERR_SEND_UNCERTAIN = "Chưa rõ tin đã gửi tới Muse chưa — không tự gửi lại."
 NOTE_SUBAGENT_QUOTA = "Một đệ hết lượt — Muse đang chuyển cho đệ khác"
 NOTE_AMBIGUOUS_SCENE = "Không rõ Cảnh số mấy — cần kiểm tra"
@@ -663,6 +669,17 @@ const timer = setTimeout(() => ctrl.abort(), 120000);
 """
 
 
+def _has_images(job: dict[str, Any]) -> bool:
+    """Cảnh có ảnh tham chiếu: tin nhắn gộp của Muse Network không gắn ảnh theo từng cảnh được."""
+    raw = job.get("images")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "[]")
+        except ValueError:
+            return False
+    return bool(raw)
+
+
 def _is_http_url(url: Any) -> bool:
     text = str(url or "").strip()
     if not text:
@@ -935,6 +952,8 @@ class MuseVideoNetworkRunner:
     STABLE_TICKS_DONE = 6
     WAVE_TIMEOUT_SECONDS = 1800
     WAVE_TIMEOUT_30S_SECONDS = 2700
+    RESUME_FIND_SECONDS = 60.0  # nhận lại đợt cũ: chờ đoạn chat tải xong tối đa chừng này
+    REMIND_EVERY_SECONDS = 45.0  # còn thiếu video thì cứ mỗi 45 giây giục các đệ một lần
 
     def __init__(self, store: Any, engine: Any, data_dir: str | Path, browser_factory: Any = None) -> None:
         self.store = store
@@ -955,6 +974,9 @@ class MuseVideoNetworkRunner:
         self._active_job_ids: list[str] = []
         self._wave_duration: int | float = 0
         self._prev_durations: dict[str, int | float] = {}
+        self._pool_ids: list[str] | None = None  # danh sách cảnh của lần chạy này (None: lấy từ hàng đợi chung)
+        self._follow_allowed = True
+        self._reminder_count = 0
         self._deducted_costs: dict[str, tuple[str, float]] = {}
         self._current_account_id = ""
         self._current_account_email = ""
@@ -1054,6 +1076,9 @@ class MuseVideoNetworkRunner:
                 "wave_id": self._current_wave_id,
                 "agent_count": settings["agent_count"],
                 "duration": settings["duration"],
+                "queue_per_worker": bool(settings.get("queue_per_worker")),
+                "reminder_count": self._reminder_count,
+                "resumable_count": 0 if self._running else len(self._resumable_scenes(self._last_wave())),
                 "current_job_ids": list(self._current_job_ids),
                 "current_account_id": self._current_account_id,
                 "current_account_email": self._current_account_email,
@@ -1079,8 +1104,112 @@ class MuseVideoNetworkRunner:
         aspect: str | None = None,
         headless: bool = False,
         automatic: bool = True,
+        batch: str | None = None,
+        run_all: bool = False,
     ) -> dict[str, Any]:
-        """Khởi chạy đợt tạo video Muse Network (xong đợt này mới gửi đợt tiếp)."""
+        """Khởi chạy đợt tạo video Muse Network (xong đợt này mới gửi đợt tiếp).
+
+        `batch`: chạy hết các cảnh đang chờ của lượt thêm này. `run_all`: chạy hết `job_ids` theo nhiều đợt N cảnh
+        (mặc định `job_ids` chỉ chạy một đợt)."""
+        if batch:
+            job_ids = self._batch_waiting_ids(str(batch))
+            if not job_ids:
+                raise ValueError(ERR_NO_WAITING)
+            run_all = True
+        try:
+            return self._start_batch(agent_count, job_ids, duration, aspect, headless, automatic, run_all)
+        except Exception:
+            if run_all and job_ids:  # không chạy được: trả cảnh đã giữ chỗ về hàng đợi thường
+                self._reserve([i for i in job_ids if i not in (self._pool_ids or ())], False)
+            raise
+
+    def _last_wave(self) -> dict[str, Any]:
+        """Thông tin đợt đã gửi gần nhất, đủ để tìm lại đúng phần trả lời trong đoạn chat."""
+        info = self.store.setting(LAST_WAVE_SETTING) if hasattr(self.store, "setting") else None
+        return info if isinstance(info, dict) else {}
+
+    def _save_last_wave(self, info: dict[str, Any]) -> None:
+        if hasattr(self.store, "save_setting"):
+            self.store.save_setting(LAST_WAVE_SETTING, info)
+
+    def _resumable_scenes(self, info: dict[str, Any]) -> dict[int, dict[str, Any]]:
+        """Cảnh của đợt gần nhất đã gửi cho đệ mà tool chưa nhận được video."""
+        found = {int(num): self._get_job(str(job_id)) for num, job_id in (info.get("scenes") or {}).items()}
+        return {num: job for num, job in sorted(found.items())
+                if job and job.get("status") == "needs_review" and job.get("submitted")}
+
+    def resume_batch(self, headless: bool = False, automatic: bool = True) -> dict[str, Any]:
+        """Theo dõi tiếp đợt đang dở (đóng app / bấm Dừng / hết giờ): tải video đệ đã làm, KHÔNG gửi lại prompt."""
+        with self._lock:
+            if self.is_running():
+                raise ValueError(ERR_ALREADY_RUNNING)
+            info = self._last_wave()
+            jobs = self._resumable_scenes(info)
+            if not jobs:
+                raise ValueError(ERR_NOTHING_TO_RESUME)
+            wave = [dict(j) for j in jobs.values()]
+            for job in wave:  # lượt gửi đầu đã trừ hạn mức, không trừ lần nữa
+                self._deducted_costs[str(job["id"])] = (str(info.get("account_id") or ""), 0.0)
+            self._pool_ids, self._follow_allowed, self._reminder_count = None, False, 0
+            self._launch(wave, int(info.get("agent_count") or len(wave)), info.get("duration") or DEFAULT_DURATION,
+                         str(info.get("aspect") or ""), headless, automatic, True,
+                         f"Đang nhận lại video của đợt trước ({len(wave)} cảnh)",
+                         {**info, "jobs": {num: str(j["id"]) for num, j in jobs.items()}})
+            return {"ok": True, "count": len(wave), "scenes": list(jobs)}
+
+    def _launch(
+        self, wave: list[dict[str, Any]], agents: int, duration: int | float, aspect: str, headless: bool,
+        automatic: bool, restricted: bool, phase: str, resume: dict[str, Any] | None = None,
+    ) -> str:
+        """Bật luồng chạy đợt (gọi khi đang giữ `_lock`). Trả mã đợt."""
+        self._wave_duration = duration
+        for job in wave:
+            self._prev_durations[str(job["id"])] = job.get("duration", 0)
+        wave_id = uuid.uuid4().hex[:12]
+        now = time.time()
+        self._stop.clear()
+        self._closing = False
+        self._running = True
+        self._current_wave_id = wave_id
+        self._current_job_ids = [j["id"] for j in wave]
+        self._active_job_ids = [j["id"] for j in wave]
+        self._started_at = now
+        self._updated_at = now
+        self._last_error = ""
+        self._last_note = ""
+        self._phase = phase
+        self._thread = threading.Thread(
+            target=self._worker_loop,
+            args=(wave, agents, duration, aspect, bool(headless), bool(automatic), restricted, resume),
+            name=f"muse-video-network-{wave_id[:6]}",
+            daemon=True,
+        )
+        self._thread.start()
+        return wave_id
+
+    def _batch_waiting_ids(self, batch: str) -> list[str]:
+        with self.store.connect() as db:
+            return [r["id"] for r in db.execute(
+                "SELECT id FROM jobs WHERE batch=? AND status='waiting' ORDER BY ordinal, rowid", (batch,))]
+
+    def _reserve(self, job_ids: list[str] | None, on: bool) -> None:
+        """Giữ chỗ cảnh đang chờ cho Muse Network để bộ chạy thường không lấy mất giữa các đợt (hoặc trả lại)."""
+        if not job_ids or not hasattr(self.store, "connect"):
+            return
+        with self.store.connect() as db:
+            db.executemany("UPDATE jobs SET network_mode=? WHERE id=? AND status='waiting'",
+                           [(int(on), str(i)) for i in job_ids])
+
+    def _start_batch(
+        self,
+        agent_count: Any,
+        job_ids: list[str] | tuple[str, ...] | None,
+        duration: Any,
+        aspect: str | None,
+        headless: bool,
+        automatic: bool,
+        run_all: bool,
+    ) -> dict[str, Any]:
         with self._lock:
             if self.is_running():
                 raise ValueError(ERR_ALREADY_RUNNING)
@@ -1097,40 +1226,23 @@ class MuseVideoNetworkRunner:
                 extracted = list(dict.fromkeys(str(jid).strip() for jid in job_ids if str(jid).strip()))
                 if extracted:
                     clean_ids = extracted
-            restricted = clean_ids is not None
+            pool = clean_ids if run_all else None
+            restricted = clean_ids is not None and pool is None
 
             wave = self._pick_waiting_jobs(n, job_ids=clean_ids)
             if not wave:
-                raise ValueError(ERR_NO_WAITING)
+                raise ValueError(ERR_HAS_IMAGES if self._pick_waiting_jobs(1, clean_ids, with_images=True) else ERR_NO_WAITING)
+            self._pool_ids = pool
+            self._follow_allowed = not restricted
+            self._reserve(pool, True)
+            self._reminder_count = 0
 
             # Không ghi sớm `duration=30` hay `network_mode=1` lên tác vụ `waiting` trước khi claim trong `_mark_wave_running`.
-            self._wave_duration = dur
-            for job in wave:
-                self._prev_durations[str(job["id"])] = job.get("duration", 0)
-
             wave_scenes = self._wave_scene_numbers(wave)
-            wave_id = uuid.uuid4().hex[:12]
-            now = time.time()
-            self._stop.clear()
-            self._closing = False
-            self._running = True
-            self._current_wave_id = wave_id
-            self._current_job_ids = [j["id"] for j in wave]
-            self._active_job_ids = [j["id"] for j in wave]
-            self._started_at = now
-            self._updated_at = now
-            self._last_error = ""
-            self._last_note = ""
-            self._phase = f"Đang chạy đợt Muse Network ({len(wave)} cảnh / {n} đệ)"
-
-            worker = threading.Thread(
-                target=self._worker_loop,
-                args=(wave, n, dur, str(aspect or "").strip(), bool(headless), bool(automatic), restricted),
-                name=f"muse-video-network-{wave_id[:6]}",
-                daemon=True,
+            wave_id = self._launch(
+                wave, n, dur, str(aspect or "").strip(), headless, automatic, restricted,
+                f"Đang chạy đợt Muse Network ({len(wave)} cảnh / {n} đệ)",
             )
-            self._thread = worker
-            worker.start()
 
             return {
                 "ok": True,
@@ -1139,6 +1251,7 @@ class MuseVideoNetworkRunner:
                 "duration": dur,
                 "aspect": str(aspect or "").strip(),
                 "count": len(wave),
+                "total": len(self._pick_waiting_jobs(len(pool), pool)) if pool else len(wave),
                 "job_ids": [j["id"] for j in wave],
                 "scenes": [s for s, _ in wave_scenes],
                 "continuous": not restricted,
@@ -1250,7 +1363,17 @@ class MuseVideoNetworkRunner:
 
         if sync:
             return _execute()
-        th = threading.Thread(target=_execute, name=f"muse-net-redl-{job_id[:8]}", daemon=True)
+
+        def _guarded() -> None:
+            try:
+                _execute()
+            except Exception as error:  # lỗi lạ ở luồng nền: không để cảnh kẹt mãi ở "đang tải lại"
+                message = f"Không tải lại được video ({type(error).__name__}). Bấm Tải lại để thử lần nữa."
+                self._set_network_fields(job_id, status="download_failed", download_error=message, error=message,
+                                         phase="Tải video thất bại — bấm Tải lại")
+                self._notify_changed()
+
+        th = threading.Thread(target=_guarded, name=f"muse-net-redl-{job_id[:8]}", daemon=True)
         th.start()
         return {"ok": True, "started": True, "job_id": job_id, "status": "downloading"}
 
@@ -1308,6 +1431,7 @@ class MuseVideoNetworkRunner:
         headless: bool,
         automatic: bool,
         restricted: bool,
+        resume: dict[str, Any] | None = None,
     ) -> None:
         current_wave = initial_wave
         final_phase = ""
@@ -1330,6 +1454,7 @@ class MuseVideoNetworkRunner:
                     aspect=aspect,
                     headless=headless,
                     automatic=automatic,
+                    **({"resume": resume} if resume else {}),
                 )
                 self._notify_changed()
 
@@ -1393,7 +1518,7 @@ class MuseVideoNetworkRunner:
                     break
 
                 # Chế độ tự động liên tục: CHỈ lấy đợt kế tiếp SAU KHI đủ 100% video đợt hiện tại đã tải về & xác minh.
-                next_wave = self._pick_waiting_jobs(agent_count, job_ids=None)
+                next_wave = self._pick_waiting_jobs(agent_count, job_ids=self._pool_ids)
                 if not next_wave:
                     break
                 if self._pick_account(next_wave) is None:
@@ -1416,7 +1541,12 @@ class MuseVideoNetworkRunner:
                 self._last_error = str(exc)[:400]
                 self._updated_at = time.time()
         finally:
+            try:
+                self._reserve(self._pool_ids, False)
+            except Exception as exc:
+                _LOG.warning("Không trả được cảnh về hàng đợi: %s", exc)
             with self._lock:
+                self._pool_ids = None
                 self._running = False
                 self._current_job_ids = []
                 self._active_job_ids = []
@@ -1440,8 +1570,11 @@ class MuseVideoNetworkRunner:
         aspect: str = "",
         headless: bool = False,
         automatic: bool = True,
+        resume: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Thực thi trọn vẹn MỘT đợt Muse Network trên một tài khoản Muse trong Đoạn chat chính."""
+        """Thực thi trọn vẹn MỘT đợt Muse Network trên một tài khoản Muse trong Đoạn chat chính.
+
+        `resume`: đợt đã gửi từ trước (xem `resume_batch`) — chỉ theo dõi và tải video, không gửi prompt."""
         if not wave:
             return {"status": "empty", "done": [], "download_failed": [], "needs_review": [], "failover_ids": []}
 
@@ -1454,7 +1587,7 @@ class MuseVideoNetworkRunner:
                 if jid not in self._prev_durations:
                     self._prev_durations[jid] = j.get("duration", 0)
 
-        account = self._pick_account(wave)
+        account = self._account_for_job(wave[0]) if resume else self._pick_account(wave)
         if account is None:
             msg = "Không có tài khoản Muse khả dụng (hết lượt, bị chặn tạo video hoặc đang tắt)."
             refunds_by_account: dict[str, float] = {}
@@ -1506,7 +1639,7 @@ class MuseVideoNetworkRunner:
             eff_aspect = next((str(j.get("aspect") or "").strip() for j in wave if str(j.get("aspect") or "").strip()), "")
 
         wave_scenes = self._wave_scene_numbers(wave)
-        scenes_spec = [(scene_num, str(j.get("prompt") or "")) for scene_num, j in wave_scenes]
+        scenes_spec = [(scene_num, muse_network.strip_prompt_spec(j.get("prompt"))) for scene_num, j in wave_scenes]
         batch_prompt = muse_network.build_video_batch_prompt(
             scenes_spec, agent_count, eff_duration or DEFAULT_DURATION, eff_aspect
         )
@@ -1518,6 +1651,13 @@ class MuseVideoNetworkRunner:
         resolved_scenes: set[int] = set()
         resolved_job_ids: set[str] = set()
         downloaded_keys: set[str] = set()
+        if resume:
+            marker, item_marker = str(resume.get("marker") or ""), str(resume.get("item_marker") or "")
+            by_id = {str(j["id"]): j for j in wave}
+            scene_to_job = {int(num): by_id[job_id] for num, job_id in resume["jobs"].items()}
+            # Giữ đủ số cảnh của cả đợt để thẻ video của cảnh đã xong không bị tính nhầm cho cảnh còn thiếu.
+            expected_scene_nums = sorted(int(num) for num in resume["scenes"])
+            resolved_scenes.update(num for num in expected_scene_nums if num not in scene_to_job)
         done_ids: list[str] = []
         download_failed_ids: list[str] = []
         needs_review_ids: list[str] = []
@@ -1631,8 +1771,11 @@ class MuseVideoNetworkRunner:
                     self._updated_at = time.time()
 
             try:
-                with self._exclusive_ctx(browser):
-                    browser.type_and_send(box, batch_prompt, batch_prompt, marker, [], before_submit, automatic)
+                if resume:
+                    submit_started = True
+                else:
+                    with self._exclusive_ctx(browser):
+                        browser.type_and_send(box, batch_prompt, batch_prompt, marker, [], before_submit, automatic)
             except MuseFailure as err:
                 if getattr(err, "unsent", False):
                     self._revert_wave_unsent(wave, str(err))
@@ -1705,6 +1848,13 @@ class MuseVideoNetworkRunner:
                 self._updated_at = time.time()
             self._notify_changed()
 
+            wave_info = {k: v for k, v in resume.items() if k != "jobs"} if resume else {
+                "marker": marker, "item_marker": item_marker, "account_id": str(account["id"]), "agent_count": agent_count,
+                "duration": eff_duration, "aspect": eff_aspect,
+                "scenes": {str(num): str(j["id"]) for num, j in scene_to_job.items()},
+            }
+            self._save_last_wave(wave_info)
+
             # 4. Theo dõi kết quả, kiểm tra hạn mức đệ vs tài khoản chính, và TẢI NGAY từng video sẵn sàng.
             try:
                 eff_dur_val = float(eff_duration or DEFAULT_DURATION)
@@ -1729,12 +1879,12 @@ class MuseVideoNetworkRunner:
 
             def _send_follow(worker_label: str) -> None:
                 nonlocal deadline
-                if not queue_on or self._stop.is_set() or self._closing:
+                if not queue_on or not self._follow_allowed or self._stop.is_set() or self._closing:
                     return
+                # Thời lượng theo lựa chọn Muse Network như cả đợt, nên không so với thời lượng thường lưu ở cảnh.
                 picks = [
-                    j for j in self._pick_waiting_jobs(50)
-                    if str(j.get("aspect") or "").strip() == eff_aspect
-                    and float(j.get("duration") or 0) == float(eff_duration or 0)
+                    j for j in self._pick_waiting_jobs(50, job_ids=self._pool_ids)
+                    if str(j.get("aspect") or "").strip() in ("", eff_aspect)
                 ]
                 if not picks:
                     return
@@ -1742,7 +1892,7 @@ class MuseVideoNetworkRunner:
                 self._mark_wave_running([job_f], account, duration=eff_duration)
                 scene_no = max(expected_scene_nums) + 1
                 text = muse_network.build_followup_prompt(
-                    "video", (scene_no, str(job_f.get("prompt") or "")), worker_label, eff_aspect,
+                    "video", (scene_no, muse_network.strip_prompt_spec(job_f.get("prompt"))), worker_label, eff_aspect,
                     eff_duration or DEFAULT_DURATION,
                 )
                 wave.append(job_f)
@@ -1777,8 +1927,29 @@ class MuseVideoNetworkRunner:
                 self._set_network_fields(
                     str(job_f["id"]), submitted=1, send_state="sent", phase=PHASE_GENERATING, error=""
                 )
+                wave_info["scenes"][str(scene_no)] = str(job_f["id"])
+                self._save_last_wave(wave_info)
+                with self._lock:
+                    self._active_job_ids.append(str(job_f["id"]))
                 deadline = max(deadline, time.monotonic() + wave_timeout)
                 self._notify_changed()
+
+            last_remind = watch_started = time.monotonic()
+            wave_seen = not resume
+
+            def _remind(missing: list[int]) -> bool:
+                """Giục các đệ trong đúng đoạn chat của đợt. Lỗi thì bỏ qua, nhịp sau giục lại."""
+                text = muse_network.build_video_reminder(missing)
+                try:
+                    with self._exclusive_ctx(browser):
+                        box_r = browser.composer()
+                        if not box_r:
+                            return False
+                        browser.type_and_send(box_r, text, text, prompt_marker(text), [], lambda: None, True)
+                    return True
+                except Exception as exc:
+                    _LOG.info("Muse Network chưa giục được đệ: %s", exc)
+                    return False
 
             while time.monotonic() < deadline and not self._stop.is_set() and not self._closing:
                 cur_url = self._current_url(browser)
@@ -1797,11 +1968,15 @@ class MuseVideoNetworkRunner:
                     _LOG.info("Muse Network tự bấm Chấp nhận (%d thẻ video)", clicked_approvals)
 
                 polled = self._poll_video_wave(browser, marker, item_marker)
+                wave_seen = wave_seen or bool(polled.get("found"))
+                if not wave_seen and time.monotonic() - watch_started >= self.RESUME_FIND_SECONDS:
+                    break
                 videos = [v for v in (polled.get("videos") or []) if isinstance(v, dict)]
                 tail = str(polled.get("tail") or "")
                 working = bool(polled.get("working", False))
                 async_active = self._is_async_network_in_progress(tail)
-                handoff_wait = self._mentions_handoff_confirmation(tail)
+                waiting_choice = muse_network.scenes_waiting_choice(tail) - resolved_scenes
+                handoff_wait = bool(waiting_choice) or self._mentions_handoff_confirmation(tail)
                 approval_wait = self._mentions_main_chat_approval(tail)
 
                 # 4a. Tải ngay mọi video đã sẵn sàng khớp đúng Cảnh số N trước khi xét hạn mức cho các cảnh còn lại.
@@ -1908,6 +2083,7 @@ class MuseVideoNetworkRunner:
                 tail_quota = _normalize_quota_kind(muse_network.classify_network_quota_text(tail))
                 explicit_main_quota = (
                     tail_quota == "main_quota"
+                    and not resume  # đợt cũ đã gửi: không chuyển sang tài khoản khác vì sẽ tạo lại lần nữa
                     and not working
                     and not async_active
                     and not handoff_wait
@@ -2017,6 +2193,27 @@ class MuseVideoNetworkRunner:
                     stable_ticks = 0
                     last_sig = sig
 
+                # Giục đệ đều đặn. Bỏ qua lúc Muse đang trả lời (gửi chen vào sẽ cắt câu trả lời) hoặc đang chờ người dùng.
+                if (
+                    automatic
+                    and wave_seen
+                    and not working
+                    and not all_cards_appeared
+                    and time.monotonic() - last_remind >= self.REMIND_EVERY_SECONDS
+                ):
+                    # Cảnh đang chờ người dùng bấm chọn đệ thì giục vô ích. `tail` là cả đoạn trả lời nên
+                    # câu hỏi đổi đệ chung chỉ xét ở phần cuối, kẻo một câu cũ chặn giục mãi.
+                    missing = [s for s in expected_scene_nums if s not in resolved_scenes and s not in waiting_choice]
+                    asking = not waiting_choice and self._mentions_handoff_confirmation(tail[-400:])
+                    sent = bool(missing) and not asking and _remind(missing)
+                    last_remind = time.monotonic()
+                    if sent:
+                        with self._lock:
+                            self._reminder_count += 1
+                            self._last_note = f"Đã giục đệ {self._reminder_count} lần — còn thiếu {len(missing)} video."
+                            self._updated_at = time.time()
+                        self._notify_changed()
+
                 self._sleep_poll(browser)
 
             # 5. Xử lý các cảnh còn lại chưa có video hợp lệ sau khi câu trả lời kết thúc (hoặc dừng/hết giờ).
@@ -2027,7 +2224,9 @@ class MuseVideoNetworkRunner:
                     job = scene_to_job[scene_num]
                     job_id = str(job["id"])
                     if self._stop.is_set() or self._closing:
-                        note = "Đã dừng theo dõi sau khi gửi — mở cuộc trò chuyện Muse kiểm tra, không gửi lại."
+                        note = "Đã dừng theo dõi sau khi gửi — bấm «Nhận lại video» để tải video đệ đã làm, không gửi lại."
+                    elif not wave_seen:
+                        note = NOTE_WAVE_NOT_FOUND
                     elif scene_num in latest_ambiguous_scenes or (reply_finished and has_unmatched_or_ambiguous):
                         note = NOTE_AMBIGUOUS_SCENE
                     else:
@@ -2754,8 +2953,12 @@ class MuseVideoNetworkRunner:
             assignments = ", ".join(f"{k}=?" for k in filtered)
             db.execute(f"UPDATE jobs SET {assignments} WHERE id=?", (*filtered.values(), job_id))
 
-    def _pick_waiting_jobs(self, limit: int, job_ids: list[str] | None = None) -> list[dict[str, Any]]:
-        limit = max(1, int(limit))
+    def _pick_waiting_jobs(
+        self, limit: int, job_ids: list[str] | None = None, with_images: bool = False
+    ) -> list[dict[str, Any]]:
+        """Cảnh đang chờ theo thứ tự; bỏ cảnh có ảnh tham chiếu (trừ khi `with_images`) vì tin gộp không gửi kèm ảnh được."""
+        wanted = max(1, int(limit))
+        limit = 10_000  # lọc ảnh trước rồi mới cắt theo số đệ
         picker = getattr(self.store, "network_waiting_jobs", None)
         if callable(picker):
             rows = list(picker(limit, job_ids=job_ids) or [])
@@ -2796,7 +2999,9 @@ class MuseVideoNetworkRunner:
             want_set = set(job_ids)
             filtered = [j for j in filtered if j.get("id") in want_set]
             filtered.sort(key=lambda j: (int(j.get("ordinal", 0)), float(j.get("created", 0.0))))
-        return filtered[:limit]
+        if not with_images:
+            filtered = [j for j in filtered if not _has_images(j)]
+        return filtered[:wanted]
 
     def _find_missing_downloads(self) -> list[dict[str, Any]]:
         finder = getattr(self.store, "missing_network_video_downloads", None)

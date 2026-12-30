@@ -328,6 +328,8 @@ class Store:
     def recover(self):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            # Đóng app giữa lúc Muse Network giữ chỗ: trả cảnh chưa gửi về hàng đợi thường.
+            db.execute("UPDATE jobs SET network_mode=0 WHERE status='waiting' AND network_mode=1")
             for job in db.execute("SELECT * FROM jobs WHERE status='running'").fetchall():
                 if job["network_mode"]:
                     send_state = str(job["send_state"] or "unsent")
@@ -639,8 +641,9 @@ class Store:
         return {}
 
     def enqueue(self, prompts, cost, batch, images=None, mode="text", sources=None, scene_ids=None, options=None,
-                append=None, more=False):
-        """sources: (không bắt buộc) dòng cảnh tiếng Việt gốc của từng prompt, để Prompt Studio hiện đủ các trường.
+                append=None, more=False, network=False):
+        """network: giữ chỗ cho Muse Network ngay khi thêm, bộ chạy thường không nhận các prompt này.
+        sources: (không bắt buộc) dòng cảnh tiếng Việt gốc của từng prompt, để Prompt Studio hiện đủ các trường.
         scene_ids: (không bắt buộc) Scene ID của từng prompt (cảnh trong dự án Content Studio).
         append: số thứ tự (ordinal) của prompt đầu tiên khi đưa tiếp từng nhóm vào CÙNG một lượt (viết prompt xong nhóm
         nào đưa vào Studio nhóm đó). Gửi lại đúng nhóm đã có thì bỏ qua. more=True: còn nhóm sau, chưa tự ghép video."""
@@ -748,12 +751,12 @@ class Store:
             details = [self.prompt_details(p) or self.scene_details(sources[n] if n < len(sources) else "")
                        for n, p in enumerate(prompts)]
             db.executemany("""INSERT INTO jobs(id,prompt,cost,created,updated,batch,ordinal,images,generation_mode,details,
-                              scene_id,aspect,duration,resolution,assigned_account_id,assigned_manual,folder,fixed_images)
-                              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                              scene_id,aspect,duration,resolution,assigned_account_id,assigned_manual,folder,fixed_images,
+                              network_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                            [(uuid.uuid4().hex, p.strip(), cost, now, now, batch, start + n, json.dumps(images[n]), modes[n],
                              json.dumps(details[n], ensure_ascii=False), scene_ids[n], aspects[n],
                              durations[n], options["resolution"], account, int(bool(account)), options["folder"],
-                             json.dumps(added[n]))
+                             json.dumps(added[n]), int(bool(network)))
                             for n, p in enumerate(prompts)])
             mapped = any(scene_ids) and db.execute(
                 f"""SELECT 1 FROM scenes s JOIN projects p ON p.id=s.project_id WHERE p.refs_enabled=1
@@ -915,8 +918,8 @@ class Store:
                 job_ids).fetchall()
             if len(rows) != len(job_ids):
                 raise ValueError("Một số prompt đã bị xóa hoặc không còn tồn tại. Làm mới hàng đợi.")
-            if any(row["status"] == "running" for row in rows):
-                raise ValueError("Không thể xóa prompt đang chạy. Đợi tác vụ kết thúc rồi thử lại.")
+            if any(row["status"] in ("running", "downloading") for row in rows):
+                raise ValueError("Không thể xóa prompt đang chạy hoặc đang tải video. Đợi tác vụ kết thúc rồi thử lại.")
             tokens = {token for row in rows for token in json.loads(row["images"] or "[]")}
             db.executemany("DELETE FROM jobs WHERE id=?", [(job_id,) for job_id in job_ids])
             remaining = self.media.referenced(db)
@@ -1512,6 +1515,8 @@ class Store:
                 raise ValueError("Không tìm thấy prompt này trong hàng đợi.")
             if row["status"] == "running":
                 raise ValueError("Prompt đang chạy, không sửa được. Đợi chạy xong rồi sửa và bấm Chạy lại.")
+            if row["status"] == "downloading":
+                raise ValueError("Đang tải lại video của prompt này, chưa sửa được. Đợi tải xong rồi sửa.")
             if prompt.strip() == row["prompt"]:
                 # Chỉ sửa ở ô trường (không sửa chữ prompt): gán giá trị mới của từng trường vào đúng chỗ trong prompt
                 before = self.prompt_details(row["prompt"])
@@ -1625,6 +1630,8 @@ class Store:
                 raise ValueError("Không tìm thấy prompt này trong hàng đợi.")
             if row["status"] == "running":
                 raise ValueError("Prompt đang chạy.")
+            if row["status"] == "downloading":
+                raise ValueError("Đang tải lại video của prompt này. Đợi tải xong rồi hãy tạo lại.")
             if row["status"] == "waiting":
                 raise ValueError("Prompt đang chờ chạy rồi.")
             send_state = str(row["send_state"] or "unsent")
@@ -1635,7 +1642,8 @@ class Store:
             ):
                 raise ValueError("Prompt này có thể đã được gửi lên Muse. Kiểm tra Muse trước; xác nhận để vẫn chạy lại.")
             db.execute("""UPDATE jobs SET status='waiting',phase='Đợi tài khoản',progress=0,error='',account_id=NULL,
-                          assigned_account_id=NULL,submitted=0,auto_retries=0,failed_accounts='[]',output=NULL,
+                          assigned_account_id=CASE WHEN assigned_manual=1 THEN assigned_account_id END,
+                          submitted=0,auto_retries=0,failed_accounts='[]',output=NULL,
                           source_url='',post_status='',upscaled_output=NULL,network_mode=0,network_worker='',
                           send_state='unsent',download_url='',download_attempts=0,download_error='',review_note='',
                           updated=? WHERE id=?""",
@@ -1935,7 +1943,8 @@ class Store:
     def retry(self, job_id):
         with self.connect() as db:
             cursor = db.execute("""UPDATE jobs SET status='waiting',phase='Đợi tài khoản',progress=0,error='',account_id=NULL,
-                                   assigned_account_id=NULL,auto_retries=0,failed_accounts='[]',updated=?
+                                   assigned_account_id=CASE WHEN assigned_manual=1 THEN assigned_account_id END,
+                                   auto_retries=0,failed_accounts='[]',updated=?
                                    WHERE id=? AND status='error' AND submitted=0 AND COALESCE(send_state, 'unsent') != 'uncertain'""",
                                 (time.time(), job_id))
             if cursor.rowcount != 1:

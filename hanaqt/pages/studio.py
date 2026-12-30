@@ -491,6 +491,7 @@ class StudioPage(Page):
         self.cards = []
         self.live = set()
         self._network_synced = False
+        self._network_batch = None  # (chữ ký, mã lượt) của lần giao đệ chưa thành công
         self._network_user_edited = False
 
         outer = QVBoxLayout(self)
@@ -597,14 +598,22 @@ class StudioPage(Page):
         net_actions.setSpacing(8)
         self.network_run_btn = button(f"Tạo cùng lúc {saved_agents} video", primary=True, icon="zap", slot=self.run_muse_network)
         self.network_run_btn.setProperty("small", True)
-        self.network_run_btn.setToolTip("Chạy Muse Network cho các cảnh đang chờ đã chọn (hoặc N cảnh chờ cũ nhất)")
+        self.network_run_btn.setToolTip(
+            "Có prompt trong ô nhập: tạo hết các prompt đó, mỗi đợt N video. Ô nhập trống: chạy các cảnh đang chờ đã chọn, "
+            "hoặc cả hàng đợi nếu không chọn cảnh nào."
+        )
         self.network_stop_btn = button("Dừng Network", danger=True, icon="pause", slot=self.stop_muse_network)
         self.network_stop_btn.setProperty("small", True)
         self.open_video_folder_btn = button("Mở thư mục video", icon="folder", slot=self.open_video_folder)
         self.open_video_folder_btn.setProperty("small", True)
         self.open_video_folder_btn.setToolTip("Tự tạo (nếu chưa có) và mở thư mục <Thư mục kết quả>/Video")
         net_actions.addWidget(self.network_run_btn)
+        self.network_resume_btn = button("Nhận lại video", icon="download", slot=self.resume_muse_network)
+        self.network_resume_btn.setProperty("small", True)
+        self.network_resume_btn.setToolTip("Mở lại đoạn chat của đợt đang dở và tải video đệ đã làm. Không gửi lại prompt.")
+        self.network_resume_btn.hide()
         net_actions.addWidget(self.network_stop_btn)
+        net_actions.addWidget(self.network_resume_btn)
         net_actions.addStretch(1)
         net_actions.addWidget(self.open_video_folder_btn)
         nbl.addLayout(net_actions)
@@ -1177,6 +1186,9 @@ class StudioPage(Page):
         net_stopping = bool(net.get("stopping"))
         self.network_run_btn.setEnabled(not net_running and not self.busy)
         self.network_stop_btn.setVisible(net_running)
+        resumable = int(net.get("resumable_count") or 0)
+        self.network_resume_btn.setVisible(bool(resumable) and not net_running)
+        self.network_resume_btn.setText(f"Nhận lại {resumable} video")
         self.network_stop_btn.setEnabled(net_running and not net_stopping)
         if net_running:
             active = net.get("active_workers")
@@ -1188,7 +1200,9 @@ class StudioPage(Page):
             if net_stopping:
                 self.network_status_pill.set("● Đang dừng Network…", "warn")
             elif active_n > 0:
-                self.network_status_pill.set(f"● Đang chạy {active_n}/{total_n} đệ", "ok")
+                nudges = int(net.get("reminder_count") or 0)
+                self.network_status_pill.set(
+                    f"● Đang chạy {active_n}/{total_n} đệ" + (f" · đã giục {nudges} lần" if nudges else ""), "ok")
             else:
                 self.network_status_pill.set("● Network đang chạy", "ok")
         else:
@@ -1199,25 +1213,29 @@ class StudioPage(Page):
             return
         n = max(1, min(50, int(self.network_agents.value())))
         dur = int(self.network_duration.currentData() or 5)
-        aspect = self.v_aspect.currentData() or "16:9"
+        headless, automatic = self.headless.isChecked(), self.operation.currentData() == "auto"
+        prompts = split_prompts(self.prompts.toPlainText(), self.separator.currentData())
+        if prompts:
+            return self._run_network_prompts(prompts, n, dur, headless, automatic)
         jobs = self._jobs()
         job_map = {j["id"]: j for j in jobs if j.get("id")}
         selected_waiting = [
             j["id"] for j in jobs
             if j.get("id") in self.selected and job_map.get(j["id"], {}).get("status") == "waiting"
-        ][:n]
+        ]
         body = {
             "agent_count": n,
             "job_ids": selected_waiting,
+            "run_all": bool(selected_waiting),
             "duration": dur,
-            "aspect": aspect,
-            "headless": self.headless.isChecked(),
-            "automatic": self.operation.currentData() == "auto",
+            "aspect": "",  # cảnh đã trong hàng đợi giữ tỉ lệ của chính nó
+            "headless": headless,
+            "automatic": automatic,
         }
 
         def ok_msg(res):
             if isinstance(res, dict):
-                started = res.get("started") or res.get("count")
+                started = res.get("total") or res.get("started") or res.get("count")
                 if isinstance(started, list):
                     started = len(started)
                 if started:
@@ -1225,6 +1243,48 @@ class StudioPage(Page):
             return f"Đã khởi chạy Muse Network ({n} đệ · {dur} giây)."
 
         self.post("/api/jobs/network-run", body, ok_message=ok_msg)
+
+    def _run_network_prompts(self, prompts, n, dur, headless, automatic):
+        """Một nút: thêm các prompt vừa nhập vào hàng đợi rồi giao cho đệ, mỗi đợt n video tới khi hết."""
+        if self.busy:
+            return
+        if len(prompts) > 200:
+            return self.toast("Mỗi lần thêm tối đa 200 prompt.", True)
+        if self.fixed or self.mode_tabs.current() == "image":
+            return self.toast("Muse Network chưa gửi được ảnh kèm prompt. Bỏ ảnh nhân vật và chọn chế độ chữ, "
+                              "hoặc bấm «Chạy ngay».", True)
+        state = self.state or {}
+        if not (state.get("engine") or {}).get("output_folder") or not state.get("accounts"):
+            return self.toast("Thêm tài khoản và chọn thư mục lưu trước khi chạy.", True)
+        if (state.get("muse_network") or {}).get("running"):
+            return self.toast("Đợt Muse Network đang chạy — chờ xong đợt này rồi gửi tiếp.", True)
+        from runner.store import ensure_prompt_video_spec
+        options = {**self.video_options(), "duration": min(dur, 10)}
+        texts = [ensure_prompt_video_spec(p, aspect=options.get("aspect") or "", duration=options["duration"]) for p in prompts]
+        signature = repr(["network", texts, self.cost.value(), options])
+        # Bấm lại sau khi lỗi mạng: cùng nội dung thì cùng mã lượt, không tạo cảnh hai lần.
+        if not self._network_batch or self._network_batch[0] != signature:
+            self._network_batch = (signature, str(uuid.uuid4()))
+        batch = self._network_batch[1]
+        jobs = {"prompts": texts, "cost": self.cost.value(), "mode": "text", "batch": batch, "options": options, "network": True}
+        start = {"batch": batch, "agent_count": n, "duration": dur, "aspect": options.get("aspect") or "",
+                 "headless": headless, "automatic": automatic}
+
+        def work():
+            self.api.post("/api/jobs", jobs)
+            return self.api.post("/api/jobs/network-run", start)
+
+        def done(_res):
+            self._network_batch = None
+            self.prompts.clear()
+            self.prompt_images.clear()
+            self.toast(f"Đã giao {len(texts)} video cho {n} đệ ({dur} giây mỗi video).")
+        self._submit(work, done)
+
+    def resume_muse_network(self):
+        self.post("/api/jobs/network-resume",
+                  {"headless": self.headless.isChecked(), "automatic": self.operation.currentData() == "auto"},
+                  ok_message="Đang mở lại đoạn chat để nhận video (không gửi lại prompt)…")
 
     def stop_muse_network(self):
         self.post("/api/jobs/network-stop", {}, ok_message="Đã gửi lệnh dừng Muse Network.")
@@ -1391,8 +1451,10 @@ class StudioPage(Page):
             return self.toast("Mỗi lần thêm tối đa 200 prompt.", True)
         cost = self.cost.value()
         state = self.state or {}
-        if run and (not (state.get("engine") or {}).get("output_folder") or not state.get("accounts")):
-            return self.toast("Thêm tài khoản và chọn thư mục lưu trước khi chạy.", True)
+        if run and not (state.get("engine") or {}).get("output_folder"):
+            return self.toast("Chọn thư mục lưu trước khi chạy.", True)
+        if run and state.get("muse_method") != "api" and not state.get("accounts"):  # chạy bằng API không cần tài khoản Muse
+            return self.toast("Thêm tài khoản Muse trước khi chạy (hoặc chọn chạy bằng API trong Cài đặt).", True)
         mode = "image" if self.mode_tabs.current() == "image" else "text"
         images = []
         for i, p in enumerate(prompts):
@@ -1554,8 +1616,11 @@ class StudioPage(Page):
             t = self.state.get("totals") or {}
             active_running = int(t.get("running") or 0) + int(t.get("downloading") or 0)
             if on:
-                hint = (f"{active_running} tài khoản đang xử lý · {t.get('waiting')} tác vụ đang chờ" if active_running else
-                        "Đợi tài khoản sẵn sàng và đủ ngân sách" if t.get("waiting") else "Sẵn sàng nhận prompt mới")
+                api = self.state.get("muse_method") == "api"
+                hint = (f"{active_running} {'video' if api else 'tài khoản'} đang xử lý · {int(t.get('waiting') or 0)} tác vụ đang chờ"
+                        if active_running else
+                        ("Đang gửi prompt cho API" if api else "Đợi tài khoản sẵn sàng và đủ ngân sách") if t.get("waiting") else
+                        "Sẵn sàng nhận prompt mới")
             else:
                 hint = ("Đang hoàn tất tác vụ hiện tại; đã dừng nhận thêm" if active_running else
                         "Đã dừng nhận thêm · hàng đợi được giữ lại")
@@ -1740,7 +1805,7 @@ class StudioPage(Page):
         if self.provider == "veo":
             if j.get("status") == "done":
                 menu.addAction("Xem video", lambda: self._open(f"/api/veo/file/{j['id']}"))
-            if j.get("status") == "error":
+            if j.get("status") in ("error", "download_failed"):
                 menu.addAction("Thử lại", lambda: self._veo("/api/veo/retry", {"id": j["id"]}))
             return
         if _can_redownload(j, False):
@@ -1752,9 +1817,13 @@ class StudioPage(Page):
             menu.addAction("Chạy lại", lambda: self.post("/api/retry", {"id": j["id"]}))
         if j.get("status") in ("done", "needs_review") or (j.get("status") == "error" and j.get("submitted")):
             menu.addAction("Tạo lại (tốn credit)…", lambda: self.rerun(j))
-        if j.get("status") == "error" and j.get("submitted"):
-            menu.addAction("Lấy video từ Muse", lambda: self.post(
-                "/api/jobs/fetch", {"id": j["id"]}, ok_message="Đang mở lại cuộc trò chuyện Muse để lấy video…"))
+        source = str(j.get("source_url") or "")
+        # Chưa có mã video / liên kết trò chuyện thì không có gì để lấy: không hiện nút chắc chắn báo lỗi.
+        if j.get("status") == "error" and j.get("submitted") and source not in ("", "muse-api:"):
+            api = source.startswith("muse-api:")
+            menu.addAction("Lấy video đã tạo", lambda: self.post(
+                "/api/jobs/fetch", {"id": j["id"]}, ok_message="Đang tải lại video đã đặt qua API, không đặt lại." if api
+                else "Đang mở lại cuộc trò chuyện Muse để lấy video…"))
         menu.addSeparator()
         menu.addAction("Mở Prompt Studio", lambda: self.open_detail(j))
 
@@ -1985,8 +2054,9 @@ class PromptStudio(QWidget):
         self._poster = poster_path(job, False) if done else None
         if self._poster:  # đã có video: xem trước bằng khung hình thật của video
             load_pixmap(self.api, self._poster, lambda px, p=self._poster: self._poster == p and self.preview.set_pixmap(px))
-        elif self.images:
-            load_pixmap(self.api, f"/api/library/image/{self.images[0]}", self.preview.set_pixmap)
+        elif self.images:  # ảnh về trễ khi đã mở cảnh khác thì bỏ, không vẽ nhầm cảnh
+            self._poster = f"/api/library/image/{self.images[0]}"
+            load_pixmap(self.api, self._poster, lambda px, p=self._poster: self._poster == p and self.preview.set_pixmap(px))
         self.download_btn.setEnabled(done)
         if status == "downloading":
             self.primary.setEnabled(False)
@@ -2085,7 +2155,15 @@ class PromptStudio(QWidget):
         if len(data) > 10_000_000:
             return self.page.toast("Ảnh phải có dung lượng tối đa 10 MB.", True)
 
+        job_id = self.job.get("id")
+
         def done(image):
+            if self.job.get("id") != job_id:  # đã mở cảnh khác trong lúc tải ảnh lên
+                return self.page.toast("Ảnh đã vào thư viện nhưng chưa gắn vì bạn đã mở cảnh khác.", True)
+            if image["token"] in self.images:
+                return
+            if len(self.images) >= 10:
+                return self.page.toast("Mỗi cảnh tối đa 10 ảnh.", True)
             self.images.append(image["token"])
             self.render_refs()
         run_async(lambda: self.api.post("/api/image-upload", raw=data, headers={"Content-Type": "application/octet-stream"}),
@@ -2101,9 +2179,17 @@ class PromptStudio(QWidget):
                 "account_id": self.job.get("assigned_account_id") if self.job.get("assigned_manual") else None}
         self.page.post("/api/jobs/update", body, done=lambda _r: self.page.open_detail(self.job), ok_message="Đã lưu prompt.")
 
+    def unsaved(self):
+        """Người dùng đã sửa chữ / ảnh của cảnh mà chưa bấm Lưu thay đổi."""
+        images = list(self.images) if self.keep_images.isChecked() else []
+        return self.editable() and (self.prompt.toPlainText().strip() != str(self.job.get("prompt") or "").strip()
+                                    or images != list(self.job.get("images") or []))
+
     def primary_action(self):
         j = self.job
         status = j.get("status")
+        if self.unsaved():
+            return self.page.toast("Cảnh có thay đổi chưa lưu. Bấm «Lưu thay đổi» trước khi chạy để không chạy nội dung cũ.", True)
         if status == "download_failed":
             self.page.redownload_job(j["id"])
         elif status == "error" and not j.get("submitted"):
