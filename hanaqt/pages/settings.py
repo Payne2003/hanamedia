@@ -542,7 +542,8 @@ class SettingsPage(Page):
         if key:
             body["key"] = key
         self.call(lambda: self.api.post("/api/muse-api", body), lambda d: (self.mapi_key.clear(), self._got_mapi(d)),
-                  f"Khóa {self._pname()} dùng được.", refresh=False)
+                  f"Khóa {self._pname()} dùng được.", refresh=False,
+                  on_error=lambda e: (self.toast(e, True), self.load_mapi()))  # khóa vẫn được lưu: hiện đúng trạng thái
 
     def set_mapi_method(self, method):
         if method == (self.muse_api.get("method") or "browser"):

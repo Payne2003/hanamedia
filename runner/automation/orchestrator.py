@@ -555,7 +555,15 @@ class BatchGenerationOrchestrator:
         return self.enqueue_batch(items)
 
     def _record_scene_output(self, job: dict[str, Any], output_path: str, media_id: str) -> None:
-        return
+        """Ảnh vừa tạo vào Thư viện ảnh (màn Tạo hình ảnh đọc từ đó)."""
+        if job.get("kind") != "image":
+            return
+        try:
+            path = Path(output_path)
+            self.store.media.add_image(path.read_bytes(), path.name, source="generated", strict=False)
+        except Exception as exc:  # noqa: BLE001 — file ảnh đã lưu xong; lỗi thư viện không làm hỏng việc tạo ảnh
+            self.diagnostics.record_event("library", "import_failed", {"job_id": job.get("job_id"), "error": str(exc)[:300]},
+                                          severity="warn")
 
     # ---------------- Job Execution Pipeline ----------------
     def execute_job(
@@ -1283,6 +1291,24 @@ class BatchGenerationOrchestrator:
                 daemon=True,
             )
             self._worker_thread.start()
+
+    def start_requested(self, job_id: str) -> None:
+        """Người dùng bấm «Tạo ảnh»: chạy việc đó. Việc cũ còn nằm chờ từ lần mở app trước (khi đó không có gì chạy chúng) được
+        tạm dừng, không tự chạy hàng loạt gây tốn lượt."""
+        with self._lock:
+            alive = bool(self._worker_thread and self._worker_thread.is_alive())
+        if not alive:
+            with self.store.connect() as db:
+                old = [r["job_id"] for r in db.execute(
+                    "SELECT job_id FROM automation_jobs WHERE state='QUEUED' AND job_id<>?", (job_id,))]
+            for stale in old:
+                self.state_machine.transition(stale, JobState.PAUSED, detail="Việc cũ từ lần mở app trước, không tự chạy")
+        job = self.get_job(job_id)
+        if job and job["state"] == JobState.PAUSED.value:
+            self.resume_job(job_id)
+        elif job and job["state"] not in (JobState.QUEUED.value, JobState.COMPLETED.value, JobState.SUBMISSION_UNKNOWN.value):
+            self.retry_job(job_id)  # lần trước dừng vì chưa đăng nhập, mất mạng…: bấm lại là thử lại
+        self.start_workers(headless=False)
 
     def pause_queue(self) -> None:
         self._paused = True

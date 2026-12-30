@@ -167,11 +167,11 @@ def collect(http, keys_data, since="12h", timeout=20):
     if code != 200:
         raise OSError(f"Trạm chuyển tin trả mã {code}.")
     if len(body or b"") > MAX_COLLECT_BODY:
-        body = body[:MAX_COLLECT_BODY]
+        body = body[-MAX_COLLECT_BODY:]  # trạm trả tin cũ trước: giữ phần cuối (tin mới nhất)
     private = unb64(keys_data["private"])
     latest = {}
     dropped = 0
-    for line in (body or b"").decode("utf-8", "replace").splitlines()[:MAX_COLLECT_LINES]:
+    for line in (body or b"").decode("utf-8", "replace").splitlines()[-MAX_COLLECT_LINES:]:
         if not line.strip() or len(line) > MAX_BEACON_BYTES * 2:
             continue
         try:
@@ -181,7 +181,7 @@ def collect(http, keys_data, since="12h", timeout=20):
             data = unseal(private, event.get("message", ""))
             seen = int(event.get("time") or data.get("at") or 0)
             clean = _sanitize_row(data, seen)
-        except (ValueError, KeyError, TypeError, InvalidTag):
+        except (ValueError, KeyError, TypeError, OverflowError, InvalidTag):
             dropped += 1
             continue  # tin rác / giả mạo / sai khóa: bỏ qua an toàn, không làm sập toàn bộ bảng
         if not clean["id"] or not clean["machine"]:

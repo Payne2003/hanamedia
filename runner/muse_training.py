@@ -93,10 +93,17 @@ class MuseTraining:
         if not callable(hook):
             return
         with self.store.connect() as db:
-            row = db.execute("SELECT account_id FROM muse_training_runs WHERE id=?", (run_id,)).fetchone()
+            row = db.execute("SELECT account_id,training_id FROM muse_training_runs WHERE id=?", (run_id,)).fetchone()
+            rotation = self.store.setting("account_rotation", None) or {}
+            brief = rotation.get("brief_id") or ""
+            # Câu hỏi hạn mức / bài huấn luyện khác vừa xong trong khi bản kịch bản còn chờ gửi: tài khoản CHƯA học xong.
+            if row and row["training_id"] != brief and db.execute(
+                    """SELECT 1 FROM muse_training_runs WHERE training_id=? AND account_id=? AND status IN ('waiting','running')
+                       LIMIT 1""", (brief, row["account_id"])).fetchone():
+                return
         if row:
             try:
-                hook(row[0], ok)
+                hook(row[0], ok or not rotation.get("on"))  # đã tắt Chạy theo lượt: không đưa về hàng chờ lượt (sẽ không ai gọi lại)
             except Exception:
                 pass
 
@@ -125,16 +132,22 @@ class MuseTraining:
 
     def cancel(self):
         with self.store.connect() as db:
-            n = db.execute("UPDATE muse_training_runs SET status='cancelled',updated=? WHERE status='waiting'",
-                           (time.time(),)).rowcount
-        return n
+            db.execute("BEGIN IMMEDIATE")
+            runs = [r[0] for r in db.execute("SELECT id FROM muse_training_runs WHERE status='waiting'")]
+            db.execute("UPDATE muse_training_runs SET status='cancelled',updated=? WHERE status='waiting'", (time.time(),))
+        for run_id in runs:  # tài khoản đang chờ học kịch bản: chia lượt lại (xếp huấn luyện mới), nếu không sẽ kẹt «Đang huấn luyện» mãi
+            self._briefed(run_id, False)
+        return len(runs)
 
     def recover(self):
         now = time.time()
         with self.store.connect() as db:
+            sent = [r[0] for r in db.execute("SELECT id FROM muse_training_runs WHERE status='running' AND submitted=1")]
             db.execute("""UPDATE muse_training_runs SET status='waiting',updated=? WHERE status='running' AND submitted=0""", (now,))
             db.execute("""UPDATE muse_training_runs SET status='uncertain',error='Tool tắt sau khi đã gửi; mở Muse để xem.',
                           updated=? WHERE status='running' AND submitted=1""", (now,))
+        for run_id in sent:  # đã gửi thì coi như đã học (giống fail): tài khoản không kẹt ở «Đang huấn luyện kịch bản»
+            self._briefed(run_id, True)
 
     def overview(self, limit=5):
         with self.store.connect() as db:

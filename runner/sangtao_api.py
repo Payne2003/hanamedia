@@ -15,6 +15,7 @@ Muse Video 2 (model muse-video, server sv59, 138 Credit/video): POST /v1/generat
 Gói Grok vô hạn: gửi use_pass true → 0 Credit với 720p (1080p tính thêm phí nâng nét).
 Lỗi: 400 sai tham số / hết số dư, 401 khóa sai, 403 bị khóa, 409 quá số luồng / SV bảo trì, 429 gọi quá nhanh."""
 import base64
+import http.client
 import json
 import mimetypes
 import re
@@ -25,7 +26,7 @@ import uuid
 from pathlib import Path
 
 from . import grok_api
-from .muse_api import MuseAPIError, _message
+from .muse_api import MuseAPIError, _message, keep_trying, submitted
 
 BASE_URL = "https://sangtaoai.pro/api"
 NAME = "SangTaoAI"
@@ -83,7 +84,7 @@ def explain(status, message, code=""):
     if status == 401:
         return MuseAPIError(f"Khóa {NAME} sai, hết hạn hoặc đã thu hồi. Tạo khóa mới ở sangtaoai.pro › API cho nhà phát "
                             f"triển rồi lưu lại. ({message})", "auth", unsent=True, status=status, code=code)
-    if any(w in low for w in ("số dư", "so du", "insufficient", "balance", "credit", "không đủ")):
+    if status < 500 and any(w in low for w in ("số dư", "so du", "insufficient", "balance", "credit", "không đủ")):
         return MuseAPIError(f"{NAME} báo không đủ Credit (chưa tạo đơn, chưa trừ tiền). Nạp thêm ở sangtaoai.pro hoặc bật "
                             "«Dùng gói Grok vô hạn» rồi bấm Chạy lại.", "quota", unsent=True, status=status,
                             code="insufficient_credits")
@@ -124,7 +125,7 @@ def request(method, path, key, body=None, timeout=120, opener=None, raw=None, co
     except urllib.error.HTTPError as error:
         message, code = _error_text(error.read(), error.code)
         raise explain(error.code, message, code) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
         raise MuseAPIError(f"Không kết nối được {NAME} ({getattr(error, 'reason', error)}).", "network") from None
     try:
         return json.loads(content or b"{}")
@@ -171,7 +172,11 @@ def _create_muse(key, prompt, images, duration, ratio, opener, resolution):
     if len(images) > MUSE_MAX_REFS:
         raise MuseAPIError(f"{NAME} (Muse Video 2) nhận tối đa {MUSE_MAX_REFS} ảnh tham chiếu, prompt này có {len(images)} ảnh.",
                            "rejected", unsent=True)
-    urls = [upload(key, p, i, opener) for i, p in enumerate(images, 1)]
+    try:
+        urls = [upload(key, p, i, opener) for i, p in enumerate(images, 1)]
+    except MuseAPIError as error:
+        error.unsent = True  # mới tải ảnh lên, chưa đặt đơn: chạy lại không bị tính tiền hai lần
+        raise
     body = {"model": MUSE_MODEL, "server": MUSE_SERVER, "prompt": muse_tokens(prompt)[:8000], "ref_type": "image",
             "aspect_ratio": grok_api.ratio_for(ratio, MUSE_RATIOS), "duration": muse_duration(duration),
             "upscale4k": muse_upscale(resolution)}
@@ -222,17 +227,17 @@ def _poll_path(model, video_id):
     return f"/v1/generations/{video_id}" if is_muse(model) else f"/v1/videos/{video_id}"
 
 
+@submitted
 def wait_video(key, video_id, opener=None, progress=None, stop=None, sleep=time.sleep, timeout=1200, interval=8,
                model="", **_):
-    started, misses = time.monotonic(), 0
+    started = time.monotonic()
     while True:
         try:
             job = request("GET", _poll_path(model, video_id), key, timeout=60, opener=opener)
-            misses = 0
         except MuseAPIError as error:
-            if error.kind not in ("network", "server", "quota") or misses >= 8:
+            if error.kind not in ("network", "server", "quota") or time.monotonic() - started > timeout:
                 raise
-            misses += 1
+            # mất mạng khi đang chờ: hỏi lại tới hết giờ, việc vẫn chạy và đã tính tiền
             job = {"status": "in_progress"}
         status = str(job.get("status") or "")
         if status in ("completed", "succeeded"):
@@ -241,7 +246,7 @@ def wait_video(key, video_id, opener=None, progress=None, stop=None, sleep=time.
             err = job.get("error") or {}
             detail = (err.get("message") if isinstance(err, dict) else str(err)) or status
             raise MuseAPIError(f"{NAME} báo tạo thất bại (đơn được hoàn tiền): {detail}"[:450]
-                               + " Sửa prompt / ảnh nếu cần rồi bấm Thử lại.", "rejected")
+                               + " Sửa prompt / ảnh nếu cần rồi bấm «Tạo lại».", "rejected")
         if progress:
             try:
                 pct = int(job.get("progress") or 0) or int((time.monotonic() - started) / 180 * 100)
@@ -263,6 +268,8 @@ def _video_url(job):
     return url
 
 
+@submitted
+@keep_trying
 def download_video(key, video_id, target, opener=None, model="", **_):
     job = request("GET", _poll_path(model, video_id), key, timeout=60, opener=opener)
     if job.get("status") not in ("completed", "succeeded"):

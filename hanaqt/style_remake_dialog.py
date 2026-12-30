@@ -227,22 +227,31 @@ class StyleRemakeDialog(QDialog):
             "overlay_cta": self.ed_cta.text().strip(),
         }
         self._set_busy(True, "Đang tạo hana_job.json…", "accent")
+        could_render = self.btn_approve_render.isEnabled()
+        self.btn_approve_render.setEnabled(False)  # không xuất Final khi hana_job.json đang được ghi lại
 
         def done(res):
-            self.job_path = str(res.get("job_path") or "")
-            self.project_name = str(res.get("project") or "")
-            self.work_root = str(res.get("work_root") or "")
-            self.claude_box.setPlainText(str(res.get("claude_prompt") or ""))
-            self._render_match_table(res)
-            self.btn_approve_render.setEnabled(False)  # bắt buộc tạo & duyệt preview trước khi xuất
-            self._set_busy(False, f"Khớp {res.get('matched_scenes', 0)}/{res.get('total_scenes', 0)} cảnh", "ok")
+            try:
+                self.job_path = str(res.get("job_path") or "")
+                self.project_name = str(res.get("project") or "")
+                self.work_root = str(res.get("work_root") or "")
+                self.claude_box.setPlainText(str(res.get("claude_prompt") or ""))
+                self._render_match_table(res)
+                self.btn_approve_render.setEnabled(False)  # bắt buộc tạo & duyệt preview trước khi xuất
+                self._set_busy(False, f"Khớp {res.get('matched_scenes', 0)}/{res.get('total_scenes', 0)} cảnh", "ok")
+            except RuntimeError:  # hộp thoại đã đóng: vẫn báo kết quả ở cửa sổ chính
+                pass
             self.window.toast(f"Đã tạo {self.job_path}")
 
         def fail(err):
-            self._set_busy(False, "Lỗi tạo job", "danger")
+            try:
+                self.btn_approve_render.setEnabled(could_render)
+                self._set_busy(False, "Lỗi tạo job", "danger")
+            except RuntimeError:
+                pass
             self.window.toast(str(err), True)
 
-        run_async(lambda: self.api.post("/api/style-remake/setup", payload), done, fail)
+        run_async(lambda: self.api.post("/api/style-remake/setup", payload, timeout=600), done, fail)
 
     def _render_match_table(self, res: dict):
         job = res.get("job") or {}
@@ -310,45 +319,51 @@ class StyleRemakeDialog(QDialog):
         }
 
         def done(res):
-            self.preview_dir = str(res.get("preview_dir") or "")
-            self.final_dir = str(res.get("final_dir") or "")
-            previews = list(res.get("previews") or [])
-            self._clear_previews()
-            cols = 3
-            for idx, p_str in enumerate(previews[:9]):
-                card_w = QFrame()
-                card_w.setObjectName("sceneRow")
-                vl = QVBoxLayout(card_w)
-                vl.setContentsMargins(6, 6, 6, 6)
-                vl.setSpacing(4)
-                img_lbl = QLabel()
-                img_lbl.setAlignment(Qt.AlignCenter)
-                px = QPixmap(p_str)
-                if not px.isNull():
-                    img_lbl.setPixmap(px.scaled(260, 150, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                else:
-                    img_lbl.setText(Path(p_str).name)
-                vl.addWidget(img_lbl)
-                vl.addWidget(label(Path(p_str).name, "small", wrap=False))
-                r_i, c_i = divmod(idx, cols)
-                self.preview_grid.addWidget(card_w, r_i, c_i)
+            try:
+                self.preview_dir = str(res.get("preview_dir") or "")
+                self.final_dir = str(res.get("final_dir") or "")
+                previews = list(res.get("previews") or [])
+                self._clear_previews()
+                cols = 3
+                for idx, p_str in enumerate(previews):
+                    card_w = QFrame()
+                    card_w.setObjectName("sceneRow")
+                    vl = QVBoxLayout(card_w)
+                    vl.setContentsMargins(6, 6, 6, 6)
+                    vl.setSpacing(4)
+                    img_lbl = QLabel()
+                    img_lbl.setAlignment(Qt.AlignCenter)
+                    px = QPixmap(p_str)
+                    if not px.isNull():
+                        img_lbl.setPixmap(px.scaled(260, 150, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                    else:
+                        img_lbl.setText(Path(p_str).name)
+                    vl.addWidget(img_lbl)
+                    vl.addWidget(label(Path(p_str).name, "small", wrap=False))
+                    r_i, c_i = divmod(idx, cols)
+                    self.preview_grid.addWidget(card_w, r_i, c_i)
 
-            plan = res.get("plan") or {}
-            self.preview_info.setText(
-                f"Đã xuất {len(previews)} ảnh xem trước ({plan.get('width')}×{plan.get('height')}, {plan.get('fps')} fps, "
-                f"tổng {plan.get('duration_s')}s · overlay: {res.get('overlay_renderer')}). "
-                "Hãy kiểm tra ảnh bên dưới rồi mới bấm «3. Duyệt ảnh & Xuất Final»."
-            )
-            self.btn_open_preview.setEnabled(bool(self.preview_dir))
-            self.btn_approve_render.setEnabled(bool(previews))
-            self._set_busy(False, "Đang chờ bạn duyệt ảnh", "warn")
+                plan = res.get("plan") or {}
+                self.preview_info.setText(
+                    f"Đã xuất {len(previews)} ảnh xem trước ({plan.get('width')}×{plan.get('height')}, {plan.get('fps')} fps, "
+                    f"tổng {plan.get('duration_s')}s · overlay: {res.get('overlay_renderer')}). "
+                    "Hãy kiểm tra ảnh bên dưới rồi mới bấm «3. Duyệt ảnh & Xuất Final»."
+                )
+                self.btn_open_preview.setEnabled(bool(self.preview_dir))
+                self.btn_approve_render.setEnabled(bool(previews))
+                self._set_busy(False, "Đang chờ bạn duyệt ảnh", "warn")
+            except RuntimeError:  # hộp thoại đã đóng: vẫn báo kết quả ở cửa sổ chính
+                pass
             self.window.toast("Đã xuất ảnh xem trước. Kiểm tra ảnh rồi bấm Duyệt & Xuất Final.")
 
         def fail(err):
-            self._set_busy(False, "Lỗi xuất preview", "danger")
+            try:
+                self._set_busy(False, "Lỗi xuất preview", "danger")
+            except RuntimeError:
+                pass
             self.window.toast(str(err), True)
 
-        run_async(lambda: self.api.post("/api/style-remake/preview", payload), done, fail)
+        run_async(lambda: self.api.post("/api/style-remake/preview", payload, timeout=1800), done, fail)
 
     def do_approve_and_render(self):
         if not self.job_path:
@@ -365,18 +380,24 @@ class StyleRemakeDialog(QDialog):
         def done(res):
             self.final_dir = str(res.get("final_dir") or self.final_dir)
             out_path = str(res.get("output") or "")
-            self.btn_open_final.setEnabled(bool(self.final_dir))
-            self.btn_approve_render.setEnabled(True)
-            self.preview_info.setText(
-                f"✓ Đã xuất thành công: {out_path} ({res.get('width')}×{res.get('height')}, "
-                f"{res.get('duration_s')}s, loudnorm -14 LUFS). Bấm tiếp để xuất phiên bản _vNN mới mà không ghi đè."
-            )
-            self._set_busy(False, "Đã xuất Final thành công", "ok")
+            try:
+                self.btn_open_final.setEnabled(bool(self.final_dir))
+                self.btn_approve_render.setEnabled(True)
+                self.preview_info.setText(
+                    f"✓ Đã xuất thành công: {out_path} ({res.get('width')}×{res.get('height')}, "
+                    f"{res.get('duration_s')}s, loudnorm -14 LUFS). Bấm tiếp để xuất phiên bản _vNN mới mà không ghi đè."
+                )
+                self._set_busy(False, "Đã xuất Final thành công", "ok")
+            except RuntimeError:  # hộp thoại đã đóng: vẫn báo kết quả ở cửa sổ chính
+                pass
             self.window.toast(f"Đã xuất video: {Path(out_path).name}")
 
         def fail(err):
-            self.btn_approve_render.setEnabled(True)
-            self._set_busy(False, "Lỗi xuất video", "danger")
+            try:
+                self.btn_approve_render.setEnabled(True)
+                self._set_busy(False, "Lỗi xuất video", "danger")
+            except RuntimeError:
+                pass
             self.window.toast(str(err), True)
 
-        run_async(lambda: self.api.post("/api/style-remake/render", payload), done, fail)
+        run_async(lambda: self.api.post("/api/style-remake/render", payload, timeout=7200), done, fail)

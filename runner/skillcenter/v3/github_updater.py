@@ -317,28 +317,34 @@ class GitHubSkillUpdater:
         checked = []
         updates_available = 0
         now = time.time()
+        offline = ""
         for src in sources:
             if target_set and src["repo"] not in target_set:
                 continue
             item = dict(src)
-            item["last_checked"] = now
             item["license_check"] = self.validate_license(item.get("license", ""))
             item["has_update"] = False
             item["remote_sha"] = item.get("commit_sha", "")
             item["check_error"] = ""
-            if live:
+            if offline:
+                item["check_error"] = offline
+            elif live:
                 try:
                     info = self._fetcher(f"https://api.github.com/repos/{item['repo']}")
                     branch = info.get("default_branch") or item.get("branch") or "main"
                     commit = self._fetcher(f"https://api.github.com/repos/{item['repo']}/commits/{branch}")
                     remote_sha = str(commit.get("sha") or "")[:40]
+                    item["last_checked"] = now
                     item["stars"] = int(info.get("stargazers_count") or item.get("stars") or 0)
                     item["remote_sha"] = remote_sha or item["commit_sha"]
                     item["has_update"] = bool(remote_sha and remote_sha != item.get("commit_sha"))
                     if item["has_update"]:
                         updates_available += 1
                 except (OSError, urllib.error.URLError, ValueError, KeyError) as exc:
-                    item["check_error"] = str(exc)[:180]
+                    item["check_error"] = str(exc)[:180] or type(exc).__name__
+                    # Mất mạng / GitHub chặn vì quá lượt: các nguồn sau cũng vậy, không chờ hết giờ từng nguồn
+                    if isinstance(exc, OSError) and getattr(exc, "code", None) in (None, 403, 429):
+                        offline = item["check_error"]
             checked.append(item)
         # Merge checked items back into full source list
         by_repo = {c["repo"]: c for c in checked}

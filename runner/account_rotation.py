@@ -23,6 +23,7 @@ import uuid
 RUN_STATES = ("new", "ready", "busy", "checking", "authenticating", "reviewing")
 LOCKED = ("busy", "authenticating", "reviewing", "checking")
 DEFAULT_SLOTS = 5
+HOLDS_PROXY = ("profile", "briefing")  # tài khoản đang học kịch bản cũng đang giữ proxy của lượt
 
 
 def slots_of(cfg):
@@ -114,7 +115,7 @@ def rotate(db, cfg):
         running.remove(extra)
         _standby(db, extra, changed)
     # 3) Còn chỗ trống → tài khoản chờ lượt kế tiếp (còn hạn mức, đã sẵn sàng) vào lượt, nhận proxy đang rảnh.
-    held = {r["proxy_profile_id"] for r in running if r["proxy_mode"] == "profile"}
+    held = {r["proxy_profile_id"] for r in running if r["proxy_mode"] in HOLDS_PROXY}
     free = [p for p in proxies if p not in held]
     queue = [r for r in rows if r["proxy_mode"] == "standby" and r["id"] not in changed
              and r["video_blocked"] == 0 and r["state"] in ("new", "ready")]
@@ -197,7 +198,7 @@ def promote(db, cfg, account_id, from_id=None):
     proxies = [str(p) for p in (cfg or {}).get("proxies") or [] if p]
     running = [r for r in rows.values() if r["proxy_mode"] != "standby"]
     changed, activated = [], []
-    held = {r["proxy_profile_id"] for r in running if r["proxy_mode"] == "profile"}
+    held = {r["proxy_profile_id"] for r in running if r["proxy_mode"] in HOLDS_PROXY}
     free = [p for p in proxies if p not in held]
     give = None
     if len(running) >= slots_of(cfg) or (proxies and not free):
@@ -208,7 +209,7 @@ def promote(db, cfg, account_id, from_id=None):
             raise ValueError("Mọi tài khoản trong lượt đang chạy dở; chờ một tài khoản chạy xong rồi chuyển.")
         if donor["state"] in LOCKED:
             raise ValueError(f"{donor['email']} đang chạy dở; chờ chạy xong rồi chuyển proxy.")
-        give = donor["proxy_profile_id"] if donor["proxy_mode"] == "profile" else ""
+        give = donor["proxy_profile_id"] if donor["proxy_mode"] in HOLDS_PROXY else ""
         _standby(db, donor, changed)
     pid = give if give else (free[0] if free else "")
     _activate(db, target, pid if proxies else "", changed, activated, cfg)

@@ -10,7 +10,7 @@ import uuid
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLineEdit, QMessageBox,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLineEdit, QMessageBox,
                                QPlainTextEdit, QProgressBar, QSpinBox, QVBoxLayout)
 
 from ..api import run_async
@@ -87,6 +87,7 @@ class AgentsPage(Page):
         self.claude = None
         self.claude_busy = False
         self.importing = set()
+        self.auto_retry = {}  # chữ ký gói tự đưa bị lỗi → lúc được tự thử lại
         self.board = []
         self.focus_name = ""
         self.wf = {"owner": False, "limited": False, "list": [], "engines": {}, "status": None,
@@ -385,7 +386,8 @@ class AgentsPage(Page):
                 now = time.time()
                 for item in r.get("results") or []:
                     if (not item.get("imported") and not item.get("folder_imported") and not item.get("error")
-                            and not item.get("review_pending") and not self.blocked(item) and now - float(item.get("updated") or 0) > 40):
+                            and not item.get("review_pending") and not self.blocked(item) and now - float(item.get("updated") or 0) > 40
+                            and now >= self.auto_retry.get(item.get("signature") or item["path"], 0)):
                         self.claude_import(item["path"], item.get("signature"), auto=True)
 
         def fail(_e):
@@ -658,6 +660,7 @@ class AgentsPage(Page):
 
         def fail(e):
             self.importing.discard(sig)
+            self.auto_retry[sig] = time.time() + 300  # lỗi lặp lại: 5 phút mới tự thử lại, không báo lỗi mỗi 6 giây
             self.toast(f"Chưa đưa được kết quả workflow vào Studio: {e}", True)
             if "duyệt" in str(e).lower():
                 self.claude_call("/api/claude/status", fail=lambda _e: None)
@@ -669,7 +672,7 @@ class AgentsPage(Page):
             self.notice.hide()
             self.notice_id = None
             return
-        if n.get("id") == self.notice_id and self.notice.isVisible():
+        if n.get("id") == self.notice_id and not self.notice.isHidden():  # isVisible() sai khi trang đang ẩn → kêu lại mỗi lượt
             return
         self.notice_id = n.get("id")
         facts = " · ".join(x for x in (f"{n['cuts']} điểm cắt" if n.get("cuts") is not None else "",
@@ -683,7 +686,7 @@ class AgentsPage(Page):
         self.notice_copy.setVisible(not auto)
         self.notice_later.setText("Đã hiểu" if auto else "Để sau")
         self.notice.show()
-        QGuiApplication.beep()
+        QApplication.beep()
 
     def notice_action(self, act):
         nid = self.notice_id
@@ -788,15 +791,18 @@ class AgentsPage(Page):
         if not (self.visible_now or force) or not self.api.ready or getattr(self, "_polling_agents", False):
             return
         self._polling_agents = True
+        slug = self.wf["slug"]
 
         def ok(r):
             self._polling_agents = False
+            if slug != self.wf["slug"]:
+                return self.poll_agents(force)  # đã đổi workflow trong lúc chờ: hỏi lại bảng của workflow đang chọn
             self.board = r.get("board") or []
             self.render_agents()
 
         def fail(_e):
             self._polling_agents = False
-        self._async(lambda: self.api.post("/api/claude/board", {"workflow": self.wf["slug"]}), ok, fail)
+        self._async(lambda: self.api.post("/api/claude/board", {"workflow": slug}), ok, fail)
         if self.wf["owner"]:
             self.poll_workflow()
 
@@ -1129,7 +1135,7 @@ class AgentsPage(Page):
         self.run_pill.set(*(("Đang chạy", "accent") if st.get("running") else
                             ("Thành công", "ok") if st.get("engine") and st.get("code") == 0 else
                             ("Đã dừng", "danger") if st.get("engine") else ("Chưa chạy", "muted")))
-        eng = "Claude Code" if st.get("engine") == "claude" else "Codex"
+        eng = {"claude": "Claude Code", "gemini": "Gemini CLI"}.get(st.get("engine"), "Codex")
         if st.get("running"):
             self.wf_run_info.setText(f"Đang chạy bằng {eng} ({'chỉ sửa kỹ năng' if st.get('mode') == 'apply' else 'chạy workflow'}) · "
                                      f"từ {fmt_time(st.get('started'), False)}")
@@ -1146,10 +1152,12 @@ class AgentsPage(Page):
                     bar.setValue(bar.maximum())
 
     def poll_workflow(self):
-        slug = self.wf["slug"]
+        slug, asked = self.wf["slug"], self.wf["status"]
 
         def ok(r):
-            was = (self.wf["status"] or {}).get("running")
+            if slug != self.wf["slug"] or self.wf["status"] is not asked:
+                return  # đã đổi workflow hoặc vừa bấm Chạy / Dừng: câu trả lời này là của trạng thái cũ
+            was = (asked or {}).get("running")
             self.wf["status"] = r.get("status") or {}
             self._store_wf(r.get("workflow"))
             if was and not self.wf["status"].get("running"):

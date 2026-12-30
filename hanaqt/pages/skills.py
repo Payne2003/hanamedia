@@ -32,6 +32,14 @@ GROUPS = [("A", "AI Engine", "Engine Claude Code / Codex / Gemini CLI: môi trư
           ("F", "Chẩn đoán", "Nhật ký chạy và trung tâm lỗi.", ["logs", "errors"])]
 TAB_TITLES = {"overview": "Tổng quan Engine", "installer": "Cài đặt & đồng bộ", "v3": "Skill Engine V3 & GitHub", "agents": "Phân công Agent",
               "board": "Workflow Builder", "permissions": "Phân quyền", "logs": "Nhật ký chạy", "errors": "Trung tâm lỗi"}
+
+
+def github_check_text(r):
+    failed = sum(1 for s in r.get("sources") or [] if s.get("check_error"))
+    return (f"Đã kiểm tra {max(0, r.get('checked', 0) - failed)} nguồn GitHub ({r.get('updates_available', 0)} nguồn có thay đổi)."
+            + (f" {failed} nguồn chưa kiểm tra được (mất mạng hoặc GitHub giới hạn lượt)." if failed else ""))
+
+
 TAB_GROUP = {tab: g for g, _n, _s, tabs in GROUPS for tab in tabs}
 LIB_STATES = [("all", "Tất cả"), ("Published", "Published"), ("Testing", "Testing"), ("Approved", "Approved"), ("draft", "Có bản nháp"),
               ("Disabled", "Disabled")]
@@ -238,7 +246,9 @@ class SkillsPage(SkillPanelMixin, Page):
         if self.section == "settings" and "F" in self.open_groups and self.visible_now:
             fw = self.focusWidget()
             if not (fw and self.area.isAncestorOf(fw) and isinstance(fw, (QLineEdit, QPlainTextEdit))):
-                self._fill_group("F", quiet=True)
+                holder = getattr(self, "logs_holder", None)
+                if holder is not None and shiboken6.isValid(holder):  # chỉ Nhật ký: dựng lại cả nhóm làm mất chữ đang ghi ở Trung tâm lỗi
+                    self._embed("logs", holder, quiet=True)
 
     def load(self, *_):
         def ok(info):
@@ -369,11 +379,15 @@ class SkillsPage(SkillPanelMixin, Page):
                 lay.addWidget(label(TAB_TITLES[tab], "h3"))
             h = self._holder()
             lay.addWidget(h)
+            if tab == "logs":
+                self.logs_holder = h
             self._embed(tab, h, quiet=quiet)
 
     # ------------------------------------------------------------------ cửa sổ chi tiết Skill (Thông tin / Phiên bản / Kiểm thử)
     def open_detail(self, sid, view="info"):
         if sid:
+            if sid != self.ui.get("skill"):
+                self.ui["candidate"] = ""  # mở kỹ năng khác khi đang xem bản nháp: không giữ bản nháp của kỹ năng cũ
             self.ui["skill"] = sid
         if view == "testing":
             self.ui["test_skill"] = self.ui.get("skill")
@@ -752,6 +766,8 @@ class SkillsPage(SkillPanelMixin, Page):
         self.open_detail(sid)
 
     def _pick_candidate(self, cid, go=None, skill=None):
+        if skill:
+            self.ui["skill"] = skill
         self.ui["candidate"] = cid or ""
         self.open_detail(skill or self.ui.get("skill") or "", "info")
 
@@ -880,28 +896,51 @@ class SkillsPage(SkillPanelMixin, Page):
             self.ui["cand_file"] = name
             editor.setPlainText(files[name])
 
+        plain = lambda text: text.replace("\r\n", "\n").replace("\xa0", " ")  # giống chữ đọc lại từ ô soạn
+        saved = {name: plain(text) for name, text in files.items()}
+
+        def unsaved():
+            """[(file, chữ)] đã sửa mà chưa lưu, kể cả file đang không hiện; None nếu skill.json sai định dạng."""
+            files[active_file["name"]] = editor.toPlainText()
+            changed = [(name, text) for name, text in files.items() if plain(text) != saved[name]] if editable else []
+            for name, text in changed:
+                if name == "skill.json":
+                    try:
+                        json.loads(text)
+                    except ValueError as err:
+                        self.toast(f"skill.json không phải JSON hợp lệ: {err}", True)
+                        return None
+            return changed
+
+        def save_files(changed):
+            for name, text in changed:
+                self.c("candidate-save", {"id": cid, "file": name, "text": text})
+
         file_seg.changed.connect(switch_file)
         lay.addWidget(row(label("NỘI DUNG BẢN NHÁP", "groupLabel", wrap=False), None, file_seg, stretch_end=False))
         lay.addWidget(editor)
 
         def save_draft():
-            current_name = active_file["name"]
-            content = editor.toPlainText()
-            if current_name == "skill.json":
-                try:
-                    json.loads(content)
-                except ValueError as err:
-                    self.toast(f"skill.json không phải JSON hợp lệ: {err}", True)
-                    return
+            changed = unsaved()
+            if changed is None:
+                return
+            changed = changed or [(active_file["name"], files[active_file["name"]])]
             self.run(
-                lambda: self.c("candidate-save", {"id": cid, "file": current_name, "text": content}),
-                f"Đã lưu {current_name} cho bản nháp.",
+                lambda: save_files(changed),
+                f"Đã lưu {', '.join(name for name, _text in changed)} cho bản nháp.",
                 lambda _r: self.render(quiet=True),
             )
 
         def run_test():
+            changed = unsaved()
+            if changed is None:
+                return
+
+            def work():
+                save_files(changed)  # kiểm thử đúng nội dung đang thấy, không làm mất phần chưa lưu
+                return self.c("candidate-test", {"id": cid})
             self.run(
-                lambda: self.c("candidate-test", {"id": cid}),
+                work,
                 lambda r: ("Kiểm thử tĩnh/giả lập ĐẠT." if ((r or {}).get("tests") or [{}])[0].get("ok")
                            else "Kiểm thử tĩnh/giả lập CHƯA ĐẠT — xem chi tiết bên dưới."),
                 lambda _r: self.load(),
@@ -2019,8 +2058,8 @@ class SkillsPage(SkillPanelMixin, Page):
             "CHECK GITHUB UPDATES",
             "test_skill",
             lambda: self.run(
-                lambda: self.c("v3-github-check", {"live": False}),
-                lambda r: f"Đã kiểm tra {r.get('checked_count', 0)} nguồn GitHub ({r.get('changed_count', 0)} thay đổi).",
+                lambda: self.api.post("/api/skills/v3-github-check", {"live": True}, timeout=320),
+                github_check_text,
                 lambda _r: self.render(),
             ),
         )
@@ -2133,7 +2172,7 @@ class SkillsPage(SkillPanelMixin, Page):
                 src.get("repo", ""),
                 str(src.get("stars", 0)),
                 str(src.get("license", "")),
-                str(src.get("latest_commit_sha", ""))[:10],
+                str(src.get("commit_sha", ""))[:10],
                 str(src.get("review_status", "")),
                 ", ".join(src.get("related_skills") or []),
             ])
@@ -2286,7 +2325,7 @@ class SkillsPage(SkillPanelMixin, Page):
         s = self._v3_selected_skill(tbl, visible_skills)
         if not s:
             return
-        if not confirm(self, "Khôi phục phiên bản Skill", f"Khôi phục {s['skill_id']} về phiên bản sao lưu gần nhất?"):
+        if not confirm(self, f"Khôi phục {s['skill_id']} về phiên bản sao lưu gần nhất?", "Khôi phục phiên bản Skill"):
             return
         self.run(
             lambda: self.c("v3-rollback", {"skill_id": s["skill_id"]}),

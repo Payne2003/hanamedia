@@ -7,6 +7,8 @@ tên @Image1… theo thứ tự trong prompt. Ảnh: Muse Image 2 (`muse-image-2
 
 Trả phí theo Meta: video khoảng $0.08 / giây, ảnh khoảng $0.01 / ảnh. Khóa lưu mã hóa trong KeyVault (`_muse_api`)."""
 import base64
+import functools
+import http.client
 import json
 import mimetypes
 import os
@@ -35,6 +37,37 @@ class MuseAPIError(Exception):
     def __init__(self, message, kind="server", unsent=False, status=0, code=""):
         super().__init__(message)
         self.kind, self.unsent, self.status, self.code = kind, unsent, status, code
+
+
+def submitted(func):
+    """Bọc các hàm chạy SAU khi việc đã được nhận (chờ, tải kết quả): lỗi 429 / 401 / 503 lúc hỏi trạng thái không có nghĩa
+    là "chưa gửi". Để unsent=True ở đây thì bộ chạy sẽ gửi lại prompt và người dùng mất tiền hai lần."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except MuseAPIError as error:
+            error.unsent = False
+            raise
+    return wrapper
+
+
+RETRY_WAITS = (3, 10, 30)  # giây chờ giữa các lần tải lại file kết quả
+
+
+def keep_trying(func):
+    """Tải kết quả đã trả tiền: chập chờn một lần (đứt mạng giữa file, máy chủ bận) thì tải lại, không bỏ mất video."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        for wait in RETRY_WAITS:
+            try:
+                return func(*args, **kwargs)
+            except MuseAPIError as error:
+                if error.kind not in ("network", "server", "quota"):
+                    raise
+            time.sleep(wait)
+        return func(*args, **kwargs)
+    return wrapper
 
 
 def key_ok(key):
@@ -118,7 +151,7 @@ def request(method, path, key, body=None, timeout=120, opener=None, raw=False):
     except urllib.error.HTTPError as error:
         message, code = _message(error.read(), error.code)
         raise explain(error.code, message, code) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
         reason = getattr(error, "reason", error)
         raise MuseAPIError(f"Không kết nối được Muse API ({reason}).", "network") from None
     if raw:
@@ -159,18 +192,17 @@ def video_status(key, video_id, opener=None):
     return request("GET", f"/videos/{video_id}", key, timeout=60, opener=opener)
 
 
+@submitted
 def wait_video(key, video_id, opener=None, progress=None, stop=None, sleep=time.sleep, timeout=2700, interval=15):
     """Hỏi trạng thái tới khi xong. Trả job đã hoàn thành; lỗi / quá giờ thì MuseAPIError (việc đã gửi, không gửi lại)."""
     started = time.monotonic()
-    misses = 0
     while True:
         try:
             job = video_status(key, video_id, opener)
-            misses = 0
         except MuseAPIError as error:
-            if error.kind not in ("network", "server") or misses >= 8:
+            if error.kind not in ("network", "server", "quota") or time.monotonic() - started > timeout:
                 raise
-            misses += 1  # mạng chập chờn khi đang chờ: hỏi lại, việc vẫn chạy bên Meta
+            # mất mạng khi đang chờ: hỏi lại tới hết giờ, việc vẫn chạy bên Meta (đã tính tiền)
             job = {"status": "in_progress"}
         status = str(job.get("status") or "")
         if status == "completed":
@@ -195,6 +227,8 @@ def wait_video(key, video_id, opener=None, progress=None, stop=None, sleep=time.
         sleep(interval)
 
 
+@submitted
+@keep_trying
 def download_video(key, video_id, target, opener=None):
     content = request("GET", f"/videos/{video_id}/content", key, timeout=600, opener=opener, raw=True)
     if len(content) < 1024:
@@ -293,6 +327,21 @@ def apply_choice(store, choice):
         store.save_setting("muse_api_provider", choice)
     store.save_setting("muse_api_checked", {})
     return True
+
+
+class Pinned:
+    """Đọc cài đặt như thể đang chọn nguồn `choice`, không đổi cài đặt thật. Dùng cho việc đã đặt ở một nguồn: người dùng đổi
+    nguồn giữa chừng thì vẫn hỏi trạng thái và tải video đúng nơi đã trả tiền."""
+
+    def __init__(self, store, choice):
+        self.store, self.values = store, {}
+        apply_choice(self, choice)  # việc cũ chưa ghi nguồn (choice rỗng): dùng nguồn đang chọn
+
+    def setting(self, name, default=None):
+        return self.values.get(name, self.store.setting(name, default))
+
+    def save_setting(self, name, value):
+        self.values[name] = value
 
 
 def credential_for(store, vault):

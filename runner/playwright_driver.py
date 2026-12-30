@@ -396,7 +396,14 @@ class _DriverAsyncLoop:
         if threading.current_thread() is self._thread:
             raise RuntimeError("Internal deadlock guard: run() called inside Playwright event-loop thread.")
         fut: concurrent.futures.Future[Any] = asyncio.run_coroutine_threadsafe(coro, loop)
-        return fut.result(timeout=timeout_s)
+        try:
+            return fut.result(timeout=timeout_s)
+        except concurrent.futures.TimeoutError:
+            if fut.done():  # lỗi hết giờ do chính thao tác báo ra
+                raise
+            # Không hủy thì thao tác vẫn chạy ngầm (gõ / bấm tiếp) trong khi nơi gọi đã làm cách khác → gõ trùng prompt.
+            fut.cancel()
+            raise TimeoutError(f"Trình duyệt không phản hồi sau {timeout_s:g} giây.") from None
 
     def stop(self) -> None:
         loop, thread = self._loop, self._thread
@@ -798,7 +805,7 @@ class PlaywrightChromeDriver:
         try:
             self._loop.run(self._start_coro(), timeout_s=60.0)
         except Exception:
-            self._loop.stop()
+            self.quit()  # đóng cả tiến trình Playwright / Chrome đã mở dở, không chỉ luồng sự kiện
             raise
 
     async def _start_coro(self) -> None:
@@ -1212,25 +1219,30 @@ class PlaywrightChromeDriver:
     def quit(self) -> None:
         """Close the entire Playwright persistent Chrome context and stop the loop thread."""
         async def _coro() -> None:
-            pending = [*list(self._download_tasks), *list(self._response_tasks)]
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+            # Luồng SSE còn mở không bao giờ đọc xong; tệp tải dở chờ có hạn. Chờ hết cả hai như trước sẽ quá giờ và
+            # bỏ qua bước đóng Chrome bên dưới (Chrome chạy ngầm, giữ hồ sơ).
+            waiting = list(self._response_tasks)
+            downloads = list(self._download_tasks)
+            if downloads:
+                waiting += (await asyncio.wait(downloads, timeout=6.0))[1]
+            for task in waiting:
+                task.cancel()
             ctx, self._context = self._context, None
             pw, self._pw = self._pw, None
             if ctx is not None:
                 try:
-                    await ctx.close()
+                    await asyncio.wait_for(ctx.close(), 8.0)
                 except Exception:  # noqa: BLE001
                     pass
             if pw is not None:
                 try:
-                    await pw.stop()
+                    await asyncio.wait_for(pw.stop(), 5.0)
                 except Exception:  # noqa: BLE001
                     pass
 
         try:
             if self._loop._loop is not None:
-                self._loop.run(_coro(), timeout_s=12.0)
+                self._loop.run(_coro(), timeout_s=20.0)
         except Exception:  # noqa: BLE001
             pass
         finally:

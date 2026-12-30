@@ -256,8 +256,7 @@ class MultiProjectQueueTests(Base):
         self.assertEqual(states[self.project], ("running", 1))
         self.assertEqual(states[self.second][1], 0)
         queue = self.refs.queue()
-        self.assertEqual(queue[0]["status"], "review")  # ảnh cảnh của dự án đầu đang chờ duyệt
-        self.assertIn("chờ duyệt", queue[0]["text"])
+        self.assertEqual(queue[0]["status"], "done")  # chỉ cần ảnh nhân vật và cả 3 Master đã duyệt: không còn gì chờ
         self.assertEqual(queue[1]["status"], "running")
 
     def test_paused_head_holds_the_queue_and_cancel_drops_waiting_projects(self):
@@ -785,6 +784,8 @@ class ReferenceHTTPTests(Base):
         super().setUp()
         from app import AppServer
         engine = type("Idle", (), {"snapshot": lambda self: {}, "changed": threading.Event()})()
+        # Không đặt thì máy chủ quét ~/HanaMedia thật của người chạy test (chậm quá 10 giây khi máy bận, có thể dời file)
+        self.store.save_setting("claude_folder", str(self.root / "HanaMedia"))
         self.server = AppServer(0, self.store, engine)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()

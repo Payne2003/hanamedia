@@ -26,6 +26,7 @@ class EngineRunner:
         self.home_getter = home_getter
         self.finder = finder
         self.lock = threading.Lock()
+        self.booted = time.time()
         self.tasks = {}  # mã -> {"process", "info"}
 
     @property
@@ -191,6 +192,12 @@ class EngineRunner:
                     raise
                 time.sleep(.05)
 
+    def _settle(self, info):
+        """Việc còn ghi «Running» từ lần mở app trước: không còn ai theo dõi, báo lỗi thay vì «đang chạy» mãi."""
+        if info.get("state") == "Running" and info.get("id") not in self.tasks and float(info.get("started") or 0) < self.booted:
+            info.update(state="Failed", error="Việc bị gián đoạn vì app đã đóng khi đang chạy. Chạy lại nếu cần.")
+        return info
+
     def get(self, task_id):
         if not re.fullmatch(r"[a-f0-9]{12}", str(task_id or "")):
             raise EngineError("Mã việc không hợp lệ.")
@@ -202,6 +209,7 @@ class EngineRunner:
         live = self.tasks.get(task_id)
         if live and live["process"].poll() is None:
             info["state"] = "Running"
+        self._settle(info)
         info["log"] = self.log(task_id)
         return info
 
@@ -217,7 +225,7 @@ class EngineRunner:
         for path in sorted(self.root.glob("*/task.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:limit] \
                 if self.root.is_dir() else []:
             try:
-                out.append(json.loads(path.read_text(encoding="utf-8")))
+                out.append(self._settle(json.loads(path.read_text(encoding="utf-8"))))
             except (OSError, ValueError):
                 continue
         return out
@@ -225,6 +233,7 @@ class EngineRunner:
     def stop(self, task_id):
         live = self.tasks.get(task_id)
         if live and live["process"].poll() is None:
-            live["process"].terminate()
+            from ..workflows import kill_tree
+            kill_tree(live["process"])
             return True
         return False

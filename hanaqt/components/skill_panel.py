@@ -111,7 +111,7 @@ class SkillPanelMixin:
     def run(self, fn, ok_message=None, after=None):
         """Một thao tác tại một thời điểm (giống run() của bản web)."""
         if self.busy:
-            return
+            return self.toast("Đang xử lý thao tác trước. Đợi xong rồi bấm lại.", True)
         self.busy = True
 
         def ok(r):
@@ -335,7 +335,7 @@ class SkillPanel(SkillPanelMixin, QWidget):
         self.f = {}
         self.visible_now = False
         self._loading = False
-        self._dirty = False
+        self._again = None      # render() được gọi khi đang tải: tải lại ngay sau đó (giá trị quiet)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
@@ -379,12 +379,26 @@ class SkillPanel(SkillPanelMixin, QWidget):
         self._set_body(w)
 
     def render(self, quiet=False):
-        if self.info is None or self._loading:
+        if self.info is None:
+            return
+        if self._loading:
+            # Dữ liệu đang tải có thể là của dự án / bộ lọc trước: bỏ kết quả đó và tải lại, không dựng bảng cũ lên
+            # (bảng cũ + dự án mới = bấm Lưu ghi cảnh của dự án này đè sang dự án kia).
+            self._again = quiet if self._again is None else (self._again and quiet)
             return
         self._loading = True
 
+        def rerun():
+            again, self._again = self._again, None
+            if again is None:
+                return False
+            self.render(again)
+            return True
+
         def ok(data):
             self._loading = False
+            if rerun():
+                return
             self.f = {}
             w = self.build(data)
             pos = self.area.verticalScrollBar().value() if quiet else 0
@@ -395,9 +409,32 @@ class SkillPanel(SkillPanelMixin, QWidget):
 
         def fail(e):
             self._loading = False
-            if not quiet:
+            if not rerun() and not quiet:
                 self._show_error(e)
         run_async(self.load_data, ok, fail)
+
+    def poll_task(self, tid, finished, text, tries=5):
+        """Hỏi tác vụ Agent 3 giây một lần tới khi xong rồi gọi finished(tác vụ). Lỗi mạng thoáng qua thì hỏi tiếp;
+        lỗi liên tiếp `tries` lần thì báo cho người dùng (trước đây bỏ theo dõi trong im lặng)."""
+        from PySide6.QtCore import QTimer
+        errors = [0]
+
+        def tick():
+            def got(t):
+                errors[0] = 0
+                if t.get("state") == "Running":
+                    QTimer.singleShot(3000, tick)
+                else:
+                    finished(t)
+
+            def fail(e):
+                errors[0] += 1
+                if errors[0] < tries:
+                    QTimer.singleShot(3000, tick)
+                else:
+                    self.toast(f"{text}: không theo dõi được tác vụ ({e}). Xem Nhật ký chạy rồi mở lại bước này.", True)
+            run_async(lambda: self.c("task", {"id": tid}), got, fail)
+        QTimer.singleShot(3000, tick)
 
     refresh_tab = render
 

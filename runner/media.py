@@ -582,17 +582,17 @@ class MediaLibrary:
         Chạy lại nhiều lần không tạo bản ghi trùng (khóa duy nhất theo vị trí file và SHA-256 ảnh)."""
         added = 0
         with self.store.connect() as db:
-            known_jobs = {row[0] for row in db.execute("SELECT linked_job_id FROM media WHERE media_type='video' "
-                                                       "AND linked_job_id IS NOT NULL")}
+            known = {tuple(row) for row in db.execute("SELECT linked_job_id,storage_root,relative_path FROM media "
+                                                      "WHERE media_type='video' AND linked_job_id IS NOT NULL")}
             jobs = db.execute("""SELECT id,ordinal,output,scene_id,updated FROM jobs WHERE status='done'
                                  AND output IS NOT NULL AND output!=''""").fetchall()
             assets = db.execute("""SELECT a.image_token,a.origin,a.created,a.character_id,c.name FROM character_assets a
                                    JOIN characters c ON c.id=a.character_id
                                    WHERE a.image_token NOT IN (SELECT media_id FROM media)""").fetchall()
         for job in jobs:
-            if job["id"] in known_jobs:
-                continue
             path = Path(job["output"])
+            if (job["id"], str(path.parent), path.name) in known:
+                continue  # so cả vị trí file: tác vụ chạy lại ra file mới "(2)" thì vẫn phải thêm vào thư viện
             if path.suffix.lower() != ".mp4" or not path.is_file():
                 continue
             path = path.resolve()

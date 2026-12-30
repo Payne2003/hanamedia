@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from runner import agent_cli, tool_installer as ti
 
@@ -106,6 +107,12 @@ class WingetCommandTests(unittest.TestCase):
 
 
 class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        # Máy chạy test có thể đã cài Git / Node thật ở C:\\Program Files: máy giả không được nhìn thấy chúng.
+        patcher = mock.patch.object(ti, "known_dirs", lambda *a, **k: [])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_already_installed_skips_install(self):
         m = Machine(installed=True)
         job = m.installer().start("git", "vi", wait=True)

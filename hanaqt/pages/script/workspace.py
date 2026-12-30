@@ -280,9 +280,12 @@ class ScriptWorkspace(Page):
             return
 
         def got(v):
-            self._apply_status(v)
+            if file == self.project.current:     # đã đổi dự án trong lúc chờ: bỏ kết quả của dự án cũ
+                self._apply_status(v)
 
         def fail(e):
+            if file != self.project.current:
+                return
             self.stepper.set_state("review", "pending", str(e))
             self.stepper.set_state("prompts", "pending", "Chưa mở bản duyệt")
             self.stepper.set_state("script", "done", "Đã có kết quả Agent")

@@ -10,6 +10,7 @@
 Giá: video-1.5 $0,08/giây, video-1.5-lite $0,02/giây, image-2.0 $0,04/ảnh.
 Cùng giao diện hàm với runner/kvapi.py để bộ chạy dùng chung. Khóa chỉ lưu trong KeyVault."""
 import base64
+import http.client
 import json
 import mimetypes
 import re
@@ -18,7 +19,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .muse_api import MuseAPIError, _message
+from .muse_api import MuseAPIError, _message, keep_trying, submitted
 
 BASE_URL = "https://api.grok.com/v1"
 NAME = "Grok API"
@@ -84,7 +85,7 @@ def explain(status, message):
     if status == 401 or "incorrect api key" in low or "invalid api key" in low:
         return MuseAPIError(f"Khóa {NAME} sai hoặc đã bị xóa. Tạo khóa mới ở console.x.ai › API Keys rồi lưu lại. ({message})",
                             "auth", unsent=True, status=status)
-    if any(word in low for word in ("credit", "billing", "spending limit", "exhausted", "payment")):
+    if status < 500 and any(word in low for word in ("credit", "billing", "spending limit", "exhausted", "payment")):
         return MuseAPIError(f"{NAME} báo hết tiền hoặc chạm hạn mức chi (chưa tạo việc). Nạp thêm ở console.x.ai › Billing "
                             "rồi bấm Chạy lại.", "quota", unsent=True, status=status, code="insufficient_credits")
     if status == 403:
@@ -108,7 +109,7 @@ def request(method, path, key, body=None, timeout=120, opener=None):
     except urllib.error.HTTPError as error:
         message, _code = _message(error.read(), error.code)
         raise explain(error.code, message) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
         raise MuseAPIError(f"Không kết nối được {NAME} ({getattr(error, 'reason', error)}).", "network") from None
     try:
         return json.loads(content or b"{}")
@@ -127,7 +128,7 @@ def fetch(url, timeout=600, opener=None):
     except urllib.error.HTTPError as error:
         raise MuseAPIError(f"Không tải được file kết quả (HTTP {error.code}) — link của Grok chỉ giữ thời gian ngắn.",
                            "server") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
         raise MuseAPIError(f"Mất mạng khi tải file kết quả ({getattr(error, 'reason', error)}).", "network") from None
 
 
@@ -182,16 +183,16 @@ FAILURES = {
 }
 
 
+@submitted
 def wait_video(key, video_id, opener=None, progress=None, stop=None, sleep=time.sleep, timeout=900, interval=5, **_):
-    started, misses = time.monotonic(), 0
+    started = time.monotonic()
     while True:
         try:
             job = request("GET", f"/videos/{video_id}", key, timeout=60, opener=opener)
-            misses = 0
         except MuseAPIError as error:
-            if error.kind not in ("network", "server") or misses >= 8:
+            if error.kind not in ("network", "server", "quota") or time.monotonic() - started > timeout:
                 raise
-            misses += 1
+            # mất mạng khi đang chờ: hỏi lại tới hết giờ, việc vẫn chạy và đã tính tiền
             job = {"status": "pending"}
         status = str(job.get("status") or "")
         if status == "done":
@@ -201,7 +202,7 @@ def wait_video(key, video_id, opener=None, progress=None, stop=None, sleep=time.
             code = str(err.get("code") or "") if isinstance(err, dict) else ""
             detail = (err.get("message") if isinstance(err, dict) else str(err)) or ""
             raise MuseAPIError(f"{NAME} báo tạo thất bại: {FAILURES.get(code, code or 'không rõ lý do')}. {detail}"[:450]
-                               + " Sửa prompt / ảnh nếu cần rồi bấm Thử lại.", "rejected", code=code)
+                               + " Sửa prompt / ảnh nếu cần rồi bấm «Tạo lại».", "rejected", code=code)
         elapsed = time.monotonic() - started
         if progress:
             try:  # Grok không báo %: ước theo thời gian (video thường 1–3 phút)
@@ -215,6 +216,8 @@ def wait_video(key, video_id, opener=None, progress=None, stop=None, sleep=time.
         sleep(interval)
 
 
+@submitted
+@keep_trying
 def download_video(key, video_id, target, opener=None, **_):
     job = request("GET", f"/videos/{video_id}", key, timeout=60, opener=opener)
     if job.get("status") != "done":

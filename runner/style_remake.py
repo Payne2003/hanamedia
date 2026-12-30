@@ -11,6 +11,7 @@ r"""Kết nối skill `video-style-remake` với HanaMedia:
 from __future__ import annotations
 
 import datetime as _dt
+import functools
 import html as _html
 import json
 import os
@@ -323,6 +324,18 @@ def claude_code_prompt(project_name: str) -> str:
     )
 
 
+def _explain_timeout(fn):
+    """FFmpeg/Playwright quá giờ: báo đúng việc bị quá giờ (app.py hiểu TimeoutExpired là lỗi hộp chọn thư mục)."""
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f"FFmpeg xử lý quá {error.timeout:.0f} giây nên đã dừng. Đóng bớt ứng dụng nặng "
+                               "hoặc dùng clip ngắn hơn rồi thử lại.") from error
+    return wrapped
+
+
 def setup_hana_job(
     *,
     sample: Path | str,
@@ -391,6 +404,8 @@ def setup_hana_job(
     }
     job_path = out_dir / "hana_job.json"
     job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Job mới: lần duyệt cũ hết hiệu lực, nếu không bước render sẽ xuất theo cut_plan của job trước.
+    (root_p / "Final" / project_name / "preview" / ".approved").unlink(missing_ok=True)
 
     return {
         "project": project_name,
@@ -728,6 +743,7 @@ def _make_contact_sheet(images: list[Path], out_path: Path) -> Path | None:
         return None
 
 
+@_explain_timeout
 def generate_previews(
     job_path: Path | str,
     *,
@@ -911,6 +927,7 @@ def _mix_audio_ffmpeg(
     return out_wav, info
 
 
+@_explain_timeout
 def assemble_final(
     job_path: Path | str,
     *,
