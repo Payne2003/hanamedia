@@ -1,12 +1,15 @@
 """Dịch vụ Claim Studio phía server: từ chối video, đọc trạng thái, không mở Chrome thật."""
 from __future__ import annotations
 
-import json
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
+import app
+from runner.claim_studio import jobs as J
 from runner.claim_studio.service import ClaimStudioService
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "claim_mau.json"
@@ -44,6 +47,50 @@ class ClaimStudioServiceTests(unittest.TestCase):
 
     def test_stop_without_run_is_safe(self):
         self.assertFalse(self.service.stop()["stopping"])
+
+    def test_state_of_project_has_no_side_effects(self):
+        store = J.JobStore(self.project / "claim_jobs.sqlite3")
+        store.ensure("image", [1, 2])
+        store.set_state("image", 1, J.RUNNING)
+        for _ in range(2):  # trước đây mỗi lần hỏi trạng thái đều ghi cảnh đang chạy thành "cần kiểm tra"
+            state = self.service.state(str(self.project))
+        self.assertEqual(store.get("image", 1).state, J.RUNNING)
+        self.assertEqual((state["project"], state["folder"]), (str(self.project), None))
+
+
+class ClaimStudioRouteTests(unittest.TestCase):
+    """Chỉ kiểm tra app.py chuyển đúng tham số; dịch vụ là đồ giả."""
+
+    def setUp(self):
+        self.studio = mock.Mock()
+        self.handler = SimpleNamespace(server=SimpleNamespace(claim_studio=self.studio),
+                                       reply=lambda data, status=200: (data, status))
+
+    def post(self, body):
+        return app.Handler.claim_studio_action(self.handler, "start", body)
+
+    def test_prompts_body_starts_a_batch(self):
+        self.post({"prompts": "a\nb", "folder": "D:/Anh", "quality": "2k", "parallel": 3})
+        self.studio.start_batch.assert_called_once_with("a\nb", "D:/Anh", "2k", 3, "image")
+        self.studio.start.assert_not_called()
+
+    def test_project_body_is_unchanged(self):
+        self.post({"project": "D:/Du an", "kind": "image", "quality": "1k", "parallel": 2})
+        self.studio.start.assert_called_once_with("D:/Du an", "image", "1k", 2)
+        self.studio.start_batch.assert_not_called()
+
+    def test_errors_become_400(self):
+        self.studio.start_batch.side_effect = ValueError("Chưa có prompt nào.")
+        self.assertEqual(self.post({"prompts": "", "folder": ""}), ({"error": "Chưa có prompt nào."}, 400))
+
+    def test_state_route_passes_folder_and_project(self):
+        self.handler.allowed = lambda: True
+        for query, args, kwargs in (("?folder=D%3A%5C%E1%BA%A2nh%20A", (None,), {"folder": "D:\\Ảnh A"}),
+                                    ("?project=D%3A%5CB", ("D:\\B",), {"folder": None}),
+                                    ("", (None,), {"folder": None})):
+            self.handler.path = "/api/claim-studio/state" + query
+            app.Handler.do_GET(self.handler)
+            self.studio.state.assert_called_with(*args, **kwargs)
 
 
 if __name__ == "__main__":

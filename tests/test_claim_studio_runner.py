@@ -64,6 +64,74 @@ class ClaimRunnerTests(unittest.TestCase):
         return ClaimRunner(self.project, self.store, flow, sleep=lambda s: None, poll_seconds=0,
                            quota_wait_seconds=0, **kwargs)
 
+    def test_stop_keeps_images_flow_is_already_making(self):
+        flow = FakeFlow(polls_needed=lambda scene: 3)
+        runner = self._runner(flow)
+        submit = flow.submit
+
+        def submit_then_stop(job, prompt, aspect):
+            handle = submit(job, prompt, aspect)
+            if job.scene == 2:
+                runner.stop_event.set()
+            return handle
+
+        flow.submit = submit_then_stop
+        report = runner.run("image", self._prompts(5), parallel=2)
+        self.assertEqual((sorted(report.done), report.stopped), ([1, 2], True))
+        self.assertEqual(flow.submits, [1, 2])  # không gửi thêm sau khi bấm Dừng
+        self.assertEqual(self.store.counts("image")[J.WAITING], 3)
+
+    def test_browser_error_on_one_scene_does_not_stop_the_batch(self):
+        flow = FakeFlow()
+        submit = flow.submit
+        flow.submit = lambda job, *a: (_ for _ in ()).throw(RuntimeError("mất nút")) if job.scene == 2 else submit(job, *a)
+        report = self._runner(flow).run("image", self._prompts(3), parallel=1)
+        self.assertEqual((sorted(report.done), report.errors), ([1, 3], {2: "mất nút"}))
+        flow.submit = submit  # bấm Chạy lại: chỉ cảnh lỗi được gửi lại
+        report = self._runner(flow).run("image", self._prompts(3), parallel=1, retry_uncertain=True)
+        self.assertEqual(report.done, [2])
+
+    def _failing(self, reason, times):
+        flow, left = FakeFlow(), {"n": times}
+        poll = flow.poll
+
+        def flaky(handle):
+            if flow.live[handle]["scene"] == 2 and left["n"]:
+                left["n"] -= 1
+                flow.live.pop(handle)
+                return "error:" + reason
+            return poll(handle)
+
+        flow.poll = flaky
+        return flow
+
+    def test_scene_flow_failed_to_make_is_resent_automatically(self):
+        flow = self._failing("Flow báo tạo ảnh hỏng.", 2)
+        report = self._runner(flow).run("image", self._prompts(3), parallel=2)
+        self.assertEqual((sorted(report.done), report.errors), ([1, 2, 3], {}))
+        self.assertEqual(flow.submits.count(2), 3)
+
+    def test_resend_gives_up_after_three_attempts_and_never_for_policy(self):
+        for reason, sends in (("Flow báo tạo ảnh hỏng.", 3), ("Vi phạm chính sách", 1)):
+            with self.subTest(reason):
+                self.tearDown()
+                self.setUp()
+                flow = self._failing(reason, 99)
+                report = self._runner(flow).run("image", self._prompts(3), parallel=2)
+                self.assertEqual((sorted(report.done), report.errors), ([1, 3], {2: reason}))
+                self.assertEqual(flow.submits.count(2), sends)
+
+    def test_three_failed_submits_in_a_row_stop_and_keep_the_rest_waiting(self):
+        flow = FakeFlow()
+
+        def broken(*_args):
+            raise RuntimeError("trang hỏng")
+
+        flow.submit = broken
+        report = self._runner(flow).run("image", self._prompts(10), parallel=4)
+        self.assertIn("trang hỏng", report.blocked)
+        self.assertEqual(self.store.counts("image")[J.WAITING], 7)
+
     def _prompts(self, n):
         return {i: f"prompt {i}" for i in range(1, n + 1)}
 
