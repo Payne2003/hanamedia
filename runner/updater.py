@@ -141,7 +141,7 @@ class Updater:
         if newer(pending.get("version"), APP_VERSION):
             self.log(f"Bộ cài bản {pending.get('version')} đã chạy nhưng app vẫn là {APP_VERSION}: cài không thành công.")
             self.state.update(phase="error", error=f"Lần cập nhật lên {pending.get('version')} chưa thành công "
-                              "(xem data/logs/update-setup.log). Bấm Tải bộ cài để cài tay.")
+                              "(xem data/logs/update-setup.log). Bấm Cập nhật ngay để thử lại.")
         else:
             self.log("Cập nhật thành công.")
     def status(self):

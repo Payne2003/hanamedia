@@ -237,4 +237,4 @@ class AutopilotDialog(QDialog):
             except RuntimeError:
                 return
 
-        run_async(lambda: self.api.post("/api/autopilot/run", payload, timeout=300), done, fail)
+        run_async(lambda: self.api.post("/api/autopilot/run", payload, timeout=1800), done, fail)

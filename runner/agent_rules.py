@@ -151,7 +151,7 @@ def apply_block(skill_file, role):
     path = Path(skill_file)
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return False
     block = render(role)
     start = text.find(f"<!-- {MARK}:{role} ")

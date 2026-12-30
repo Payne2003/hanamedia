@@ -92,9 +92,10 @@ class Engine:
         self.reference_ok = lambda: True  # AppServer: chỉ tài khoản có chức năng Reference Studio mới tạo ảnh / QC
         self.google_key = lambda: ""  # AppServer: khóa Google API (Veo 3) để tạo ảnh tham chiếu bằng Google API
         self.muse_key = lambda: ""  # AppServer: khóa Muse API (Meta Model API) — chạy video / ảnh không cần Chrome
+        self.muse_key_for = lambda choice: self.muse_key()  # AppServer: khóa của đúng nguồn API đã đặt việc (muse_api.CHOICES)
         self.api_pause = 0.0  # Muse API báo giới hạn tốc độ: tạm không gửi prompt mới tới lúc này
         self.api_note = ""  # lý do tạm dừng Muse API (hiện trên hàng đợi Studio)
-        self.api_resumed = False
+        self.api_resume = None  # video API đặt từ lần mở trước, còn chờ tải (xem resume_api_jobs)
         self.ref_flow_pause = 0.0  # Flow cần đăng nhập / CAPTCHA / hết tín dụng: tạm không mở lại Chrome tới lúc này
         self.flow_busy = False
         self.flow_status = ("Sẵn sàng mở Flow · hồ sơ Chrome riêng của tool" if (self.flow_profile.parent / "Local State").exists()
@@ -632,6 +633,7 @@ class Engine:
                             with self.lock:
                                 self.launch(self.work_training, *training, self.headless)
                             pair = training
+                    self.resume_api_jobs()  # video API đã trả tiền: tải tiếp dù đã tắt bộ chạy hay đổi về chạy bằng tài khoản
                 if not pair:
                     while not self.closing:
                         with self.lock:
@@ -642,7 +644,6 @@ class Engine:
                             # Muse API: không cần tài khoản / Chrome; số video gửi cùng lúc theo cài đặt Muse API
                             if time.monotonic() < self.api_pause:
                                 break
-                            self.resume_api_jobs()
                             claimed = self.store.claim_api(self.api_threads())
                             if not claimed:
                                 break
@@ -650,6 +651,8 @@ class Engine:
                             with self.lock:
                                 self.launch(self.work_api, claimed, self.store.setting("output_folder"))
                             continue
+                        if self.api_chosen():
+                            break  # chọn API mà chưa có khóa: đứng chờ khóa (Studio báo lý do), không tự chuyển sang tài khoản Muse
                         claimed = self.store.claim(limit)
                         if not claimed:
                             break
@@ -907,36 +910,44 @@ class Engine:
         return browser
 
     # ---- Muse API (Meta Model API): video Muse Video 2 không cần Chrome / tài khoản Muse -------------------------------
+    def api_chosen(self):
+        return self.store.setting("muse_method", "browser") == "api"
+
     def api_mode(self):
-        return self.store.setting("muse_method", "browser") == "api" and bool(self.muse_key())
+        return self.api_chosen() and bool(self.muse_key())
 
     def api_threads(self):
         value = self.store.setting("muse_api_threads", 2)
         return value if isinstance(value, int) and 1 <= value <= 8 else 2
 
     def resume_api_jobs(self):
-        """Một lần sau khi mở app: video Muse API đã gửi trước khi tắt app thì chỉ hỏi tiếp và tải về, không gửi lại."""
-        if self.api_resumed:
-            return
-        self.api_resumed = True
-        for job in self.store.api_resumable():
+        """Video API đã đặt trước khi tắt app: chỉ hỏi tiếp và tải về, không đặt lại. Danh sách lấy một lần lúc mở app; việc
+        nào chưa có khóa của đúng nguồn đã đặt thì chờ tới khi có khóa (lúc vừa mở app khóa chưa kịp nạp)."""
+        if self.api_resume is None:
+            self.api_resume = self.store.api_resumable()
+        for job in [j for j in self.api_resume if self.muse_key_for(str(j.get("api_source") or ""))]:
+            self.api_resume.remove(job)
             with self.lock:
-                self.launch(self.work_api, job, self.store.setting("output_folder"),
-                            job["source_url"][len(self.store.API_SOURCE):])
+                self.launch(self.work_api, job, self.store.setting("output_folder"), self.store.api_video_id(job))
+
+    API_FETCH_HINT = " Bấm «Lấy video đã tạo» để tải lại, không mất thêm lượt."
 
     def work_api(self, job, folder=None, video_id=""):
         from . import muse_api
         from .muse import compose_request
-        store = self.store
-        api = muse_api.client_from(store)
+        store, fetching = self.store, bool(video_id)
+        choice = str(job.get("api_source") or "") if fetching else muse_api.choice_of(store)
+        source = muse_api.Pinned(store, choice)
+        api, name = muse_api.client_from(source), muse_api.provider_name(source)
         try:
-            key = self.muse_key()
+            key = self.muse_key_for(choice)
             if not key:
-                raise muse_api.MuseAPIError(f"Chưa có khóa {muse_api.provider_name(self.store)}. Lưu khóa ở Cài đặt › Video & ảnh bằng API.", "auth", unsent=True)
+                raise muse_api.MuseAPIError(f"Chưa có khóa {name}. Lưu khóa ở Cài đặt › Video & ảnh bằng API.", "auth",
+                                            unsent=not fetching)
             if not video_id:
                 legend = self.reference_legend(job) if job.get("images") else ""
                 prompt = compose_request(job["prompt"], refs=legend)
-                store.phase(job["id"], f"{muse_api.provider_name(store)}: gửi prompt" + (f" kèm {len(job['images'])} ảnh" if job.get("images") else ""))
+                store.phase(job["id"], f"{name}: gửi prompt" + (f" kèm {len(job['images'])} ảnh" if job.get("images") else ""))
                 store.submitting(job["id"])  # ghi TRƯỚC khi gửi: lỗi mạng giữa chừng cũng không tự gửi lại
                 try:
                     created = api.create_video(key, prompt, job.get("images") or [], job.get("duration") or 10,
@@ -947,12 +958,12 @@ class Engine:
                             db.execute("UPDATE jobs SET submitted=0 WHERE id=? AND status='running'", (job["id"],))
                     raise
                 video_id = str(created["id"])
-                store.api_started(job["id"], video_id)
+                store.api_started(job["id"], video_id, choice)
             def progress(value, status):
                 store.phase(job["id"], f"{api.name} đang tạo video (~{value}%)" if status == "in_progress"
                             else f"{api.name}: đang xếp hàng tạo video")
             api.wait_video(key, video_id, progress=progress, stop=lambda: self.closing)
-            store.phase(job["id"], f"{muse_api.provider_name(store)}: tải video")
+            store.phase(job["id"], f"{name}: tải video")
             target = self.download_dir(job, folder)
             file = api.download_video(key, video_id, Path(target) / f"muse-api-{job['id'][:8]}.mp4")
             self.complete(job, target, file, folder)
@@ -964,14 +975,16 @@ class Engine:
                 self.api_note = str(error)[:300]
                 store.api_requeue(job["id"], str(error)[:160])
                 return
-            if error.kind == "auth":
+            if error.kind == "auth" and choice == muse_api.choice_of(store):
                 self.api_pause = time.monotonic() + 300
                 self.api_note = str(error)[:300]
             sent = not error.unsent
-            store.finish(job["id"], error=str(error) + (f" Việc đã gửi {api.name}, không tự gửi lại." if sent else ""))
+            again = self.API_FETCH_HINT if video_id and error.kind != "rejected" else ""
+            store.finish(job["id"], error=str(error) + (f" Việc đã gửi {api.name}, không tự gửi lại." if sent else "") + again)
         except Exception as error:
-            technical = self.log_error(job, {"id": "muse-api", "label": muse_api.provider_name(store)}, error)
-            store.finish(job["id"], error=f"Lỗi khi chạy {muse_api.provider_name(store)} ({technical}). Chi tiết trong data/logs/runner.log.")
+            technical = self.log_error(job, {"id": "muse-api", "label": name}, error)
+            store.finish(job["id"], error=f"Lỗi khi chạy {name} ({technical}). Chi tiết trong data/logs/runner.log."
+                         + (self.API_FETCH_HINT if video_id else ""))
         finally:
             self.changed.set()
 
@@ -1138,6 +1151,8 @@ class Engine:
                 with self.lock:
                     self.launch(self.work_reference_muse_api, claimed[0])
             return claimed
+        if engine == "muse" and self.api_chosen():
+            return None  # chọn API mà chưa có khóa: chờ khóa, không tự dùng tài khoản Muse
         if engine == "muse":
             reference = self.store.claim_reference(self.reference_limit())
             if reference:
@@ -1479,6 +1494,10 @@ class Engine:
         with self.lock:
             if self.closing:
                 raise ValueError("Bộ chạy đang tắt.")
+            job = self.store.begin_api_fetch(job_id)
+            if job:  # video đặt qua API: hỏi lại đúng nhà cung cấp, không cần Chrome / tài khoản Muse
+                self.launch(self.work_api, job, self.store.setting("output_folder"), self.store.api_video_id(job))
+                return
             job, account = self.store.begin_fetch(job_id, max(self.limit, 1))
             self.launch(self.fetch_work, job, account, self.headless, self.store.setting("output_folder"))
 
@@ -1491,6 +1510,11 @@ class Engine:
             file = browser.fetch_existing(job["id"], job["source_url"], prompt=job.get("prompt"))
             final = self.place(job, target, file, folder)
             self.store.finish(job["id"], output=str(final))
+            try:
+                if self.store.video_review.enqueue(job["id"]):  # như complete(): video lấy muộn cũng được kiểm duyệt
+                    self.review_wake.set()
+            except Exception:
+                pass  # kiểm duyệt lỗi không được làm hỏng kết quả tác vụ
             if job.get("resolution") or self.store.batch_stitch(job["batch"]):
                 self.post_requests.put(job["id"])
         except Exception as error:

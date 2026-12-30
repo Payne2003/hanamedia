@@ -82,12 +82,15 @@ class MediaCard(QFrame):
         caption = " · ".join(x for x in ((ext if image else "MP4"), dims) if x)
         badge = aspect_text(item.get("width"), item.get("height"))
         if not item.get("available"):
+            self._poster = ""  # ảnh của mục trước tải xong trễ không được vẽ đè lên thẻ này
             self.art.set("status", status_icon="alert", status_text="File không còn trên máy", caption=caption)
         elif image:
             path = f"/api/media/item/{item['id']}/thumbnail"
             self._poster = path
             self.art.set("status", status_icon="image", status_text="Đang tải ảnh…", caption=caption, badge=badge)
-            load_pixmap(self.page.api, path, lambda px, p=path: self._poster == p and self.art.set_pixmap(px))
+            load_pixmap(self.page.api, path, lambda px, p=path: self._poster == p and self.art.set_pixmap(px),
+                        on_missing=lambda p=path: self._poster == p and self.art.set(
+                            "status", status_icon="alert", status_text="Không đọc được ảnh", caption=caption, badge=badge))
         else:
             self.art.set("video", seed=item["id"], caption=caption, badge=badge, play=True)
             path = f"/api/media/item/{item['id']}/thumbnail"  # ảnh bìa = khung hình thật của video
@@ -226,7 +229,7 @@ class MediaPage(Page):
 
     def dropEvent(self, e):
         files = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
-        self.upload_files([f for f in files if f.lower().endswith(EXTS)])
+        self.upload_files(sorted(files, key=lambda f: not f.lower().endswith(EXTS)))  # file sai loại: upload_files báo lỗi
 
     def _set(self, attr, value):
         setattr(self, attr, value)
@@ -239,7 +242,9 @@ class MediaPage(Page):
 
     def load(self):
         params = {k: v for k, v in (("type", self.type), ("category", self.category), ("q", self.search.text().strip())) if v}
-        run_async(lambda: self.api.get("/api/media?" + urlencode(params)), self._got, lambda e: self.toast(e, True))
+        self._seq = seq = getattr(self, "_seq", 0) + 1  # đổi bộ lọc nhanh: bỏ kết quả của lần tải cũ về trễ
+        run_async(lambda: self.api.get("/api/media?" + urlencode(params)),
+                  lambda data: seq == self._seq and self._got(data), lambda e: seq == self._seq and self.toast(e, True))
 
     def _got(self, data):
         self.items = data.get("items") or []
@@ -442,9 +447,9 @@ class MediaPage(Page):
                         dup += 1
                     else:
                         ok += 1
-                except ApiError as error:
+                except (ApiError, OSError) as error:  # OSError: file đang bị khóa / không có quyền đọc
                     failed += 1
-                    errors.append(f"{p.name}: {error}")
+                    errors.append(f"{p.name}: {'không đọc được file' if isinstance(error, OSError) else error}")
             return ok, dup, failed, errors
 
         def done(result):

@@ -46,35 +46,43 @@ def decode_image(data, max_side=THUMB_SIDE):
     return image
 
 
-def load_pixmap(api, path, callback, max_side=THUMB_SIDE):
+def load_pixmap(api, path, callback, max_side=THUMB_SIDE, on_missing=None):
     """Tải ảnh qua backend (có khóa phiên) ở luồng nền riêng, thu nhỏ ở nền, gọi callback(QPixmap) trên luồng giao diện;
-    có cache (giới hạn) và gộp các yêu cầu trùng. max_side=0: giữ nguyên kích thước."""
+    có cache (giới hạn) và gộp các yêu cầu trùng. max_side=0: giữ nguyên kích thước.
+    on_missing: gọi khi không tải / không đọc được ảnh, để thẻ không đứng mãi ở "Đang tải ảnh…"."""
     key = (path, max_side)
     if key in _PIXMAPS:
         _PIXMAPS.move_to_end(key)
         callback(_PIXMAPS[key])
         return
     if key in _PENDING:
-        _PENDING[key].append(callback)
+        _PENDING[key].append((callback, on_missing))
         return
     if time.monotonic() - _MISSING.get(key, -1e9) < 60:
+        if on_missing:
+            on_missing()
         return
-    _PENDING[key] = [callback]
+    _PENDING[key] = [(callback, on_missing)]
 
     def failed(_error):
-        _PENDING.pop(key, None)
+        waiting = _PENDING.pop(key, [])
         _MISSING[key] = time.monotonic()
+        for _cb, missing in waiting:
+            if missing:
+                try:
+                    missing()
+                except RuntimeError:  # widget đã bị hủy
+                    pass
 
     def done(image):
-        waiting = _PENDING.pop(key, [])
         if image is None:
-            _MISSING[key] = time.monotonic()
-            return
+            return failed(None)
+        waiting = _PENDING.pop(key, [])
         px = QPixmap.fromImage(image)
         _PIXMAPS[key] = px
         while len(_PIXMAPS) > PIXMAP_CACHE:
             _PIXMAPS.popitem(last=False)
-        for cb in waiting:
+        for cb, _missing in waiting:
             try:
                 cb(px)
             except RuntimeError:  # widget đã bị hủy

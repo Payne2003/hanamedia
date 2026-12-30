@@ -153,8 +153,10 @@ class ProjectState:
     def set_step(self, step):
         if step not in STEPS:
             raise ValueError("Bước không hợp lệ.")
-        if self.project() is not None:
-            self.set("step", step)
+        p = self.project()
+        if p is not None:   # chuyển bước không phải là sửa nội dung: không tăng thế hệ (nếu không kết quả Agent bị coi là cũ)
+            p["step"] = step
+            self.touch()
 
     def set_skill(self, module, skill_id, file=None):
         if module not in MODULES:

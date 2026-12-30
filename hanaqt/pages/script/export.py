@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import time
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QFileDialog
 
@@ -12,6 +14,7 @@ from ...components.skill_panel import SkillPanel
 from ...services import script_export as sx
 from ...services.studio_transfer import PrefsResume, apply_target, package_from_read, studio_target, transfer
 from ...widgets import button, card, field, label, note, row
+from .prompts import chapter_key
 
 SCOPE_LABELS = {"project": "Cả dự án", "chapter": "Một chương", "selected": "Các cảnh đang chọn", "approved": "Các cảnh đã duyệt"}
 
@@ -40,7 +43,9 @@ class ExportPanel(SkillPanel):
             return {"review": None, "empty": True}
         try:
             return {"review": self.c("review", {"file": self.file})}
-        except Exception:  # noqa: BLE001 - chưa mở bản duyệt
+        except Exception as e:  # noqa: BLE001
+            if "chưa mở bản duyệt" not in str(e):
+                raise                    # mất kết nối / tệp hỏng: hiện đúng lỗi thay vì «Chưa có dự án»
             return {"review": None}
 
     # ---- chọn cảnh theo phạm vi ----
@@ -59,7 +64,7 @@ class ExportPanel(SkillPanel):
             return w
         approved = v.get("state") == "Approved"
         scenes = list(v.get("scenes") or [])
-        chapters = sorted({str(s.get("act")) for s in scenes if s.get("act") is not None})
+        chapters = sorted({str(s.get("act")) for s in scenes if s.get("act") is not None}, key=chapter_key)
 
         scope = QComboBox()
         for k, text in SCOPE_LABELS.items():
@@ -142,6 +147,10 @@ class ExportPanel(SkillPanel):
         except OSError as e:
             return self.toast(f"Không lưu được tệp: {e}", True)
         self.toast(f"Đã lưu {path}")
+        if self.state.project(self.file):
+            self.state.project(self.file)["exported"] = time.time()   # thanh bước: «Đã chuyển / xuất»
+            self.state.touch()
+            self.data_changed.emit()
 
     def copy(self, text, what):
         QApplication.clipboard().setText(text)

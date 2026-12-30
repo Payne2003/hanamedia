@@ -56,10 +56,12 @@ SCENE_COLUMNS = {
     "title": "TEXT NOT NULL DEFAULT ''",
     "duration": "REAL",
     "ref_prompt": "TEXT NOT NULL DEFAULT ''",    # prompt ẢNH mở đầu (khác prompt video)
+    "ref_prompt_manual": "INTEGER NOT NULL DEFAULT 0",  # 1 = người dùng tự sửa mô tả ảnh: nhập lại kịch bản không ghi đè
     "removed": "INTEGER NOT NULL DEFAULT 0",     # cảnh đã bị bỏ khỏi bản kịch bản mới (giữ để không mất liên kết job)
 }
 TASK_COLUMNS = {
     "engine": "TEXT NOT NULL DEFAULT 'muse'",     # công cụ đã tạo / đang tạo ảnh: muse | veo (Google Flow / Google API)
+    "solo": "INTEGER NOT NULL DEFAULT 0",         # 1 = người dùng yêu cầu riêng ảnh này: chạy cả khi dự án chưa bật / tạm dừng
 }
 ENGINES = {"muse": "Muse", "veo": "Veo 3 (Google)"}
 RUN_COLUMNS = {
@@ -496,6 +498,8 @@ class ReferenceStudio:
                 values = dict(ordinal=index, prompt=text(scene.get("prompt"), 20000), title=text(scene.get("title"), 200),
                               duration=scene.get("duration"), ref_prompt=text(ref.get("prompt"), 5000))
                 if old:
+                    if old["ref_prompt_manual"]:
+                        values["ref_prompt"] = old["ref_prompt"]
                     db.execute("""UPDATE scenes SET ordinal=?,prompt=?,title=?,duration=?,ref_prompt=?,removed=0,updated=?
                                   WHERE id=?""", (values["ordinal"], values["prompt"], values["title"], values["duration"],
                                                    values["ref_prompt"], now, old["id"]))
@@ -603,8 +607,9 @@ class ReferenceStudio:
     def set_scene_ref_prompt(self, scene_id, prompt):
         check_id(scene_id, "Cảnh")
         with self.store.connect() as db:
-            if db.execute("UPDATE scenes SET ref_prompt=?,updated=? WHERE id=?",
-                          (text(prompt, 5000), time.time(), scene_id)).rowcount != 1:
+            value = text(prompt, 5000)
+            if db.execute("UPDATE scenes SET ref_prompt=?,ref_prompt_manual=?,updated=? WHERE id=?",
+                          (value, int(bool(value)), time.time(), scene_id)).rowcount != 1:
                 raise ValueError("Không tìm thấy cảnh.")
         self.map_apply()
 
@@ -766,6 +771,8 @@ class ReferenceStudio:
             if db.execute("UPDATE reference_runs SET state=?,updated=? WHERE project_id=?",
                           (state, time.time(), project_id)).rowcount != 1:
                 raise ValueError("Dự án chưa bắt đầu tạo ảnh tham chiếu.")
+            if state == "paused":
+                db.execute("UPDATE reference_tasks SET solo=0 WHERE project_id=? AND status='waiting'", (project_id,))
         if state == "running":
             self.plan(project_id)
 
@@ -882,6 +889,7 @@ class ReferenceStudio:
         Người dùng bấm «Tiếp tục tạo ảnh» khi muốn chạy tiếp đúng chỗ cũ."""
         with self.store.connect() as db:
             active = db.execute("SELECT 1 FROM reference_runs WHERE state IN ('running','queued') LIMIT 1").fetchone()
+            active = active or self._solo_waiting(db)
         if active and not self.stopped():
             self.store.save_setting("reference_stopped", True)
             return True
@@ -904,7 +912,7 @@ class ReferenceStudio:
             except ValueError:
                 pass
         with self.store.connect() as db:
-            if not db.execute("SELECT 1 FROM reference_runs WHERE state='running'").fetchone():
+            if not db.execute("SELECT 1 FROM reference_runs WHERE state='running'").fetchone() and not self._solo_waiting(db):
                 return False
         if time.monotonic() - getattr(self, "_planned", 0) >= 5:
             self._planned = time.monotonic()
@@ -915,13 +923,17 @@ class ReferenceStudio:
                     pass
         return True
 
+    @staticmethod
+    def _solo_waiting(db):
+        return bool(db.execute("SELECT 1 FROM reference_tasks WHERE status='waiting' AND solo=1 LIMIT 1").fetchone())
+
     def has_waiting(self):
-        """Còn tác vụ ảnh chờ của dự án đang chạy."""
+        """Còn tác vụ ảnh chờ của dự án đang chạy, hoặc ảnh người dùng yêu cầu riêng."""
         if not self._housekeeping():
             return False
         with self.store.connect() as db:
-            return bool(db.execute("""SELECT 1 FROM reference_tasks t JOIN reference_runs r ON r.project_id=t.project_id
-                                      WHERE t.status='waiting' AND r.state='running' LIMIT 1""").fetchone())
+            return bool(db.execute("""SELECT 1 FROM reference_tasks t LEFT JOIN reference_runs r ON r.project_id=t.project_id
+                                      WHERE t.status='waiting' AND (r.state='running' OR t.solo=1) LIMIT 1""").fetchone())
 
     def claim(self, limit=1, engine=None):
         """Nhận MỘT tác vụ ảnh đang chờ của dự án đang chạy + một tài khoản Muse rảnh (đánh dấu bận trong cùng giao dịch).
@@ -935,8 +947,8 @@ class ReferenceStudio:
             busy = db.execute("SELECT count(*) FROM reference_tasks WHERE status='running'").fetchone()[0]
             if busy >= max(1, limit):
                 return None
-            tasks = db.execute("""SELECT t.* FROM reference_tasks t JOIN reference_runs r ON r.project_id=t.project_id
-                                  WHERE t.status='waiting' AND r.state='running'
+            tasks = db.execute("""SELECT t.* FROM reference_tasks t LEFT JOIN reference_runs r ON r.project_id=t.project_id
+                                  WHERE t.status='waiting' AND (r.state='running' OR t.solo=1)
                                   ORDER BY CASE t.kind WHEN 'character' THEN 0 ELSE 1 END, t.created, t.rowid LIMIT 20""").fetchall()
             for task in tasks:
                 if task["kind"] == "scene":
@@ -1126,7 +1138,8 @@ class ReferenceStudio:
                 raise NeedsConfirm(f"Tác vụ này đã gửi lên {where} (có thể đã tạo ảnh và tốn lượt). Kiểm tra "
                                    f"{'dự án Google Flow' if task['engine'] == 'veo' else 'cuộc trò chuyện Muse'} trước. Vẫn tạo lại?")
             db.execute("""UPDATE reference_tasks SET status='waiting',submitted=0,phase='Chờ chạy lại',progress=0,error='',
-                          account_id=NULL,updated=? WHERE id=?""", (time.time(), task_id))
+                          account_id=NULL,solo=?,updated=? WHERE id=?""",
+                       (int(self.run(db, task["project_id"])["state"] != "running"), time.time(), task_id))
 
     def cancel(self, task_id):
         check_id(task_id, "Tác vụ")
@@ -1169,15 +1182,12 @@ class ReferenceStudio:
             fix = " ".join(str(fix or "").split())[:800]
             if fix:  # "Tạo lại theo gợi ý QC": thêm MỘT câu sửa lỗi ngắn của Agent QC vào prompt
                 prompt += " Fix from last attempt: " + fix[:300]
-            db.execute("""INSERT INTO reference_tasks(id,project_id,kind,target_id,prompt,inputs,fingerprint,request_key,created,updated)
-                          VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            db.execute("""INSERT INTO reference_tasks(id,project_id,kind,target_id,prompt,inputs,fingerprint,request_key,created,updated,solo)
+                          VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                        (new_id(), project, kind, target_id, prompt, json.dumps(inputs), fingerprint,
-                        digest(project, kind, target_id, fingerprint, new_id()), now, now))
-            if not db.execute("SELECT 1 FROM reference_runs WHERE project_id=?", (project,)).fetchone():
-                db.execute("""INSERT INTO reference_runs(project_id,state,created,updated) VALUES(?, 'running', ?, ?)""",
-                           (project, now, now))
-            else:
-                db.execute("UPDATE reference_runs SET state='running',updated=? WHERE project_id=?", (now, project))
+                        digest(project, kind, target_id, fingerprint, new_id()), now, now,
+                        # Chỉ tạo đúng ảnh này: không bật cả dự án (sẽ tự tạo mọi ảnh còn thiếu, tốn nhiều lượt).
+                        int(self.run(db, project)["state"] != "running")))
 
     # ================= Tổng quan cho giao diện =================
     def overview(self, project_id):

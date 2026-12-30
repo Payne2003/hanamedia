@@ -34,7 +34,30 @@ class OutlinePanel(SkillPanel):
                 self.ui["outline"] = ""
         return d
 
+    def _keep_edits(self):
+        """Nhớ bản đang sửa dở trước khi bảng dựng lại (đổi bước, chọn sườn khác, giao việc cho Agent) để không mất chữ."""
+        editor, self._editor = getattr(self, "_editor", None), None
+        if editor is None:
+            return
+        key, read, original = editor
+        try:
+            now = read()
+        except RuntimeError:      # khung sửa đã bị hủy
+            return
+        if now == original:
+            self._edits.pop(key, None)
+        else:
+            self._edits[key] = now
+
+    def _saved_edits(self, key):
+        self._edits.pop(key, None)
+        self._editor = None
+
     def build(self, d):
+        if not hasattr(self, "_edits"):
+            self._edits = {}      # (sườn, phiên bản) -> nội dung sửa chưa lưu
+            self._originals = {}  # (sườn, phiên bản) -> nội dung lúc chưa sửa
+        self._keep_edits()
         self.set_actions()
         w, lay = self.page()
         data = d["list"]
@@ -163,6 +186,12 @@ class OutlinePanel(SkillPanel):
             self._eng = None
 
     def outline_editor(self, lay, o, slug, draft_id, warnings):
+        key = (self.ui["outline"], o.get("version"))
+        unsaved = self._edits.get(key)
+        if unsaved:
+            o = dict(o, **unsaved)
+            lay.addWidget(row(label("Có chỉnh sửa chưa lưu.", "small"),
+                              button("Bỏ chỉnh sửa", slot=lambda: (self._saved_edits(key), self.render(quiet=True)))))
         if draft_id:
             lay.addWidget(note("Bản AI trích (chưa lưu). Kiểm tra rồi bấm «Lưu vào thư viện».", "warn", "alert"))
         warn = list(warnings) + list(o.get("warnings") or [])
@@ -272,7 +301,7 @@ class OutlinePanel(SkillPanel):
                 al.addWidget(row(label(f"v{v.get('version')} · {when(v.get('at'))} · {v.get('by') or ''} {v.get('note') or ''}", "small"), None,
                                  self.pbtn("Khôi phục", "edit_outline", lambda _=False, n=v.get("version"): self.run(
                                      lambda: self.c("outline-revert", {"slug": slug, "version": int(n)}), lambda r: f"Đã khôi phục → v{r.get('version')}.",
-                                     lambda _r: self.render())), stretch_end=False))
+                                     lambda _r: (self._saved_edits(key), self.render()))), stretch_end=False))
         if slug:
             al.addWidget(row(self.pbtn("Xóa sườn (chuyển vào _deleted)", "edit_outline", lambda: self._outline_delete(slug), danger=True)))
 
@@ -280,6 +309,7 @@ class OutlinePanel(SkillPanel):
             lines = lambda t: [s.strip() for s in t.toPlainText().split("\n") if s.strip()]
 
             def num(s):
+                s = s.replace(",", ".").rstrip("% ")     # «12,5» và «25%»: trước đây mất luôn con số khi lưu
                 try:
                     return float(s) if "." in s else int(s)
                 except ValueError:
@@ -304,31 +334,35 @@ class OutlinePanel(SkillPanel):
         if draft_id:
             save = self.pbtn("  Lưu vào thư viện", "edit_outline", lambda: self.run(
                 lambda: self.c("outline-promote", {"draft": draft_id, "data": read()}), "Đã lưu sườn vào thư viện.",
-                lambda r: (self.ui.__setitem__("outline", r.get("slug")), self.render())), primary=True)
+                lambda r: (self._saved_edits(key), self.ui.__setitem__("outline", r.get("slug")), self.render())), primary=True)
         else:
             save = self.pbtn("  Lưu phiên bản", "edit_outline", lambda: self.run(
                 lambda: self.c("outline-save", {"data": read(), "slug": slug or None, "note": f["note"].text()}),
                 lambda r: f"Đã lưu sườn v{r.get('version')}." + (" Lưu ý: " + "; ".join(r["warnings"]) if r.get("warnings") else ""),
-                lambda r: (self.ui.__setitem__("outline", r.get("slug")), self.render())), primary=True)
+                lambda r: (self._saved_edits(key), self.ui.__setitem__("outline", r.get("slug")), self.render())), primary=True)
         set_icon(save, "check", "accent_text")
         add = self.pbtn("  Thêm hồi", "edit_outline", lambda: add_act({"title": f"Hồi {len(acts) + 1}"}, opened=True))
         set_icon(add, "plus", "text")
         lay.addWidget(row(add, save))
         lay.addWidget(self.collapsible("Tùy chọn nâng cao", adv))
         lay.addWidget(adv)
+        if not unsaved:
+            self._originals[key] = read()
+        self._editor = (key, read, self._originals[key])
 
     def _outline_extract_dialog(self):
-        ex_text = textedit(height=160, placeholder="Dán kịch bản, đoạn chat, câu chuyện… Hồi 1: … Hồi 2: …")
+        ex_text = textedit(self.ui.get("extract_text") or "", height=160, placeholder="Dán kịch bản, đoạn chat, câu chuyện… Hồi 1: … Hồi 2: …")
         ex_file, ex_engine = line(placeholder="input/cau-chuyen.txt"), engine_combo()
         ex_chat = QCheckBox("Mở cửa sổ trò chuyện (chat tiếp với Agent)")
 
         def extract():
             chat = ex_chat.isChecked()
+            self.ui["extract_text"] = ex_text.toPlainText()    # chạy lỗi (chưa cài Agent…): mở lại hộp vẫn còn văn bản đã dán
             self.run(lambda: self.c("outline-extract", {"engine": ex_engine.currentData(), "text": ex_text.toPlainText(),
                                                         "file": ex_file.text().strip(), "chat": chat}),
                      lambda r: "Đã mở cửa sổ trò chuyện. Agent ghi sườn xong sẽ hiện trong Thư viện sườn (Chờ lưu)." if r.get("chat")
                      else "Agent đang tách sườn (chạy nền). Theo dõi ở khung Tiến độ phía trên.",
-                     lambda r: self._task_given(r))
+                     lambda r: (self.ui.pop("extract_text", None), self._task_given(r)))
         self.form_dialog("Tách sườn từ kịch bản", [("Văn bản", ex_text), ("Hoặc file trong input/ (txt, md, json, srt)", ex_file),
                                                     ("Engine", ex_engine), ("", ex_chat)], "Chạy tách sườn", extract,
                          "Thông tin xác thực trong văn bản bị che trước khi gửi cho engine.")

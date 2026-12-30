@@ -287,6 +287,11 @@ class CharacterRegistry:
             db.execute("UPDATE character_assets SET status='approved' WHERE id=?", (asset_id,))
             db.execute("UPDATE characters SET approved_asset_id=?,status='approved',updated=? WHERE id=?",
                        (asset_id, now, asset["character_id"]))
+            # Tác vụ đã tạo ra ảnh này không còn «chờ duyệt» (bảng do ReferenceStudio tạo, có thể chưa có).
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reference_tasks'").fetchone():
+                db.execute("""UPDATE reference_tasks SET status='approved',phase='Đã duyệt',updated=? WHERE kind='character'
+                              AND target_id=? AND result_token=? AND status='candidate'""",
+                           (now, asset["character_id"], asset["image_token"]))
 
     def set_locked(self, character_id, locked):
         check_id(character_id, "Nhân vật")
@@ -678,8 +683,9 @@ def _attach_job_characters(registry, job_id, confirm=False):
                 notes.append("chuyển prompt sang chế độ Ảnh → video (Muse dùng ảnh nhân vật làm ảnh tham chiếu)")
             if notes:
                 raise NeedsConfirm("Gắn ảnh nhân vật sẽ " + " và ".join(notes) + ". Tiếp tục?")
-        db.execute("UPDATE jobs SET images=?,generation_mode='image',images_origin='auto',updated=? WHERE id=?",
-                   (json.dumps(tokens), time.time(), job_id))
+        # ref_images: ảnh do tool gắn. Thiếu nó thì khi đổi Master mới, Auto Mapper tưởng Master cũ là ảnh riêng và giữ cả hai.
+        db.execute("UPDATE jobs SET images=?,ref_images=?,generation_mode='image',images_origin='auto',updated=? WHERE id=?",
+                   (json.dumps(tokens), json.dumps(tokens), time.time(), job_id))
     registry.store.cleanup_images()
     return tokens
 

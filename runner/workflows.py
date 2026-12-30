@@ -23,6 +23,20 @@ import zipfile
 from pathlib import Path
 from .agent_cli import model_for
 
+
+def kill_tree(process):
+    """Dừng cả cây tiến trình: codex / gemini trên Windows là file .cmd, terminate() chỉ tắt cmd.exe còn AI vẫn chạy tiếp."""
+    if os.name == "nt":
+        try:
+            done = subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=15,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if done.returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    process.terminate()
+
+
 SLOTS = ("conductor", "analyst", "writer", "studio")  # Master + 3 bàn trong không gian 3D
 SLOT_NAMES = {"conductor": "Master Agent", "analyst": "Agent 1", "writer": "Agent 2", "studio": "Agent 3"}
 MAX_REQUEST = 6000
@@ -871,6 +885,11 @@ class Workflows:
             self.sync(slug)
             (self.home / "input").mkdir(parents=True, exist_ok=True)
             (self.home / "output" / "_status").mkdir(parents=True, exist_ok=True)
+            if mode == "run":  # tiến độ của lần trước: không hiện lại 100% khi lần mới vừa bắt đầu
+                try:
+                    (self.home / "output" / "_status" / f"{slug}.json").unlink(missing_ok=True)
+                except OSError:
+                    pass
             prompt = self.prompt(slug, mode, task)
             model = model_for(engine, self.home)
             if engine == "claude":
@@ -961,7 +980,7 @@ class Workflows:
     def stop(self, slug):
         run = self.runs.get(slug)
         if run and run["process"].poll() is None:
-            run["process"].terminate()
+            kill_tree(run["process"])
         return self.status(slug)
 
     def status(self, slug):

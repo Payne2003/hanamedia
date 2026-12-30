@@ -1000,7 +1000,7 @@ def generate_image_batch(
                 box_r = browser.composer()
                 if not box_r:
                     return False
-                browser.type_and_send(box_r, req, req, prompt_marker(req), [], None, True)
+                browser.type_and_send(box_r, req, req, prompt_marker(req), [], lambda: None, True)
         except Exception:
             return False
         until = max(until, time.monotonic() + timeout)

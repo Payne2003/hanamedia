@@ -24,6 +24,11 @@ def snippet(text, n=80):
     return (t[:n] + "…") if len(t) > n else (t or "—")
 
 
+def chapter_key(name):
+    """Chương 2 đứng trước chương 10."""
+    return (0, int(name), "") if str(name).isdecimal() else (1, 0, str(name))
+
+
 def rewrite_note(numbers, locked, user_note, skill_name="", whole=False):
     """Ghi chú gửi Agent: nêu rõ cảnh nào viết lại, cảnh khóa giữ nguyên, Skill áp dụng."""
     keep = sorted(set(locked))
@@ -59,16 +64,28 @@ class PromptsPanel(SkillPanel):
         self.file = file
         self.sel.clear()
         self.page_no = 0
+        self.filters["chapter"] = ""     # chương của dự án trước không áp cho dự án này
         self.ui["review"] = file
+        self.skill_picker.set_skill(self.state.skill("prompt", file) if file else "")
         if self.visible_now and self.info is not None:
             self.render()
+
+    def _set_body(self, widget):
+        """Ô chọn Skill sống lâu hơn từng lần dựng bảng: rút ra trước khi khung cũ bị hủy (không thì lần sau dùng ô đã hủy)."""
+        picker = getattr(self, "skill_picker", None)
+        if picker is not None and not widget.isAncestorOf(picker):
+            picker.setParent(self)
+            picker.hide()
+        super()._set_body(widget)
 
     def load_data(self):
         if not self.file:
             return {"review": None, "missing": True, "empty": True}
         try:
             return {"review": self.c("review", {"file": self.file}), "missing": False}
-        except Exception:  # noqa: BLE001 - chưa mở bản duyệt
+        except Exception as e:  # noqa: BLE001
+            if "chưa mở bản duyệt" not in str(e):
+                raise                    # mất kết nối / tệp hỏng: hiện đúng lỗi, không mời «Mở bản duyệt»
             return {"review": None, "missing": True}
 
     def _scenes(self, d):
@@ -96,7 +113,7 @@ class PromptsPanel(SkillPanel):
         scenes = self._scenes(d)
         editable = self.can("edit_script")
         locked = self.locked()
-        chapters = sorted({str(s.get("act")) for s in scenes if s.get("act") is not None})
+        chapters = sorted({str(s.get("act")) for s in scenes if s.get("act") is not None}, key=chapter_key)
         checks = run_checks(scenes)
         per = checks["per_scene"]
 
@@ -158,7 +175,10 @@ class PromptsPanel(SkillPanel):
             if sc == "selected":
                 nums = set(self.sel)
             elif sc == "chapter":
-                nums = {int(s.get("scene") or 0) for s in shown}
+                chapter = self.filters["chapter"]
+                if not chapter:
+                    return self.toast("Chọn một chương ở ô lọc «Mọi chương» phía trên trước.", True)
+                nums = {int(s.get("scene") or 0) for s in scenes if str(s.get("act")) == chapter}
             else:
                 nums = {int(s.get("scene") or 0) for s in scenes}
             nums -= locked
@@ -182,6 +202,7 @@ class PromptsPanel(SkillPanel):
         tools, tl = section("Viết prompt")
         tl.addWidget(row(label("Phạm vi", "fieldLabel", wrap=False), scope, engine, chat, rw, stretch_end=False))
         tl.addWidget(self.skill_picker)
+        self.skill_picker.show()
         tl.addWidget(user_note)
         tl.addWidget(row(add_btn, imp_btn, button("Chọn tất cả (đang lọc)", slot=lambda: (self.sel.update(int(s.get("scene") or 0) for s in shown), self.render(quiet=True))),
                          button("Bỏ chọn", slot=lambda: (self.sel.clear(), self.render(quiet=True))), stretch_end=False))
@@ -276,12 +297,10 @@ class PromptsPanel(SkillPanel):
 
         def save():
             ov = {"prompt": prompt.toPlainText(), "dialogue": dialogue.toPlainText()}
-            if dur.text().strip():
-                ov["duration"] = dur.text().strip()
-            if act.text().strip():
-                ov["act"] = act.text().strip()
-            dlg.accept()
-            self._commit(scenes, [(k, ov if k == n - 1 else {}) for k in range(len(scenes))], f"Sửa prompt cảnh {n}")
+            ov["duration"] = dur.text().strip() or None      # xóa trắng ô = bỏ giá trị cũ
+            ov["act"] = act.text().strip() or None
+            # chỉ đóng hộp khi đã lưu: lưu lỗi thì chữ vừa gõ vẫn còn
+            self._commit(scenes, [(k, ov if k == n - 1 else {}) for k in range(len(scenes))], f"Sửa prompt cảnh {n}", saved=dlg.accept)
         lay.addWidget(row(None, button("Hủy", slot=dlg.reject), button("Lưu phiên bản mới", primary=True, slot=save), stretch_end=False))
         dlg.exec()
 
@@ -329,7 +348,7 @@ class PromptsPanel(SkillPanel):
                 new.append((None, {"prompt": lines[k]}))
         self._commit(scenes, new, f"Nhập {len(lines)} prompt từ TXT")
 
-    def _commit(self, scenes, plan, note_text, no_lock=()):
+    def _commit(self, scenes, plan, note_text, no_lock=(), saved=None):
         """Lưu phiên bản mới. plan = [(chỉ số cảnh gốc hoặc None, trường đổi)]. Cảnh khóa đi theo cảnh khi đổi thứ tự."""
         out = []
         for n, (src, ov) in enumerate(plan):
@@ -340,37 +359,32 @@ class PromptsPanel(SkillPanel):
             out.append(sc)
         locked = self.locked()
         new_locked = {k + 1 for k, (src, _o) in enumerate(plan) if src is not None and k not in no_lock and (src + 1) in locked}
-        token = self.state.claim(self.file)
+        new_sel = {k + 1 for k, (src, _o) in enumerate(plan) if src is not None and k not in no_lock and (src + 1) in self.sel}
+        file = self.file     # người dùng có thể đổi dự án trong lúc đang lưu
 
         def after(_r):
-            self.state.edited(self.file)
-            if self.state.project(self.file):
-                self.state.set("locked", sorted(new_locked), self.file)
+            self.state.edited(file)
+            if self.state.project(file):
+                self.state.set("locked", sorted(new_locked), file)
+            if self.file == file:
+                self.sel.clear()
+                self.sel.update(new_sel)   # số cảnh đổi khi xóa / đổi chỗ: ô đã chọn đi theo cảnh
+            if saved:
+                saved()
             self.scene_changed.emit()
             self.render(quiet=True)
-        if not self.state.still_current(token):
-            return
-        self.run(lambda: self.c("review-save", {"file": self.file, "scenes": out, "note": note_text}),
+        self.run(lambda: self.c("review-save", {"file": file, "scenes": out, "note": note_text}),
                  lambda r: f"Đã lưu phiên bản {r.get('version')}. Cần duyệt lại ở bước 04.", after)
 
     def watch_task(self, tid, file, text, token=None):
         """Theo dõi tác vụ Agent. Nếu trong lúc đó người dùng đã sửa tay (thế hệ đổi) thì KHÔNG tải đè màn hình."""
-        from PySide6.QtCore import QTimer
-
-        from ...api import run_async
-
-        def tick():
-            def got(t):
-                if t.get("state") == "Running":
-                    QTimer.singleShot(3000, tick)
-                    return
-                if t.get("state") == "Completed":
-                    stale = token is not None and not self.state.still_current(token)
-                    self.toast(f"{text}: xong → phiên bản mới, cần duyệt lại." + (" Bạn đã sửa tay trong lúc Agent chạy — kiểm tra lịch sử phiên bản." if stale else ""))
-                elif t.get("state") != "Chat":
-                    self.toast(f"{text}: không áp dụng được — {t.get('error') or 'xem Nhật ký chạy'}.", True)
-                if self.visible_now and self.file == file and (token is None or self.state.still_current(token)):
-                    self.render(quiet=True)
-                self.scene_changed.emit()
-            run_async(lambda: self.c("task", {"id": tid}), got, lambda _e: None)
-        QTimer.singleShot(3000, tick)
+        def finished(t):
+            if t.get("state") == "Completed":
+                stale = token is not None and not self.state.still_current(token)
+                self.toast(f"{text}: xong → phiên bản mới, cần duyệt lại." + (" Bạn đã sửa tay trong lúc Agent chạy — kiểm tra lịch sử phiên bản." if stale else ""))
+            elif t.get("state") != "Chat":
+                self.toast(f"{text}: không áp dụng được — {t.get('error') or 'xem Nhật ký chạy'}.", True)
+            if self.visible_now and self.file == file and (token is None or self.state.still_current(token)):
+                self.render(quiet=True)
+            self.scene_changed.emit()
+        self.poll_task(tid, finished, text)

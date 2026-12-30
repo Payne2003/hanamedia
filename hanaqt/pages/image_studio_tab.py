@@ -10,10 +10,7 @@ Provides:
 """
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -33,7 +30,15 @@ from PySide6.QtWidgets import (
 )
 
 from ..i18n import i18n, tr
+from ..settings_store import prefs
+from ..visuals import decode_image, load_pixmap
 from ..widgets import button, card, label
+
+FAVORITES = "hana-image-favorites"
+# Trạng thái mà tác vụ tạo ảnh dừng hẳn: báo kết quả cho người dùng thay vì để họ chờ mãi.
+FINISHED = {"COMPLETED", "FAILED", "CANCELLED", "PAUSED", "AUTH_REQUIRED", "RATE_LIMITED", "INSUFFICIENT_CREDIT",
+            "MODEL_UNAVAILABLE", "SELECTOR_FAILED", "BROWSER_DISCONNECTED", "NETWORK_ERROR", "DOWNLOAD_FAILED",
+            "MANUAL_INTERVENTION", "SUBMISSION_UNKNOWN"}
 
 
 class ImageStudioTab(QWidget):
@@ -46,10 +51,15 @@ class ImageStudioTab(QWidget):
         self.window = page.window
         self._caps: list[dict] = []
         self._gallery: list[dict] = []
-        self._favorites: set[str] = set()
+        self._favorites: set[str] = {str(t) for t in prefs.get_json(FAVORITES, []) or []}
+        self._watching: dict[str, int] = {}  # tác vụ tạo ảnh đang chờ kết quả: mã → số lần đã hỏi
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setInterval(4000)
+        self._watch_timer.timeout.connect(self._check_jobs)
         self._current_item: dict | None = None
         self._zoom = 1.0
         self._raw_pixmap: QPixmap | None = None
+        self._gal_seq = 0
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 4, 0, 0)
@@ -202,17 +212,22 @@ class ImageStudioTab(QWidget):
         self.btn_copy_p.setText(tr("common.copy"))
 
     def load_all(self):
-        self.page.call(lambda: self.api.get("/api/image-studio/capabilities"), self._on_caps, quiet=True)
+        self.page.call(lambda: self.api.get("/api/image-studio/capabilities"), self._on_caps,
+                       on_error=lambda e: self.window.toast(e, True), quiet=True)
         self.refresh_gallery()
 
     def _on_caps(self, data):
         if not isinstance(data, dict):
             return
+        # Trang gọi lại hàm này mỗi lần mở: nạp lại danh sách nhưng giữ lựa chọn của người dùng.
+        combos = (self.provider_cb, self.pa_mode, self.pa_camera, self.pa_lighting, self.pa_comp, self.pa_lens)
+        chosen = [cb.currentData() for cb in combos]
         self._caps = list(data.get("providers") or [])
         self.provider_cb.blockSignals(True)
         self.provider_cb.clear()
         for p in self._caps:
             self.provider_cb.addItem(p["name"], p["id"])
+        self.provider_cb.setCurrentIndex(max(0, self.provider_cb.findData(chosen[0])))
         self.provider_cb.blockSignals(False)
         self._apply_provider_capabilities()
 
@@ -224,6 +239,8 @@ class ImageStudioTab(QWidget):
             cb.clear()
             for v in data.get(key) or [""]:
                 cb.addItem(v or "Auto", v)
+        for cb, value in zip(combos[1:], chosen[1:]):
+            cb.setCurrentIndex(max(0, cb.findData(value)))
 
     def _apply_provider_capabilities(self):
         pid = self.provider_cb.currentData() or "muse"
@@ -242,7 +259,8 @@ class ImageStudioTab(QWidget):
         self.neg_edit.setVisible(show_neg)
 
     def refresh_gallery(self):
-        self.page.call(lambda: self.api.get("/api/library"), self._on_gallery, quiet=True)
+        self.page.call(lambda: self.api.get("/api/library"), self._on_gallery,
+                       on_error=lambda e: self.window.toast(e, True), quiet=True)
 
     def _on_gallery(self, data):
         self._gallery = list((data or {}).get("images") or [])
@@ -251,10 +269,11 @@ class ImageStudioTab(QWidget):
     def _render_gallery(self):
         q = self.gal_search.text().strip().lower()
         fav_only = self.only_fav.isChecked()
+        self._gal_seq = seq = self._gal_seq + 1
         self.gal_list.clear()
         for img in self._gallery:
             tok = str(img.get("token") or img.get("id") or "")
-            name = str(img.get("name") or Path(str(img.get("path") or "")).name or tok)
+            name = str(img.get("name") or tok)
             if fav_only and tok not in self._favorites:
                 continue
             if q and q not in name.lower():
@@ -262,12 +281,10 @@ class ImageStudioTab(QWidget):
             star = "★ " if tok in self._favorites else ""
             it = QListWidgetItem(f"{star}{name[:26]}")
             it.setData(Qt.UserRole, img)
-            p = str(img.get("path") or "")
-            if p and os.path.isfile(p):
-                px = QPixmap(p)
-                if not px.isNull():
-                    it.setIcon(QIcon(px.scaled(116, 82, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
             self.gal_list.addItem(it)
+            # /api/library chỉ trả token (không có đường dẫn file): tải ảnh qua API; danh sách đã vẽ lại thì bỏ qua.
+            load_pixmap(self.api, f"/api/library/image/{tok}",
+                        lambda px, it=it: seq == self._gal_seq and it.setIcon(QIcon(px)), max_side=232)
 
     def _toggle_view_mode(self):
         if self.gal_list.viewMode() == QListWidget.IconMode:
@@ -285,14 +302,24 @@ class ImageStudioTab(QWidget):
             return
         self._current_item = img
         self.canvas_title.setText(str(img.get("name") or "Image Preview"))
-        p = str(img.get("path") or "")
-        if p and os.path.isfile(p):
-            self._raw_pixmap = QPixmap(p)
+        self._raw_pixmap = None
+        self.canvas_img.setText("Đang tải ảnh…")
+
+        def got(image):
+            if self._current_item is not img:
+                return  # đã chọn ảnh khác trong lúc tải
+            if image is None:
+                self.canvas_img.setText("Không đọc được ảnh này.")
+                return
+            self._raw_pixmap = QPixmap.fromImage(image)
             self._zoom = 1.0
             self._paint_canvas()
-        else:
-            self._raw_pixmap = None
-            self.canvas_img.setText("Không tìm thấy file ảnh trên máy.")
+
+        def failed(error):
+            if self._current_item is img:
+                self.canvas_img.setText(str(error))
+        path = f"/api/library/image/{img.get('token') or img.get('id') or ''}"
+        self.page.call(lambda: decode_image(self.api.get_bytes(path), 2560), got, on_error=failed, quiet=True)
 
     def _set_zoom(self, factor: float):
         self._zoom = max(0.25, min(3.5, factor))
@@ -330,6 +357,7 @@ class ImageStudioTab(QWidget):
             self._favorites.remove(tok)
         else:
             self._favorites.add(tok)
+        prefs.set_json(FAVORITES, sorted(self._favorites))
         self._render_gallery()
 
     def _copy_item_prompt(self):
@@ -376,15 +404,55 @@ class ImageStudioTab(QWidget):
         if not prompt:
             self.window.toast("Nhập prompt hình ảnh trước khi tạo.", error=True)
             return
+        # API chỉ nhận prompt: gộp mô tả nhân vật và negative prompt vào đó, nếu không hai ô này bị bỏ qua.
+        full = prompt
+        character = self.char_ctx.text().strip()
+        if character and character.lower() not in prompt.lower():
+            full += f"\nConsistent character: {character}"
+        negative = self.neg_edit.text().strip()
+        if negative and not self.neg_edit.isHidden():
+            full += f"\nAvoid: {negative}"
+        # Bộ tự động hóa chưa nhận diện được ảnh Muse (chỉ tìm video), gửi sang Muse là chờ tới hết giờ. Màn này vì thế luôn
+        # tạo ảnh bằng Google Flow; nói rõ khi người dùng đang chọn Muse.
+        muse = (self.provider_cb.currentData() or "muse") == "muse"
+        payload = {
+            "name": prompt[:48],
+            "prompt": full,
+            "provider": "google_flow" if muse else self.provider_cb.currentData(),
+            "aspect_ratio": self.ratio_cb.currentText(),
+            "start": True,
+        }
         self.page.call(
-            lambda: self.api.post("/api/image-studio/generate", {
-                "name": prompt[:48],
-                "prompt": prompt,
-                "engine": self.provider_cb.currentData() or "muse",
-                "aspect_ratio": self.ratio_cb.currentText(),
-            }),
-            lambda _: (self.window.toast("Đã gửi tác vụ tạo hình ảnh vào hàng đợi."), self.refresh_gallery()),
+            lambda: self.api.post("/api/image-studio/generate", payload),
+            lambda res: (self._watch_job(res), self.window.toast("Đã gửi vào hàng đợi. Ảnh được tạo bằng Google Flow vì màn này chưa tạo được ảnh bằng Muse."
+                                         if muse else "Đã gửi tác vụ tạo hình ảnh vào hàng đợi."), self.refresh_gallery()),
         )
+
+    def _watch_job(self, res):
+        job_id = str((res or {}).get("job_id") or "")
+        if job_id:
+            self._watching[job_id] = 0
+            self._watch_timer.start()
+
+    def _check_jobs(self):
+        for job_id in list(self._watching):
+            self.page.call(lambda job_id=job_id: self.api.get(f"/api/automation/job/{job_id}"),
+                           lambda res, job_id=job_id: self._job_state(job_id, (res or {}).get("job") or {}),
+                           on_error=lambda _e: None, quiet=True)
+        if not self._watching:
+            self._watch_timer.stop()
+
+    def _job_state(self, job_id, job):
+        state = str(job.get("state") or "")
+        if job_id not in self._watching or state not in FINISHED:
+            return
+        del self._watching[job_id]
+        if state == "COMPLETED":
+            self.window.toast("Đã tạo xong ảnh, xem trong thư viện.")
+            self.refresh_gallery()
+            return
+        reason = str(job.get("error_detail") or job.get("error_code") or state)
+        self.window.toast(f"Không tạo được ảnh: {reason[:300]}", error=True)
 
     def _send_to_video(self):
         prompt = self.prompt_edit.toPlainText().strip() or str((self._current_item or {}).get("name") or "")
@@ -402,7 +470,8 @@ class ImageStudioTab(QWidget):
             }),
             lambda res: (
                 self.window.toast(
-                    "Đã gửi prompt sang hàng đợi Veo 3." if (res or {}).get("engine") == "veo"
+                    ("Đã gửi prompt sang hàng đợi Veo 3." + (" Ảnh tham chiếu không gửi kèm được vì hàng đợi Veo chỉ nhận chữ."
+                                                             if (res or {}).get("reference_skipped") else "")) if (res or {}).get("engine") == "veo"
                     else "Đã gửi ảnh tham chiếu & prompt sang Tạo video hàng loạt."
                 ),
                 self.window.show_page("studio"),

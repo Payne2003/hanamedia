@@ -504,6 +504,7 @@ class AppServer(ThreadingHTTPServer):
         from runner import muse_api
         try:  # Muse API (Meta Model API): video Muse Video 2 + ảnh Muse Image 2 không cần Chrome / tài khoản Muse
             engine.muse_key = lambda: muse_api.credential_for(store, self.key_vault)[0]
+            engine.muse_key_for = lambda choice: muse_api.credential_for(muse_api.Pinned(store, choice), self.key_vault)[0]
         except AttributeError:
             pass
         from runner.proxy_profiles import ProxyProfiles
@@ -719,7 +720,46 @@ class AppServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+class BodyReader:
+    """Bọc rfile để biết đã đọc bao nhiêu byte thân yêu cầu (dòng đầu và header đọc bằng readline nên không tính)."""
+
+    def __init__(self, stream):
+        self.stream, self.taken = stream, 0
+
+    def read(self, *args):
+        data = self.stream.read(*args)
+        self.taken += len(data or b"")
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+DRAIN_LIMIT = 256 * 1024 * 1024
+
+
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.rfile = BodyReader(self.rfile)
+
+    def drain_body(self):
+        """Báo lỗi khi chưa đọc hết thân yêu cầu: đọc bỏ phần còn lại. Đóng kết nối lúc còn dữ liệu chưa đọc thì Windows
+        gửi RST và giao diện chỉ thấy «Không kết nối được bộ chạy» thay cho lý do thật."""
+        reader = getattr(self, "rfile", None)
+        if not isinstance(reader, BodyReader):
+            return
+        try:
+            left = min(int(self.headers.get("Content-Length") or 0), DRAIN_LIMIT) - reader.taken
+            self.connection.settimeout(10)
+            while left > 0:
+                chunk = reader.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except (OSError, ValueError):
+            pass
+
     def log_message(self, *_):
         pass  # Do not put prompt/account/OTP contents into access logs.
 
@@ -735,6 +775,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def reply(self, payload, code=200):
         body = json.dumps(payload, ensure_ascii=False).encode()
+        if code >= 400 and getattr(self, "command", "") in ("POST", "PATCH", "DELETE"):
+            self.drain_body()
         self.headers_out(code, "application/json; charset=utf-8", len(body))
         self.end_headers()
         self.wfile.write(body)
@@ -1515,6 +1557,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Địa chỉ API phải dạng https://tên-miền (không có đường dẫn).")
             store.save_setting("muse_api_base", base if base != kvapi.BASE_URL else "")
         key = key.strip()
+        if key or any(body.get(name) is not None for name in ("choice", "provider", "model", "grok_model", "base", "method")):
+            # Vừa sửa khóa / đổi nguồn: bỏ lần tạm dừng vì lỗi của khóa cũ, gửi tiếp ngay (trước đây phải đợi tới 5 phút).
+            self.server.engine.api_pause, self.server.engine.api_note = 0.0, ""
         if body.get("remove") is True:
             vault.save_private_record(muse_api.record_for(store.setting("muse_api_provider", "kvapi")), None)
             store.save_setting("muse_api_checked", {})
@@ -1597,7 +1642,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": str(error)}, 403)
         except LookupError as error:
             return self.reply({"error": str(error)}, 404)
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, RuntimeError) as error:
             from runner.skillcenter.security import redact
             return self.reply({"error": redact(str(error))[:800]}, 400)
 
@@ -1648,7 +1693,8 @@ class Handler(BaseHTTPRequestHandler):
         items = []
         if kind in ("all", "images"):
             for img in (st.library_images() or [])[:150]:
-                p = str(img.get("path") or "")
+                found = st.image_file(str(img.get("token") or ""))  # thư viện chỉ trả token: tìm file để «Mở thư mục» dùng được
+                p = str(found[0]) if found else ""
                 title = str(img.get("name") or (Path(p).name if p else img.get("token", "")))
                 entry = {
                     "kind": "image",
@@ -1746,6 +1792,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 if not res.get("ok"):
                     return self.reply({"ok": False, "error": res.get("error") or "Không đưa được tác vụ tạo ảnh vào hàng đợi."}, 400)
+                if norm_body.get("start") is True:
+                    self.server.automation.start_requested(res["job_id"])
                 self.server.publish_event("automation", {"action": "enqueue_image", "job_id": res.get("job_id")})
                 return self.reply(dict(res, provider=prov_id, aspect_ratio=ratio))
             if action == "send-to-video":
@@ -1776,16 +1824,26 @@ class Handler(BaseHTTPRequestHandler):
                         batch=batch_id,
                     )
                     self.server.publish_event("veo", {"action": "enqueue", "batch": batch_id})
-                    return self.reply({"ok": True, "engine": "veo", "batch": batch_id, "aspect_ratio": veo_aspect, **veo_res})
+                    return self.reply({"ok": True, "engine": "veo", "batch": batch_id, "aspect_ratio": veo_aspect,
+                                       "reference_skipped": bool(ref_token), **veo_res})  # hàng đợi Veo chỉ nhận chữ
                 dur = parsed.duration
-                added = self.server.store.enqueue(
-                    [prompt],
-                    1,
-                    batch_id,
-                    images=[[ref_token]] if ref_token else [[]],
-                    mode="image" if ref_token else "text",
-                    options={"aspect": ratio, "duration": dur},
-                )
+                try:
+                    reserved = self.server.license.reserve_jobs(1)
+                except PermissionError as error:
+                    return self.reply({"error": str(error), "license": True}, 403)
+                try:
+                    added = self.server.store.enqueue(
+                        [prompt],
+                        1,
+                        batch_id,
+                        images=[[ref_token]] if ref_token else [[]],
+                        mode="image" if ref_token else "text",
+                        options={"aspect": ratio, "duration": dur},
+                    )
+                except Exception:
+                    self.server.license.refund_jobs(reserved, 1)
+                    raise
+                self.server.engine.changed.set()
                 self.server.publish_event("jobs", {"action": "enqueue", "batch": batch_id})
                 return self.reply({"ok": True, "engine": "muse", "aspect_ratio": ratio, "jobs": added})
             return self.reply({"error": f"Không có thao tác image-studio: {action}"}, 404)
@@ -2047,7 +2105,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not open_folder(target):
                     raise WorkflowError("Không mở được thư mục: " + str(target))
                 return self.reply({"ok": True})
-        except (WorkflowError, OSError) as error:
+        except (WorkflowError, ValueError, OSError, RuntimeError) as error:
             return self.reply({"error": str(error)[:300]}, 400)
         return self.reply({"error": "Không tìm thấy."}, 404)
 
@@ -2724,7 +2782,12 @@ class Handler(BaseHTTPRequestHandler):
                     if proxy_mode is not None:
                         proxy_mode = str(proxy_mode).strip() or "default"
                         current_acc = store.account(account_id)
-                        if proxy_mode in ("default", "direct", "pool"):
+                        if proxy_mode in ("standby", "briefing"):  # do Chạy theo lượt quản lý: lưu phần khác, giữ nguyên
+                            if proxy_mode != current_acc.get("proxy_mode"):
+                                raise ValueError("Chế độ này do «Chạy theo lượt» tự đặt, không chọn tay được. "
+                                                 "Mở «Chạy theo lượt» để chia lượt, hoặc chọn chế độ proxy khác.")
+                            proxy_mode = None
+                        elif proxy_mode in ("default", "direct", "pool"):
                             proxy_profile_id, proxy_endpoint = "", ""
                             update_secret, new_secret = True, None
                         elif proxy_mode == "profile":

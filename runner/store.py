@@ -263,6 +263,7 @@ class Store:
                 "download_attempts": "INTEGER NOT NULL DEFAULT 0",
                 "download_error": "TEXT NOT NULL DEFAULT ''",
                 "review_note": "TEXT NOT NULL DEFAULT ''",
+                "api_source": "TEXT NOT NULL DEFAULT ''",  # nguồn API đã nhận việc này (muse_api.CHOICES)
                 **JOB_COLUMNS,  # scene_id, images_origin (Character Master)
                 **JOB_REF_COLUMNS,  # ref_images, ref_state, ref_note (Reference Studio)
             }
@@ -510,7 +511,7 @@ class Store:
         if not pid:
             return []
         with self.connect() as db:
-            rows = db.execute("SELECT email FROM accounts WHERE proxy_mode='profile' AND proxy_profile_id=? ORDER BY email",
+            rows = db.execute("SELECT email FROM accounts WHERE proxy_mode IN ('profile','briefing') AND proxy_profile_id=? ORDER BY email",
                               (pid,)).fetchall()
             return [r["email"] for r in rows]
 
@@ -1168,10 +1169,27 @@ class Store:
             job.update(account_id=None, progress=3, source_url=self.API_SOURCE)
             return job
 
-    def api_started(self, job_id, video_id):
+    def api_started(self, job_id, video_id, source=""):
+        """source: nguồn API đã nhận việc. Sau này đổi nguồn trong Cài đặt thì vẫn hỏi / tải video đúng nơi đã đặt."""
         with self.connect() as db:
-            db.execute("UPDATE jobs SET source_url=?,phase='Muse API đã nhận việc; chờ video',updated=? WHERE id=?",
-                       (self.API_SOURCE + str(video_id)[:200], time.time(), job_id))
+            db.execute("UPDATE jobs SET source_url=?,api_source=?,phase='Muse API đã nhận việc; chờ video',updated=? WHERE id=?",
+                       (self.API_SOURCE + str(video_id)[:200], source, time.time(), job_id))
+
+    def api_video_id(self, job):
+        """Mã video bên nhà cung cấp API của tác vụ đã gửi, '' nếu không phải tác vụ API."""
+        url = str(job["source_url"] or "")
+        return url[len(self.API_SOURCE):] if job["submitted"] and url.startswith(self.API_SOURCE) else ""
+
+    def begin_api_fetch(self, job_id):
+        """Lấy lại video của tác vụ API đã gửi (đã trả tiền) mà bị lỗi khi chờ / tải. Không đặt lại. None: không phải tác vụ API."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not job or job["status"] != "error" or not self.api_video_id(job):
+                return None
+            db.execute("UPDATE jobs SET status='running',phase='Lấy lại video đã đặt qua API',error='',updated=? WHERE id=?",
+                       (time.time(), job_id))
+            return dict(job, status="running")
 
     def api_requeue(self, job_id, reason):
         """Muse API báo rõ là CHƯA nhận việc (giới hạn tốc độ, máy chủ bận): trả prompt về hàng chờ, không tính lỗi."""
@@ -1236,8 +1254,10 @@ class Store:
         def run(db, _cfg, rot):
             if cfg["on"]:
                 return rot.setup(db, cfg)
-            changed = [r[0] for r in db.execute("SELECT id FROM accounts WHERE proxy_mode='standby'")]
-            db.execute("UPDATE accounts SET proxy_mode='default' WHERE proxy_mode='standby'")
+            changed = [r[0] for r in db.execute("SELECT id FROM accounts WHERE proxy_mode IN ('standby','briefing')")]
+            # Tài khoản đang học kịch bản cũng ra khỏi chế độ lượt: để lại thì học xong / lỗi nó kẹt «chờ lượt» mãi.
+            db.execute("""UPDATE accounts SET proxy_mode=CASE WHEN proxy_mode='briefing' AND COALESCE(proxy_profile_id,'')!=''
+                          THEN 'profile' ELSE 'default' END WHERE proxy_mode IN ('standby','briefing')""")
             return {"activated": [], "changed": changed}
         return self._rotation_apply(run)
 

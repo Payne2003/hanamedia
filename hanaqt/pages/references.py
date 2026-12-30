@@ -70,9 +70,11 @@ class RefCard(QFrame):
         self.setMinimumWidth(200)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
-    def set_card(self, title, state, sub, token, caption="", actions=(), qc=("", "muted")):
-        sig = (title, tuple(state), sub, token, caption, tuple(qc), tuple((a[0], a[2]) for a in actions))
+    def set_card(self, title, state, sub, token, caption="", actions=(), qc=("", "muted"), key=""):
+        """key: dữ liệu mà các nút của thẻ đang giữ (mã ảnh, mô tả đầy đủ, báo cáo QC); đổi thì phải gắn lại nút."""
+        sig = (key, title, tuple(state), sub, token, caption, tuple(qc), tuple((a[0], a[2]) for a in actions))
         if sig == getattr(self, "_sig", None) and not self.isHidden():
+            self.retry_image()
             return  # không đổi gì: không dựng lại nút / ảnh (trang làm mới mỗi 3 giây)
         self._sig = sig
         text, kind = state
@@ -89,7 +91,7 @@ class RefCard(QFrame):
             else:
                 self.art.caption = caption
             self.token = token
-            load_pixmap(self.page.api, thumb_path(token), lambda px, t=token: self.token == t and self.art.set_pixmap(px))
+            self.load_image()
         else:
             self.token = None
             self.art.set("status", status_icon="image", status_text="Chưa có ảnh", caption=caption)
@@ -112,6 +114,15 @@ class RefCard(QFrame):
             more.setMenu(menu)
             self.actions.addWidget(more)
         super().show()
+
+    def load_image(self):
+        load_pixmap(self.page.api, thumb_path(self.token),
+                    lambda px, t=self.token: self.token == t and self.art.set_pixmap(px))
+
+    def retry_image(self):
+        """Lần tải trước lỗi (backend bận): thử lại, nếu không thẻ kẹt ở «Đang tải ảnh…». load_pixmap tự giãn cách 60 giây."""
+        if self.token and self.art.mode != "image":
+            self.load_image()
 
 
 class CardGrid(QWidget):
@@ -140,6 +151,10 @@ class CardGrid(QWidget):
             card.hide()
         self.count = len(items)
         self.relayout(force=True)
+
+    def retry_images(self):
+        for card in self.cards[:getattr(self, "count", 0)]:
+            card.retry_image()
 
     def relayout(self, force=False):
         cols = max(1, min(5, (self.width() + 12) // (CARD_MIN + 12)))
@@ -544,6 +559,9 @@ class ReferencesPage(Page):
                     self._data_sig = sig
                     self.data = data
                     self.render()
+                else:
+                    self.char_grid.retry_images()
+                    self.scene_grid.retry_images()
             self.load_queue()
 
         def failed(error):
@@ -681,6 +699,9 @@ class ReferencesPage(Page):
         box.setText(text)
         box.exec()
 
+    def _card_key(self, d, token, *values):
+        return json.dumps([*values, (d.get("qc") or {}).get(token) if token else None], sort_keys=True, default=str)
+
     def _render_characters(self, d):
         items = []
         for c in d["characters"]:
@@ -706,7 +727,8 @@ class ReferencesPage(Page):
             sub = (c.get("description") or c.get("prompt") or "")[:160]
             items.append({"title": f"{c['code']} · {c['name']}", "state": state, "token": token, "qc": qc,
                           "sub": f"Xuất hiện trong {c['scenes_count']} cảnh. {sub}",
-                          "caption": "Master" if c["master_token"] else "", "actions": actions + qc_actions})
+                          "caption": "Master" if c["master_token"] else "", "actions": actions + qc_actions,
+                          "key": self._card_key(d, token, c["id"], newer[-1]["id"] if newer else "")})
         self.char_info.setText(f"{len(items)} nhân vật. Mỗi nhân vật chỉ cần MỘT ảnh Master đã duyệt; mọi cảnh có nhân vật "
                                "đó dùng chung ảnh này để giữ đúng ngoại hình." if items else
                                "Kịch bản không có nhân vật cố định: chỉ cần ảnh từng cảnh.")
@@ -739,7 +761,8 @@ class ReferencesPage(Page):
             pill = override if override and state != "approved" else SCENE_STATES.get(state, (state, "muted"))
             items.append({"title": s["code"] + (f" · {s['title']}" if s.get("title") else ""),
                           "state": pill, "token": token, "qc": qc,
-                          "sub": f"{names}. {prompt[:150]}", "caption": names if token else "", "actions": actions + qc_actions})
+                          "sub": f"{names}. {prompt[:150]}", "caption": names if token else "", "actions": actions + qc_actions,
+                          "key": self._card_key(d, token, s["id"], candidates[-1]["id"] if candidates else "", prompt)})
         self.scene_info.setText(f"{len(d['scenes'])} cảnh · {todo} cần xử lý")
         self.scene_grid.set_items(items)
 
@@ -796,7 +819,6 @@ class ReferencesPage(Page):
 
     def toggle_run(self):
         on = self.run_switch.isChecked()
-        run = (self.data or {}).get("run")
         if on:
             est = (self.data or {}).get("estimate") or {}
             text = (f"Bắt đầu tự tạo & gán cho dự án này?\n\nSẽ tạo khoảng {est.get('total', 0)} ảnh qua {self.engine_name()} "
@@ -804,10 +826,8 @@ class ReferencesPage(Page):
             if not confirm(self, text, "Tự động tạo & gán"):
                 self.run_switch.setChecked(False)
                 return
-            if run and run.get("state") == "paused" and run.get("aspect") == self.aspect.currentText():
-                self.act("resume")
-            else:
-                self.act("start", options=self.options())
+            # Luôn «start»: áp dụng giới hạn / tự duyệt vừa chọn và tính lại «tối đa N ảnh lượt này» (không tạo trùng ảnh đã có).
+            self.act("start", options=self.options())
         else:
             self.act("pause")
 

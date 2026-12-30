@@ -4,7 +4,7 @@ Chuyển nguyên logic từ tab «Duyệt kịch bản» của AI Skill Center. 
 """
 import re
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QLineEdit, QPlainTextEdit,
                                QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
@@ -25,7 +25,40 @@ class ReviewPanel(SkillPanel):
     state = None                     # ProjectState (nếu đặt: có khóa / duyệt từng cảnh, nhớ theo dự án)
     continue_requested = Signal()
 
+    def __init__(self, window):
+        super().__init__(window)
+        self.drafts = {}             # file -> {chỉ số cảnh: {"base", "prompt", "images"}}: chữ / ảnh đã sửa mà chưa bấm Lưu
+
+    # ---- chỉnh sửa chưa lưu (giữ khi đổi cảnh, đổi bước, bảng tự tải lại) ----
+    @staticmethod
+    def _base(scene):
+        return str(scene.get("prompt") or ""), list(scene.get("images") or [])
+
+    def draft(self, file, index, scene):
+        """Bản sửa chưa lưu của một cảnh; None nếu không có hoặc cảnh gốc đã đổi (Agent viết lại, khôi phục…)."""
+        d = self.drafts.get(file, {}).get(index)
+        if d and d["base"] != self._base(scene):
+            self.drafts[file].pop(index)
+            return None
+        return d
+
+    def set_draft(self, file, index, scene, **changes):
+        d = self.draft(file, index, scene) or {"base": self._base(scene), "prompt": self._base(scene)[0], "images": self._base(scene)[1]}
+        d.update(changes)
+        kept = self.drafts.setdefault(file, {})
+        if (d["prompt"], d["images"]) == d["base"]:
+            kept.pop(index, None)
+        else:
+            kept[index] = d
+
+    def _saved(self, file):
+        if self.state is not None:
+            self.state.edited(file)
+        self.data_changed.emit()
+
     def load_data(self):
+        if self.fixed_project and not self.ui["review"]:   # chưa chọn dự án: không tự mở một dự án khác với thanh trên
+            return {"list": {"items": []}, "review": None, "missing": True, "empty": True}
         d = {"list": self.c("reviews"), "review": None, "missing": False}
         items = d["list"].get("items") or []
         if not self.ui["review"] and items:
@@ -33,7 +66,9 @@ class ReviewPanel(SkillPanel):
         if self.ui["review"]:
             try:
                 d["review"] = self.c("review", {"file": self.ui["review"]})
-            except Exception:  # noqa: BLE001 - giống bản web: chưa mở bản duyệt
+            except Exception as e:  # noqa: BLE001 - giống bản web: chưa mở bản duyệt
+                if self.fixed_project and "chưa mở bản duyệt" not in str(e):
+                    raise            # mất kết nối / tệp hỏng: hiện đúng lỗi
                 d["missing"] = True
         return d
 
@@ -46,6 +81,11 @@ class ReviewPanel(SkillPanel):
             pick.addItem(f"{i.get('name')} · {st(i.get('state')) if i.get('state') else 'chưa mở duyệt'} · {when(i.get('updated'))}", i.get("file"))
         pick.setCurrentIndex(max(0, pick.findData(file)))
         pick.currentIndexChanged.connect(lambda _i: (self.ui.update(review=pick.currentData(), scene=0), self.render()))
+        if d.get("empty"):
+            self.set_actions()
+            lay.addWidget(note("Chọn hoặc tạo một dự án ở thanh trên để kiểm duyệt.", "accent", "help"))
+            lay.addStretch(1)
+            return w
         if not items:
             self.set_actions()
             lay.addWidget(note("Chưa có kết quả nào trong output/. Agent viết kịch bản xong sẽ dừng ở đây để duyệt.", "accent", "help"))
@@ -58,7 +98,7 @@ class ReviewPanel(SkillPanel):
             lay.addWidget(note("Kết quả này chưa mở bản duyệt. Mở để sửa, tạo phiên bản và duyệt (bản Agent gốc được giữ làm v0).", "warn", "alert"))
             lay.addWidget(row(self.pbtn("Mở bản duyệt", "edit_script", lambda: self.run(
                 lambda: self.c("review-open", {"file": file}), "Đã mở bản duyệt (bản Agent gốc được giữ làm v0).",
-                lambda _r: self.render()), primary=True)))
+                lambda _r: (self._saved(file), self.render())), primary=True)))
             lay.addStretch(1)
             return w
         editable = self.can("edit_script")
@@ -71,7 +111,7 @@ class ReviewPanel(SkillPanel):
         # Một nút chính: duyệt (nếu chưa) + chuyển sang Tạo video hàng loạt. Duyệt vẫn là bước người bấm (review_required giữ nguyên);
         # chuyển chỉ đưa prompt vào hàng đợi, KHÔNG tự chạy.
         to_queue = button("→ Chuyển sang Tạo video hàng loạt" if is_approved else "Duyệt và chuyển sang Tạo video hàng loạt",
-                          primary=True, icon="play", slot=lambda: self._review_to_queue(file, is_approved))
+                          primary=True, icon="play", slot=lambda: self._review_to_queue(file, is_approved, scenes))
         to_queue.setEnabled(bool(scenes) and not v.get("blocking") and (is_approved or editable))
         if v.get("blocking"):
             to_queue.setToolTip("Còn cảnh thiếu prompt — bổ sung rồi duyệt.")
@@ -110,8 +150,13 @@ class ReviewPanel(SkillPanel):
         def revise():
             text, chat = rv_note.toPlainText().strip(), rv_chat.isChecked()
 
+            keep = sorted(self.state.locked(file)) if self.state is not None else []
+            if text and keep:
+                text += "\nCác cảnh đã KHÓA, tuyệt đối giữ nguyên: " + ", ".join(map(str, keep)) + "."
+
             def after(r):
                 self.ui["task"] = r.get("id")
+                self.task_started.emit(str(r.get("id") or ""))
                 if not r.get("chat"):
                     self.watch_task(r.get("id"), file, "Sửa kịch bản")
             self.run(lambda: self.c("review-revise", {"file": file, "note": text, "engine": rv_engine.currentData(), "chat": chat}),
@@ -137,16 +182,25 @@ class ReviewPanel(SkillPanel):
             probs = s.get("problems") or {}
             state = "Thiếu prompt" if probs.get("blocking") else "Đạt"
             ed, el = section(f"Cảnh {int(s.get('scene') or 0):03d} · {state}")
-            prompt_edit = textedit(s.get("prompt"), 160, placeholder="Nhập nội dung prompt cho cảnh này…")
+            unsaved = self.draft(file, sel, s) or {}
+            if unsaved:
+                el.addWidget(row(label("Cảnh này có chỉnh sửa chưa lưu.", "small"),
+                                 button("Bỏ chỉnh sửa", slot=lambda: (self.drafts.get(file, {}).pop(sel, None), self.render(quiet=True)))))
+            prompt_edit = textedit(unsaved.get("prompt", s.get("prompt")), 160, placeholder="Nhập nội dung prompt cho cảnh này…")
             prompt_edit.setReadOnly(not editable)
+            prompt_edit.textChanged.connect(lambda: self.set_draft(file, sel, s, prompt=prompt_edit.toPlainText()))
             el.addWidget(field("Prompt", prompt_edit))
 
-            scene_images = list(s.get("images") or [])
+            scene_images = list(unsaved.get("images", s.get("images") or []))
             ref_host = QWidget()
             ref_grid = QGridLayout(ref_host)
             ref_grid.setContentsMargins(0, 0, 0, 0)
             ref_grid.setSpacing(8)
             ref_title = label("", "small")
+
+            def refs_changed():
+                self.set_draft(file, sel, s, images=list(scene_images))
+                render_scene_refs()
 
             def render_scene_refs():
                 while ref_grid.count():
@@ -189,7 +243,7 @@ class ReviewPanel(SkillPanel):
                         set_icon(rm, "x", "text", size=12)
                         rm.move(6, 6)
                         rm.setToolTip("Bỏ ảnh này")
-                        rm.clicked.connect(lambda _=False, ref=entry: (scene_images.remove(ref) if ref in scene_images else None, render_scene_refs()))
+                        rm.clicked.connect(lambda _=False, ref=entry: (scene_images.remove(ref) if ref in scene_images else None, refs_changed()))
                     ref_grid.addWidget(tile, idx // cols, idx % cols)
 
             def pick_library_ref():
@@ -204,7 +258,7 @@ class ReviewPanel(SkillPanel):
                         tok = item.get("token")
                         if tok and tok not in scene_images:
                             scene_images.append(tok)
-                    render_scene_refs()
+                    refs_changed()
                 dlg.picked.connect(chosen)
                 dlg.exec()
 
@@ -224,9 +278,14 @@ class ReviewPanel(SkillPanel):
 
                 def done(image):
                     tok = image.get("token")
-                    if tok and tok not in scene_images:
+                    # tải xong thì bảng có thể đã dựng lại (đổi cảnh…): lấy danh sách mới nhất, không đụng khung đã hủy
+                    scene_images[:] = (self.draft(file, sel, s) or {"images": self._base(s)[1]})["images"]
+                    if tok and tok not in scene_images and len(scene_images) < 10:
                         scene_images.append(tok)
-                    render_scene_refs()
+                    try:
+                        refs_changed()
+                    except RuntimeError:
+                        self.render(quiet=True)
                 run_async(lambda: self.api.post("/api/image-upload", raw=raw_bytes,
                                                 headers={"Content-Type": "application/octet-stream"}),
                           done, lambda e: self.toast(e, True))
@@ -258,9 +317,12 @@ class ReviewPanel(SkillPanel):
 
             def rewrite():
                 n = s.get("scene")
+                if self.state is not None and int(n) in self.state.locked(file):
+                    return self.toast(f"Cảnh {n} đang khóa nên Agent không viết lại. Bấm «Bỏ duyệt cảnh này» trước.", True)
 
                 def after(r):
                     self.ui["task"] = r.get("id")
+                    self.task_started.emit(str(r.get("id") or ""))
                     if not r.get("chat"):
                         self.watch_task(r.get("id"), file, f"Viết lại cảnh {n}")
                 self.run(lambda: self.c("review-rewrite", {"file": file, "scene": int(n), "note": rw_note.text(), "engine": rw_engine.currentData(),
@@ -287,7 +349,7 @@ class ReviewPanel(SkillPanel):
             if not is_cur and n is not None:
                 self.tile_button(t, lambda n=n: confirm(self, f"Khôi phục bản duyệt về v{n}? (tạo phiên bản mới, cần duyệt lại)") and self.run(
                     lambda: self.c("review-revert", {"file": file, "version": int(n)}), lambda r: f"Đã khôi phục thành phiên bản {r.get('version')}.",
-                    lambda _r: self.render()))
+                    lambda _r: (self.drafts.pop(file, None), self._saved(file), self.render())))
             hl.addWidget(t)
         rc.addWidget(hist)
         rc.addStretch(1)
@@ -343,6 +405,9 @@ class ReviewPanel(SkillPanel):
         for n, i in enumerate(order):
             orig = {k: val for k, val in scenes[i].items() if k != "problems"}
             sc = dict(orig, _from=i, scene=n + 1)
+            unsaved = self.draft(file, i, scenes[i])
+            if unsaved:      # mọi cảnh đã sửa mà chưa lưu đều vào phiên bản này (đổi thứ tự / xóa cảnh cũng không mất chữ)
+                sc.update(prompt=unsaved["prompt"], images=list(unsaved["images"]))
             if fields is not None and i == sel:
                 for k, wdg in fields.items():
                     if k == "images":
@@ -353,12 +418,24 @@ class ReviewPanel(SkillPanel):
                         sc[k] = wdg.text()
             out.append(sc)
         new_sel = sel if not step else sel + step
-        self.run(lambda: self.c("review-save", {"file": file, "scenes": out, "note": note_text}),
-                 lambda r: f"Đã lưu phiên bản {r.get('version')}. Cần duyệt lại.",
-                 lambda _r: (self.ui.__setitem__("scene", max(0, min(new_sel, len(out) - 1))), self.render(quiet=True)))
+        locked = self.state.locked(file) if self.state is not None else set()
+        new_locked = sorted(n + 1 for n, i in enumerate(order) if i + 1 in locked)     # khóa đi theo cảnh, không theo số
 
-    def _review_to_queue(self, file, already_approved=False):
+        def after(_r):
+            self.drafts.pop(file, None)
+            if self.state is not None and self.state.project(file):
+                self.state.set("locked", new_locked, file)
+            self.ui["scene"] = max(0, min(new_sel, len(out) - 1))
+            self._saved(file)
+            self.render(quiet=True)
+        self.run(lambda: self.c("review-save", {"file": file, "scenes": out, "note": note_text}),
+                 lambda r: f"Đã lưu phiên bản {r.get('version')}. Cần duyệt lại.", after)
+
+    def _review_to_queue(self, file, already_approved=False, scenes=()):
         """Duyệt (nếu chưa duyệt) rồi chuyển thẳng prompt + ảnh tham chiếu sang Tạo video hàng loạt (không tự chạy)."""
+        unsaved = [str(s.get("scene") or i + 1) for i, s in enumerate(scenes) if self.draft(file, i, s)]
+        if unsaved:   # duyệt lúc này là duyệt bản cũ, chữ vừa sửa không được chuyển đi
+            return self.toast(f"Cảnh {', '.join(unsaved[:10])} có chỉnh sửa chưa lưu. Bấm «Lưu chỉnh sửa» rồi duyệt và chuyển.", True)
         studio = (getattr(self.window, "pages", None) or {}).get("studio")
         if studio is None:
             return self.toast("Không tìm thấy trang Tạo video hàng loạt.", True)
@@ -440,16 +517,12 @@ class ReviewPanel(SkillPanel):
 
     def watch_task(self, tid, file, text):
         """Theo dõi một tác vụ Agent chạy nền; xong thì báo + tải lại tab Duyệt kịch bản nếu đang mở đúng kịch bản."""
-        def tick():
-            def got(t):
-                if t.get("state") == "Running":
-                    QTimer.singleShot(3000, tick)
-                    return
-                if t.get("state") == "Completed":
-                    self.toast(f"{text}: xong → phiên bản mới, cần duyệt lại.")
-                elif t.get("state") != "Chat":
-                    self.toast(f"{text}: không áp dụng được — {t.get('error') or 'xem Nhật ký chạy'}.", True)
-                if self.visible_now and self.ui["review"] == file:
-                    self.render()
-            run_async(lambda: self.c("task", {"id": tid}), got, lambda _e: None)
-        QTimer.singleShot(3000, tick)
+        def finished(t):
+            if t.get("state") == "Completed":
+                self.toast(f"{text}: xong → phiên bản mới, cần duyệt lại.")
+            elif t.get("state") != "Chat":
+                self.toast(f"{text}: không áp dụng được — {t.get('error') or 'xem Nhật ký chạy'}.", True)
+            if self.visible_now and self.ui["review"] == file:
+                self.render()
+            self.data_changed.emit()
+        self.poll_task(tid, finished, text)

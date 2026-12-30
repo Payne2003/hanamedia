@@ -118,7 +118,24 @@ def tail(text, limit=300):
     return text[-limit:] or "không có thông báo lỗi."
 
 
-def run(engine, question, folder, images, skill, finder=find, runner=subprocess.run, home=None, env=None, timeout=TIMEOUT):
+def run_tree(args, *, input, timeout, capture_output=True, **kw):
+    """subprocess.run nhưng hết giờ thì dừng cả cây tiến trình: claude / codex / gemini trên Windows là file .cmd, chỉ tắt
+    cmd.exe thì AI vẫn chạy, giữ ống dữ liệu và lệnh chờ mãi không trả về."""
+    from .workflows import kill_tree
+    process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+    try:
+        out, err = process.communicate(input, timeout=timeout)
+    except BaseException:
+        kill_tree(process)
+        try:
+            process.communicate(timeout=10)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        raise
+    return subprocess.CompletedProcess(args, process.returncode, out, err)
+
+
+def run(engine, question, folder, images, skill, finder=find, runner=run_tree, home=None, env=None, timeout=TIMEOUT):
     """Chạy QC trong `folder` (đã chứa ảnh). Trả {"answer", "model"}."""
     engine, exe = pick(engine, finder)
     folder = Path(folder)

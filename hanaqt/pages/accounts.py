@@ -192,6 +192,8 @@ class AccountDialog(QDialog):
             self.proxy_mode.addItem("Tự xoay Pool (đã bỏ — nên chuyển sang Chạy theo lượt)", "pool")
         self.proxy_mode.setCurrentIndex(max(0, self.proxy_mode.findData(cur_mode)))
         self.proxy_profile = QComboBox()
+        self._picked_profile = False  # người dùng đã tự chọn proxy khác trong danh sách
+        self.proxy_profile.activated.connect(lambda _i: setattr(self, "_picked_profile", True))
         self._populate_profiles(getattr(page, "proxy_profiles", None) or [], a.get("proxy_profile_id") or "")
         self.proxy_input = QLineEdit()
         self.proxy_input.setPlaceholderText("IP:port:user:pass hoặc http://host:port hoặc socks5://host:port")
@@ -243,7 +245,8 @@ class AccountDialog(QDialog):
                       lambda _e: None)
 
     def _populate_profiles(self, items, selected_id=""):
-        current_selected = self.proxy_profile.currentData() or selected_id
+        # Danh sách nhớ sẵn có thể thiếu proxy của tài khoản: ô chọn rơi về dòng đầu, không được coi đó là lựa chọn.
+        current_selected = (self._picked_profile and self.proxy_profile.currentData()) or selected_id
         self.proxy_profile.clear()
         if not items:
             self.proxy_profile.addItem("Chưa có proxy trong «Proxy của tôi»", "")
@@ -452,6 +455,10 @@ class BulkProxyDialog(QDialog):
         self._poll.stop()
         super().closeEvent(event)
 
+    def done(self, result):  # nút «Đóng» và phím Esc không đi qua closeEvent
+        self._poll.stop()
+        super().done(result)
+
     def _row_double_clicked(self, row_idx, _col):
         if 0 <= row_idx < len(self.items):
             self.edit_one(self.items[row_idx])
@@ -632,7 +639,7 @@ class BulkProxyDialog(QDialog):
                        [i for i in self.items if i.get("status") != "expired"]).exec()
 
     def assign_bulk(self, mode):
-        only_def = self.only_default.isChecked()
+        only_def = mode == "profile" and self.only_default.isChecked()  # ô tích chỉ nói về việc chia proxy
         label_map = {
             "profile": "chia 1-1 proxy từ danh sách",
             "default": "đặt về Mặc định",
@@ -740,12 +747,23 @@ class RotationDialog(QDialog):
         self.brief.setPlaceholderText("Bấm «Lấy từ kịch bản đang chờ» để app soạn bản huấn luyện từ kịch bản đang chạy "
                                       "(lời dẫn + các cảnh đánh số). Để trống = không huấn luyện, vào lượt là tạo video ngay.")
         self.brief.setFixedHeight(130)
+        self._brief_known = False  # đã tải bản đang lưu, hoặc người dùng đã sửa / xóa
+        self.brief.textChanged.connect(lambda: setattr(self, "_brief_known", True))
         lay.addWidget(self.brief)
         lay.addWidget(row(button("Lấy từ kịch bản đang chờ", icon="sparkles", slot=self.draft),
-                          button("Xóa bản huấn luyện", icon="trash", slot=self.brief.clear), None, stretch_end=False))
-        page.post("/api/accounts/rotation/brief", {}, done=lambda r: self.brief.setPlainText(r.get("text") or ""), refresh=False)
+                          button("Xóa bản huấn luyện", icon="trash", slot=self.clear_brief), None, stretch_end=False))
+        page.post("/api/accounts/rotation/brief", {}, done=self._got_brief, refresh=False)
         lay.addWidget(row(button("Lưu và chia lượt lại", primary=True, icon="check", slot=self.save),
                           None, button("Đóng", slot=self.reject), stretch_end=False))
+
+    def _got_brief(self, r):
+        if not self._brief_known:  # tải chậm: không ghi đè phần người dùng vừa gõ
+            self.brief.setPlainText(r.get("text") or "")
+            self._brief_known = True
+
+    def clear_brief(self):
+        self.brief.clear()
+        self._brief_known = True
 
     def draft(self):
         self.page.post("/api/accounts/rotation/brief", {"draft": True},
@@ -753,8 +771,9 @@ class RotationDialog(QDialog):
 
     def save(self):
         pids = [c.property("pid") for c in self.checks if c.isChecked()]
-        body = {"on": self.on.isChecked(), "slots": self.slots.value(), "proxies": pids,
-                "brief": self.brief.toPlainText().strip()}
+        body = {"on": self.on.isChecked(), "slots": self.slots.value(), "proxies": pids}
+        if self._brief_known:  # chưa tải được bản đang lưu thì không gửi: gửi rỗng = xóa bản huấn luyện
+            body["brief"] = self.brief.toPlainText().strip()
 
         def done(r):
             rot = r.get("rotation") or {}

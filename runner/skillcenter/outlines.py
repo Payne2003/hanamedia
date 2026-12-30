@@ -50,7 +50,8 @@ def clean(data):
     out["tags"] = [_t(t, 40) for t in (data.get("tags") or [])[:20] if _t(t, 40)] if isinstance(data.get("tags"), list) else []
     out["duration"] = _number(data.get("duration"), 5, 7200)
     out["characters"] = [{"role": _t(c.get("role"), 80), "description": _t(c.get("description"), 600)}
-                         for c in (data.get("characters") or [])[:20] if isinstance(c, dict) and _t(c.get("role"), 80)]
+                         for c in (data.get("characters") or [])[:20] if isinstance(c, dict) and _t(c.get("role"), 80)] \
+        if isinstance(data.get("characters"), list) else []
     out["rules"] = [_t(r, 400) for r in (data.get("rules") or [])[:40] if _t(r, 400)] if isinstance(data.get("rules"), list) else []
     acts = []
     for index, act in enumerate((data.get("acts") or [])[:MAX_ACTS] if isinstance(data.get("acts"), list) else []):
@@ -59,8 +60,10 @@ def clean(data):
         events = act.get("events")
         if isinstance(events, str):
             events = [e for e in re.split(r"\n+|;\s*", events) if e.strip()]
+        if not isinstance(events, list):
+            events = []
         acts.append({"title": _t(act.get("title"), 120) or f"Hồi {index + 1}", "purpose": _t(act.get("purpose"), 800),
-                     "events": [_t(e, 400) for e in (events or [])[:12] if _t(e, 400)],
+                     "events": [_t(e, 400) for e in events[:12] if _t(e, 400)],
                      "emotion": _t(act.get("emotion"), 200), "share": _number(act.get("share"), 0, 100),
                      "turning_point": _t(act.get("turning_point"), 600)})
     if not acts:

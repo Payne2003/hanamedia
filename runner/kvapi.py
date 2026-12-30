@@ -9,6 +9,7 @@
   Lỗi: 400 sai yêu cầu, 401 khóa sai, 402 hết lượt, 413 quá lớn, 429 hàng chờ đầy. Job failed được hoàn lượt 100%.
 Cùng giao diện hàm với runner/muse_api.py (Meta) để bộ chạy dùng chung. Khóa vẫn chỉ lưu trong KeyVault."""
 import base64
+import http.client
 import json
 import mimetypes
 import re
@@ -18,7 +19,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from .muse_api import MuseAPIError, _message, duration_for
+from .muse_api import MuseAPIError, _message, keep_trying, submitted, duration_for
 
 BASE_URL = "https://muse.careflow-demo.online"
 MODELS = ("muse-2", "muse-1")
@@ -123,7 +124,7 @@ def request(method, path, key, body=None, timeout=120, opener=None, base=BASE_UR
     except urllib.error.HTTPError as error:
         message, _code = _message(error.read(), error.code)
         raise explain(error.code, message) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
         raise MuseAPIError(f"Không kết nối được {NAME} ({getattr(error, 'reason', error)}).", "network") from None
     try:
         return json.loads(content or b"{}")
@@ -141,7 +142,7 @@ def fetch(url, timeout=600, opener=None):
             return response.read()
     except urllib.error.HTTPError as error:
         raise MuseAPIError(f"Không tải được file kết quả (HTTP {error.code}). Link có hạn khoảng 36 giờ.", "server") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
         raise MuseAPIError(f"Mất mạng khi tải file kết quả ({getattr(error, 'reason', error)}).", "network") from None
 
 
@@ -172,18 +173,17 @@ def create_video(key, prompt, images=(), duration=10, ratio="16:9", opener=None,
     return job
 
 
+@submitted
 def _wait(kind, key, job_id, opener=None, progress=None, stop=None, sleep=time.sleep, timeout=900, interval=5,
           base=BASE_URL):
     started = time.monotonic()
-    misses = 0
     while True:
         try:
             job = request("GET", f"/v1/{kind}/{job_id}", key, timeout=60, opener=opener, base=base)
-            misses = 0
         except MuseAPIError as error:
-            if error.kind not in ("network", "server") or misses >= 8:
+            if error.kind not in ("network", "server", "quota") or time.monotonic() - started > timeout:
                 raise
-            misses += 1
+            # mất mạng khi đang chờ: hỏi lại tới hết giờ, việc vẫn chạy và đã tính tiền
             job = {"status": "generating"}
         status = str(job.get("status") or "")
         if status == "done":
@@ -191,7 +191,7 @@ def _wait(kind, key, job_id, opener=None, progress=None, stop=None, sleep=time.s
         if status == "failed":
             reason = str(job.get("error") or "tạo thất bại")[:400]
             raise MuseAPIError(f"{NAME} báo tạo thất bại: {reason}. Lượt đã được hoàn tự động — sửa prompt / ảnh nếu cần "
-                               "rồi bấm Thử lại.", "rejected")
+                               "rồi bấm «Tạo lại».", "rejected")
         elapsed = time.monotonic() - started
         if progress:
             try:  # KVAPI không báo %: ước theo thời gian (video thường 60–90 giây)
@@ -211,6 +211,8 @@ def wait_video(key, video_id, opener=None, progress=None, stop=None, sleep=time.
     return _wait("videos", key, video_id, opener, progress, stop, sleep, timeout, interval, base)
 
 
+@submitted
+@keep_trying
 def download_video(key, video_id, target, opener=None, base=BASE_URL, **_):
     job = request("GET", f"/v1/videos/{video_id}", key, timeout=60, opener=opener, base=base)
     if job.get("status") != "done":
@@ -242,7 +244,7 @@ def generate_image(key, prompt, images=(), aspect="16:9", opener=None, model="mu
     url = done.get("download_url") or done.get("url")
     if url and not str(url).startswith("https://"):
         url = urllib.parse.urljoin(clean_base(base) + "/", str(url))
-    data = fetch(url, timeout=300, opener=opener)
+    data = keep_trying(fetch)(url, timeout=300, opener=opener)
     if len(data) < 100:
         raise MuseAPIError(f"{NAME} trả về ảnh rỗng.", "server")
     return data

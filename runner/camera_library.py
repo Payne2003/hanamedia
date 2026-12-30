@@ -35,10 +35,11 @@ LENSES = (("telephoto compression", "tele nén hậu cảnh"), ("wide lens", "�
 PATTERNS = {"fight": ("medium", "close", "close"), "chase": ("wide", "medium", "close"),
             "stalk": ("wide", "medium", "close"), "rest": ("wide", "medium", "close"),
             "general": ("wide", "medium", "close")}
-KINDS = (("fight", r"fight|attack|bite|biting|clash|charg|strike|wrestl|kill|đánh|cắn|húc|lao vào|tấn công|vật lộn|giao chiến"),
-         ("chase", r"chase|chasing|pursu|flee|fleeing|sprint|run|running|gallop|đuổi|chạy|bỏ chạy|truy"),
-         ("stalk", r"stalk|creep|approach|ambush|crouch|watch|rình|tiến lại|tiếp cận|phục kích|nấp"),
-         ("rest", r"rest|graz|eat|drink|sleep|groom|nghỉ|gặm|ăn|uống|ngủ|liếm"))
+# Khớp từ đầu chữ (chữ ngắn thì khớp trọn chữ): "forest" không phải rest, "trunk" không phải run, "săn" không phải ăn.
+KINDS = (("fight", r"\b(?:fight|attack|bite|biting|clash|charg|strike|wrestl|kill|(?:đánh|cắn|húc|lao vào|tấn công|vật lộn|giao chiến)\b)"),
+         ("chase", r"\b(?:chase|chasing|pursu|flee|sprint|gallop|(?:runs?|running|đuổi|chạy|truy)\b)"),
+         ("stalk", r"\b(?:stalk|creep|approach|ambush|crouch|watch|(?:rình|tiến lại|tiếp cận|phục kích|nấp)\b)"),
+         ("rest", r"\b(?:graz|drink|sleep|groom|(?:rest(?:s|ed|ing)?|eat(?:s|ing|en)?|nghỉ|gặm|ăn|uống|ngủ|liếm)\b)"))
 
 
 def build():

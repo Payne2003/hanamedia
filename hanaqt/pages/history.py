@@ -106,7 +106,9 @@ class HistoryPage(Page):
         kind = self.kind_combo.currentData() or "all"
         q = self.search_edit.text().strip()
         qs = urlencode({"kind": kind, "q": q})
-        self.call(lambda: self.api.get(f"/api/history?{qs}"), self._render, quiet=True)
+        self._seq = seq = getattr(self, "_seq", 0) + 1  # gõ tìm kiếm nhanh: bỏ kết quả của lần hỏi cũ về trễ
+        self.call(lambda: self.api.get(f"/api/history?{qs}"), lambda data: seq == self._seq and self._render(data),
+                  on_error=lambda e: seq == self._seq and self.toast(e, True), quiet=True)
 
     def _render(self, data):
         items = list((data or {}).get("items") or [])
@@ -123,7 +125,7 @@ class HistoryPage(Page):
                 kind_map.get(it.get("kind", ""), it.get("kind", "")),
                 str(it.get("title") or ""),
                 str(it.get("subtitle") or ""),
-                str(it.get("status") or ""),
+                self._status_text(it),
                 ts,
             ]
             for col, val in enumerate(vals):
@@ -132,6 +134,14 @@ class HistoryPage(Page):
                     cell.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(row, col, cell)
         self.count_lbl.setText(f"{len(items)} mục" if i18n.locale == "vi_VN" else f"{len(items)} items")
+
+    @staticmethod
+    def _status_text(item):
+        status = str(item.get("status") or "")
+        if i18n.locale != "vi_VN":
+            return status
+        from .studio import STATUS_LABEL
+        return {**STATUS_LABEL, "ready": "Sẵn sàng", "done": "Xong"}.get(status, status)
 
     def _selected_item(self) -> dict | None:
         r = self.table.currentRow()
@@ -154,6 +164,8 @@ class HistoryPage(Page):
         if p and os.path.exists(p):
             folder = str(Path(p).parent)
             QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        elif it.get("kind") == "image":  # API lịch sử không trả đường dẫn ảnh: mở thư mục thư viện chứa ảnh
+            self.call(lambda: self.api.post("/api/media/open-folder"), refresh=False)
         else:
             self.window.toast("Mục này chưa có file đầu ra trên máy." if i18n.locale == "vi_VN" else "No local file path available.", error=True)
 

@@ -37,7 +37,7 @@ def read_text(path):
         return None
     if len(data) > MAX_FILE or b"\0" in data[:4096]:
         return None
-    return data.decode("utf-8", "replace").replace("\r\n", "\n").strip()
+    return data.decode("utf-8-sig", "replace").replace("\r\n", "\n").strip()
 
 
 def load(folder):
@@ -51,6 +51,8 @@ def load(folder):
         try:
             info = json.loads(read_text(manifest) or "{}")
         except ValueError:
+            info = {}
+        if not isinstance(info, dict):
             info = {}
     skills = sorted(p for p in root.rglob("SKILL.md") if not SKIP_PARTS & set(p.relative_to(root).parts))
     if not skills:

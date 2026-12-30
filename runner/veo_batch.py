@@ -115,6 +115,10 @@ class VeoBatch:
                     (provider,),
                 ).fetchone():
                     raise ValueError("Hàng đợi Veo chưa có prompt chờ.")
+            if provider == "api":  # video Google đã làm xong nhưng tải lỗi: bấm Chạy là tải lại (trước đây không có gì xảy ra)
+                with self.store.connect() as db:
+                    db.execute("UPDATE veo_jobs SET status='submitted' WHERE provider='api' AND status='download_failed' "
+                               "AND operation<>''")
             self.paused.clear()
             self.running = True
             try:
@@ -334,6 +338,10 @@ class VeoBatch:
                                 if self.paused.wait(delay):
                                     break
                                 continue
+                            if code in (404, 410):  # 400 còn là khóa API sai: giữ tác vụ, sửa khóa rồi chạy tiếp
+                                # Google không còn giữ tác vụ này: hỏi lại mãi vô ích và chặn mọi prompt phía sau.
+                                result = {'lost': code}
+                                break
                             raise
                         if result.get('done'):
                             break
@@ -345,6 +353,12 @@ class VeoBatch:
                     if self.paused.is_set() or self.engine.closing:
                         self.update(job_id, 'submitted', 'Đã tạm dừng theo dõi; bấm Chạy để tiếp tục.')
                         return
+                    if result.get('lost'):
+                        detail = (f"Google không còn tìm thấy tác vụ này (HTTP {result['lost']}); không lấy được video. "
+                                  f"Xóa tác vụ rồi thêm lại prompt nếu cần. Mã: {operation}")
+                        self.update(job_id, 'uncertain', detail)
+                        self.engine.flow_status = detail
+                        continue
                     if result.get('error'):
                         self.update(job_id, 'error', 'Google API báo tạo video thất bại.')
                         continue

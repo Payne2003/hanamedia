@@ -512,10 +512,11 @@ class EngineWorker:
             self._close_log()
             raise
         self.info = {"ready": False, "device": "", "error": "", "loading": True}
-        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+        proc = self.proc  # giữ riêng: người dùng có thể bấm khởi động lại engine (self.proc = None) khi đang nạp
+        threading.Thread(target=self._read, args=(proc,), daemon=True).start()
         deadline = time.time() + 1800  # lần đầu tải checkpoint (~1,3 GB) có thể lâu
         with self.cond:
-            while not self.info.get("ready") and not self.info.get("error") and self.proc.poll() is None:
+            while not self.info.get("ready") and not self.info.get("error") and proc.poll() is None:
                 self.cond.wait(timeout=2)
                 if time.time() > deadline:
                     break
@@ -1368,6 +1369,8 @@ class VoiceStudio:
         if title:
             (self.root / "exports" / f"{title}_{group[:6]}.zip").unlink(missing_ok=True)
             (self.root / "exports" / f"{title}.zip").unlink(missing_ok=True)
+        slug = voice_slug(jobs[0].get("group_title") or "du-an", fallback="du-an")  # tên export_group đang dùng
+        (self.root / "exports" / f"{slug}_{group[:6]}.zip").unlink(missing_ok=True)
         return len(jobs)
 
     def delete_old(self, days=7):
@@ -1481,6 +1484,9 @@ class VoiceStudio:
                         return
                     with self.lock:
                         fresh = self.load_job(job_id)
+                        if (any(fresh.get(k) != cur_job.get(k) for k in ("profile", "speed", "nfe", "seed"))
+                                or [c["text"] for c in fresh["chunks"]] != [c["text"] for c in cur_job["chunks"]]):
+                            return  # đã dừng rồi sửa lời / đổi giọng / tạo bản mới: âm thanh này là của bản cũ
                         fresh["chunks"][index]["done"] = True
                         done = sum(1 for c in fresh["chunks"] if c.get("done"))
                         fresh.update(updated=time.time(), note=f"Đang đọc {done}/{total} đoạn"

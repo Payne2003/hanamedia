@@ -47,9 +47,14 @@ class SoundLibrary:
             raise ValueError("File âm thanh trống hoặc lớn hơn 80 MB.")
         digest = hashlib.sha256(data).hexdigest()
         with self.store.connect() as db:
-            old = db.execute("SELECT id,name,tags,duration,created FROM production_sounds WHERE sha256=?", (digest,)).fetchone()
+            old = db.execute("SELECT id,name,tags,duration,created,filename FROM production_sounds WHERE sha256=?", (digest,)).fetchone()
         if old:
-            return dict(old), True
+            old = dict(old)
+            saved = self.root / old.pop("filename")
+            if not saved.is_file():  # file đã bị xóa khỏi thư mục: ghi lại, nếu không âm thanh này hỏng mãi
+                self.root.mkdir(parents=True, exist_ok=True)
+                saved.write_bytes(data)
+            return old, True
         self.root.mkdir(parents=True, exist_ok=True)
         sound_id = uuid.uuid4().hex
         target = self.root / (sound_id + suffix)

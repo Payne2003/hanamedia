@@ -14,7 +14,7 @@ QUESTION = (
     "Mục nào không biết chắc thì ghi khong_ro, đừng đoán."
 )
 KEYS = {"TOKEN_CON": "tokens_left", "TOKEN_TONG": "tokens_total", "VIDEO_CON_HOM_NAY": "videos_left", "MO_LAI": "reopen"}
-UNKNOWN = {"", "khong_ro", "không rõ", "khong ro", "unknown", "n/a", "-", "?"}
+UNKNOWN = {"", "khong_ro", "không_rõ", "không rõ", "khong ro", "unknown", "n/a", "-", "?"}
 DEFAULT_EVERY_HOURS = 6
 
 
@@ -29,7 +29,7 @@ def _number(text):
     s = s.replace(",", ".")
     try:
         return int(float(s) * mult)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -38,7 +38,7 @@ def parse_reply(text):
     out = {}
     for key, value in re.findall(r"([A-Z_]+)\s*=\s*([^;\n]+)", str(text or "")):
         name = KEYS.get(key.strip())
-        value = value.strip().strip("<>[]")
+        value = value.strip().strip("<>[]").rstrip(".").strip()
         if not name or value.lower() in UNKNOWN:
             continue
         if name == "reopen":
@@ -109,5 +109,7 @@ def enqueue_due(store, every_hours=None):
             return 0
         ids = [r[0] for r in db.execute(
             """SELECT id FROM accounts WHERE enabled=1 AND video_blocked=0 AND health='LIVE' AND state IN ('new','ready')
-               AND quota_at<? ORDER BY quota_at, rowid""", (cutoff,))]
+               AND quota_at<? AND id NOT IN (SELECT r.account_id FROM muse_training_runs r JOIN muse_training t ON t.id=r.training_id
+                                            WHERE t.text=? AND r.updated>=?)
+               ORDER BY quota_at, rowid""", (cutoff, QUESTION, cutoff))]  # hỏi lỗi / chưa rõ: đợi đủ chu kỳ, không hỏi dồn dập
     return ask(store, ids)
