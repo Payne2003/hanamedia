@@ -71,6 +71,7 @@ class ClaimRunner:
         self.poll_seconds = poll_seconds
         self.quota_wait_seconds = quota_wait_seconds
         self.stop_event = threading.Event()
+        self.after_image: Callable[[], None] | None = None
 
     def run(self, kind: str, prompts: dict[int, str], *, aspect: str = "16:9", parallel: int = 1,
             retry_uncertain: bool = False) -> RunReport:
@@ -122,6 +123,9 @@ class ClaimRunner:
                     except SubmitUncertain as error:
                         self.store.set_state(kind, job.scene, J.UNCERTAIN, str(error))
                         report.uncertain.append(job.scene)
+                        if self.after_image:
+                            report.blocked = str(error)
+                            break
                         continue
                     except ValueError as error:
                         self.store.set_state(kind, job.scene, J.ERROR, str(error))
@@ -159,6 +163,8 @@ class ClaimRunner:
                     del inflight[handle]
                     if status == "done":
                         self._finish(kind, job, handle, staging, report)
+                        if self.after_image and not self.stop_event.is_set():
+                            self.after_image()
                     else:
                         reason = status.split(":", 1)[-1][:300] or "Flow báo lỗi."
                         attempts[job.scene] = tries = attempts.get(job.scene, 0) + 1

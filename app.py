@@ -1859,6 +1859,8 @@ class Handler(BaseHTTPRequestHandler):
             if action == "resume":
                 return self.reply(self.server.claim_studio.resume(body.get("account")))
             options = {"accounts": body["accounts"]} if "accounts" in body else {}
+            if body.get("paced") is True:
+                options["paced"] = True
             if action == "start":
                 if not body.get("project") and ("prompts" in body or "folder" in body):
                     return self.reply(self.server.claim_studio.start_batch(

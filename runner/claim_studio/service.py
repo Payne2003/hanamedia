@@ -10,6 +10,8 @@ import json
 import os
 import sqlite3
 import threading
+import time
+from random import randint
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +36,7 @@ class _Run:
     workers: dict = field(default_factory=dict)
     wake: dict = field(default_factory=dict)
     active: dict = field(default_factory=dict)
+    paced: bool = False
     thread: threading.Thread | None = None
     report: object = None
     error: str = ""
@@ -124,7 +127,7 @@ class ClaimStudioService:
             if len(set(accounts)) != len(accounts):
                 raise ValueError("Tài khoản Flow bị trùng.")
 
-    def start(self, folder: str, kind: str, quality: str, parallel: int, *, accounts=None) -> dict:
+    def start(self, folder: str, kind: str, quality: str, parallel: int, *, accounts=None, paced=False) -> dict:
         """Chạy một dự án có `du_an.json`."""
         count = self._check_options(kind, parallel)
         self._check_accounts(accounts)
@@ -135,10 +138,11 @@ class ClaimStudioService:
             project = Project.open_or_create(path.parent, path.name)
             store = J.JobStore(path / B.JOBS_FILE)
             self._launch(path, False, prompts, project, store, quality, count, accounts=accounts, project_key=path.name,
-                         aspect=self._aspect(path))
+                         aspect=self._aspect(path), paced=paced)
             return {"ok": True, "running": True, "total": len(prompts)}
 
-    def start_batch(self, text: str, folder: str, quality: str = "1k", parallel: int = 1, kind: str = "image", *, accounts=None) -> dict:
+    def start_batch(self, text: str, folder: str, quality: str = "1k", parallel: int = 1, kind: str = "image",
+                    *, accounts=None, paced=False) -> dict:
         """Chạy danh sách prompt dán vào; ảnh lưu trong thư mục con theo ngày giờ của `folder`."""
         count = self._check_options(kind, parallel)
         self._check_accounts(accounts)
@@ -158,7 +162,8 @@ class ClaimStudioService:
                         store.set_state("image", job.scene, J.WAITING, "Tạo lại ảnh còn thiếu.")
             except sqlite3.Error as error:
                 raise ValueError(f"Không ghi được trạng thái vào thư mục {path}: {error}") from error
-            self._launch(path, True, prompts, project, store, quality, count, accounts=accounts, project_key=B.project_key(path))
+            self._launch(path, True, prompts, project, store, quality, count, accounts=accounts,
+                         project_key=B.project_key(path), paced=paced)
             return {"ok": True, "running": True, "total": len(prompts), "folder": str(path)}
 
     def profile(self, account):
@@ -195,14 +200,36 @@ class ClaimStudioService:
         store = run.store.for_account(account)
         downloads = self.downloads if account == 1 else self.downloads.parent / f"flow-{account}" / "downloads"
         prompts = {scene: run.prompts[scene] for scene in scenes}
+        remaining = randint(20, 30) if run.paced else 0
+
+        def after_image():
+            nonlocal remaining
+            remaining -= 1
+            if run.stop.is_set() or not store.counts("image")[J.WAITING]:
+                return
+            batch_end = remaining == 0
+            if batch_end:
+                remaining = randint(20, 30)
+            seconds = randint(300, 600) if batch_end else randint(15, 30)
+            run.workers[account] = {"state": "break" if batch_end else "delay",
+                                    "until": time.monotonic() + seconds}
+            run.stop.wait(seconds)
+            run.workers[account] = {"state": "running"}
+
         while not run.stop.is_set() and store.counts("image")[J.WAITING]:
             session = None
             try:
                 downloads.mkdir(parents=True, exist_ok=True)
-                session = FlowImageSession(self.profile(account), downloads)
+                profile = self.profile(account)
+                if run.paced and not (profile.parent / "Local State").is_file():
+                    raise RuntimeError(f"Chọn Flow {account}, bấm Đăng nhập và đóng cửa sổ Chrome trước khi tiếp tục.")
+                session = FlowImageSession(profile, downloads)
                 driver = FlowClaimDriver(session, downloads, quality=quality, project_key=project_key,
                                          project_store=downloads.parent / "flow-projects.json")
                 runner = ClaimRunner(project, store, driver)
+                if run.paced:
+                    driver.single_tab = True
+                    runner.after_image = after_image
                 with self._lock:
                     if run.stop.is_set():
                         break
@@ -249,11 +276,15 @@ class ClaimStudioService:
                 report.errors[job.scene] = job.detail
         run.report = report
 
-    def _launch(self, path, is_batch, prompts, project, store, quality, parallel, *, accounts, project_key, aspect="16:9") -> None:
+    def _launch(self, path, is_batch, prompts, project, store, quality, parallel, *, accounts, project_key,
+                aspect="16:9", paced=False) -> None:
         from runner.flow import FlowImageSession  # import muộn: chỉ cần khi thật sự chạy Flow
 
+        if paced:
+            accounts = accounts or [1]
+            parallel = 1
         if accounts:
-            run = _Run(path, is_batch, prompts, store)
+            run = _Run(path, is_batch, prompts, store, paced=paced)
             for job in store.list("image"):
                 if job.scene not in prompts:
                     continue
@@ -363,7 +394,8 @@ class ClaimStudioService:
             "ok": True,
             "running": bool(running and shown),
             "rows": rows,
-            "workers": dict(current.workers) if current else {},
+            "workers": {i: {"state": worker["state"], "seconds": max(0, round(worker["until"] - time.monotonic()))}
+                        if "until" in worker else worker for i, worker in current.workers.items()} if current else {},
             "error": shown.error if shown else "",
             "report": _report_json(shown.report) if shown else None,
             **where,

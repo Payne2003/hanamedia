@@ -108,6 +108,12 @@ class ClaimStudioPage(Page):
         self.parallel.setValue(DEFAULT_PARALLEL)
         self.parallel.setToolTip(f"Số ảnh tạo cùng lúc, từ 1 đến {MAX_FLOW_PARALLEL}. Flow báo quá nhiều lượt thì tự giảm.")
         run.addWidget(row(field("Chất lượng", self.quality), field("Số ảnh cùng lúc mỗi tài khoản", self.parallel)))
+        self.paced = QCheckBox("Chạy tuần tự · 1 ảnh mỗi lần trên từng hồ sơ Flow")
+        self.paced.setChecked(prefs.get_json("claim-paced", True))
+        self.paced.toggled.connect(self._pace_changed)
+        run.addWidget(self.paced)
+        run.addWidget(label("Chế độ tuần tự chờ 15–30 giây giữa hai ảnh và nghỉ 5–10 phút sau mỗi 20–30 ảnh.", "muted"))
+        self._parallel_before_pacing = DEFAULT_PARALLEL
         run.addWidget(label("Chọn tài khoản chạy. Flow 1 dùng hồ sơ Google Flow hiện tại. "
                             "Đăng nhập từng hồ sơ mới rồi đóng cửa sổ đăng nhập.", "muted"))
         self.accounts = {}
@@ -188,14 +194,25 @@ class ClaimStudioPage(Page):
         self.folder_edit.setToolTip(self.folder_edit.text())
         self._update_controls()
 
+    def _pace_changed(self, checked):
+        if checked:
+            self._parallel_before_pacing = self.parallel.value()
+        else:
+            self.parallel.setValue(self._parallel_before_pacing)
+        prefs.set_json("claim-paced", checked)
+        self._update_controls()
+
     def _update_controls(self):
         idle = not (self._running or self._starting)
         for box in self.accounts.values():
             box.setEnabled(idle)
         self._account_controls()
         self.prompt_box.setReadOnly(not idle)
-        for widget in (self.project_btn, self.quality, self.parallel):
+        for widget in (self.project_btn, self.quality, self.paced):
             widget.setEnabled(idle)
+        if self.paced.isChecked():
+            self.parallel.setValue(1)
+        self.parallel.setEnabled(idle and not self.paced.isChecked())
         self.folder_btn.setEnabled(idle and self.project_path is None)
         self.run_btn.setText("  Dừng" if self._running else "  Tạo ảnh hàng loạt")
         self.run_btn.setEnabled(not (self._stopping or self._starting))
@@ -260,6 +277,8 @@ class ClaimStudioPage(Page):
     def _start_body(self) -> dict | None:
         """Nội dung lệnh chạy; None nếu còn thiếu gì đó (đã báo người dùng)."""
         options = {"quality": self.quality.currentData(), "parallel": self.parallel.value()}
+        if self.paced.isChecked():
+            options.update(paced=True, parallel=1)
         accounts = [i for i, box in self.accounts.items() if box.isChecked()]
         if not accounts:
             self.toast("Chọn ít nhất một tài khoản Flow.", error=True)
@@ -403,6 +422,10 @@ class ClaimStudioPage(Page):
         lines = []
         for number, worker in self.workers.items():
             message = labels.get(worker["state"], "")
+            if worker["state"] in ("break", "delay"):
+                minutes, seconds = divmod(worker["seconds"], 60)
+                phase = "Nghỉ giữa đợt" if worker["state"] == "break" else "Chờ ảnh tiếp theo"
+                message = f"{phase} · {minutes:02d}:{seconds:02d}"
             if worker.get("reason"):
                 message += " · " + worker["reason"]
             lines.append(f"Flow {number} — {message}")

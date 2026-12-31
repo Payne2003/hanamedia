@@ -263,6 +263,59 @@ class BatchServiceTests(unittest.TestCase):
         state = self.service.state()
         self.assertEqual((state["rows"], state["folder"], state["project"]), ([], None, None))
 
+    def test_pacing_waits_between_images_and_skips_final_wait(self):
+        (self.root / "Local State").touch()
+        waits = []
+
+        def wait(seconds):
+            waits.append((len(FakeDriver.instances[0].submitted), seconds))
+            return False
+
+        original = S._Run
+
+        def make_run(*args, **kwargs):
+            run = original(*args, **kwargs)
+            run.stop.wait = wait
+            return run
+
+        with mock.patch.object(S, "_Run", make_run), mock.patch.object(S, "randint", side_effect=lambda low, high: low):
+            self.service.start_batch("\n".join(f"scene {i}" for i in range(22)), str(self.save),
+                                     parallel=8, paced=True)
+            self.finish()
+        self.assertEqual(waits, [(i, 300 if i == 20 else 15) for i in range(1, 22)])
+        self.assertEqual(len(self.service.state()["report"]["done"]), 22)
+
+    def test_stop_interrupts_pacing_without_sending_next_prompt(self):
+        (self.root / "Local State").touch()
+        self.service.start_batch("a\nb", str(self.save), paced=True)
+        self.addCleanup(self.service.stop)
+        for _ in range(300):
+            state = self.service.state()["workers"][1]
+            if state["state"] == "delay":
+                break
+            threading.Event().wait(0.01)
+        self.assertEqual(state["state"], "delay")
+        self.assertTrue(1 <= state["seconds"] <= 30)
+        self.service.stop()
+        self.service._run.thread.join(2)
+        self.assertFalse(self.service.running)
+        self.assertEqual(FakeDriver.instances[0].submitted, [(1, "a")])
+
+    def test_new_profile_waits_for_login_before_opening_flow(self):
+        self.service.start_batch("a", str(self.save), paced=True)
+        self.addCleanup(self.service.stop)
+        for _ in range(300):
+            state = self.service.state()["workers"][1]
+            if state["state"] == "waiting":
+                break
+            threading.Event().wait(0.01)
+        self.assertIn("Đăng nhập", state["reason"])
+        self.assertEqual(self.sessions, [])
+        (self.root / "Local State").touch()
+        self.service.resume(1)
+        self.finish()
+        self.assertEqual(self.service.state()["report"]["done"], [1])
+
     def test_one_profile_waits_while_the_other_finishes(self):
         from runner.claim_studio.runner import Blocked
         original = FakeDriver.submit

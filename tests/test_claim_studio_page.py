@@ -139,6 +139,7 @@ class ClaimStudioPageTests(unittest.TestCase):
         self.assertIn("Xong 0/3", self.page.summary_label.text())
 
     def test_paste_mode_sends_raw_text_folder_and_options(self):
+        self.page.paced.setChecked(False)
         self.assertEqual(self.page.parallel.value(), 4)
         self.page.quality.setCurrentIndex(1)
         self.page.parallel.setValue(7)
@@ -189,7 +190,7 @@ class ClaimStudioPageTests(unittest.TestCase):
         self.assertEqual(parse_qs(urlsplit(self.api.gets[-1]).query), {"project": [str(self.project_dir)]})
         self.page.toggle_run()
         self.assertEqual(self.api.posts, [(START, {"project": str(self.project_dir), "kind": "image",
-                                                   "quality": "1k", "parallel": 4})])
+                                                   "quality": "1k", "parallel": 1, "paced": True})])
 
     def test_editing_project_text_switches_back_to_paste_mode(self):
         self.choose_save_folder()

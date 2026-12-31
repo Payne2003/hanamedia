@@ -181,6 +181,7 @@ class FlowClaimDriver:
         self.sleep = sleep
         self.clock = clock
         self.settings_ok = False
+        self.single_tab = False
         self.project_key = project_key
         self.project_store = Path(project_store) if project_store else None
         self.project_ok = False
@@ -333,6 +334,8 @@ class FlowClaimDriver:
         if not text:
             raise ValueError("Prompt trống.")
         self.ensure_project()
+        if self.single_tab and len(self.driver.window_handles) != 1:
+            raise Blocked("Chỉ giữ một tab Flow trong hồ sơ này rồi bấm Tiếp tục tài khoản.")
         self.ensure_image_settings(aspect)
         self.driver.execute_script(JS_SCROLL, "top")  # ô mới nằm trên cùng
         snap = self._snapshot()
@@ -348,7 +351,8 @@ class FlowClaimDriver:
             self.session.dump("Không nhập được prompt")
             raise RuntimeError("Không nhập được prompt vào ô của Flow.")
 
-        for press in (self._click_send, self._click_send, self._press_enter):
+        presses = (self._click_send,) if self.single_tab else (self._click_send, self._click_send, self._press_enter)
+        for press in presses:
             press()
             if self._wait(lambda: self._snapshot().get("box") != text, 6):
                 break  # ô prompt đã trống: Flow đã nhận lệnh
