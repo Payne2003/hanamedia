@@ -23,6 +23,7 @@ from runner.claim_studio.flow_driver import MAX_FLOW_PARALLEL
 
 from ..base import Page, scroll_page
 from ..settings_store import prefs
+from .flow_accounts import profile_names, save_selection, selected_profiles
 from ..widgets import button, field, fill, label, note, page_header, row, section, table
 
 FOLDER_PREF = "hana-claim-studio-folder"
@@ -118,10 +119,11 @@ class ClaimStudioPage(Page):
                             "Đăng nhập từng hồ sơ mới rồi đóng cửa sổ đăng nhập.", "muted"))
         self.accounts = {}
         self.profile = QComboBox()
-        selected = str(prefs.get("claim-flow-selection", "1")).split(",")
+        selected = selected_profiles()
         for number in range(1, 11):
             check = QCheckBox(f"Flow {number}")
-            check.setChecked(str(number) in selected)
+            check.setChecked(number in selected)
+            check.toggled.connect(self._save_profiles)
             self.accounts[number] = check
             self.profile.addItem(f"Flow {number}", number)
         boxes = list(self.accounts.values())
@@ -131,7 +133,8 @@ class ClaimStudioPage(Page):
         self.login_btn = button("Đăng nhập", slot=lambda: self._account_action("login"))
         self.resume_btn = button("Tiếp tục tài khoản", slot=lambda: self._account_action("resume"))
         self.profile.currentIndexChanged.connect(self._account_controls)
-        run.addWidget(row(self.profile, self.login_btn, self.resume_btn))
+        run.addWidget(row(self.profile, self.login_btn, self.resume_btn,
+                          button("Quản lý tài khoản", slot=lambda: self.window.show_page("flow_accounts"))))
         self.account_status = label("", "muted")
         run.addWidget(self.account_status)
         self.run_btn = button("Tạo ảnh hàng loạt", primary=True, icon="zap", slot=self.toggle_run)
@@ -157,7 +160,26 @@ class ClaimStudioPage(Page):
 
     def on_show(self):
         super().on_show()
+        names = profile_names()
+        selected = selected_profiles()
+        hidden = prefs.get_json("flow-profile-hidden", [])
+        previous = self.profile.currentData()
+        self.profile.clear()
+        for number, box in self.accounts.items():
+            box.blockSignals(True)
+            box.setChecked(number in selected)
+            box.blockSignals(False)
+            box.setVisible(number not in hidden)
+            box.setToolTip(names.get(number, ""))
+            if number not in hidden:
+                name = names.get(number, "")
+                self.profile.addItem(f"Flow {number}" + (f" · {name}" if name else ""), number)
+        self.profile.setCurrentIndex(max(0, self.profile.findData(previous)))
+        self._account_controls()
         self._poll()  # đợt chạy có thể đang dở từ trước
+
+    def _save_profiles(self):
+        save_selection(i for i, box in self.accounts.items() if box.isChecked())
 
     # ---- prompt và chế độ ----
     @staticmethod
@@ -219,7 +241,7 @@ class ClaimStudioPage(Page):
 
     def _account_controls(self):
         waiting = self.workers.get(str(self.profile.currentData()), {}).get("state") == "waiting"
-        available = not self._starting and not self._stopping
+        available = self.profile.currentData() is not None and not self._starting and not self._stopping
         self.login_btn.setEnabled(available and (not self._running or waiting))
         self.resume_btn.setEnabled(available and self._running and waiting)
 
@@ -283,7 +305,7 @@ class ClaimStudioPage(Page):
         if not accounts:
             self.toast("Chọn ít nhất một tài khoản Flow.", error=True)
             return None
-        prefs.set("claim-flow-selection", ",".join(map(str, accounts)))
+        save_selection(accounts)
         if accounts != [1]:
             options["accounts"] = accounts
         if self.project_path:

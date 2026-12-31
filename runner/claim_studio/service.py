@@ -83,6 +83,7 @@ class ClaimStudioService:
         self.downloads = Path(data_dir) / "claim-studio" / "downloads"
         self._lock = threading.Lock()
         self._run: _Run | None = None
+        self._checking = set()
 
     @staticmethod
     def _load(folder: Path):
@@ -116,6 +117,8 @@ class ClaimStudioService:
         return count
 
     def _check_idle(self) -> None:
+        if self._checking:
+            raise RuntimeError("Đợi kiểm tra đăng nhập Flow hoàn tất.")
         if self.running:
             raise RuntimeError("Claim Studio đang chạy. Bấm Dừng trước khi chạy lại.")
 
@@ -173,12 +176,78 @@ class ClaimStudioService:
             return self.flow_profile
         return self.downloads.parent / f"flow-{account}" / "chrome" / "Default"
 
+    def accounts(self):
+        """Current or most recent run, including the original single-profile runner."""
+        with self._lock:
+            run = self._run
+            running = self.running
+            workers = dict(run.workers) if run else {}
+            checking = set(self._checking)
+        if run and not workers:
+            workers[1] = {"state": "running" if running else "finished"}
+        rows = {}
+        for number in range(1, 11):
+            profile = self.profile(number)
+            exists = (profile.parent / "Local State").is_file()
+            worker = workers.get(number, {})
+            status = worker.get("state", "idle")
+            if number in checking:
+                status = "checking"
+            rows[number] = {"id": number, "exists": exists, "state": status,
+                            "reason": worker.get("reason", ""), "done": 0, "error": 0, "review": 0}
+        if run:
+            for job in run.store.list("image"):
+                if job.scene not in run.prompts:
+                    continue
+                number = job.account if run.workers else 1
+                if number in rows and job.state in (J.DONE, J.ERROR, J.REVIEW, J.UNCERTAIN):
+                    field_name = "review" if job.state in (J.REVIEW, J.UNCERTAIN) else job.state
+                    rows[number][field_name] += 1
+        return {"accounts": list(rows.values()), "running": running}
+
+    def check_login(self, account):
+        from runner.flow import FlowImageSession, JS_FLOW_PAGE
+        profile = self.profile(account)
+        with self._lock:
+            if self.running or account in self._checking:
+                raise ValueError("Đợi Claim hoặc lượt kiểm tra hiện tại hoàn tất.")
+            if not (profile.parent / "Local State").is_file():
+                return {"status": "Cần đăng nhập"}
+            self._checking.add(account)
+        try:
+            session = FlowImageSession(profile, self.downloads.parent / f"flow-{account}" / "check")
+            try:
+                for _ in range(20):
+                    page = session.driver.execute_script(JS_FLOW_PAGE) or {}
+                    if page.get("signIn"):
+                        return {"status": "Cần đăng nhập"}
+                    if not page.get("loading") and page.get("host") in ("flow.google.com", "labs.google"):
+                        info = session.driver.execute_script(r"""
+                            const labels = Array.from(document.querySelectorAll('[aria-label], [title]'),
+                                e => e.getAttribute('aria-label') || e.title || '');
+                            const account = labels.find(s => /Google Account|Tài khoản Google/i.test(s));
+                            const email = account?.match(/[\w.+-]+@[\w.-]+\.[a-z]+/i)?.[0];
+                            const ready = /Dự án mới|New project/i.test(document.body.innerText);
+                            return {email, ready};
+                        """) or {}
+                        if info.get("email") or info.get("ready"):
+                            return {"status": "Đã đăng nhập", "email": info.get("email") or ""}
+                    time.sleep(0.5)
+                return {"status": "Chưa xác định"}
+            finally:
+                session.close()
+        finally:
+            with self._lock:
+                self._checking.discard(account)
+
     def login(self, account):
         import subprocess
         from runner.flow import FLOW_URL, chrome_profile_arguments
         from runner.gemini_web import chrome_executable
         profile = self.profile(account)
         with self._lock:
+            if account in self._checking:
+                raise ValueError("Đang kiểm tra tài khoản này.")
             if self.running and self._run.workers.get(account, {}).get("state") != "waiting":
                 raise ValueError("Chỉ đăng nhập lại tài khoản đang chờ phục hồi.")
             profile.mkdir(parents=True, exist_ok=True)

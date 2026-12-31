@@ -138,6 +138,27 @@ class ClaimStudioPageTests(unittest.TestCase):
         self.assertEqual([self.cell(1, c) for c in range(4)], ["2", "hai", "Chờ", ""])
         self.assertIn("Xong 0/3", self.page.summary_label.text())
 
+    def test_flow_manager_syncs_profiles_with_claim(self):
+        from hanaqt.pages.flow_accounts import FlowAccountsPage
+        manager = FlowAccountsPage(self.window)
+        manager.loaded({"running": False, "accounts": [
+            dict(id=n, state="idle", exists=n == 1, done=0, error=0, review=0) for n in range(1, 11)]})
+        self.assertEqual(manager.table.rowCount(), 1)
+        with mock.patch("hanaqt.pages.flow_accounts.QInputDialog.getItem", side_effect=lambda *a: (a[3][0], True)), \
+                mock.patch("hanaqt.pages.flow_accounts.QInputDialog.getText", return_value=("Studio B", True)):
+            manager.add_account()
+        self.assertEqual(manager.table.rowCount(), 2)
+        manager.table.cellWidget(0, 0).click()
+        self.page.on_show()
+        self.assertFalse(self.page.accounts[1].isChecked())
+        self.assertTrue(self.page.accounts[2].isChecked())
+        self.assertIn("Studio B", self.page.profile.itemText(1))
+        with mock.patch("hanaqt.pages.flow_accounts.confirm", return_value=True):
+            manager.remove(2)
+        self.page.on_show()
+        self.assertEqual(self.page.profile.findData(2), -1)
+        self.assertFalse(self.page.accounts[2].isChecked())
+
     def test_paste_mode_sends_raw_text_folder_and_options(self):
         self.page.paced.setChecked(False)
         self.assertEqual(self.page.parallel.value(), 4)

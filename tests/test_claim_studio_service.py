@@ -27,6 +27,20 @@ class ClaimStudioServiceTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_check_login_reads_only_selected_profile_and_releases_it(self):
+        profile = self.service.profile(2)
+        profile.mkdir(parents=True)
+        (profile.parent / "Local State").touch()
+        with mock.patch("runner.flow.FlowImageSession") as session:
+            browser = session.return_value
+            browser.driver.execute_script.side_effect = [
+                {"host": "flow.google.com"}, {"email": "studio@example.org"}, {"signIn": True}]
+            self.assertEqual(self.service.check_login(2)["email"], "studio@example.org")
+            self.assertEqual(session.call_args.args[0], profile)
+            self.assertEqual(self.service.check_login(2)["status"], "Cần đăng nhập")
+            self.assertEqual(browser.close.call_count, 2)
+            self.assertEqual(self.service.accounts()["accounts"][1]["state"], "idle")
+
     def test_video_start_is_refused_with_clear_message(self):
         with self.assertRaises(ValueError):
             self.service.start(str(self.project), "video", "720p", 1)

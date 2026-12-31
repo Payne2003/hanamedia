@@ -337,6 +337,9 @@ class BatchServiceTests(unittest.TestCase):
                 threading.Event().wait(0.01)
             self.assertEqual([r["state"] for r in state["rows"]], ["waiting", "done", "waiting", "done"])
             self.assertEqual([r["account"] for r in state["rows"]], [1, 2, 1, 2])
+            accounts = self.service.accounts()["accounts"]
+            self.assertEqual(accounts[0]["state"], "waiting")
+            self.assertEqual(accounts[1]["done"], 2)
             self.service.resume(1)
             self.finish()
         self.assertEqual(self.service.state()["report"]["done"], [1, 2, 3, 4])

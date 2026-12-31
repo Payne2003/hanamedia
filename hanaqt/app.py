@@ -17,7 +17,7 @@ from .widgets import Pill, Toast, button, card, label, row, set_icon, set_theme,
 
 NAV = [
     ("nav.group.production", ["agents", "references", "claim_studio", "studio"]),
-    ("nav.group.assets", ["media", "history", "accounts", "skills"]),
+    ("nav.group.assets", ["media", "history", "accounts", "flow_accounts", "skills"]),
     ("nav.group.admin", ["license", "settings"]),
 ]
 NAV_TITLES = {
@@ -28,6 +28,7 @@ NAV_TITLES = {
     "media": "Thư viện",
     "history": "Lịch sử",
     "accounts": "Tài khoản Muse",
+    "flow_accounts": "Tài khoản Google Flow",
     "skills": "AI Skill Center",
     "license": "Bản quyền",
     "settings": "Cài đặt",
@@ -40,6 +41,7 @@ NAV_ICONS = {
     "media": "folder",
     "history": "clock",
     "accounts": "users",
+    "flow_accounts": "globe",
     "skills": "layers",
     "license": "key",
     "settings": "settings",
@@ -56,10 +58,12 @@ def page_classes():
     from .pages.media import MediaPage
     from .pages.history import HistoryPage
     from .pages.accounts import AccountsPage
+    from .pages.flow_accounts import FlowAccountsPage
     from .pages.skills import SkillsPage
     from .pages.license import LicensePage
     from .pages.settings import SettingsPage
-    return [ScriptWorkspace, ReferencesPage, ClaimStudioPage, StudioPage, MediaPage, HistoryPage, AccountsPage, SkillsPage, LicensePage, SettingsPage]
+    return [ScriptWorkspace, ReferencesPage, ClaimStudioPage, StudioPage, MediaPage, HistoryPage,
+            AccountsPage, FlowAccountsPage, SkillsPage, LicensePage, SettingsPage]
 
 
 PREFERRED = (1600, 1000)

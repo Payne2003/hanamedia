@@ -1362,6 +1362,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 source = self.server.veo.output / (item_id + ".mp4")
             return self.send_poster(source)
+        if path == "/api/claim-studio/accounts":
+            return self.reply(self.server.claim_studio.accounts())
         if path == "/api/claim-studio/state":
             try:
                 import urllib.parse as _urlparse
@@ -1856,6 +1858,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if action == "login":
                 return self.reply(self.server.claim_studio.login(body.get("account")))
+            if action == "check":
+                return self.reply(self.server.claim_studio.check_login(body.get("account")))
             if action == "resume":
                 return self.reply(self.server.claim_studio.resume(body.get("account")))
             options = {"accounts": body["accounts"]} if "accounts" in body else {}
