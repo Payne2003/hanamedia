@@ -11,7 +11,7 @@ import os
 import sqlite3
 import threading
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import batch as B
@@ -19,7 +19,7 @@ from . import jobs as J
 from . import prompts as P
 from .flow_driver import FlowClaimDriver
 from .project import Project, ProjectError
-from .runner import MAX_PARALLEL, ClaimRunner
+from .runner import MAX_PARALLEL, ClaimRunner, RunReport
 
 
 @dataclass
@@ -29,7 +29,11 @@ class _Run:
     is_batch: bool
     prompts: dict[int, str]
     store: J.JobStore
-    runner: ClaimRunner
+    runner: ClaimRunner | None = None
+    stop: threading.Event = field(default_factory=threading.Event)
+    workers: dict = field(default_factory=dict)
+    wake: dict = field(default_factory=dict)
+    active: dict = field(default_factory=dict)
     thread: threading.Thread | None = None
     report: object = None
     error: str = ""
@@ -112,22 +116,32 @@ class ClaimStudioService:
         if self.running:
             raise RuntimeError("Claim Studio đang chạy. Bấm Dừng trước khi chạy lại.")
 
-    def start(self, folder: str, kind: str, quality: str, parallel: int) -> dict:
+    @staticmethod
+    def _check_accounts(accounts):
+        if accounts is not None:
+            if not isinstance(accounts, list) or not accounts or any(type(i) is not int or not 1 <= i <= 10 for i in accounts):
+                raise ValueError("Chọn tài khoản Flow từ 1 đến 10.")
+            if len(set(accounts)) != len(accounts):
+                raise ValueError("Tài khoản Flow bị trùng.")
+
+    def start(self, folder: str, kind: str, quality: str, parallel: int, *, accounts=None) -> dict:
         """Chạy một dự án có `du_an.json`."""
         count = self._check_options(kind, parallel)
+        self._check_accounts(accounts)
         path = Path(folder).expanduser()
         with self._lock:
             self._check_idle()
             prompts = self._load(path)
             project = Project.open_or_create(path.parent, path.name)
             store = J.JobStore(path / B.JOBS_FILE)
-            self._launch(path, False, prompts, project, store, quality, count, project_key=path.name,
+            self._launch(path, False, prompts, project, store, quality, count, accounts=accounts, project_key=path.name,
                          aspect=self._aspect(path))
             return {"ok": True, "running": True, "total": len(prompts)}
 
-    def start_batch(self, text: str, folder: str, quality: str = "1k", parallel: int = 1, kind: str = "image") -> dict:
+    def start_batch(self, text: str, folder: str, quality: str = "1k", parallel: int = 1, kind: str = "image", *, accounts=None) -> dict:
         """Chạy danh sách prompt dán vào; ảnh lưu trong thư mục con theo ngày giờ của `folder`."""
         count = self._check_options(kind, parallel)
+        self._check_accounts(accounts)
         parsed = B.parse_prompts(text)
         if not parsed:
             raise ValueError("Chưa có prompt nào. Dán ít nhất một prompt rồi chạy.")
@@ -144,11 +158,117 @@ class ClaimStudioService:
                         store.set_state("image", job.scene, J.WAITING, "Tạo lại ảnh còn thiếu.")
             except sqlite3.Error as error:
                 raise ValueError(f"Không ghi được trạng thái vào thư mục {path}: {error}") from error
-            self._launch(path, True, prompts, project, store, quality, count, project_key=B.project_key(path))
+            self._launch(path, True, prompts, project, store, quality, count, accounts=accounts, project_key=B.project_key(path))
             return {"ok": True, "running": True, "total": len(prompts), "folder": str(path)}
 
-    def _launch(self, path, is_batch, prompts, project, store, quality, parallel, *, project_key, aspect="16:9") -> None:
+    def profile(self, account):
+        if type(account) is not int or not 1 <= account <= 10:
+            raise ValueError("Tài khoản Flow không hợp lệ.")
+        if account == 1:
+            return self.flow_profile
+        return self.downloads.parent / f"flow-{account}" / "chrome" / "Default"
+
+    def login(self, account):
+        import subprocess
+        from runner.flow import FLOW_URL, chrome_profile_arguments
+        from runner.gemini_web import chrome_executable
+        profile = self.profile(account)
+        with self._lock:
+            if self.running and self._run.workers.get(account, {}).get("state") != "waiting":
+                raise ValueError("Chỉ đăng nhập lại tài khoản đang chờ phục hồi.")
+            profile.mkdir(parents=True, exist_ok=True)
+            subprocess.Popen([chrome_executable(), *chrome_profile_arguments(profile), "--no-first-run", FLOW_URL])
+        return {"ok": True}
+
+    def resume(self, account):
+        self.profile(account)
+        with self._lock:
+            run = self._run
+            if not self.running or run.stop.is_set() or run.workers.get(account, {}).get("state") != "waiting":
+                raise ValueError("Tài khoản này không chờ phục hồi.")
+            run.workers[account] = {"state": "running"}
+            run.wake[account].set()
+        return {"ok": True}
+
+    def _worker(self, run, account, scenes, project, quality, parallel, project_key, aspect):
+        from runner.flow import FlowImageSession
+        store = run.store.for_account(account)
+        downloads = self.downloads if account == 1 else self.downloads.parent / f"flow-{account}" / "downloads"
+        prompts = {scene: run.prompts[scene] for scene in scenes}
+        while not run.stop.is_set() and store.counts("image")[J.WAITING]:
+            session = None
+            try:
+                downloads.mkdir(parents=True, exist_ok=True)
+                session = FlowImageSession(self.profile(account), downloads)
+                driver = FlowClaimDriver(session, downloads, quality=quality, project_key=project_key,
+                                         project_store=downloads.parent / "flow-projects.json")
+                runner = ClaimRunner(project, store, driver)
+                with self._lock:
+                    if run.stop.is_set():
+                        break
+                    run.active[account] = runner
+                report = runner.run("image", prompts, aspect=aspect, parallel=parallel)
+                reason = report.blocked
+            except Exception as error:
+                reason = str(error)[:400] or type(error).__name__
+                for scene in scenes:
+                    if store.get("image", scene).state in (J.SENDING, J.RUNNING):
+                        store.set_state("image", scene, J.UNCERTAIN, reason)
+            finally:
+                if session:
+                    session.close()
+                with self._lock:
+                    run.active.pop(account, None)
+            if not reason or run.stop.is_set() or not store.counts("image")[J.WAITING]:
+                break
+            with self._lock:
+                if run.stop.is_set():
+                    break
+                run.workers[account] = {"state": "waiting", "reason": reason}
+            run.wake[account].wait()
+            run.wake[account].clear()
+        with self._lock:
+            run.workers[account] = {"state": "stopped" if run.stop.is_set() else "finished"}
+
+    def _group(self, run, groups, project, quality, parallel, project_key, aspect):
+        threads = []
+        for account, scenes in groups.items():
+            thread = threading.Thread(target=self._worker, name=f"claim-flow-{account}", daemon=True,
+                                      args=(run, account, scenes, project, quality, parallel, project_key, aspect))
+            thread.start()
+            threads.append(thread)
+        for thread in threads:
+            thread.join()
+        report = RunReport(stopped=run.stop.is_set())
+        for job in run.store.list("image"):
+            if job.state == J.DONE:
+                report.done.append(job.scene)
+            elif job.state == J.UNCERTAIN:
+                report.uncertain.append(job.scene)
+            elif job.state in (J.ERROR, J.REVIEW):
+                report.errors[job.scene] = job.detail
+        run.report = report
+
+    def _launch(self, path, is_batch, prompts, project, store, quality, parallel, *, accounts, project_key, aspect="16:9") -> None:
         from runner.flow import FlowImageSession  # import muộn: chỉ cần khi thật sự chạy Flow
+
+        if accounts:
+            run = _Run(path, is_batch, prompts, store)
+            for job in store.list("image"):
+                if job.scene not in prompts:
+                    continue
+                if project.has_image(job.scene):
+                    store.set_state("image", job.scene, J.DONE)
+                elif job.state in (J.ERROR, J.DONE):
+                    store.set_state("image", job.scene, J.WAITING)
+            groups = store.distribute(prompts, accounts)
+            run.workers = {i: {"state": "running"} for i in accounts}
+            run.wake = {i: threading.Event() for i in accounts}
+            run.thread = threading.Thread(target=self._group, daemon=True,
+                                          args=(run, groups, project, quality, parallel, project_key, aspect))
+            self._run = run
+            run.thread.start()
+            return
 
         self.downloads.mkdir(parents=True, exist_ok=True)
         session = FlowImageSession(self.flow_profile, self.downloads)
@@ -173,8 +293,16 @@ class ClaimStudioService:
         self._run = run
 
     def stop(self) -> dict:
-        if self._run:
-            self._run.runner.stop_event.set()
+        with self._lock:
+            run = self._run
+            if run:
+                run.stop.set()
+                if run.runner:
+                    run.runner.stop_event.set()
+                for runner in run.active.values():
+                    runner.stop_event.set()
+                for wake in run.wake.values():
+                    wake.set()
         return {"ok": True, "stopping": self.running}
 
     def state(self, project: str | None = None, *, folder: str | None = None) -> dict:
@@ -204,9 +332,13 @@ class ClaimStudioService:
                 return {"ok": True, "running": False, "rows": [], "message": "", **where}
             prompts = current.prompts  # tệp danh sách bị xóa giữa chừng nhưng việc vẫn đang chạy
 
-        if current and running:
+        owners = {}
+        if current and (running or current.workers):
             try:
-                known = {j.scene: (j.state, j.detail) for j in current.store.list("image")}
+                jobs = current.store.list("image")
+                known = {j.scene: (j.state, j.detail) for j in jobs}
+                if current.workers:
+                    owners = {j.scene: j.account for j in jobs}
             except sqlite3.Error as error:
                 raise RuntimeError(f"Không đọc được trạng thái trong {path}: {error}") from error
         else:
@@ -220,6 +352,8 @@ class ClaimStudioService:
             elif is_batch and state == J.DONE:
                 state, detail = J.WAITING, "Không còn tệp ảnh. Bấm Chạy để tạo lại."
             row = {"scene": scene, "state": state, "detail": detail}
+            if owners.get(scene):
+                row["account"] = owners[scene]
             if is_batch:
                 row["prompt"] = prompts[scene]
             rows.append(row)
@@ -229,6 +363,7 @@ class ClaimStudioService:
             "ok": True,
             "running": bool(running and shown),
             "rows": rows,
+            "workers": dict(current.workers) if current else {},
             "error": shown.error if shown else "",
             "report": _report_json(shown.report) if shown else None,
             **where,

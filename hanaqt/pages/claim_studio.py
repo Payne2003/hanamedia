@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QComboBox, QFileDialog, QHeaderView, QLineEdit, QSpinBox, QTextEdit
+from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QHeaderView, QLineEdit, QSpinBox, QTextEdit
 
 from runner.claim_studio import jobs as J
 from runner.claim_studio import prompts as P
@@ -107,7 +107,27 @@ class ClaimStudioPage(Page):
         self.parallel.setRange(1, MAX_FLOW_PARALLEL)
         self.parallel.setValue(DEFAULT_PARALLEL)
         self.parallel.setToolTip(f"Số ảnh tạo cùng lúc, từ 1 đến {MAX_FLOW_PARALLEL}. Flow báo quá nhiều lượt thì tự giảm.")
-        run.addWidget(row(field("Chất lượng", self.quality), field("Số ảnh cùng lúc", self.parallel)))
+        run.addWidget(row(field("Chất lượng", self.quality), field("Số ảnh cùng lúc mỗi tài khoản", self.parallel)))
+        run.addWidget(label("Chọn tài khoản chạy. Flow 1 dùng hồ sơ Google Flow hiện tại. "
+                            "Đăng nhập từng hồ sơ mới rồi đóng cửa sổ đăng nhập.", "muted"))
+        self.accounts = {}
+        self.profile = QComboBox()
+        selected = str(prefs.get("claim-flow-selection", "1")).split(",")
+        for number in range(1, 11):
+            check = QCheckBox(f"Flow {number}")
+            check.setChecked(str(number) in selected)
+            self.accounts[number] = check
+            self.profile.addItem(f"Flow {number}", number)
+        boxes = list(self.accounts.values())
+        run.addWidget(row(*boxes[:5]))
+        run.addWidget(row(*boxes[5:]))
+        self.workers = {}
+        self.login_btn = button("Đăng nhập", slot=lambda: self._account_action("login"))
+        self.resume_btn = button("Tiếp tục tài khoản", slot=lambda: self._account_action("resume"))
+        self.profile.currentIndexChanged.connect(self._account_controls)
+        run.addWidget(row(self.profile, self.login_btn, self.resume_btn))
+        self.account_status = label("", "muted")
+        run.addWidget(self.account_status)
         self.run_btn = button("Tạo ảnh hàng loạt", primary=True, icon="zap", slot=self.toggle_run)
         self.status_label = label("", "muted")
         run.addWidget(_wide_row(self.run_btn, self.status_label))
@@ -170,12 +190,28 @@ class ClaimStudioPage(Page):
 
     def _update_controls(self):
         idle = not (self._running or self._starting)
+        for box in self.accounts.values():
+            box.setEnabled(idle)
+        self._account_controls()
         self.prompt_box.setReadOnly(not idle)
         for widget in (self.project_btn, self.quality, self.parallel):
             widget.setEnabled(idle)
         self.folder_btn.setEnabled(idle and self.project_path is None)
         self.run_btn.setText("  Dừng" if self._running else "  Tạo ảnh hàng loạt")
         self.run_btn.setEnabled(not (self._stopping or self._starting))
+
+    def _account_controls(self):
+        waiting = self.workers.get(str(self.profile.currentData()), {}).get("state") == "waiting"
+        available = not self._starting and not self._stopping
+        self.login_btn.setEnabled(available and (not self._running or waiting))
+        self.resume_btn.setEnabled(available and self._running and waiting)
+
+    def _account_action(self, action):
+        account = self.profile.currentData()
+        message = ("Đăng nhập Google Flow rồi đóng cửa sổ Chrome vừa mở." if action == "login"
+                   else f"Đang mở lại Flow {account}.")
+        self.call(lambda: self.api.post(f"/api/claim-studio/{action}", {"account": account}),
+                  done=lambda _: self.toast(message), refresh=False)
 
     # ---- dự án ----
     def choose_project(self):
@@ -224,6 +260,13 @@ class ClaimStudioPage(Page):
     def _start_body(self) -> dict | None:
         """Nội dung lệnh chạy; None nếu còn thiếu gì đó (đã báo người dùng)."""
         options = {"quality": self.quality.currentData(), "parallel": self.parallel.value()}
+        accounts = [i for i, box in self.accounts.items() if box.isChecked()]
+        if not accounts:
+            self.toast("Chọn ít nhất một tài khoản Flow.", error=True)
+            return None
+        prefs.set("claim-flow-selection", ",".join(map(str, accounts)))
+        if accounts != [1]:
+            options["accounts"] = accounts
         if self.project_path:
             return {"project": str(self.project_path), "kind": "image", **options}
         self.scene_prompts = dict(enumerate(self._parse(self.prompt_box.toPlainText()), 1))
@@ -327,7 +370,8 @@ class ClaimStudioPage(Page):
         values = []
         for r in rows:
             prompt = self.scene_prompts.get(int(r["scene"])) or str(r.get("prompt") or "")
-            values.append([str(r["scene"]), prompt, STATE_TEXT.get(r["state"], r["state"]), str(r.get("detail") or "")])
+            prefix = f"Flow {r['account']} · " if r.get("account") else ""
+            values.append([str(r["scene"]), prompt, STATE_TEXT.get(r["state"], r["state"]), prefix + str(r.get("detail") or "")])
         if values != self._last_rows:  # không vẽ lại khi chưa có gì đổi
             self._last_rows = values
             fill(self.table, [[n, p if len(p) <= PROMPT_PREVIEW else p[:PROMPT_PREVIEW] + "…", s, d] for n, p, s, d in values])
@@ -354,6 +398,16 @@ class ClaimStudioPage(Page):
         return {int(s.number): s.image_prompt for s in scenes}
 
     def _render(self, state):
+        self.workers = state.get("workers") or {}
+        labels = {"running": "Đang chạy", "waiting": "Chờ phục hồi", "finished": "Đã kết thúc", "stopped": "Đã dừng"}
+        lines = []
+        for number, worker in self.workers.items():
+            message = labels.get(worker["state"], "")
+            if worker.get("reason"):
+                message += " · " + worker["reason"]
+            lines.append(f"Flow {number} — {message}")
+        self.account_status.setText("\n".join(lines))
+        self._account_controls()
         running = bool(state.get("running"))
         finished = self._running and not running
         if running and not self._running:  # mở trang khi server đang chạy dở

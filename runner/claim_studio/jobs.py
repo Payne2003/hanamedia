@@ -8,6 +8,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +32,7 @@ class SceneJob:
     state: str = WAITING
     detail: str = ""
     handle: str = ""  # mã ô kết quả trên Flow, để đổi tên và tải đúng ô
+    account: int = 0
 
 
 class JobStore:
@@ -38,11 +40,15 @@ class JobStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self.save_lock = threading.Lock()
+        self.account = 0
         with self._connect() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS scene_jobs (
                 kind TEXT NOT NULL, scene INTEGER NOT NULL, state TEXT NOT NULL,
                 detail TEXT NOT NULL DEFAULT '', handle TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (kind, scene))""")
+            if "account" not in {r["name"] for r in db.execute("PRAGMA table_info(scene_jobs)")}:
+                db.execute("ALTER TABLE scene_jobs ADD COLUMN account INTEGER NOT NULL DEFAULT 0")
             # Mở lại app: việc đang gửi/chạy mà không rõ kết quả thì đánh dấu cần kiểm tra, không gửi lại.
             db.execute("UPDATE scene_jobs SET state=?, detail=? WHERE state IN (?, ?)",
                        (UNCERTAIN, "Thoát app khi đang gửi. Kiểm tra Flow trước khi tạo lại.", SENDING, RUNNING))
@@ -91,11 +97,30 @@ class JobStore:
                 db.execute("UPDATE scene_jobs SET state=?, detail=?, handle=? WHERE kind=? AND scene=?",
                            (state, detail, handle, kind, scene))
 
+    def distribute(self, scenes, accounts):
+        """Assign pending scenes once. Copies share locks and never run crash recovery again."""
+        self.ensure("image", scenes)
+        groups = {account: [] for account in accounts}
+        pending = [job.scene for job in self.list("image") if job.scene in scenes and job.state == WAITING]
+        with self._lock, self._connect() as db:
+            db.execute("UPDATE scene_jobs SET account=0 WHERE kind='image' AND state=?", (WAITING,))
+            for index, scene in enumerate(pending):
+                account = accounts[index % len(accounts)]
+                groups[account].append(scene)
+                db.execute("UPDATE scene_jobs SET account=? WHERE kind='image' AND scene=?", (account, scene))
+        return groups
+
+    def for_account(self, account):
+        view = copy(self)
+        view.account = account
+        return view
+
     def claim_waiting(self, kind: str, limit: int) -> list[SceneJob]:
         """Lấy tối đa `limit` cảnh chờ theo số cảnh, chuyển sang `sending` trong cùng một giao dịch."""
         with self._lock, self._connect() as db:
-            rows = db.execute("SELECT * FROM scene_jobs WHERE kind=? AND state=? ORDER BY scene LIMIT ?",
-                              (kind, WAITING, int(limit))).fetchall()
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT * FROM scene_jobs WHERE kind=? AND state=? AND (?=0 OR account=?) ORDER BY scene LIMIT ?",
+                              (kind, WAITING, self.account, self.account, int(limit))).fetchall()
             for r in rows:
                 db.execute("UPDATE scene_jobs SET state=?, detail='' WHERE kind=? AND scene=?",
                            (SENDING, kind, r["scene"]))
@@ -104,6 +129,7 @@ class JobStore:
     def counts(self, kind: str) -> dict[str, int]:
         out = {s: 0 for s in STATES}
         with self._connect() as db:
-            for r in db.execute("SELECT state, COUNT(*) AS n FROM scene_jobs WHERE kind=? GROUP BY state", (kind,)):
+            for r in db.execute("SELECT state, COUNT(*) AS n FROM scene_jobs WHERE kind=? AND (?=0 OR account=?) GROUP BY state",
+                                (kind, self.account, self.account)):
                 out[r["state"]] = r["n"]
         return out

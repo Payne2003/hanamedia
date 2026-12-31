@@ -1854,14 +1854,19 @@ class Handler(BaseHTTPRequestHandler):
         """POST /api/claim-studio/<start|stop>: Claim Studio (chỉ ảnh qua Flow)."""
         body = body if isinstance(body, dict) else {}
         try:
+            if action == "login":
+                return self.reply(self.server.claim_studio.login(body.get("account")))
+            if action == "resume":
+                return self.reply(self.server.claim_studio.resume(body.get("account")))
+            options = {"accounts": body["accounts"]} if "accounts" in body else {}
             if action == "start":
                 if not body.get("project") and ("prompts" in body or "folder" in body):
                     return self.reply(self.server.claim_studio.start_batch(
                         str(body.get("prompts") or ""), str(body.get("folder") or ""),
-                        str(body.get("quality") or "1k"), body.get("parallel", 1), str(body.get("kind") or "image")))
+                        str(body.get("quality") or "1k"), body.get("parallel", 1), str(body.get("kind") or "image"), **options))
                 return self.reply(self.server.claim_studio.start(
                     str(body.get("project") or ""), str(body.get("kind") or "image"),
-                    str(body.get("quality") or "1k"), int(body.get("parallel") or 1)))
+                    str(body.get("quality") or "1k"), int(body.get("parallel") or 1), **options))
             if action == "stop":
                 return self.reply(self.server.claim_studio.stop())
             if action == "propose":

@@ -263,6 +263,65 @@ class BatchServiceTests(unittest.TestCase):
         state = self.service.state()
         self.assertEqual((state["rows"], state["folder"], state["project"]), ([], None, None))
 
+    def test_one_profile_waits_while_the_other_finishes(self):
+        from runner.claim_studio.runner import Blocked
+        original = FakeDriver.submit
+        failed = []
+
+        def submit(driver, job, prompt, aspect):
+            if job.account == 1 and not failed:
+                failed.append(job.scene)
+                raise Blocked("Cần đăng nhập")
+            return original(driver, job, prompt, aspect)
+
+        with mock.patch.object(FakeDriver, "submit", submit):
+            self.service.start_batch("a\nb\nc\nd", str(self.save), parallel=2, accounts=[1, 2])
+            self.addCleanup(self.service.stop)
+            for _ in range(300):
+                state = self.service.state()
+                if state["workers"][2]["state"] == "finished" and state["workers"][1]["state"] == "waiting":
+                    break
+                threading.Event().wait(0.01)
+            self.assertEqual([r["state"] for r in state["rows"]], ["waiting", "done", "waiting", "done"])
+            self.assertEqual([r["account"] for r in state["rows"]], [1, 2, 1, 2])
+            self.service.resume(1)
+            self.finish()
+        self.assertEqual(self.service.state()["report"]["done"], [1, 2, 3, 4])
+        self.assertEqual(sorted(n for d in FakeDriver.instances for n, _ in d.submitted), [1, 2, 3, 4])
+        self.assertTrue(all(s.closed for s in self.sessions))
+
+    def test_recover_after_poll_failure_does_not_submit_uncertain_scene_again(self):
+        def poll(driver, handle):
+            if handle == "o-1":
+                raise RuntimeError("Chrome disconnected")
+            return "done"
+
+        with mock.patch.object(FakeDriver, "poll", poll):
+            self.service.start_batch("a\nb\nc", str(self.save), parallel=1, accounts=[1, 2])
+            self.addCleanup(self.service.stop)
+            for _ in range(300):
+                if self.service.state()["workers"][1]["state"] == "waiting":
+                    break
+                threading.Event().wait(0.01)
+            self.service.resume(1)
+            self.finish()
+        state = self.service.state()
+        self.assertEqual(state["report"]["uncertain"], [1])
+        self.assertEqual(state["report"]["done"], [2, 3])
+        self.assertEqual(sorted(n for d in FakeDriver.instances for n, _ in d.submitted), [1, 2, 3])
+
+    def test_stop_wakes_profiles_that_failed_to_open(self):
+        with mock.patch.dict("sys.modules", {"runner.flow": SimpleNamespace(
+                FlowImageSession=mock.Mock(side_effect=RuntimeError("Chrome busy")))}):
+            self.service.start_batch("a\nb", str(self.save), accounts=[1, 2])
+            for _ in range(300):
+                if all(w["state"] == "waiting" for w in self.service.state()["workers"].values()):
+                    break
+                threading.Event().wait(0.01)
+            self.service.stop()
+            self.finish()
+            self.assertTrue(self.service.state()["report"]["stopped"])
+
     def test_chrome_failure_leaves_service_usable(self):
         with mock.patch.dict("sys.modules", {"runner.flow": SimpleNamespace(
                 FlowImageSession=mock.Mock(side_effect=RuntimeError("Không mở được Flow")))}):

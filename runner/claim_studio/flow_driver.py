@@ -409,6 +409,8 @@ class FlowClaimDriver:
         ready = [i for i in (snap.get("seen") or {}).get(item.prompt) or [] if i not in self.known_ids]
         if ready:
             return self._assign(item, ready[0])
+        if snap.get("captcha") or BLOCK_RE.search(str(snap.get("notice") or "")):
+            self._check_notice(snap)
         mine = [p for p in snap.get("pending") or [] if p.get("prompt") == item.prompt]
         failed = next((p["label"] for p in mine if FAIL_RE.search(p.get("label") or "")), "")
         if failed:

@@ -105,9 +105,12 @@ class ClaimRunner:
                         continue
                     try:
                         handle = self.driver.submit(job, prompts[job.scene], aspect)
-                    except QuotaExceeded:
+                    except QuotaExceeded as error:
                         # Chưa gửi: trả về hàng chờ, giảm luồng về đúng số đang chạy thật, chờ rồi thử lại.
                         self.store.set_state(kind, job.scene, J.WAITING, "Flow đang bận, chờ gửi lại.")
+                        if self.store.account:
+                            report.blocked = str(error) or "Flow đang giới hạn lượt tạo."
+                            break
                         limit = max(1, len(inflight))
                         self.sleep(self.quota_wait_seconds)
                         break
@@ -126,6 +129,11 @@ class ClaimRunner:
                         continue
                     except Exception as error:  # noqa: BLE001 - lỗi trình duyệt ở một cảnh không làm chết cả đợt
                         reason = str(error)[:300]
+                        if self.store.account:
+                            self.store.set_state(kind, job.scene, J.UNCERTAIN, reason)
+                            report.uncertain.append(job.scene)
+                            report.blocked = reason or "Mất kết nối với Flow."
+                            break
                         self.store.set_state(kind, job.scene, J.ERROR, reason)
                         report.errors[job.scene] = reason
                         failures += 1
@@ -188,7 +196,8 @@ class ClaimRunner:
             return
         self.store.set_state(kind, job.scene, J.DOWNLOADED, "", handle=handle)
         try:
-            self.project.save(job.scene, downloaded)
+            with self.store.save_lock:
+                self.project.save(job.scene, downloaded)
         except ProjectError as error:
             self.store.set_state(kind, job.scene, J.REVIEW, str(error), handle=handle)
             report.errors[job.scene] = str(error)
