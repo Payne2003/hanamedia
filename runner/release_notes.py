@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2026-12-30-sua-loi-api-video"
+LATEST_RELEASE_ID = "2027-01-01-chay-20-tai-khoan"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,23 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Mới",
+            "title": "ĐỌC KỸ: Chạy tới 20 tài khoản Muse cùng lúc, mỗi tài khoản một cửa sổ nhỏ, tải đúng video của mình",
+            "summary": (
+                "Chrome mở lần lượt thay vì mở dồn, tài khoản rảnh làm luôn dự án sau, cửa sổ tự thu nhỏ và xếp đều màn hình khi chạy từ 5 tài khoản. Các tài khoản tải chung một thư mục không ghi đè nhau. "
+                "Muse báo «đệ 1 hết lượt» không còn làm tool khóa nhầm cả tài khoản. "
+                "Đã thử thật trên 1 tài khoản; 20 tài khoản mới chạy thử giả lập."
+            ),
+            "steps": [
+                "BƯỚC 1 — Vào «Tài khoản», thêm và đăng nhập đủ số tài khoản Muse muốn chạy.",
+                "BƯỚC 2 — Mở «Cài đặt», đặt «Số tài khoản chạy cùng lúc» (tối đa 20). Mỗi tài khoản cần khoảng 1,5 GB RAM: 16 tài khoản nên có máy 32 GB.",
+                "BƯỚC 3 — Cũng trong «Cài đặt»: bật / tắt «Cửa sổ Chrome nhỏ, xếp đều màn hình» nếu muốn tự chọn cỡ cửa sổ.",
+                "BƯỚC 4 — Vào «Tạo video hàng loạt», chạy thử 5 tài khoản trước, máy vẫn mượt thì tăng dần.",
+            ],
+            "action_page": "settings",
+            "action_label": "Mở Cài đặt",
+        },
         {
             "badge": "Sửa lỗi",
             "title": "ĐỌC KỸ: Tạo video bằng API không còn bị đặt và trừ tiền hai lần, lấy lại được video đã trả tiền",

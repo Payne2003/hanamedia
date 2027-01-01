@@ -987,6 +987,8 @@ class Store:
                 db.executemany("UPDATE jobs SET phase='Đợi tài khoản' WHERE id=?", clears)
         return blocked
 
+    MANY_ACCOUNTS = 5  # người dùng chọn từ mức này: tài khoản rảnh không ngồi chờ dự án trước xong hẳn
+
     def sequential(self):
         """Chạy lần lượt từng dự án (mỗi lượt thêm vào hàng đợi = một dự án): xong dự án này mới chạy dự án sau."""
         return self.setting("project_sequential", True) is not False
@@ -1087,6 +1089,7 @@ class Store:
             # nhận prompt của tài khoản đang chạy (không mở thêm tab chạy chen). Tài khoản bị tắt/hết lượt thì plan_waiting
             # vẫn chia lại prompt của nó như cũ.
             params = [room, *blocked]
+            any_project = (pick, list(params))
             batch = None
             if sequential:  # chỉ dự án tới lượt được nhận việc; dự án sau đợi dự án trước xong
                 batch = self.current_project(db, blocked)
@@ -1097,6 +1100,11 @@ class Store:
             pair = db.execute(pick, params).fetchone()
             if not pair and self.steal_for_idle(db, room, blocked, batch):
                 pair = db.execute(pick, params).fetchone()  # tài khoản rảnh vừa nhận một prompt đang chờ của tài khoản bận
+            if not pair and batch and (self.setting("max_accounts", 0) or 0) >= self.MANY_ACCOUNTS:
+                # Người dùng chọn chạy nhiều tài khoản: dự án tới lượt hết việc cho tài khoản rảnh thì làm luôn dự án sau.
+                pair = db.execute(*any_project).fetchone()
+                if not pair and self.steal_for_idle(db, room, blocked, None):
+                    pair = db.execute(*any_project).fetchone()
             if not pair:
                 return None
             job = dict(db.execute("SELECT * FROM jobs WHERE id=?", (pair["job_id"],)).fetchone())

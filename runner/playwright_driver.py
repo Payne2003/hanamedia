@@ -745,6 +745,12 @@ class PlaywrightTabRouter:
             return len(self.busy)
 
 
+# Nhiều tài khoản (nhiều Chrome) tải về CÙNG một thư mục lưu: chọn tên và giữ chỗ phải chung cho cả tiến trình, khóa riêng
+# của từng Chrome không ngăn được hai Chrome cùng chọn một tên rồi ghi đè video của nhau.
+_DOWNLOAD_NAME_LOCK = threading.Lock()
+_INFLIGHT_DOWNLOADS: set[Path] = set()
+
+
 class PlaywrightChromeDriver:
     """Thread-safe Playwright persistent Chrome driver compatible with HanaMedia's browser sessions."""
 
@@ -790,7 +796,7 @@ class PlaywrightChromeDriver:
         self._page_push_events: dict[int, threading.Event] = {}
         self._page_media_urls: dict[int, list[tuple[int, str]]] = {}
         self._page_media_baseline: dict[int, int] = {}
-        self._inflight_download_paths: set[Path] = set()
+        self._inflight_download_paths = _INFLIGHT_DOWNLOADS
         self._page_inflight_downloads: dict[int, int] = {}
         self._media_seq = 0
         self._default_handle = ""
@@ -1073,7 +1079,7 @@ class PlaywrightChromeDriver:
                 target_dir = cand_fb
         target_dir.mkdir(parents=True, exist_ok=True)
         suggested = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(download.suggested_filename or "download.bin")).strip() or "download.bin"
-        with self._lock:
+        with _DOWNLOAD_NAME_LOCK:
             dest = target_dir / suggested
             marker = target_dir / f"{dest.name}.crdownload"
             if dest.exists() or marker.exists() or dest in self._inflight_download_paths:
@@ -1098,7 +1104,7 @@ class PlaywrightChromeDriver:
                     with dest.open("rb") as fh:
                         head = fh.read(12)
                     if len(head) >= 8 and head[4:8] == b"ftyp":
-                        with self._lock:
+                        with _DOWNLOAD_NAME_LOCK:
                             mp4_dest = target_dir / f"{dest.stem}.mp4"
                             if mp4_dest.exists() or mp4_dest in self._inflight_download_paths:
                                 idx = 1

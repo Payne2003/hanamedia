@@ -123,6 +123,12 @@ class SettingsPage(Page):
         bl.addWidget(row(label("Số tài khoản chạy cùng lúc", wrap=False), None, self.max_accounts, stretch_end=False))
         self.max_accounts_note = label("", "small")
         bl.addWidget(self.max_accounts_note)
+        self.small_chrome = Switch()
+        self.small_chrome.setToolTip("Mỗi tài khoản một cửa sổ nhỏ, xếp đều trên màn hình. Áp dụng cho Chrome mở sau khi đổi.")
+        self.small_chrome.clicked.connect(lambda on: self.post(
+            "/api/settings/small-chrome", {"enabled": on},
+            ok_message="Chrome mở sau sẽ thu nhỏ và xếp ô." if on else "Chrome mở sau sẽ dùng cửa sổ lớn."))
+        bl.addWidget(row(label("Cửa sổ Chrome nhỏ, xếp đều màn hình", wrap=False), None, self.small_chrome, stretch_end=False))
         self.gpu = Switch()
         self.gpu.clicked.connect(lambda on: self.post("/api/settings/gpu", {"enabled": on},
                                                       ok_message="Đã bật tăng tốc GPU." if on else "Đã tắt GPU: dùng CPU."))
@@ -404,6 +410,7 @@ class SettingsPage(Page):
                                   (f"Card đồ họa: {hw['gpu']}." if hw.get("gpu") else
                                    "Không tìm thấy card đồ họa hỗ trợ mã hóa video: nâng 4K / ghép video dùng CPU."))
             self.gpu.setChecked(bool(hw.get("gpu_enabled")))
+            self.small_chrome.setChecked(bool(engine.get("small_windows")))
             self.kv_ram.value.setText(f"{hw.get('ram_gb')} GB" if hw.get("ram_gb") else "—")
             recommended = engine.get("recommended_parallel") or engine.get("max_parallel") or 1
             self.kv_threads.value.setText(str(recommended))

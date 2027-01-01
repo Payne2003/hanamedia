@@ -72,6 +72,17 @@ class SegmentTests(unittest.TestCase):
         self.assertTrue(self.belongs(PROMPT_ONLY, "vb", goat))
         self.assertFalse(self.belongs(PROMPT_ONLY, "va", goat))
 
+    def test_short_note_typed_by_hand_does_not_end_the_prompt(self):
+        from runner.muse import prompt_marker
+        prompt = "Vertical 9:16 video, 5 seconds. A yellow rubber duck floats across a calm pond."
+        html = '<div role="log">' + "".join([
+            turn("user", "u1", f"<p>{prompt}</p>"), turn("assistant", "a1", "<p>Đệ 1 hết lượt</p>"),
+            turn("user", "u2", "<h6>Bạn:</h6><p>bạn tạo đii</p>"), turn("assistant", "a2", '<div id="va"><video></video></div>'),
+            turn("user", "u3", "<p>Vertical 9:16 video, 5 seconds. A red boat crosses a wide lake.</p>"),
+            turn("assistant", "a3", '<div id="vb"><video></video></div>')]) + "</div>"
+        self.assertTrue(self.belongs(html, "va", prompt_marker(prompt)))
+        self.assertFalse(self.belongs(html, "vb", prompt_marker(prompt)))
+
 
 if __name__ == "__main__":
     unittest.main()

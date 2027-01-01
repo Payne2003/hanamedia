@@ -3035,6 +3035,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"ok": True, "max_parallel": applied})
             elif path == "/api/settings/gpu":
                 store.save_setting("gpu_encode", body.get("enabled") is True)
+            elif path == "/api/settings/small-chrome":
+                store.save_setting("small_chrome", body.get("enabled") is True)
             elif path == "/api/settings/startup-limit-check":
                 store.save_setting("startup_limit_check", body.get("enabled") is True)
             elif path == "/api/whats-new/dismiss":

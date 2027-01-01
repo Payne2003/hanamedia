@@ -158,6 +158,11 @@ def prompt_marker(prompt):
     return re.sub(r"\s+", " ", str(prompt or "")).strip()[:MARKER_CHARS].strip()
 
 
+def full_marker(prompt):
+    """Cả đoạn đầu của prompt: phân biệt được các prompt mở đầu giống nhau mà `prompt_marker` (80 ký tự) coi là một."""
+    return next((line for line in (re.sub(r"\s+", " ", x).strip() for x in str(prompt or "").split("\n")) if line), "")
+
+
 def compose_request(prompt, job_id="", use_images=False, spec="", refs=""):
     """Tin nhắn gửi Muse: prompt + một câu dặn tiếng Anh (ảnh nhân vật đính kèm riêng). Không thêm thông số hay mã tác vụ.
     Phần đầu kỹ thuật «SCENE 001 | Duration 8 seconds |» (tool dùng để quản lý số giây) bị bỏ: Muse làm tốt hơn với câu tự nhiên.
@@ -262,8 +267,17 @@ def quota_reset(text, now=None):
     return 0.0
 
 
+def account_quota(text):
+    """True nếu Muse nói CHÍNH tài khoản hết hạn mức. «Đệ 1 hết lượt thì tự chuyển đệ khác» là Muse vẫn đang làm video."""
+    if not QUOTA.search(str(text or "")):
+        return False
+    from . import muse_network
+    return muse_network.classify_network_quota_text(text) == "main_quota"
+
+
 def reply_problem(text):
     """(thông báo, trạng thái tài khoản) nếu câu trả lời của Muse cho thấy không có video; None nếu chưa thấy."""
+    original = text
     text = re.sub(r"\s+", " ", str(text or "")).lower()
     if not text:
         return None
@@ -272,7 +286,7 @@ def reply_problem(text):
         return ("Muse báo tài khoản này không dùng được tính năng tạo video ở quốc gia/khu vực của tài khoản. "
                 "Đây là giới hạn của tài khoản, không phải do prompt; gửi lại cũng không được. Tài khoản đã tạm dừng — "
                 "dùng tài khoản Muse khác có tính năng tạo video.", "attention", False, True)
-    if QUOTA.search(text):
+    if account_quota(original):
         until = quota_reset(text)
         when = time.strftime("%d/%m", time.localtime(until)) if until else ""
         return (f"Tài khoản Muse hết hạn mức tạo video{f' (đặt lại {when})' if when else ''}. Tool chuyển prompt sang "
@@ -326,6 +340,16 @@ def valid_mp4(path):
             boxes.add(kind)
             pos += size
     return {b"ftyp", b"moov", b"mdat"}.issubset(boxes)
+
+
+def small_window_position(slot, total, width, height, size):
+    """Góc trên trái của ô `slot`: chia đều màn hình, không đủ chỗ thì các cửa sổ chồng mép nhau."""
+    columns = max(1, min(max(1, total), -(-width // size[0])))
+    rows = max(1, -(-max(1, total) // columns))
+    column, line = slot % columns, (slot // columns) % rows
+    step_x = min(size[0], max(0, width - size[0]) // (columns - 1)) if columns > 1 else 0
+    step_y = min(size[1], max(0, height - size[1]) // (rows - 1)) if rows > 1 else 0
+    return column * step_x, line * step_y
 
 
 class MuseBrowser:
@@ -418,6 +442,21 @@ class MuseBrowser:
             self.driver.quit()
         except Exception:
             pass
+
+    SMALL_WINDOW = (500, 440)  # Chrome không cho hẹp hơn ~500; Muse tự chuyển sang giao diện điện thoại
+
+    def place_window(self, slot, total):
+        """Thu nhỏ cửa sổ và xếp vào ô `slot` trên màn hình, để thấy được mọi tài khoản đang chạy. Lỗi thì giữ cỡ cũ."""
+        try:
+            width, height = self.driver.execute_script("return [screen.availWidth, screen.availHeight]")
+            left, top = small_window_position(slot, total, int(width), int(height), self.SMALL_WINDOW)
+            window = self.driver.execute_cdp_cmd("Browser.getWindowForTarget", {})["windowId"]
+            self.driver.execute_cdp_cmd("Browser.setWindowBounds", {"windowId": window, "bounds": {"windowState": "normal"}})
+            self.driver.execute_cdp_cmd("Browser.setWindowBounds", {"windowId": window, "bounds": {
+                "left": left, "top": top, "width": self.SMALL_WINDOW[0], "height": self.SMALL_WINDOW[1]}})
+            return True
+        except Exception:
+            return False
 
     def set_download_directory(self, downloads):
         downloads = Path(downloads).resolve()
@@ -1331,13 +1370,7 @@ return false;
                   .filter(e=>!e.closest('[role="log"]')).map(e=>e.innerText||'').join(' ').slice(0,3000);""") or ""
         except Exception:
             return None
-        if QUOTA.search(text):
-            try:
-                from . import muse_network
-                if muse_network.classify_network_quota_text(text) != "main_quota":
-                    return None
-            except Exception:
-                pass
+        if account_quota(text):
             until = quota_reset(text)
             when = time.strftime("%d/%m", time.localtime(until)) if until else ""
             return MuseFailure(f"Tài khoản Muse hết hạn mức tạo video{f' (đặt lại {when})' if when else ''}. Tool chuyển prompt "
@@ -1384,9 +1417,15 @@ return false;
         found = self.find_in_history(marker, timeout=60 if prompt else 180)
         if not found and prompt:
             # Bản mới gửi prompt đã bỏ phần đầu SCENE / Duration; tác vụ gửi bằng bản cũ thì còn nguyên prompt.
-            for marker in dict.fromkeys((prompt_marker(compose_request(prompt)), prompt_marker(prompt))):
+            # Tìm bằng cả đoạn đầu trước: nhiều prompt của một tài khoản mở đầu giống nhau thì 80 ký tự đầu lấy nhầm video.
+            sent = compose_request(prompt)
+            exact = [m for m in (full_marker(sent), full_marker(prompt)) if len(m) > MARKER_CHARS]
+            for marker in dict.fromkeys((*exact, prompt_marker(sent), prompt_marker(prompt))):
                 found = self.find_in_history(marker)
                 if found:
+                    if self.strict_match and exact and marker not in exact and self.same_start_count(marker) > 1:
+                        raise MuseFailure("Cuộc trò chuyện có nhiều prompt mở đầu giống nhau, không chắc video nào của cảnh này "
+                                          "nên tool không tải. Mở Muse để tự tải đúng video.")
                     break
         if not found:
             raise MuseFailure("Không thấy prompt của tác vụ này trong cuộc trò chuyện Muse đã lưu.")
@@ -1398,6 +1437,16 @@ return false;
                 raise MuseFailure("Muse vẫn chưa xong video này. Đợi thêm rồi bấm ⇩ Lấy video lần nữa.", pending=True) from None
             raise
         return self.download_card(card, files_before, True, marker)
+
+    strict_match = False  # nút ⇩ Lấy video: sau prompt này có thể đã có prompt khác mở đầu giống hệt, không được đoán
+
+    def same_start_count(self, marker):
+        """Số tin nhắn trong cuộc trò chuyện có chứa đoạn mở đầu này."""
+        return int(self.driver.execute_script(r"""
+const marker=arguments[0], log=document.querySelector('[role="log"]');
+return log ? [...log.querySelectorAll('p,span,div')].filter(e=>e.childElementCount===0
+  && (e.innerText||'').replace(/\s+/g,' ').includes(marker)).length : 0;
+""", marker) or 0)
 
     # Cuộc trò chuyện Muse rất dài (mọi prompt của tài khoản nằm chung): tin nhắn cũ chỉ được tải khi cuộn lên.
     JS_FIND_OR_SCROLL = r"""
@@ -1590,7 +1639,7 @@ return [alerts, quotaText, hasStop, attCount, keys, composer];
                 if any(t in alert_text for t in ("too many requests", "rate limit", "quá nhiều yêu cầu", "hết credit", "không đủ credit")):
                     raise MuseFailure("Muse báo giới hạn hoặc hết credit. Tài khoản đã tạm dừng; kiểm tra trên Muse.")
                 quota_text = str(quota_text or "")
-                if quota_text and QUOTA.search(quota_text):
+                if account_quota(quota_text):
                     q_until = quota_reset(quota_text)
                     when = time.strftime("%d/%m", time.localtime(q_until)) if q_until else ""
                     raise MuseFailure(
@@ -1905,6 +1954,8 @@ if (!marker.startsWith('Mã tác vụ:')) {
     const later=[...root.querySelectorAll('[data-message-turn-id]')].filter(t => t!==myTurn && !t.contains(node)
       && sameKind(t) && t.getAttribute('data-message-turn-id')!==myTurn.getAttribute('data-message-turn-id')
       && !(t.innerText||'').includes('Đồng ý, hãy tạo video ngay')
+      // câu nhắn tay ngắn («bạn tạo đi») không phải prompt mới; prompt tool gửi luôn dài hơn vì có câu dặn tiếng Anh
+      && (t.innerText || '').replace(/^\s*(Bạn|You):/, '').replace(/\s+/g, ' ').trim().length >= 40
       && follows(myTurn,t) && follows(t,node));
     if (later.length) return false;
   }
@@ -2002,6 +2053,8 @@ const inSegment = node => {
       const later = [...root.querySelectorAll('[data-message-turn-id]')].filter(t => t !== myTurn && !t.contains(node)
         && sameKind(t) && t.getAttribute('data-message-turn-id') !== myTurn.getAttribute('data-message-turn-id')
         && !(t.innerText || '').includes('Đồng ý, hãy tạo video ngay')
+        // câu nhắn tay ngắn («bạn tạo đi») không phải prompt mới; prompt tool gửi luôn dài hơn vì có câu dặn tiếng Anh
+        && (t.innerText || '').replace(/^\s*(Bạn|You):/, '').replace(/\s+/g, ' ').trim().length >= 40
         && follows(myTurn, t) && follows(t, node));
       if (later.length) return false;
     }
@@ -2134,7 +2187,7 @@ return [alerts, reply, quotaText, null];
                     if problem:
                         raise MuseFailure(*problem)
                     quota_text = str(quota_text or "")
-                    if quota_text and QUOTA.search(quota_text):
+                    if account_quota(quota_text):
                         q_until = quota_reset(quota_text)
                         when = time.strftime("%d/%m", time.localtime(q_until)) if q_until else ""
                         raise MuseFailure(f"Tài khoản Muse hết hạn mức tạo video{f' (đặt lại {when})' if when else ''}. Tool chuyển prompt "

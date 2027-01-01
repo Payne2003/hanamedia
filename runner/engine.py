@@ -1,4 +1,5 @@
 import logging
+import contextlib
 import os
 import queue
 import re
@@ -39,6 +40,9 @@ def network_error(error):
 
 
 class Engine:
+    # Số Chrome được mở cùng lúc, máy nhiều nhân thì nhiều hơn: 20 tài khoản mở dồn một lượt làm máy nghẽn, trang Muse quá giờ
+    OPEN_AT_ONCE = max(3, min(6, (os.cpu_count() or 2) // 3))
+    OPEN_HOLD = 45.0  # giây: đăng nhập lâu hơn (chờ mã OTP) thì nhường lượt mở cho tài khoản khác
     NETWORK_WAIT = 30  # giây chờ sau khi mất mạng rồi mới giao tác vụ tiếp
 
     def __init__(self, store, data):
@@ -80,6 +84,8 @@ class Engine:
         self.awake = KeepAwake()  # máy không tự ngủ khi đang tạo video (chỉ gọi từ luồng supervise)
         self.quota_next = time.monotonic() + 120.0  # tự hỏi Muse hạn mức: chờ 2 phút sau khi mở app (đang kiểm tra phiên)
         self.network_pause = 0.0  # mất mạng (đổi VPN, rớt Wi-Fi): tạm không giao tác vụ mới tới thời điểm này  # mở Chrome / đăng nhập / mở tab của một tài khoản: mỗi lúc một luồng
+        self.window_slots = {}  # Chrome đang mở -> ô của nó trên màn hình (chế độ cửa sổ nhỏ)
+        self.open_gate = threading.BoundedSemaphore(self.OPEN_AT_ONCE)
         self.login_all_status = ""
         self.login_all_running = False
         self.flow_downloads = self.data / "flow-downloads"
@@ -816,6 +822,53 @@ class Engine:
         browser.router = None
         return False
 
+    SMALL_FROM = 5  # từ số tài khoản này trở lên thì tự dùng cửa sổ Chrome nhỏ (người dùng chưa tự chọn)
+
+    def small_windows(self):
+        chosen = self.store.setting("small_chrome", None)
+        return chosen if isinstance(chosen, bool) else self.max_parallel >= self.SMALL_FROM
+
+    def arrange_window(self, browser):
+        """Cửa sổ nhỏ: cho Chrome vừa mở vào ô trống đầu tiên trên màn hình."""
+        if getattr(browser, "headless", False) or not hasattr(browser, "place_window") or not self.small_windows():
+            return
+        with self.lock:
+            self.window_slots = {b: s for b, s in self.window_slots.items() if not getattr(b, "closed", False)}
+            used = set(self.window_slots.values())
+            slot = next(i for i in range(len(used) + 1) if i not in used)
+            self.window_slots[browser] = slot
+        browser.place_window(slot, max(self.max_parallel, slot + 1))
+
+    @contextlib.contextmanager
+    def opening(self, phase):
+        """Xếp hàng mở Chrome mới. Chỉ giữ lượt lúc mở và vào Muse; chạy video thì vẫn song song hết."""
+        if not self.open_gate.acquire(blocking=False):
+            phase("Chờ tới lượt mở Chrome")
+            while not self.open_gate.acquire(timeout=1):
+                if self.closing:
+                    raise MuseFailure("Bộ chạy đang tắt.", unsent=True)
+        once = threading.Lock()
+
+        def leave():
+            if once.acquire(blocking=False):
+                self.open_gate.release()
+        timer = threading.Timer(self.OPEN_HOLD, leave)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+            leave()
+
+    def private_target(self, job, browser, target):
+        """Trình điều khiển dự phòng (Selenium) nhận video bằng cách nhìn file mới trong thư mục: nhiều tài khoản tải chung
+        một thư mục thì nhặt nhầm của nhau, nên mỗi tác vụ tải vào thư mục tạm riêng. Playwright biết file của từng tab."""
+        check = getattr(browser, "_is_playwright_driver", None)
+        if check and not check():
+            return self.download_dir(job)
+        return target
+
     def root_session(self, job, account, headless, target):
         """Chrome của tài khoản (dùng lại nếu còn sống, không thì mở mới và đăng nhập)."""
         phase = lambda value, job_id=job["id"]: self.store.phase(job_id, value)
@@ -845,33 +898,35 @@ class Engine:
         if browser is None:
             chrome_proxy = self.proxy_for_account(account)
             proxy = {"proxy": chrome_proxy} if chrome_proxy else {}
-            browser = MuseBrowser(self.data / "profiles" / account["id"], target, headless, phase, **proxy)
-            router_acquired = False
-            try:
-                if self.attach_router(browser):
-                    browser.router.acquire()  # tab đầu tiên: đăng nhập trên tab này
-                    router_acquired = True
-                browser.phase = phase
-                browser.login(account)
-                browser.just_logged_in = True
-            except Exception:
-                if router_acquired and getattr(browser, "router", None) is not None:
-                    try:
-                        browser.router.release()
-                    except Exception:
-                        pass
-                    router_acquired = False
+            with self.opening(phase):
+                browser = MuseBrowser(self.data / "profiles" / account["id"], target, headless, phase, **proxy)
+                router_acquired = False
                 try:
-                    browser.close()
+                    if self.attach_router(browser):
+                        browser.router.acquire()  # tab đầu tiên: đăng nhập trên tab này
+                        router_acquired = True
+                    browser.phase = phase
+                    self.arrange_window(browser)
+                    browser.login(account)
+                    browser.just_logged_in = True
                 except Exception:
-                    pass
-                raise
-            finally:
-                if router_acquired and getattr(browser, "router", None) is not None:
+                    if router_acquired and getattr(browser, "router", None) is not None:
+                        try:
+                            browser.router.release()
+                        except Exception:
+                            pass
+                        router_acquired = False
                     try:
-                        browser.router.release()  # session() gắn lại tab này cho tác vụ
+                        browser.close()
                     except Exception:
                         pass
+                    raise
+                finally:
+                    if router_acquired and getattr(browser, "router", None) is not None:
+                        try:
+                            browser.router.release()  # session() gắn lại tab này cho tác vụ
+                        except Exception:
+                            pass
             with self.lock:
                 if self.closing:
                     should_close = True
@@ -1004,6 +1059,7 @@ class Engine:
         try:
             target = self.download_dir(job, folder)
             browser = self.session(job, account, headless, target)
+            target = self.private_target(job, browser, target)
             browser.set_download_directory(target)
             browser.url_seen = lambda url, job_id=job["id"]: self.store.set_source(job_id, url)
             self.store.phase(job["id"], "Chuẩn bị gửi prompt", browser.driver.current_url)
@@ -1460,6 +1516,7 @@ class Engine:
         try:
             self.store.phase(job["id"], "Chrome bị đóng sau khi gửi; mở lại cuộc trò chuyện để lấy video (không gửi lại)")
             browser = self.session(job, account, headless, target)
+            target = self.private_target(job, browser, target)
             browser.set_download_directory(target)
             if not hasattr(browser, "fetch_existing"):
                 return False
@@ -1515,8 +1572,13 @@ class Engine:
         try:
             target = self.download_dir(job, folder)
             browser = self.session(job, account, headless, target)
+            target = self.private_target(job, browser, target)
             browser.set_download_directory(target)
-            file = browser.fetch_existing(job["id"], job["source_url"], prompt=job.get("prompt"))
+            browser.strict_match = True
+            try:
+                file = browser.fetch_existing(job["id"], job["source_url"], prompt=job.get("prompt"))
+            finally:
+                browser.strict_match = False
             final = self.place(job, target, file, folder)
             self.store.finish(job["id"], output=str(final))
             try:
@@ -1752,6 +1814,7 @@ class Engine:
             return {"enabled": self.enabled, "parallel": self.limit, "max_parallel": self.max_parallel,
                     "recommended_parallel": self.hardware["max_threads"], "user_parallel_cap": hardware.USER_CAP,
                     "max_accounts": self.store.setting("max_accounts", 0) or 0,
+                    "small_windows": self.small_windows(),
                     "keep_awake": self.awake.on,
                     "hardware": {**self.hardware, "gpu": hardware.ENCODERS[self.gpu_name][0] if self.gpu_name else None,
                                  "gpu_enabled": self.store.setting("gpu_encode", True) is not False}, "headless": self.headless, "automatic": self.automatic,
