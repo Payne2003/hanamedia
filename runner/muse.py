@@ -375,7 +375,7 @@ class MuseBrowser:
         time.sleep(max(0.01, float(timeout_s)))
         return False
 
-    def __init__(self, profile, downloads, headless, phase=lambda value: None, proxy=""):
+    def __init__(self, profile, downloads, headless, phase=lambda value: None, proxy="", small=False):
         # Import lazily: the queue and HTTP server can be tested without a browser.
         from selenium import webdriver
 
@@ -384,6 +384,8 @@ class MuseBrowser:
 
         self.phase = phase
         self.headless = headless
+        self.small = small = bool(small) and not headless
+        size = self.SMALL_WINDOW if small else (1280, 900)
         self.downloads = Path(downloads).resolve()
         self.downloads.mkdir(parents=True, exist_ok=True)
         profile = Path(profile).resolve()
@@ -396,7 +398,9 @@ class MuseBrowser:
             if proxy:
                 options.add_argument(f"--proxy-server={proxy}")
             options.add_argument("--lang=vi-VN")
-            options.add_argument("--window-size=1280,900")
+            options.add_argument(f"--window-size={size[0]},{size[1]}")
+            if small:
+                options.add_argument(self.SMALL_SCALE)
             # Tab hộp thư nằm phía sau vẫn phải tự làm mới để thấy thư OTP mới.
             options.add_argument("--disable-background-timer-throttling")
             options.add_argument("--disable-renderer-backgrounding")
@@ -426,7 +430,8 @@ class MuseBrowser:
                 download_dir=self.downloads,
                 headless=headless,
                 proxy=proxy,
-                window_size=(1280, 900),
+                window_size=size,
+                extra_args=[self.SMALL_SCALE] if small else None,
                 page_load_timeout_s=60.0,
                 script_timeout_s=30.0,
                 selenium_options_builder=_build_selenium_options,
@@ -443,10 +448,15 @@ class MuseBrowser:
         except Exception:
             pass
 
-    SMALL_WINDOW = (500, 440)  # Chrome không cho hẹp hơn ~500; Muse tự chuyển sang giao diện điện thoại
+    # Cửa sổ nhỏ: thu cả trang xuống 50% nên trên màn hình chỉ 500x440 điểm mà Muse vẫn có đủ chỗ như cửa sổ lớn. Chỉ bóp
+    # cửa sổ thì trang còn cao 289 điểm: thanh trên và hình Muse che video dọc, không chuột phải / bấm ··· được.
+    SMALL_WINDOW = (1000, 880)
+    SMALL_SCALE = "--force-device-scale-factor=0.5"
 
     def place_window(self, slot, total):
         """Thu nhỏ cửa sổ và xếp vào ô `slot` trên màn hình, để thấy được mọi tài khoản đang chạy. Lỗi thì giữ cỡ cũ."""
+        if not self.small:
+            return False
         try:
             width, height = self.driver.execute_script("return [screen.availWidth, screen.availHeight]")
             left, top = small_window_position(slot, total, int(width), int(height), self.SMALL_WINDOW)
@@ -937,6 +947,7 @@ return location.href + '|' + [...document.querySelectorAll('[role="log"] [data-m
 
     def new_chat(self):
         """Mở cuộc trò chuyện Muse mới cho mỗi prompt: ưu tiên tái sử dụng SPA đang mở để chuyển cảnh tức thì (~0.2s)."""
+        self.close_promo()
         if getattr(self, "side_chat", False):
             if self.open_side_chat():
                 self.phase("Đã mở Đoạn chat phụ mới cho luồng này (chạy song song với Đoạn chat chính)")
@@ -1039,6 +1050,26 @@ return location.href + '|' + [...document.querySelectorAll('[role="log"] [data-m
             else:
                 time.sleep(min(step, remaining))
         raise MuseFailure(error)
+
+    JS_CLOSE_PROMO = r"""
+for (const d of document.querySelectorAll('[role="dialog"][data-slot="sheet-content"][data-state="open"]')) {
+  const text=(d.innerText||'').toLowerCase();
+  if (/captcha|xác minh|hạn mức|hết lượt|giới hạn|limit|quota|credit/.test(text)) continue;  // thông báo thật: để guard đọc
+  const close=d.querySelector('button[data-slot="sheet-close"]');
+  if (close) { close.click(); return true; }
+}
+return false;
+"""
+
+    def close_promo(self):
+        """Đóng bảng giới thiệu của Muse («Kết nối với Muse để mua sắm…») đang che cả trang: có nó thì không gõ, không bấm được."""
+        try:
+            if self._is_playwright_driver() and self.driver.execute_script(self.JS_CLOSE_PROMO) is True:
+                time.sleep(0.4)  # chờ bảng trượt xuống hết
+                return True
+        except Exception:
+            pass
+        return False
 
     def guard(self):
         # Only inspect visible alerts/status, never arbitrary user prompt text.
@@ -1413,20 +1444,21 @@ return false;
         """Mở lại cuộc trò chuyện đã gửi và tải video đã xong của tác vụ này. KHÔNG gửi lại prompt."""
         self.phase("Mở lại cuộc trò chuyện Muse của tác vụ")
         self.driver.get(url)
-        marker = "Mã tác vụ: " + job_id  # tác vụ gửi bằng bản cũ (có mã tác vụ)
-        found = self.find_in_history(marker, timeout=60 if prompt else 180)
-        if not found and prompt:
-            # Bản mới gửi prompt đã bỏ phần đầu SCENE / Duration; tác vụ gửi bằng bản cũ thì còn nguyên prompt.
-            # Tìm bằng cả đoạn đầu trước: nhiều prompt của một tài khoản mở đầu giống nhau thì 80 ký tự đầu lấy nhầm video.
-            sent = compose_request(prompt)
-            exact = [m for m in (full_marker(sent), full_marker(prompt)) if len(m) > MARKER_CHARS]
-            for marker in dict.fromkeys((*exact, prompt_marker(sent), prompt_marker(prompt))):
-                found = self.find_in_history(marker)
-                if found:
-                    if self.strict_match and exact and marker not in exact and self.same_start_count(marker) > 1:
-                        raise MuseFailure("Cuộc trò chuyện có nhiều prompt mở đầu giống nhau, không chắc video nào của cảnh này "
-                                          "nên tool không tải. Mở Muse để tự tải đúng video.")
-                    break
+        code = "Mã tác vụ: " + job_id  # tác vụ gửi bằng bản cũ (có mã tác vụ)
+        sent = compose_request(prompt) if prompt else ""
+        # Tìm bằng cả đoạn đầu trước: nhiều prompt của một tài khoản mở đầu giống nhau thì 80 ký tự đầu lấy nhầm video.
+        # Mã tác vụ chỉ có ở bản cũ nên tìm sau, khỏi cuộn hết cuộc trò chuyện dài rồi mới tìm prompt.
+        exact = [m for m in (full_marker(sent), full_marker(prompt)) if len(m) > MARKER_CHARS] if prompt else []
+        order = (*exact, code, prompt_marker(sent), prompt_marker(prompt)) if prompt else (code,)
+        found = False
+        for marker in dict.fromkeys(m for m in order if m):
+            found = self.find_in_history(marker, timeout=60 if prompt else 180)
+            if found:
+                if (self.strict_match and exact and marker != code and marker not in exact
+                        and self.same_start_count(marker) > 1):
+                    raise MuseFailure("Cuộc trò chuyện có nhiều prompt mở đầu giống nhau, không chắc video nào của cảnh này "
+                                      "nên tool không tải. Mở Muse để tự tải đúng video.")
+                break
         if not found:
             raise MuseFailure("Không thấy prompt của tác vụ này trong cuộc trò chuyện Muse đã lưu.")
         files_before = set(self.downloads.iterdir())
@@ -1458,8 +1490,8 @@ let box=log;
 while (box && box!==document.body && !(box.scrollHeight>box.clientHeight+20 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box=box.parentElement;
 box=box && box!==document.body ? box : document.scrollingElement;
 const before=box.scrollTop;
-box.scrollTop=0;
-return before>0 ? 'scrolled' : 'top';
+box.scrollTop=-1e7;  // khung chat Muse xếp ngược (đáy = 0, lên trên là số âm); khung thường thì trình duyệt tự dừng ở 0
+return Math.abs(box.scrollTop-before)>1 ? 'scrolled' : 'top';
 """
 
     def find_in_history(self, marker, timeout=180):
@@ -1834,6 +1866,7 @@ return null;
         from .playwright_driver import action_chains
 
         is_pw = self._is_playwright_driver()
+        self.close_promo()
         if is_pw and hasattr(self.driver, "bring_active_page_to_front"):
             try:
                 self.driver.bring_active_page_to_front()
@@ -2875,6 +2908,7 @@ return null;
                     matching_download(p) for p in self.downloads.iterdir() if p not in click_files_before
                 ):
                     break
+                self.close_promo()
                 try:
                     # 2A — Chuột phải trực tiếp vào video để mở menu Trả lời / Chia sẻ / Tải xuống.
                     download = self._find_download_via_right_click(new_card, timeout_s=0.9)

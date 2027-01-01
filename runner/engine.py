@@ -898,6 +898,8 @@ class Engine:
         if browser is None:
             chrome_proxy = self.proxy_for_account(account)
             proxy = {"proxy": chrome_proxy} if chrome_proxy else {}
+            if not headless and hasattr(MuseBrowser, "SMALL_WINDOW") and self.small_windows():
+                proxy["small"] = True
             with self.opening(phase):
                 browser = MuseBrowser(self.data / "profiles" / account["id"], target, headless, phase, **proxy)
                 router_acquired = False

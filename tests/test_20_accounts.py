@@ -121,10 +121,10 @@ class TwentyAccounts(unittest.TestCase):
 class SmallWindows(unittest.TestCase):
     def test_twenty_windows_fill_the_screen_without_leaving_it(self):
         size = MuseBrowser.SMALL_WINDOW
-        spots = [small_window_position(i, N, 1920, 1040, size) for i in range(N)]
+        spots = [small_window_position(i, N, 3840, 2080, size) for i in range(N)]
         self.assertEqual(len(set(spots)), N)
         for left, top in spots:
-            self.assertTrue(0 <= left <= 1920 - size[0] and 0 <= top <= 1040 - size[1], (left, top))
+            self.assertTrue(0 <= left <= 3840 - size[0] and 0 <= top <= 2080 - size[1], (left, top))
         self.assertEqual(small_window_position(0, 1, 1366, 728, size), (0, 0))
 
     def test_follows_account_count_until_the_user_chooses(self):
@@ -151,6 +151,53 @@ class SmallWindows(unittest.TestCase):
         windows[1].closed = True
         Engine.arrange_window(fake, Window())
         self.assertEqual(placed, [0, 1, 2, 1])
+
+
+class SmallWindowInRealChrome(unittest.TestCase):
+    """Chrome thật, trang giả giống Muse: thanh trên / ô nhập đè lên khung chat, video dọc, bảng giới thiệu che cả trang."""
+    PAGE = """<meta charset=utf-8><body style="margin:0;height:100vh;overflow:hidden">
+<header style="position:fixed;top:0;left:0;right:0;height:110px;background:#eee;z-index:5">Muse</header>
+<div style="height:calc(100vh - 150px);overflow:auto"><div style="height:1500px"></div>
+<div id=card><video style="width:160px;height:284px;background:#456;display:block"></video></div><div style="height:30px"></div></div>
+<footer style="position:fixed;bottom:0;left:0;right:0;height:150px;background:#ddd;z-index:5"></footer>
+<div role=dialog data-slot=sheet-content data-state=open style="position:fixed;inset:0;background:#fff;z-index:9">Kết nối với Muse để mua sắm
+<button data-slot=sheet-close onclick="this.parentElement.remove()">Đóng</button></div>
+<div role=menu id=m hidden style="position:fixed;top:200px;left:300px;z-index:8"><div role=menuitem>Tải xuống</div></div>
+<script>document.querySelector('video').oncontextmenu=e=>{e.preventDefault();m.hidden=!e.isTrusted}</script>"""
+
+    def test_video_menu_opens_in_a_small_window(self):
+        try:
+            from runner.gemini_web import chrome_executable
+            chrome_executable()
+        except Exception:
+            self.skipTest("Máy không có Chrome")
+        if not playwright_driver.is_playwright_available() or playwright_driver._selenium_chrome_is_mocked():
+            self.skipTest("Cần Playwright")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+            page = Path(temp) / "muse.html"
+            page.write_text(self.PAGE, encoding="utf-8")
+            try:
+                browser = MuseBrowser(Path(temp) / "p", Path(temp) / "d", False, small=True)
+            except MuseFailure as error:  # máy build không có màn hình
+                self.skipTest(str(error))
+            try:
+                browser.driver.get(page.as_uri())
+                self.assertTrue(browser.place_window(0, N))
+                time.sleep(0.5)
+                width, height, ratio = browser.driver.execute_script("return [innerWidth, innerHeight, devicePixelRatio]")
+                self.assertGreater(height, 600)
+                self.assertLessEqual(width * ratio, 520)  # trên màn hình vẫn là cửa sổ nhỏ
+                self.assertTrue(browser.close_promo())
+                self.assertFalse(browser.close_promo())
+                card = browser.driver.execute_script("return document.getElementById('card')")
+                self.assertIsNotNone(browser._find_download_via_right_click(card))
+                # Khung chat của Muse xếp ngược: tin cũ chỉ tải khi cuộn lên (scrollTop âm).
+                browser.driver.execute_script("""document.body.innerHTML='<div id=b style="height:300px;overflow:auto;display:flex;flex-direction:column-reverse"><div role=log><div style="height:2000px">moi</div></div></div>';
+                    const b=document.getElementById('b'); b.onscroll=()=>{ if (b.scrollTop < -1500 && !window.old) { window.old=1;
+                    b.firstChild.insertAdjacentHTML('afterbegin','<p>prompt cu</p>'); } };""")
+                self.assertTrue(browser.find_in_history("prompt cu", timeout=15))
+            finally:
+                browser.close()
 
 
 class SharedDownloadFolder(unittest.TestCase):
