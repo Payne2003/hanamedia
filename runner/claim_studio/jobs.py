@@ -115,6 +115,20 @@ class JobStore:
         view.account = account
         return view
 
+    def transfer_waiting(self, targets):
+        """Only move unsent work. A scene being submitted or downloaded stays with its owner."""
+        with self._lock, self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT scene FROM scene_jobs WHERE kind='image' AND account=? AND state=? ORDER BY scene",
+                              (self.account, WAITING)).fetchall()
+            for index, row in enumerate(rows):
+                target = targets[index % len(targets)]
+                db.execute("""UPDATE scene_jobs SET account=?, detail=?, handle=''
+                              WHERE kind='image' AND scene=? AND account=? AND state=?""",
+                           (target, f"Chuyển từ Flow {self.account} sang Flow {target}.",
+                            row["scene"], self.account, WAITING))
+        return targets[:len(rows)]
+
     def claim_waiting(self, kind: str, limit: int) -> list[SceneJob]:
         """Lấy tối đa `limit` cảnh chờ theo số cảnh, chuyển sang `sending` trong cùng một giao dịch."""
         with self._lock, self._connect() as db:

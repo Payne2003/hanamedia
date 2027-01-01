@@ -171,7 +171,7 @@ class FlowAccountsPage(Page):
         self.add_btn.setEnabled(bool(set(self.data) - listed) and not self.running)
         rows = []
         reasons = []
-        states = {"running": "Đang chạy", "delay": "Chờ ảnh tiếp", "break": "Nghỉ giữa đợt",
+        states = {"running": "Đang chạy", "delay": "Chờ ảnh tiếp", "break": "Nghỉ giữa đợt", "full": "Đầy lượt tạo",
                   "waiting": "Chờ phục hồi", "checking": "Đang kiểm tra", "stopped": "Đã dừng", "finished": "Đã kết thúc"}
         for n in sorted(listed & self.data.keys()):
             account = self.data[n]

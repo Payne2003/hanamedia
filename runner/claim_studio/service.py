@@ -36,6 +36,7 @@ class _Run:
     workers: dict = field(default_factory=dict)
     wake: dict = field(default_factory=dict)
     active: dict = field(default_factory=dict)
+    full: set = field(default_factory=set)
     paced: bool = False
     thread: threading.Thread | None = None
     report: object = None
@@ -261,31 +262,71 @@ class ClaimStudioService:
             if not self.running or run.stop.is_set() or run.workers.get(account, {}).get("state") != "waiting":
                 raise ValueError("Tài khoản này không chờ phục hồi.")
             run.workers[account] = {"state": "running"}
+            run.full.discard(account)
             run.wake[account].set()
         return {"ok": True}
 
-    def _worker(self, run, account, scenes, project, quality, parallel, project_key, aspect):
+    def _worker(self, run, account, project, quality, parallel, project_key, aspect):
         from runner.flow import FlowImageSession
         store = run.store.for_account(account)
         downloads = self.downloads if account == 1 else self.downloads.parent / f"flow-{account}" / "downloads"
-        prompts = {scene: run.prompts[scene] for scene in scenes}
         remaining = randint(20, 30) if run.paced else 0
+        next_send = 0.0
+        pause_state = "delay"
+
+        def transfer(reason):
+            with self._lock:
+                run.full.add(account)
+                targets = [i for i, worker in run.workers.items()
+                           if i not in run.full and worker["state"] in ("running", "finished", "delay", "break")]
+                if run.stop.is_set() or not targets:
+                    return
+                targets.sort(key=lambda i: run.workers[i]["state"] != "finished")
+                for target in store.transfer_waiting(targets):
+                    if run.workers[target]["state"] == "finished":
+                        run.workers[target] = {"state": "running"}
+                        run.wake[target].set()
+                run.workers[account] = {"state": "full", "reason": reason}
+
+        def wait_for_slot(seconds):
+            if seconds <= 0:
+                return
+            run.workers[account] = {"state": pause_state, "until": next_send}
+            run.stop.wait(seconds)
+            run.workers[account] = {"state": "running"}
 
         def after_image():
-            nonlocal remaining
+            nonlocal remaining, next_send, pause_state
             remaining -= 1
-            if run.stop.is_set() or not store.counts("image")[J.WAITING]:
-                return
             batch_end = remaining == 0
             if batch_end:
                 remaining = randint(20, 30)
             seconds = randint(300, 600) if batch_end else randint(15, 30)
-            run.workers[account] = {"state": "break" if batch_end else "delay",
-                                    "until": time.monotonic() + seconds}
-            run.stop.wait(seconds)
-            run.workers[account] = {"state": "running"}
+            next_send = time.monotonic() + seconds
+            pause_state = "break" if batch_end else "delay"
+            if not run.stop.is_set() and store.counts("image")[J.WAITING]:
+                wait_for_slot(seconds)
 
-        while not run.stop.is_set() and store.counts("image")[J.WAITING]:
+        while not run.stop.is_set():
+            with self._lock:
+                idle = not store.counts("image")[J.WAITING]
+                if idle:
+                    if account not in run.full:
+                        run.workers[account] = {"state": "finished"}
+                    if not any(w["state"] in ("running", "delay", "break", "waiting") for w in run.workers.values()):
+                        for wake in run.wake.values():
+                            wake.set()
+                        return
+            if idle:
+                run.wake[account].wait()
+                run.wake[account].clear()
+                if not store.counts("image")[J.WAITING]:
+                    break
+                continue
+            if run.paced:
+                wait_for_slot(next_send - time.monotonic())
+                if run.stop.is_set():
+                    break
             session = None
             try:
                 downloads.mkdir(parents=True, exist_ok=True)
@@ -296,6 +337,8 @@ class ClaimStudioService:
                 driver = FlowClaimDriver(session, downloads, quality=quality, project_key=project_key,
                                          project_store=downloads.parent / "flow-projects.json")
                 runner = ClaimRunner(project, store, driver)
+                runner.on_capacity = transfer
+                runner.all_prompts = run.prompts
                 if run.paced:
                     driver.single_tab = True
                     runner.after_image = after_image
@@ -303,20 +346,22 @@ class ClaimStudioService:
                     if run.stop.is_set():
                         break
                     run.active[account] = runner
+                prompts = {j.scene: run.prompts[j.scene] for j in store.list("image")
+                           if j.account == account and j.state == J.WAITING}
                 report = runner.run("image", prompts, aspect=aspect, parallel=parallel)
                 reason = report.blocked
             except Exception as error:
                 reason = str(error)[:400] or type(error).__name__
-                for scene in scenes:
-                    if store.get("image", scene).state in (J.SENDING, J.RUNNING):
-                        store.set_state("image", scene, J.UNCERTAIN, reason)
+                for job in store.list("image"):
+                    if job.account == account and job.state in (J.SENDING, J.RUNNING):
+                        store.set_state("image", job.scene, J.UNCERTAIN, reason)
             finally:
                 if session:
                     session.close()
                 with self._lock:
                     run.active.pop(account, None)
-            if not reason or run.stop.is_set() or not store.counts("image")[J.WAITING]:
-                break
+            if not reason or not store.counts("image")[J.WAITING]:
+                continue
             with self._lock:
                 if run.stop.is_set():
                     break
@@ -324,13 +369,14 @@ class ClaimStudioService:
             run.wake[account].wait()
             run.wake[account].clear()
         with self._lock:
-            run.workers[account] = {"state": "stopped" if run.stop.is_set() else "finished"}
+            if run.stop.is_set():
+                run.workers[account] = {"state": "stopped"}
 
     def _group(self, run, groups, project, quality, parallel, project_key, aspect):
         threads = []
-        for account, scenes in groups.items():
+        for account in groups:
             thread = threading.Thread(target=self._worker, name=f"claim-flow-{account}", daemon=True,
-                                      args=(run, account, scenes, project, quality, parallel, project_key, aspect))
+                                      args=(run, account, project, quality, parallel, project_key, aspect))
             thread.start()
             threads.append(thread)
         for thread in threads:

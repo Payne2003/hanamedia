@@ -31,6 +31,10 @@ class QuotaExceeded(Exception):
     """Flow báo quá nhiều lượt đang chạy hoặc giới hạn gửi. Cảnh này chưa gửi."""
 
 
+class CapacityFull(QuotaExceeded):
+    """Flow reports all concurrent generation slots in use before submit."""
+
+
 class Blocked(Exception):
     """CAPTCHA, đăng nhập, hết credit, hoặc tài khoản sai. Phải dừng và báo người dùng."""
 
@@ -72,6 +76,8 @@ class ClaimRunner:
         self.quota_wait_seconds = quota_wait_seconds
         self.stop_event = threading.Event()
         self.after_image: Callable[[], None] | None = None
+        self.on_capacity = None
+        self.all_prompts = None
 
     def run(self, kind: str, prompts: dict[int, str], *, aspect: str = "16:9", parallel: int = 1,
             retry_uncertain: bool = False) -> RunReport:
@@ -105,12 +111,14 @@ class ClaimRunner:
                         report.errors[job.scene] = "thiếu ảnh"
                         continue
                     try:
-                        handle = self.driver.submit(job, prompts[job.scene], aspect)
+                        handle = self.driver.submit(job, (self.all_prompts or prompts)[job.scene], aspect)
                     except QuotaExceeded as error:
                         # Chưa gửi: trả về hàng chờ, giảm luồng về đúng số đang chạy thật, chờ rồi thử lại.
                         self.store.set_state(kind, job.scene, J.WAITING, "Flow đang bận, chờ gửi lại.")
                         if self.store.account:
                             report.blocked = str(error) or "Flow đang giới hạn lượt tạo."
+                            if isinstance(error, CapacityFull) and self.on_capacity:
+                                self.on_capacity(report.blocked)
                             break
                         limit = max(1, len(inflight))
                         self.sleep(self.quota_wait_seconds)

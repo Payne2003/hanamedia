@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .jobs import SceneJob
-from .runner import Blocked, QuotaExceeded, SubmitUncertain
+from .runner import Blocked, CapacityFull, QuotaExceeded, SubmitUncertain
 
 ENTER = "\ue007"
 ESCAPE = "\ue00c"
@@ -29,6 +29,8 @@ SEND_BUTTON = 'button[aria-label="Bắt đầu tạo"], flow-generate-icon-butto
 MAX_FLOW_PARALLEL = 12  # nhiều hơn thì ô đang tạo bị đẩy khỏi phần lưới đang hiển thị
 
 QUOTA_RE = re.compile(r"quá nhiều|too many|đang bận|try again later|thử lại sau|giới hạn", re.I)
+CAPACITY_RE = re.compile(r"too many (?:media )?generations in progress|concurrent generation limit|"
+                         r"quá nhiều.{0,50}(?:đang tạo|đang xử lý|cùng lúc)|giới hạn.{0,40}(?:đồng thời|cùng lúc)", re.I)
 BLOCK_RE = re.compile(r"captcha|xác minh (rằng )?bạn|verify (that )?you|hoạt động bất thường|unusual activity|"
                       r"hết tín dụng|không đủ tín dụng|not enough credits|out of credits", re.I)
 FAIL_RE = re.compile(r"không thành công|thất bại|không thể tạo|đã xảy ra lỗi|lỗi|vi phạm|chính sách|failed|error|policy", re.I)
@@ -272,6 +274,8 @@ class FlowClaimDriver:
             self.session.dump("Flow chặn: " + (notice or "CAPTCHA"))
             raise Blocked("Flow yêu cầu xác minh hoặc đã chặn tạo ảnh: " + (notice[:200] or "CAPTCHA")
                           + ". Xử lý trên Flow rồi bấm Chạy lại.")
+        if CAPACITY_RE.search(notice):
+            raise CapacityFull(notice[:200])
         if QUOTA_RE.search(notice):
             raise QuotaExceeded(notice[:200])
 
@@ -352,12 +356,18 @@ class FlowClaimDriver:
             raise RuntimeError("Không nhập được prompt vào ô của Flow.")
 
         presses = (self._click_send,) if self.single_tab else (self._click_send, self._click_send, self._press_enter)
+        def check_after_click(snapshot):
+            try:
+                self._check_notice(snapshot)
+            except (QuotaExceeded, Blocked) as error:
+                raise SubmitUncertain(f"{error} Đã bấm tạo, kiểm tra Flow trước khi gửi lại.") from error
+
         for press in presses:
             press()
             if self._wait(lambda: self._snapshot().get("box") != text, 6):
                 break  # ô prompt đã trống: Flow đã nhận lệnh
+            check_after_click(self._snapshot())
         else:
-            self._check_notice(self._snapshot())
             self.session.dump("Đã bấm mũi tên nhưng Flow không nhận prompt")
             raise RuntimeError("Đã bấm mũi tên nhưng Flow không nhận prompt.")
 
@@ -365,7 +375,7 @@ class FlowClaimDriver:
             now = self._snapshot()
             if self._count(now, text) > before:
                 return True
-            self._check_notice(now)
+            check_after_click(now)
             return False
 
         if not self._wait(accepted, 25):

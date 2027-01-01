@@ -440,7 +440,8 @@ class ClaimStudioPage(Page):
 
     def _render(self, state):
         self.workers = state.get("workers") or {}
-        labels = {"running": "Đang chạy", "waiting": "Chờ phục hồi", "finished": "Đã kết thúc", "stopped": "Đã dừng"}
+        labels = {"running": "Đang chạy", "waiting": "Chờ phục hồi", "finished": "Đã kết thúc", "stopped": "Đã dừng",
+                  "full": "Đầy lượt tạo, đã chuyển cảnh chờ"}
         lines = []
         for number, worker in self.workers.items():
             message = labels.get(worker["state"], "")

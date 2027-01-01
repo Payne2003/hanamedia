@@ -316,6 +316,44 @@ class BatchServiceTests(unittest.TestCase):
         self.finish()
         self.assertEqual(self.service.state()["report"]["done"], [1])
 
+    def test_full_profile_transfers_to_already_finished_profile(self):
+        from runner.claim_studio.runner import CapacityFull
+        original = FakeDriver.submit
+        accepted = []
+
+        def submit(driver, job, prompt, aspect):
+            if job.account == 1:
+                for _ in range(300):
+                    if self.service.state()["workers"][2]["state"] == "finished":
+                        break
+                    threading.Event().wait(0.01)
+                raise CapacityFull("too many media generations in progress")
+            accepted.append((job.account, job.scene, prompt))
+            return original(driver, job, prompt, aspect)
+
+        with mock.patch.object(FakeDriver, "submit", submit):
+            self.service.start_batch("cat\ndog\nfox", str(self.save), accounts=[1, 2])
+            self.addCleanup(self.service.stop)
+            self.finish()
+        self.assertEqual(accepted, [(2, 2, "dog"), (2, 1, "cat"), (2, 3, "fox")])
+        self.assertEqual(self.service.state()["report"]["done"], [1, 2, 3])
+
+    def test_every_profile_full_waits_without_looping(self):
+        from runner.claim_studio.runner import CapacityFull
+        with mock.patch.object(FakeDriver, "submit", side_effect=CapacityFull("concurrent generation limit")) as send:
+            self.service.start_batch("cat", str(self.save), accounts=[1, 2])
+            self.addCleanup(self.service.stop)
+            for _ in range(300):
+                state = self.service.state()
+                if state["workers"][2]["state"] == "waiting":
+                    break
+                threading.Event().wait(0.01)
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(state["rows"][0]["state"], "waiting")
+        self.service.resume(2)
+        self.finish()
+        self.assertEqual(self.service.state()["report"]["done"], [1])
+
     def test_one_profile_waits_while_the_other_finishes(self):
         from runner.claim_studio.runner import Blocked
         original = FakeDriver.submit

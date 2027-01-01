@@ -197,6 +197,18 @@ class FlowClaimDriverTests(unittest.TestCase):
             self.submit("a")
         self.assertEqual(self.flow.sent, [])
 
+    def test_only_pre_submit_concurrency_notice_allows_transfer(self):
+        self.flow.notice = "Too many media generations in progress"
+        with self.assertRaises(F.CapacityFull):
+            self.submit("a")
+        self.assertEqual(self.flow.sent, [])
+        self.flow.after_send_notice = self.flow.notice
+        self.flow.notice = ""
+        self.flow.make_tile = False
+        with self.assertRaises(SubmitUncertain):
+            self.submit("a")
+        self.assertEqual(self.flow.sent, ["a"])
+
     # --- ghép ảnh với cảnh ---
     def test_images_are_matched_by_prompt_even_when_finished_out_of_order(self):
         a, b = self.submit("cảnh a", 1), self.submit("cảnh b", 2)
