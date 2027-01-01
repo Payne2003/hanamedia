@@ -1124,7 +1124,7 @@ class PlaywrightChromeDriver:
             saved_ok = False
         finally:
             marker.unlink(missing_ok=True)
-            with self._lock:
+            with _DOWNLOAD_NAME_LOCK:  # cùng khoá với lúc chọn tên: nhả giữa chừng thì Chrome khác lấy trùng tên, đè mất video
                 self._inflight_download_paths.discard(dest)
         if saved_ok and owner_pid:
             with self._lock:

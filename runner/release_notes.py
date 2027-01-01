@@ -12,7 +12,7 @@ from typing import Any
 
 from .version import APP_VERSION
 
-LATEST_RELEASE_ID = "2027-01-01-chay-20-tai-khoan"
+LATEST_RELEASE_ID = "2027-01-01-khong-gui-lai-canh"
 
 CURRENT_RELEASE: dict[str, Any] = {
     "id": LATEST_RELEASE_ID,
@@ -24,6 +24,22 @@ CURRENT_RELEASE: dict[str, Any] = {
         "Đây là bản tái cấu trúc giao diện: chưa kiểm chứng trên Windows / Muse / Claude Code / Codex thật."
     ),
     "items": [
+        {
+            "badge": "Sửa lỗi",
+            "title": "ĐỌC KỸ: Có video là tải được ở cửa sổ nhỏ, Chrome bị đóng không còn phải gửi lại cảnh",
+            "summary": (
+                "Cửa sổ nhỏ hiện đủ trang Muse nên nút tải không bị che; bảng giới thiệu của Muse tự đóng. "
+                "Cảnh đã gửi mà Chrome bị đóng: tool mở lại đúng cuộc trò chuyện để lấy video trước, không lấy được mới gửi lại bằng tài khoản khác. "
+                "Hai video trùng tên tải xong cùng lúc không còn đè nhau. Đã thử tải thật trên 1 tài khoản; chưa chạy thật 16–20 tài khoản với bản này."
+            ),
+            "steps": [
+                "BƯỚC 1 — Đợi các video đang chạy xong rồi mới cập nhật và mở lại app.",
+                "BƯỚC 2 — Chạy thử 5 tài khoản trước, thấy video tự tải về thì tăng dần.",
+                "BƯỚC 3 — Khi đang chạy, đừng bấm X đóng cửa sổ Chrome của tool.",
+            ],
+            "action_page": "settings",
+            "action_label": "Mở Cài đặt",
+        },
         {
             "badge": "Mới",
             "title": "ĐỌC KỸ: Chạy tới 20 tài khoản Muse cùng lúc, mỗi tài khoản một cửa sổ nhỏ, tải đúng video của mình",

@@ -1093,6 +1093,9 @@ class Engine:
             if kind == "quota":
                 # Hết hạn mức: tạm dừng tài khoản tới ngày đặt lại, chia prompt của nó cho tài khoản khác; Muse không tạo
                 # video nên chuyển ngay sang tài khoản khác còn chạy được (chờ nếu đang bận), không còn thì mới đánh lỗi.
+                said = re.sub(r"\s+", " ", str(getattr(browser, "muse_said", "") or "")).strip()
+                if said:  # giữ nguyên văn câu Muse báo, để biết hết lượt thật hay tool hiểu nhầm
+                    self.log_failure(job, account, MuseFailure(f"Muse viết: {said[-300:]}"))
                 self.store.mark_limited(account["id"], getattr(error, "until", 0), str(error))
                 if self.store.failover_to_other_account(job["id"], account["id"], "tài khoản trước hết hạn mức",
                                                         account_state="limited", refund=True):
@@ -1511,8 +1514,9 @@ class Engine:
         """Prompt đã gửi, Chrome chết giữa chừng: mở Chrome mới và tự tải video về. True nếu đã xong tác vụ."""
         state = self.store.job_state(job["id"])
         url = str(state.get("source_url") or "")
-        if state.get("status") != "running" or not state.get("submitted") or not url.startswith("https://") \
-                or url.rstrip("/").endswith(("muse.ai", "muse.ai/")) or self.closing:
+        # Địa chỉ https://muse.ai/ là cuộc trò chuyện chính của tài khoản (Muse thường để mọi prompt ở đó): vẫn tìm lại được
+        # theo prompt. Bỏ qua nó thì mỗi lần Chrome bị đóng là gửi lại cảnh bằng tài khoản khác, mất thêm một lượt.
+        if state.get("status") != "running" or not state.get("submitted") or not url.startswith("https://") or self.closing:
             return False
         browser = None
         try:
@@ -1522,8 +1526,12 @@ class Engine:
             browser.set_download_directory(target)
             if not hasattr(browser, "fetch_existing"):
                 return False
-            file = self.chase_video(job, browser, MuseFailure("Chrome bị đóng sau khi gửi.", pending=True), url=url,
-                                    first_now=True)
+            browser.strict_match = True  # chat chính chứa nhiều prompt giống đoạn đầu: không chắc thì không lấy
+            try:
+                file = self.chase_video(job, browser, MuseFailure("Chrome bị đóng sau khi gửi.", pending=True), url=url,
+                                        first_now=True)
+            finally:
+                browser.strict_match = False
             self.complete(job, target, file, folder)
             return True
         except Exception as again:

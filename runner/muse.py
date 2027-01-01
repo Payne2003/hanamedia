@@ -1470,6 +1470,7 @@ return false;
             raise
         return self.download_card(card, files_before, True, marker)
 
+    muse_said = ""  # câu trả lời / thông báo gần nhất của Muse khi đang chờ video
     strict_match = False  # nút ⇩ Lấy video: sau prompt này có thể đã có prompt khác mở đầu giống hệt, không được đoán
 
     def same_start_count(self, marker):
@@ -2216,6 +2217,7 @@ return [alerts, reply, quotaText, null];
                         new_card = found_card
                         break
                     reply = str(reply or "")
+                    self.muse_said = reply if account_quota(reply) else str(quota_text or "")
                     problem = reply_problem(reply.split(AUTO_REPLY_TAG)[-1] if AUTO_REPLY_TAG in reply else reply)
                     if problem:
                         raise MuseFailure(*problem)
@@ -2255,6 +2257,7 @@ return [alerts, reply, quotaText, null];
             if new_card:
                 break
             reply = self.reply_text(marker)
+            self.muse_said = reply
             problem = reply_problem(reply.split(AUTO_REPLY_TAG)[-1] if AUTO_REPLY_TAG in reply else reply)
             if problem:
                 raise MuseFailure(*problem)

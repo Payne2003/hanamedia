@@ -106,6 +106,51 @@ class TwentyAccounts(unittest.TestCase):
                 self.assertEqual({job["prompt"] for job, _ in got[:2]}, {"A1", "A2"})  # dự án trước vẫn được ưu tiên
                 self.assertEqual(len({account["id"] for _, account in got}), expected)
 
+    def test_closed_chrome_fetches_the_video_instead_of_sending_again(self):
+        """Chrome bị đóng khi Muse đang tạo video trong chat chính (muse.ai/): lấy lại video, không tốn lượt tài khoản khác."""
+        sent, fetched = [], []
+
+        class Closing(FakeBrowser):
+            def __init__(self, *args, **extra):
+                super().__init__(*args, **extra)
+                self.driver.current_url = "https://muse.ai/"
+
+            def generate(self, prompt, job_id, before_submit, automatic=True, images=None, **extra):
+                before_submit()
+                sent.append(self.account)
+                self.url_seen("https://muse.ai/")
+                self.driver.window_handles = []
+                raise RuntimeError("Cửa sổ Chrome đã đóng (không còn tab hoạt động).")
+
+            def fetch_existing(self, job_id, url, timeout=90, prompt=None):
+                fetched.append((self.account, url, self.strict_match))
+                file = self.downloads / f"{job_id}.mp4"
+                file.write_text(prompt, encoding="utf-8")
+                return file
+
+        FakeBrowser.opening = 0
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+            store = Store(Path(temp) / "test.db")
+            for i in range(2):
+                store.add_account(f"m{i}@tuan89.site", "", 10)
+            store.save_setting("output_folder", temp)
+            store.enqueue([START + "one."], 1, uuid.uuid4().hex)
+            with mock.patch.object(engine_module, "MuseBrowser", Closing), \
+                    mock.patch.object(Engine, "alive", lambda self, browser: bool(browser.driver.window_handles)):
+                engine = Engine(store, Path(temp) / "data")
+                engine.license_ok = lambda: True
+                try:
+                    engine.start(2, False)
+                    until = time.monotonic() + 15
+                    while time.monotonic() < until and store.snapshot()["jobs"][0]["status"] not in ("done", "error"):
+                        time.sleep(0.1)
+                finally:
+                    engine.shutdown()
+            job = store.snapshot()["jobs"][0]
+        self.assertEqual(job["status"], "done", job["error"] or job["phase"])
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(fetched, [(sent[0], "https://muse.ai/", True)])
+
     def test_slow_login_gives_up_its_turn(self):
         fake = SimpleNamespace(open_gate=threading.BoundedSemaphore(1), OPEN_HOLD=0.05, closing=False)
         with Engine.opening(fake, lambda _t: None):
